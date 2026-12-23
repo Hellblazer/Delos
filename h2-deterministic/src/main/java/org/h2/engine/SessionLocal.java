@@ -144,6 +144,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     }
 
     private final int serialId = nextSerialId++;
+    private       boolean refusesSequenceAdvance;
     private final Database database;
     private final User user;
     private final int id;
@@ -1044,6 +1045,11 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
         return trace;
     }
 
+    /** Make this a session that cannot advance a sequence, whatever statement, view or function asks it to */
+    void refuseSequenceAdvance() {
+        refusesSequenceAdvance = true;
+    }
+
     /**
      * Returns the next value of the sequence in this session.
      *
@@ -1054,6 +1060,9 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      * @return the next value of the sequence in this session
      */
     public Value getNextValueFor(Sequence sequence, Prepared prepared) {
+        if (refusesSequenceAdvance) {
+            throw DbException.get(ErrorCode.DATABASE_IS_READ_ONLY);
+        }
         Value value;
         Mode mode = database.getMode();
         if (mode.nextValueReturnsDifferentValues || prepared == null) {

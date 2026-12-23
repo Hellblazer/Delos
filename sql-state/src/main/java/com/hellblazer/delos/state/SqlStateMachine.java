@@ -28,6 +28,7 @@ import com.hellblazer.delos.state.proto.*;
 import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Utils;
 import deterministic.org.h2.api.ErrorCode;
+import deterministic.org.h2.engine.ReadOnlySession;
 import deterministic.org.h2.engine.SessionLocal;
 import deterministic.org.h2.jdbc.JdbcConnection;
 import deterministic.org.h2.jdbc.JdbcSQLNonTransientConnectionException;
@@ -544,9 +545,15 @@ public class SqlStateMachine {
         return getSession().getServices();
     }
 
+    /**
+     * Answer a connection to this replica for reading. It sees committed data, and nothing it does changes the replica:
+     * writes, DDL, commit and advancing a sequence fail. A change to the replica goes through consensus, see
+     * {@link #getMutator(Session)}
+     */
     public Connection newConnection() {
         try {
-            return new ReadOnlyConnector(new JdbcConnection(getSession(), "", url), getSession());
+            var reader = ReadOnlySession.open(getSession());
+            return new ReadOnlyConnector(new JdbcConnection(reader, "", url), reader);
         } catch (SQLException e) {
             throw new IllegalStateException(e);
         }
@@ -973,8 +980,9 @@ public class SqlStateMachine {
         // Multi-threaded execution would cause non-deterministic timestamp ordering.
         clock.incrementTxn();
 
+        Object results;
         try {
-            Object results = switch (tx.getExecutionCase()) {
+            results = switch (tx.getExecutionCase()) {
                 case BATCH -> SqlStateMachine.this.acceptBatch(tx.getBatch());
                 case CALL -> acceptCall(tx.getCall());
                 case BATCHUPDATE -> SqlStateMachine.this.acceptBatchUpdate(tx.getBatchUpdate());
@@ -984,9 +992,9 @@ public class SqlStateMachine {
                 case MIGRATION -> acceptMigration(tx.getMigration());
                 default -> null;
             };
-            this.complete(onCompletion, results);
         } catch (JdbcSQLNonTransientConnectionException e) {
-            // ignore
+            commit();
+            return;
         } catch (Exception e) {
             rollback();
             exception(onCompletion, e);
@@ -995,8 +1003,14 @@ public class SqlStateMachine {
             } else {
                 log.error("error executing: {} on: {}", tx.getExecutionCase(), id, e);
             }
-        } finally {
             commit();
+            return;
+        }
+        // commit first: whoever is told of the result must find it in the replica
+        try {
+            commit();
+        } finally {
+            this.complete(onCompletion, results);
         }
     }
 
@@ -1235,13 +1249,13 @@ public class SqlStateMachine {
         public ReadOnlyConnector(Connection wrapped, deterministic.org.h2.engine.Session session) throws SQLException {
             super(wrapped);
             wrapped.setReadOnly(true);
-            wrapped.setAutoCommit(false);
             this.watcher = CloseWatcher.register(this, session, false);
         }
 
         @Override
         public void close() throws SQLException {
             CloseWatcher.unregister(watcher);
+            super.close();
         }
 
         @Override
