@@ -79,13 +79,17 @@ void rotateViewKeys(ViewChange change)
 - Context must be initialized first (Fireflies membership)
 - The state machine's checkpoint directory should be durable storage
 
-**Example**:
+**Example** (the whole sequence is in [Pattern: Initialize Cluster](#pattern-initialize-cluster)). The View whose context
+CHOAM is given must be built with `.setBias(3)` or more: with the default, 2, a four-member cluster has three rings,
+too few for a committee.
+
+<!-- example: choam -->
 ```java
 var params = Parameters.newBuilder().setGenesisViewId(genesisViewId).setGenerateGenesis(true);
 params.getProducer().ethereal().setSigner(member); // the key this node signs consensus units with
 
 var choam = new CHOAM(params.build(Parameters.RuntimeParameters.newBuilder()
-                                                              .setContext(context)   // e.g. view.getContext()
+                                                              .setContext(context)   // view.getContext()
                                                               .setMember(member)
                                                               .setCommunications(router)
                                                               .setProcessor(state.getExecutor()) // SqlStateMachine
@@ -93,6 +97,8 @@ var choam = new CHOAM(params.build(Parameters.RuntimeParameters.newBuilder()
                                                               .setCheckpointer(state.getCheckpointer())
                                                               .setGenesisData(joins -> genesis) // List<Transaction>
                                                               .build()));
+// CHOAM learns the membership from the View's view changes: register before view.start
+view.register("choam", choam::rotateViewKeys);
 choam.start();
 
 // Use it (via Session - see below)
@@ -112,6 +118,10 @@ choam.start();
     // Completes with the executor's result once committed and executed.
     // A null timeout means the configured submit timeout
 <T> CompletableFuture<T> submit(Message transaction, int retries, Duration timeout) throws InvalidTransaction
+    // On any failure, a timeout included, submit again up to retries times, each time as a new
+    // transaction with a new nonce. The timeout applies to each attempt, and an earlier attempt may
+    // still commit. A submission that cannot be built (no view yet) throws IllegalStateException here,
+    // not InvalidTransaction
 int submitted()
     // Number of transactions still waiting for completion
 void cancelAll()
@@ -120,20 +130,18 @@ void cancelAll()
 
 **Properties**:
 - **Async**: Returns CompletableFuture (non-blocking)
-- **Ordered**: Transactions ordered by consensus
-- **Atomic**: All-or-nothing semantics
-
-**Guarantees**:
-- Transaction will eventually commit (or failure)
-- Order respected across all replicas
-- Byzantine nodes cannot cause reordering
+- **One order**: every replica applies the committed transactions in the same order
 
 **Integration Notes**:
 - Obtained from `CHOAM.getSession()`
 - `Mutator` (sql-state) builds the messages and submits them for you
 - There is no transaction id to supply; the Session derives it from the signed transaction
+- While a committee member refuses a submission (rate limited, buffer full, no committee, unreachable), the Session
+  sends the same signed transaction again with backoff, until the timeout. Once a member has accepted it, the Session
+  does not send it again
 
 **Example** (low-level):
+<!-- example: session -->
 ```java
 // Get the session from CHOAM
 Session session = choam.getSession();
@@ -145,6 +153,28 @@ CompletableFuture<int[]> result = session.submit(txn, Duration.ofSeconds(10));
 // Wait for completion
 int[] updateCounts = result.get(15, TimeUnit.SECONDS);
 ```
+
+### What a submitted transaction is promised
+
+Every replica applies the certified blocks in height order. A submitter is promised much less than that: a transaction
+may be applied once, not at all, or more than once.
+
+- An accepted transaction can be dropped, with no signal to the submitter, when the producer starts a new consensus
+  epoch, reconfigures or stops (`TxDataSource.reset` and `drain`). Its future then times out, or is cancelled when the
+  view changes.
+- A submitter's transactions are not applied in the order it submitted them. Each goes to the next committee member in
+  turn.
+- A retry is a new transaction. The first attempt can be applied as well as the retry, in either order.
+- A failed or cancelled future does not mean that the transaction will not be committed. Every submission still
+  pending from an earlier view is cancelled at a view change, whether or not anything went wrong. View changes are
+  routine: a view ends after `numberOfEpochs` epochs of `epochLength` consensus levels
+  (`ProducerParameters.ethereal()`), by default 3 of 11, which with short batch intervals is a few seconds.
+- A committed transaction can be applied again. Submission does not verify the transaction's signature, and nothing
+  remembers which transactions have been applied, so any member of the Context can submit one it has received.
+
+An application that needs an effect exactly once has to arrange it: put its own identifier for the operation under a
+unique key in the same batch, so that a second application fails as a whole (DDL is the exception: H2 commits it as it
+runs), and resubmit until the effect is there to read.
 
 ---
 
@@ -171,7 +201,8 @@ BiConsumer<HashedBlock, CheckpointState> getBootstrapper()
 Mutator getMutator(Session session)
     // Writes: builds transactions and submits them through consensus
 Connection newConnection()
-    // Reads: a read-only JDBC connection to this node's replica
+    // Reads: a JDBC connection to this node's replica. It reads committed data, and it cannot
+    // change the replica: writes, DDL, commit and advancing a sequence fail with SQLException
 SqlStateMachine.Current getCurrentBlock()
     // Height and hash of the last block applied
 void close()
@@ -181,10 +212,19 @@ CompletableFuture<int[]> execute(Batch statements, Duration timeout)        // M
 CompletableFuture<int[]> execute(BatchUpdate update, Duration timeout)      // mutator.batchOf(sql, rows)
 CompletableFuture<CallResult> execute(Call call, Duration timeout)          // mutator.call(sql, args...)
 CompletableFuture<Boolean> execute(Migration migration, Duration timeout)   // Mutator.update(changeLog)
+
+// Each also takes a number of retries: execute(x, retries, timeout)
 ```
 
+`execute(x, timeout)` is `execute(x, 1, timeout)`. If the first attempt fails for any reason, a timeout included, `x` is
+submitted again as a new transaction with a new nonce. The timeout applies to each attempt, and the first attempt may
+still commit. Submit a statement that is not safe to run twice, such as `create table` or a keyed insert, with
+`execute(x, 0, timeout)`; a submission that times out may still commit. A submission that cannot be built, for example
+before CHOAM has a view, throws an unchecked `IllegalStateException` from `execute` itself. A call that was cancelled
+and then retried reports `ExecutionException` of `CancellationException`.
+
 **Properties**:
-- **JDBC reads**: Standard Connection/Statement/ResultSet; the connections are read-only
+- **JDBC reads**: Standard Connection/Statement/ResultSet over committed data; the connections cannot write
 - **Deterministic**: Same input sequence → same output on all replicas
 - **Replicated**: Changes replicated to all nodes via CHOAM
 - **Local reads**: Reads need no network; writes take a round of consensus
@@ -199,15 +239,16 @@ CompletableFuture<Boolean> execute(Migration migration, Duration timeout)   // M
 - Write with the `Mutator`, read with `newConnection()`
 
 **Example**:
+<!-- example: sql-state-machine -->
 ```java
 // state and choam are built and started as in "Initialize Cluster" below
 var mutator = state.getMutator(choam.getSession());
 
-mutator.execute(Mutator.batch("create table users (id int primary key, name varchar(255))"), Duration.ofSeconds(10))
+// No retries: neither statement is safe to run twice. A submission that times out may still commit
+mutator.execute(Mutator.batch("create table users (id int primary key, name varchar(255))"), 0, Duration.ofSeconds(10))
        .get(15, TimeUnit.SECONDS);
-mutator.execute(mutator.batchOf("insert into users values (?, ?)", List.of(List.of(1, "Alice"), List.of(2, "Bob"))),
-                Duration.ofSeconds(10))
-       .get(15, TimeUnit.SECONDS);
+var rows = mutator.batchOf("insert into users values (?, ?)", List.of(List.of(1, "Alice"), List.of(2, "Bob")));
+mutator.execute(rows, 0, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
 
 try (Connection conn = state.newConnection();
      Statement stmt = conn.createStatement();
@@ -258,7 +299,7 @@ int compareTo(Digest other)
 
 **Properties**:
 - **Immutable**: Cannot be modified
-- **Self-Describing**: Algorithm embedded in bytes
+- **Self-Describing**: `toDigeste()` and `qb64` carry the algorithm; `getBytes()` is the hash alone
 - **Comparable**: Implements Comparable<Digest>
 - **Serializable**: Safe for JSON, storage
 
@@ -272,6 +313,7 @@ int compareTo(Digest other)
 - Use DigestAlgorithm.DEFAULT (BLAKE2B_256) for new code
 
 **Example**:
+<!-- example: digest -->
 ```java
 // Create a digest of content
 Digest d = DigestAlgorithm.DEFAULT.digest("hello".getBytes(StandardCharsets.UTF_8));
@@ -318,6 +360,7 @@ boolean verify(JohnHancock signature, String content)
 - Non-repudiation (signer cannot deny)
 
 **Example**:
+<!-- example: signer -->
 ```java
 // Create a key pair, a signer and a verifier
 KeyPair keys = SignatureAlgorithm.DEFAULT.generateKeyPair();
@@ -384,8 +427,9 @@ SequencedSet<T> bftSubset(Digest hash)
 - Refreshed periodically via gossip
 
 **Example**:
+<!-- example: context -->
 ```java
-// The context of a Fireflies View (see View below)
+// The context of a Fireflies View (built as in Pattern: Initialize Cluster)
 var context = view.getContext();
 
 // Cluster info
@@ -441,6 +485,7 @@ List<EventWithAttachments> getKerl()
 - KERL is replicated via Thoth DHT
 
 **Example**:
+<!-- example: stereotomy -->
 ```java
 // In-memory key store and KERL, for tests
 var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
@@ -499,6 +544,7 @@ BootstrapResult retryRegistration(Credentials credentials, Duration timeout)
 - Timestamp tolerance: 5 seconds (default)
 
 **Example**:
+<!-- example: gorgoneion -->
 ```java
 // Admitting node
 var gorgoneion = Gorgoneion.builder()
@@ -528,9 +574,9 @@ switch (client.apply(Duration.ofSeconds(60))) {
 **Module**: `tron` | **Package**: `com.chiralbehaviors.tron`
 **Purpose**: Type-safe FSM framework using Java Enums
 
-### Fsm<T>
+### Fsm<Context, Transitions>
 
-**Class**: `com.chiralbehaviors.tron.Fsm<T>`
+**Class**: `com.chiralbehaviors.tron.Fsm<Context, Transitions>`
 **Purpose**: Type-safe state machine execution
 
 **Key Methods**:
@@ -560,10 +606,11 @@ Transitions pop()
 
 **Integration Notes**:
 - States are Java Enums with @Entry/@Exit annotations
-- Context (generic T) is application-specific
+- `Context` is the application's own type; `Transitions` is the interface its states implement
 - Typically used for workflow state machines
 
 **Example**:
+<!-- example: fsm -->
 ```java
 // What the transitions act on
 public interface Order {
@@ -635,7 +682,7 @@ CompletableFuture<ULong> map(Subject parent, Subject child)
 boolean check(Assertion assertion) throws SQLException
 boolean check(Assertion assertion, ULong timestamp) throws SQLException
 List<Subject> expand(Object object) throws SQLException
-    // Direct and transitive subjects of the object
+    // Every subject that check accepts for the object, asserted directly or through a mapping
 List<Subject> read(Object... objects) throws SQLException
     // Direct subjects of the objects
 
@@ -659,6 +706,7 @@ Assertion subject.assertion(Object object)
 - Typically queried for each API call
 
 **Example**:
+<!-- example: oracle -->
 ```java
 // connection: a database holding the delphinius schema (/delphinius/initialize.xml, Liquibase)
 Oracle oracle = new DirectOracle(connection);
@@ -781,6 +829,9 @@ Processor processor()
 - Safety: All correct nodes commit same sequence
 - Liveness: All correct messages eventually commit (1/3 not Byzantine)
 
+These describe the units inside one running Ethereal instance. CHOAM ends instances and starts new ones, and they are
+not promises about a CHOAM transaction: see [What a submitted transaction is promised](#what-a-submitted-transaction-is-promised).
+
 **Integration Notes**:
 - Usually called via CHOAM (not directly)
 - Used by CHOAM to order transactions
@@ -817,6 +868,17 @@ open target/site/apidocs/index.html
 
 ### Pattern: Initialize Cluster
 
+Each node runs this. `seeds` is a `List<View.Seed>`: the first node of a new cluster passes an empty list and
+bootstraps it; every other node names a member that is already running.
+
+<!-- example: initialize-cluster-imports -->
+```java
+import com.hellblazer.delos.choam.Parameters.ProducerParameters;
+import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.fireflies.Parameters; // CHOAM's Parameters is written out in full
+```
+
+<!-- example: initialize-cluster -->
 ```java
 // 1. Membership: the node's View. It is started in step 3, once CHOAM listens to it
 // CHOAM needs bias 3: four members then have four rings and can form a committee
@@ -829,7 +891,8 @@ var view = new View(membership, member, endpoint, EventValidation.NONE, verifier
                     Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
 
 // 2. The replicated database
-var state = new SqlStateMachine(member.getId(), "jdbc:h2:mem:node;DB_CLOSE_DELAY=-1", new Properties(), checkpointDir);
+var url = "jdbc:h2:mem:%s;DB_CLOSE_DELAY=-1".formatted(member.getId());
+var state = new SqlStateMachine(member.getId(), url, new Properties(), checkpointDir);
 
 // 3. Replication over it. CHOAM runs consensus (Ethereal) itself
 var choamParams = com.hellblazer.delos.choam.Parameters.newBuilder()
@@ -854,9 +917,13 @@ var choam = new CHOAM(choamParams.build(RuntimeParameters.newBuilder()
 
 // Register before the View starts: CHOAM learns the membership from the view changes
 view.register("choam", choam::rotateViewKeys);
-view.start(() -> System.out.println("Joined"), Duration.ofMillis(5), seeds);
+router.start();  // carries gossip and consensus
+gateway.start(); // carries join requests
+var joined = new CompletableFuture<Void>();
+view.start(joined, Duration.ofMillis(5), seeds); // empty on the first node
+joined.get(60, TimeUnit.SECONDS);
 
-// 4. Once the cluster has joined, start consensus on each node
+// 4. This node has joined: start consensus. Genesis forms once enough members have joined
 choam.start();
 
 // When choam.active() is true the application is ready: write with a Mutator, read with state.newConnection()
@@ -864,18 +931,21 @@ choam.start();
 
 ### Pattern: Submit Transaction
 
+<!-- example: submit-transaction -->
 ```java
 var mutator = state.getMutator(choam.getSession());
 
-// Writes go through consensus. The future completes when this node has applied the transaction
+// Writes go through consensus. The future completes when this node has applied the transaction.
+// No retries: a keyed insert is not safe to run twice, and a submission that times out may still commit
 var insert = mutator.batchOf("insert into users values (?, ?)", List.of(List.of(id, name)));
-int[] updateCounts = mutator.execute(insert, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
+int[] updateCounts = mutator.execute(insert, 0, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
 ```
 
 ### Pattern: Query Read-Only Data
 
+<!-- example: query -->
 ```java
-// Reads come from the local replica, without consensus. The connection is read-only
+// Reads come from the local replica, without consensus. The connection cannot write
 try (Connection conn = state.newConnection();
      Statement stmt = conn.createStatement();
      ResultSet rs = stmt.executeQuery("select id, name from users")) {
@@ -895,24 +965,30 @@ try (Connection conn = state.newConnection();
 
 | Exception | Cause | Handling |
 |-----------|-------|----------|
-| `InvalidTransaction` | Not submitted, e.g. no view yet | Wait until CHOAM is active, then retry |
-| `CancellationException` | A later view, or `cancelAll()` | Check whether it was applied before retrying |
-| `ExecutionException` of `TransactionFailed` | Submission refused or retries exhausted | Retry later |
-| `ExecutionException` of `TimeoutException` | Not committed within the timeout | It may still commit; check before retrying, check cluster health |
-| `ExecutionException` of `SQLException` | The statement failed when executed | Check the message, fix the statement |
+| `IllegalStateException`, thrown by the call (cause `InvalidTransaction`) | `Mutator.execute`, or `Session.submit` with retries, could not build the submission, e.g. no view yet | Wait until CHOAM is active, then retry |
+| `InvalidTransaction`, thrown by the call | The same, from the two-argument `Session.submit` | As above |
+| `CancellationException` from `get` | A view change (any, not only after a fault), or `cancelAll()`, with no retries | It may still be applied, and a retry can apply it twice: check first |
+| `ExecutionException` of `CancellationException` | The same, when the call had retries | Check whether it was applied before retrying |
+| `ExecutionException` of `TransactionFailed` | Submission refused, or not accepted within the timeout | Retry later. An attempt whose reply was lost may have been accepted |
+| `ExecutionException` of `TimeoutException` | Submitted but not completed within the timeout | It may still commit: check before retrying, check cluster health |
+| `ExecutionException` of `RuntimeException` | The statement failed when executed. The message is H2's, normalized; the cause is not an `SQLException` | Fix the statement |
+
+With retries, the exception reported is the last attempt's, and an earlier attempt may have committed. See
+[What a submitted transaction is promised](#what-a-submitted-transaction-is-promised).
 
 ### Example: Handle Failures
 
+<!-- example: handle-failures -->
 ```java
 try {
     var insert = Mutator.batch("insert into users values (20, 'Dan')");
-    mutator.execute(insert, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
-} catch (InvalidTransaction e) {
-    log.warn("Not submitted", e);                       // e.g. CHOAM has no view yet
-} catch (CancellationException e) {
+    mutator.execute(insert, 0, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
+} catch (CancellationException e) {                   // first: it is an IllegalStateException
     log.warn("Cancelled: a later view, or cancelAll()", e);
+} catch (InvalidTransaction | IllegalStateException e) {
+    log.warn("Not submitted", e);                       // e.g. CHOAM has no view yet
 } catch (ExecutionException e) {
-    log.error("Failed", e.getCause());                  // TransactionFailed, TimeoutException or SQL error
+    log.error("Failed", e.getCause());                  // TransactionFailed, TimeoutException or a failed statement
 } catch (TimeoutException e) {
     log.error("No result yet: it may still commit", e);
 } catch (InterruptedException e) {

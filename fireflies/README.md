@@ -176,142 +176,44 @@ __Current Functionality__
 
 ## Public API Reference
 
-### Core Classes
+### `View`
 
-#### `View` (Membership Representation)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/View.java`
+`fireflies/src/main/java/com/hellblazer/delos/fireflies/View.java`: one member's part in a Fireflies context. It is the
+class an application builds and starts.
 
-Immutable representation of consensus-agreed membership at a logical time.
+* `start(CompletableFuture<Void> onJoin, Duration gossip, List<Seed> seeds)` - join through the seeds, or bootstrap a
+  new cluster if the list is empty, and start gossip. Also `start(Runnable, Duration, List<Seed>)`
+* `stop()` - stop gossip and monitoring. A stopped View does not start again
+* `register(String key, Consumer<ViewChange> listener)` / `deregister(Consumer<ViewChange>)` - be told of view changes
+* `getContext()` - the `DynamicContext<View.Participant>` holding the current membership
+* `getNodeId()`, `getNode()` - this member
+* `getAccusedMembers()`, `getShunnedMembers()`, `shun(Digest)` - members under accusation or shunned
 
-**Key Methods**:
-- `getId(): Digest` - Returns view identity (rehashed HexBloom crown)
-- `getCrown(): Digest` - Returns XOR aggregate of all member digests
-- `getMembers(): Set<Member>` - Returns current live members
-- `getFailed(): Set<Member>` - Returns known failed members (shunned)
-- `getContext(): Context<Member>` - Returns underlying Fireflies context
-- `allMembers(): Stream<Member>` - Returns all members (live + failed)
-- `isStable(): boolean` - Returns true if no rebuttal timers active
-- `totalMembers(): int` - Returns count of all known members
+`View.Seed` is an identifier and an endpoint. `View.Participant` is a member as the View knows it, and `View.Node` is
+the participant that is this node.
 
-**Properties**:
-- **Immutable**: No mutations after creation
-- **Self-verifying**: Identity bound to membership via HexBloom
-- **Cryptographically authenticated**: Rehashed crown prevents tampering
-- **Thread-safe**: Used across gossip, voting, and failure detection concurrently
+### Internal classes
 
-**Integration**:
-- Created by ViewManagement consensus on membership changes
-- Used by Binding join protocol for bloom filter verification
-- Referenced by failure detection for member status
+`Binding` (package private) is the joining side of the join protocol: it seeds through a `Seed`, is redirected to the
+members that can admit it, and waits for them to agree on the view. `ViewManagement` holds the joins and leaves and
+runs the vote that installs the next view. Applications call neither.
 
-#### `Binding` (Join Protocol)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/Binding.java`
+### Gossip, liveness and failure detection
 
-Two-phase Byzantine-fault-tolerant join protocol for new members.
+There is no separate failure detector. On each gossip round a View gossips with its successor on each ring, through
+the RPC interface `com.hellblazer.delos.fireflies.comm.gossip.Fireflies`. A partner that cannot be reached is accused
+on that ring. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is removed and
+shunned, and the next view change records its departure.
 
-**Key Methods**:
-- `join(seed: Member): CompletableFuture<Gateway>` - Join via seed member
-- `complete(gateway: Gateway): CompletableFuture<View>` - Complete join with gateway
-- `cancel()` - Cancel pending join operation
+### `Context<Member>`
 
-**Phases**:
-1. **Seed Contact**: Joining member contacts any known member
-2. **BFT Redirect**: Seed redirects to BFT members of current view
-3. **Quorum Agreement**: Joining member acquires 2/3+1 agreement on view identity
-4. **State Transfer**: Remaining membership discovered via gossip (not returned by join)
+`memberships/src/main/java/com/hellblazer/delos/context/Context.java`: the members arranged on rings.
 
-**Return Values**:
-- `Gateway`: Contains view identity hash, HexBloom bloom filter, redirect member list
-- Joining member validates bloom filter against subsequently discovered members
-
-**Guarantees**:
-- Byzantine-fault-tolerant: Cannot join without 2/3+1 member agreement
-- Non-blocking: State transfer occurs asynchronously via gossip
-- Scalable: Network load distributed across membership
-
-#### `ViewManagement` (Consensus on Changes)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/ViewManagement.java`
-
-Manages consensus on membership view changes (joins/leaves/failures).
-
-**Key Methods**:
-- `createVote(joins: Set<Member>, leaves: Set<Member>): long` - Create view change proposal
-- `vote(voterIndex: int, joinSize: int, leaveSize: int)` - Record vote from BFT member
-- `allMembers(): Set<Member>` - Get all members in current view
-- `addAccusation(member: Member, accusedId: Digest)` - Record member accusation
-- `rebut(member: Member)` - Record rebuttal from accused member
-
-**Voting Rules**:
-- Only BFT subset (computed via `Context.bftSubset(viewId)`) can vote
-- Requires f < n/3 quorum (Byzantine threshold)
-- Vote only when view is stable (no active rebuttal timers)
-- All members count votes; membership changes deterministically
-
-**State Machine**:
-- **Pending**: Joins/leaves awaiting vote
-- **Voting**: Vote in progress from BFT subset
-- **Complete**: Consensus reached; new view accepted
-
-#### `PhiAccrualFailureDetector` (Liveness Detection)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/PhiAccrualFailureDetector.java`
-
-Adaptive failure detection based on gossip success rate.
-
-**Key Methods**:
-- `isAlive(member: Member): boolean` - Check if member is live
-- `sample(member: Member)` - Record gossip success/failure
-- `phi(member: Member): double` - Get suspicion level (0-1)
-
-**Properties**:
-- **Integrated with gossip**: Uses gossip success/failure for liveness
-- **Adaptive**: Adjusts sensitivity based on historical patterns
-- **No separate ping**: Eliminates redundant monitoring protocol
-
-**Usage**:
-- Internally used by gossip coordinator
-- Suspicion threshold can be tuned via Phi parameter
-- Failed members undergo accusation/rebuttal process
-
-#### `Gossip Protocol` (State Reconciliation)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/comm/gossip/`
-
-Ring-structured, gossip-optimized state reconciliation.
-
-**Key Classes**:
-- `GossipCoordinator`: Drives periodic gossip rounds
-- `Gossip`: Single gossip exchange between partners
-- `Bloom filters`: Efficient state diffs via probabilistic data structures
-
-**Gossip Rounds**:
-- Members arranged in BFT-ordered ring
-- Gossip partners selected via reservoir sampling
-- Ring structure ensures Byzantine members isolated
-- Bloom filter diffs minimize bandwidth
-
-**Membership Discovery**:
-- Joining members discover full membership via gossip
-- Load distributed across all members
-- Asynchronous and fault-tolerant
-- No bottleneck on particular members
-
-### Supporting Interfaces
-
-#### `Context<Member>` (Membership Ring)
-**Location**: `memberships/src/main/java/com/hellblazer/delos/context/Context.java`
-
-Abstract membership context providing ring structure and BFT subset.
-
-**Key Methods**:
-- `getId(): Digest` - Context identifier
-- `bftSubset(hash: Digest): Set<Member>` - Get BFT-ordered successors
-- `getProbabilityByzantine(): double` - Byzantine failure probability (for f = n/3)
-- `Ring structure**: Provides ordered member access for BFT properties
-- `getMembers(): Set<Member>` - All members in context
-
-**Integration with Fireflies**:
-- Underlying context for all rings
-- BFT subset selection for voting members
-- Member lookup via digest
+* `getId()` - context identifier
+* `allMembers()` - every member, offline and active
+* `bftSubset(Digest)` - the successors of a point on every ring
+* `getRingCount()`, `toleranceLevel()`, `majority()` - the sizes that follow from cardinality, bias and
+  `getProbabilityByzantine()`
 
 ## Usage Examples
 
