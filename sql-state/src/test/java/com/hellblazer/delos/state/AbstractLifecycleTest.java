@@ -18,6 +18,7 @@ import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
 import com.hellblazer.delos.choam.Parameters.Builder;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContextImpl;
@@ -281,6 +282,11 @@ abstract public class AbstractLifecycleTest {
         }
     }
 
+    /** the executor that the member's CHOAM drives */
+    protected TransactionExecutor processor(SigningMember member, SqlStateMachine stateMachine) {
+        return stateMachine.getExecutor();
+    }
+
     protected void pre() throws Exception {
 
         final Duration timeout = Duration.ofSeconds(6);
@@ -359,7 +365,7 @@ abstract public class AbstractLifecycleTest {
                                                        .setCommunications(routers.get(m.getId()))
                                                        .setCheckpointer(wrap(up))
                                                        .setRestorer(up.getBootstrapper())
-                                                       .setProcessor(up.getExecutor())
+                                                       .setProcessor(processor(m, up))
                                                        .build()));
     }
 

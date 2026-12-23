@@ -410,10 +410,13 @@ public class Session {
     }
 
     /**
-     * Submit a transaction.
+     * Submit a transaction, and submit it again if the attempt fails for any reason: a view change, a timeout, or a
+     * failure of the execution. Each attempt is a new transaction with its own nonce and hash, and a failed attempt may
+     * still commit, so with retries > 0 the content can be executed more than once. With retries == 0 it is executed at
+     * most once, and a cancelled or timed out result leaves the outcome unknown.
      *
      * @param transaction - the Message to submit as a transaction
-     * @param retries     - the number of retries for Cancelled transaction submissions
+     * @param retries     - how many times to submit again after a failed attempt
      * @param timeout     - non-null timeout of the transaction
      * @return onCompletion - the future result of the submitted transaction
      * @throws InvalidTransaction - if the submitted transaction is invalid in any way
