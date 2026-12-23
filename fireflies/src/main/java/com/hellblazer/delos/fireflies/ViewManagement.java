@@ -423,13 +423,17 @@ public class ViewManagement {
         HexBloom.construct(context.memberCount(), context.allMembers().map(Participant::getId), view.bootstrapView(),
                            params.crowns()));
 
+        // Announced here, under the lock, so that listeners see installs in order. Delivery is asynchronous
+        view.notifyListeners(joining, ballot.leaving);
+
         return new InstallResult(previousView, currentView.get(), diadem.get(), joining,
                                  ballot.leaving, seedSet, pending);
     }
 
     /**
      * Complete the view installation by executing post-lock work.
-     * This executes listener notifications and pending join callbacks outside the write lock.
+     * This executes pending join callbacks outside the write lock. The listeners have already been notified, by
+     * {@link #installCore(Ballot)}.
      *
      * @param result the InstallResult from {@link #installCore(Ballot)}
      */
@@ -451,8 +455,6 @@ public class ViewManagement {
         "Installed view: {} -> {} crown: {} for context: {} cardinality: {} count: {} pending: {} leaving: {} joining: {} on: {}",
         result.previousView(), result.currentView(), result.diadem().compactWrapped(), context.getId(), cardinality(),
         context.allMembers().count(), result.pendingCallbacks().size(), result.leaving().size(), result.joining().size(), node.getId());
-
-        view.notifyListeners(result.joining(), result.leaving());
     }
 
     /**
