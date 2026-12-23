@@ -50,4 +50,24 @@ public class RoundSchedulerTest {
 
         assertEquals(List.of(), fired);
     }
+
+    /**
+     * A replaced timer is cancelled, so fire() returns at once. The timer that reaches the removal after losing its
+     * label is one a tick was already firing when the replacement was scheduled; a timer of no delay, which is never
+     * registered, stands in for it here
+     */
+    @Test
+    public void firingAReplacedTimerLeavesTheCurrentOneRegistered() {
+        var scheduler = new RoundScheduler("test", 1);
+        var fired = new ArrayList<Integer>();
+
+        scheduler.schedule("label", () -> fired.add(1), 2);
+        scheduler.schedule("label", () -> fired.add(0), 0).fire();
+        scheduler.cancel("label");
+        for (var i = 0; i < 4; i++) {
+            scheduler.tick();
+        }
+
+        assertEquals(List.of(0), fired);
+    }
 }
