@@ -12,11 +12,12 @@ import com.hellblazer.delos.cryptography.Digest;
 import java.io.File;
 
 /**
- * Interface for tracking transaction nonces to prevent replay attacks.
+ * Source of transaction nonces. validateNonce is meant for replay protection, but nothing calls it: a replayed
+ * transaction is not rejected.
  * <p>
  * Implementations:
  * - PersistentNonceStore: Persists nonces to disk (MVStore)
- * - InMemoryNonceStore: In-memory only (legacy, no replay protection across restarts)
+ * - InMemoryNonceStore: In-memory only; the counter restarts at zero
  *
  * @author hal.hildebrand
  */

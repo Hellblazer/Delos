@@ -291,7 +291,9 @@ for (Session session : block.getSessions()) {
 **What's happening:**
 - Each replica independently executes all sessions from the block
 - Execution is deterministic: same input (block) → same output (state)
-- SQL statements are idempotent (replaying same block gives same result)
+- SQL statements need not be idempotent. Determinism keeps the replicas equal: each applies the same statements in
+  the same order. One submission may be applied once, not at all, or more than once, see
+  [What a submitted transaction is promised](API_REFERENCE.md#what-a-submitted-transaction-is-promised)
 - State is replicated across all correct nodes
 - All nodes reach identical state without comparing state
 

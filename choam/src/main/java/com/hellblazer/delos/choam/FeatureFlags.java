@@ -50,17 +50,17 @@ public enum FeatureFlags {
                        true),  // Default: enabled (secure by default, Delos-izm.1.2)
 
     /**
-     * Nonce Persistence for Replay Protection (Item 2, Delos-0gps)
+     * Nonce Persistence (Item 2, Delos-0gps)
      *
-     * When enabled: Persists transaction nonces across session restarts
-     * using sliding window (10,000 nonces per source) with block height
-     * expiration (H to H+10,000). Prevents replay attacks.
+     * When enabled: the counter Session takes transaction nonces from is kept
+     * across restarts, with block height expiration (H to H+10,000). It does
+     * not prevent replay: nothing calls NonceTracker.validateNonce.
      *
      * Location: Session.java:49
      * Prerequisite: Nonce migration tool (Delos-g4sh) must complete first
      */
     NONCE_PERSISTENCE("feature.nonce.persistence",
-                     "Persistent nonce tracking for replay protection",
+                     "Persistent transaction nonce counter",
                      false),
 
     /**

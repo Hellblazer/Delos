@@ -15,9 +15,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * In-memory nonce tracker with no persistence.
  * <p>
- * <b>SECURITY NOTICE:</b> Nonces reset on restart, providing NO replay protection across
- * restarts. Should only be used in development/testing environments. Production deployments
- * must enable FeatureFlags.NONCE_PERSISTENCE for replay protection.
+ * Nonces restart at zero with the process. Neither this store nor the persistent one protects against replay: nothing
+ * calls validateNonce.
  * <p>
  * Implements strict nonce ordering: only the next expected nonce is valid. Once a nonce
  * is consumed via getAndIncrement(), it becomes permanently invalid within the session.
