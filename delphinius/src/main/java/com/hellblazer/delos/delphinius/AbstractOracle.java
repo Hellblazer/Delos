@@ -909,21 +909,22 @@ abstract public class AbstractOracle implements Oracle {
             }
         }
 
-        var subject = dslCtx.select(EDGE.PARENT.as("INFERRED"), EDGE.CHILD.as("DIRECT"))
+        // The holders are those check() accepts: the subjects asserted on the object, or on an object it is mapped to,
+        // and the subjects mapped to one of those. EDGE holds the transitive closure: PARENT is mapped to CHILD
+        var objects = dslCtx.select(EDGE.CHILD)
+                            .from(EDGE)
+                            .where(EDGE.TYPE.eq(OBJECT_TYPE))
+                            .and(EDGE.PARENT.eq(resolved.id()))
+                            .union(DSL.select(DSL.val(resolved.id())));
+        var asserted = dslCtx.select(ASSERTION.SUBJECT)
+                             .from(ASSERTION)
+                             .where(ASSERTION.OBJECT.in(objects))
+                             .and(ASSERTION.DELETED_AT.isNull());
+        var holders = dslCtx.select(EDGE.PARENT)
                             .from(EDGE)
                             .where(EDGE.TYPE.eq(SUBJECT_TYPE))
-                            .asTable("S");
-
-        var direct = subject.field("DIRECT", Long.class);
-        var inferred = subject.field("INFERRED", Long.class);
-
-        var o = dslCtx.select(EDGE.CHILD.as("OBJECT_ID"))
-                      .from(EDGE)
-                      .where(EDGE.TYPE.eq(OBJECT_TYPE))
-                      .and(EDGE.PARENT.eq(resolved.id()))
-                      .union(DSL.select(DSL.val(resolved.id()).as("OBJECT_ID")))
-                      .asTable();
-        var objectId = o.field("OBJECT_ID", Long.class);
+                            .and(EDGE.CHILD.in(asserted))
+                            .union(asserted);
 
         var relNs = NAMESPACE.as("REL_NS");
         var subNs = NAMESPACE.as("SUB_NS");
@@ -936,15 +937,8 @@ abstract public class AbstractOracle implements Oracle {
                          .on(RELATION.ID.eq(SUBJECT.RELATION))
                          .join(relNs)
                          .on(relNs.ID.eq(RELATION.NAMESPACE))
-                         .join(dslCtx.select(inferred, direct)
-                                     .from(subject.crossJoin(o)
-                                                  .innerJoin(ASSERTION)
-                                                  .on(direct.eq(ASSERTION.SUBJECT).or(inferred.eq(ASSERTION.SUBJECT)))
-                                                  .and(objectId.eq(ASSERTION.OBJECT)))
-                                     .asTable("S"))
-                         .on(SUBJECT.ID.eq(direct))
-                         .or(SUBJECT.ID.eq(inferred));
-        var query = relation == null ? base : base.where(SUBJECT.RELATION.eq(relation.id()));
+                         .where(SUBJECT.ID.in(holders));
+        var query = relation == null ? base : base.and(SUBJECT.RELATION.eq(relation.id()));
         return query.stream()
                     .map(r -> new Subject(new Namespace(r.value1()), r.value2(),
                                           new Relation(new Namespace(r.value3()), r.value4())));
@@ -1052,21 +1046,18 @@ abstract public class AbstractOracle implements Oracle {
         var assertedObjects = dslCtx.selectDistinct(ASSERTION.OBJECT.as("OBJECT_ID"))
                                     .from(ASSERTION)
                                     .where(ASSERTION.SUBJECT.in(subjectExpansion))
+                                    .and(ASSERTION.DELETED_AT.isNull())
                                     .asTable();
         var assertedObjectId = assertedObjects.field("OBJECT_ID", Long.class);
 
-        // Expand objects: include children of asserted objects (transitive access)
-        // Use union to include both the direct objects and their children
+        // An assertion on an object also covers the objects mapped to it
         var expandedObjects = dslCtx.select(assertedObjectId.as("OBJECT_ID"))
                                     .from(assertedObjects)
-                                    .union(
-                                        dslCtx.select(EDGE.CHILD.as("OBJECT_ID"))
-                                              .from(EDGE)
-                                              .where(EDGE.TYPE.eq(OBJECT_TYPE))
-                                              .and(EDGE.PARENT.in(
-                                                  dslCtx.select(assertedObjectId).from(assertedObjects)
-                                              ))
-                                    )
+                                    .union(dslCtx.select(EDGE.PARENT.as("OBJECT_ID"))
+                                                 .from(EDGE)
+                                                 .where(EDGE.TYPE.eq(OBJECT_TYPE))
+                                                 .and(EDGE.CHILD.in(
+                                                 dslCtx.select(assertedObjectId).from(assertedObjects))))
                                     .asTable();
         var objectId = expandedObjects.field("OBJECT_ID", Long.class);
 
