@@ -19,17 +19,21 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.Unit;
 
 /**
+ * @param currentTU the timing unit of this round
+ * @param level     the level of the timing unit
+ * @param lastTUs   the timing units of the preceding rounds, newest first, at most
+ *                  {@link Extender#FIRST_DECIDED_ROUND} of them
  * @author hal.hildebrand
  *
  */
-public record TimingRound(Unit currentTU, int level, Unit lastTU) {
+public record TimingRound(Unit currentTU, int level, List<Unit> lastTUs) {
 
     private static final Logger log = LoggerFactory.getLogger(TimingRound.class);
 
     @Override
     public String toString() {
-        return String.format("TimingRound [current: %s, level: %s, lastTU: %s]", currentTU.shortString(), level,
-                             lastTU == null ? null : lastTU.shortString());
+        return String.format("TimingRound [current: %s, level: %s, lastTUs: %s]", currentTU.shortString(), level,
+                             lastTUs.stream().map(Unit::shortString).toList());
     }
 
     /**
@@ -49,13 +53,15 @@ public record TimingRound(Unit currentTU, int level, Unit lastTU) {
      * verify if a unit was already ordered. Since the common vote for round k is 0,
      * every unit on level tu.Level()+k must be above a timing unit tu, otherwise
      * some unit would decide 0 for it.
+     * <p>
+     * The newest timing unit alone is not enough: it need not be above the timing
+     * unit before it, so it can miss a unit which that one ordered.
      */
     private boolean checkIfAlreadyOrdered(Unit u) {
-        if (lastTU == null || u.level() > lastTU.level()) {
-            return false;
-        }
-        if (lastTU != null && lastTU.above(u)) {
-            return true;
+        for (var tu : lastTUs) {
+            if (u.level() <= tu.level() && tu.above(u)) {
+                return true;
+            }
         }
         return false;
     }

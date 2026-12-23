@@ -19,6 +19,7 @@ import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * Extender is a type that implements an algorithm that extends order of units provided by an instance of a Dag to a
@@ -27,7 +28,7 @@ import java.util.function.Consumer;
  * @author hal.hildebrand
  */
 public class Extender {
-    private static final int    FIRST_DECIDED_ROUND = 3;
+    static final         int    FIRST_DECIDED_ROUND = 3;
     private static final Logger log                 = LoggerFactory.getLogger(Extender.class);
 
     private final Config                                conf;
@@ -156,7 +157,7 @@ public class Extender {
             return lastTU;
         }
 
-        final var current = new TimingRound(currentTU, level, lastTU == null ? null : lastTU.currentTU());
+        final var current = new TimingRound(currentTU, level, precedingTUs(lastTU));
         log.trace("{} dag mxLvl: {} on: {}", current, dagMaxLevel, logLabel);
         final long totalTime = System.nanoTime() - startTotal;
         log.debug("Timing - nextRound DECIDED: maxLevel: {}μs unitsOnLevel: {}μs permutation: {}μs voting({} units): {}μs total: {}μs on: {}",
@@ -167,6 +168,14 @@ public class Extender {
     private SuperMajorityDecider getDecider(Unit uc, Map<Digest, SuperMajorityDecider> deciders) {
         return deciders.computeIfAbsent(uc.hash(), h -> new SuperMajorityDecider(
         new UnanimousVoter(dag, uc, new ConcurrentHashMap<>(), logLabel)));
+    }
+
+    /** the last FIRST_DECIDED_ROUND timing units, newest first */
+    private List<Unit> precedingTUs(TimingRound last) {
+        if (last == null) {
+            return List.of();
+        }
+        return Stream.concat(Stream.of(last.currentTU()), last.lastTUs().stream()).limit(FIRST_DECIDED_ROUND).toList();
     }
 
     private List<Unit> permutation(int level, List<Unit> unitsOnLevel, Unit previousTU) {
