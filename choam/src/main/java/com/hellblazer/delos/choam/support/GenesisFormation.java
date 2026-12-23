@@ -104,7 +104,7 @@ public class GenesisFormation implements Committee {
         log.info("Cancelling formation, acquiring new view, size: {} on: {}", pendingView.size(),
                  choam.params().member().getId());
         choam.params().context().setContext(pendingView);
-        choam.setPendingViews(choam.getPendingViews().add(diadem, pendingView));
+        choam.addPendingView(diadem, pendingView);
 
         choam.transitionsNextView();
     }

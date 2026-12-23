@@ -58,7 +58,7 @@ public class CommitteeSynchronizer implements Committee {
     public void nextView(Digest diadem, Context<Member> pendingView) {
         log.info("Acquiring new view, size: {} on: {}", pendingView.size(), params().member().getId());
         params().context().setContext(pendingView);
-        choam.setPendingViews(choam.getPendingViews().add(diadem, pendingView));
+        choam.addPendingView(diadem, pendingView);
     }
 
     @Override

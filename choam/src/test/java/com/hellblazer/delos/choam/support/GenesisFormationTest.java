@@ -414,16 +414,11 @@ public class GenesisFormationTest {
         var newPendingView = mock(Context.class);
         when(newPendingView.size()).thenReturn(4);
 
-        // Create real ImmutablePendingViews instances
-        var currentPendingViews = ImmutablePendingViews.EMPTY;
-        var updatedPendingViews = currentPendingViews.add(newDiadem, newPendingView);
-        when(choam.getPendingViews()).thenReturn(currentPendingViews);
-
         // Act
         formation.nextView(newDiadem, newPendingView);
 
         // Assert
-        verify(choam).setPendingViews(updatedPendingViews);
+        verify(choam).addPendingView(newDiadem, newPendingView);
         verify(choam).transitionsNextView();
     }
 

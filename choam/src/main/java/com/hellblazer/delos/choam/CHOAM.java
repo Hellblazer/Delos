@@ -397,6 +397,10 @@ public class CHOAM implements ConsensusEngine {
         viewStateHolder.setPendingViews(views);
     }
 
+    public void addPendingView(Digest diadem, Context<Member> context) {
+        viewStateHolder.addPendingView(diadem, context);
+    }
+
     public void transitionsNextView() {
         transitions.nextView();
     }

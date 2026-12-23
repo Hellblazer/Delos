@@ -102,8 +102,7 @@ public class ReconfigurationCoordinator {
             viewStateHolder.setNextViewId(hash);
 
             // Update pending views
-            var advanced = viewStateHolder.getPendingViews().advance();
-            viewStateHolder.setPendingViews(advanced);
+            var advanced = viewStateHolder.advancePendingViews();
             var pv = advanced.last();
             if (pv != null) {
                 params.runtime().context().setContext(pv.context());
