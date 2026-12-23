@@ -888,13 +888,21 @@ public class CHOAM implements ConsensusEngine {
         log.info("Recovering from: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
         cancelSynchronization();
         cancelBootstrap();
-        asyncOperationState.getFutureBootstrapRef().set(
-        new Bootstrapper(anchor, params, store, comm, scheduler).synchronize().whenComplete((s, t) -> {
+        var bootstrapper = new Bootstrapper(anchor, params, store, comm, scheduler);
+        asyncOperationState.getFutureBootstrapRef().set(bootstrapper.synchronize().whenComplete((s, t) -> {
             if (t == null) {
                 try {
                     synchronize(s);
+                    asyncOperationState.resetBootstrapRestarts();
                 } catch (Throwable e) {
                     log.error("Cannot synchronize on: {}", params.member().getId(), e);
+                    transitions.fail();
+                }
+            } else if (Bootstrapper.isUnobtainable(t)) {
+                try {
+                    resynchronize(anchor, bootstrapper, t);
+                } catch (Throwable e) {
+                    log.error("Cannot resynchronize on: {}", params.member().getId(), e);
                     transitions.fail();
                 }
             } else {
@@ -902,6 +910,52 @@ public class CHOAM implements ConsensusEngine {
                 transitions.fail();
             }
         }));
+    }
+
+    /**
+     * The bootstrap from the anchor could not obtain what it needed: the members have moved on. Discard it and return to
+     * RECOVERING, to take a later block as the anchor. Nothing fetched for the abandoned anchor has been applied, and
+     * all of it is removed from the store, so the next attempt validates from the beginning.
+     */
+    private void resynchronize(HashedCertifiedBlock anchor, Bootstrapper abandoned, Throwable cause) {
+        if (!controlState.isStarted()) {
+            return;
+        }
+        if (transitions.fsm().getCurrentState() != Combine.Mercantile.BOOTSTRAPPING) {
+            // Not a join (stall recovery bootstraps a running member): the committee it has stays
+            abandoned.abandon();
+            log.warn("Cannot complete anchor: {} height: {} while: {}, discarding it: {} on: {}", anchor.hash,
+                     anchor.height(), transitions.fsm().getCurrentState(), cause.getMessage(), params.member().getId());
+            return;
+        }
+        var attempt = asyncOperationState.incrementBootstrapRestarts();
+        abandoned.abandon();
+
+        // Only the newest block heard of can be a later anchor than the one abandoned
+        HashedCertifiedBlock newest = null;
+        for (var next = blockChainState.pollPending(); next != null; next = blockChainState.pollPending()) {
+            newest = next;
+        }
+        if (newest != null && newest.height().compareTo(anchor.height()) > 0) {
+            blockChainState.addPending(newest);
+        }
+
+        var formation = committeeState.getCommittee();
+        committeeState.setCommittee(null);
+        if (formation != null) {
+            formation.complete();
+        }
+
+        if (attempt < params.maxSyncAttempts()) {
+            log.warn("Cannot complete anchor: {} height: {}, discarding it: attempt: {} of: {} because: {} on: {}",
+                     anchor.hash, anchor.height(), attempt, params.maxSyncAttempts(), cause.getMessage(),
+                     params.member().getId());
+        } else {
+            log.error(
+            "Cannot complete anchor: {} height: {} and {} attempts have been made, no longer synchronizing: {} on: {}",
+            anchor.hash, anchor.height(), attempt, cause.getMessage(), params.member().getId());
+        }
+        transitions.synchronizationFailed();
     }
 
     @Override

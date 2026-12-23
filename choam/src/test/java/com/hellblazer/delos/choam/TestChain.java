@@ -12,12 +12,18 @@ import com.hellblazer.delos.choam.support.BlockStore;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import org.slf4j.LoggerFactory;
 
+import java.io.File;
+import java.util.List;
+import java.util.function.Function;
+
 /**
  * @author hal.hildebrand
  */
 public class TestChain {
 
-    private final BlockStore           store;
+    private final BlockStore                            store;
+    private final Reconfigure                           view;
+    private final Function<Header, List<Certification>> certify;
     private       HashedCertifiedBlock anchor;
     private       HashedCertifiedBlock checkpoint;
     private       HashedCertifiedBlock genesis;
@@ -27,7 +33,23 @@ public class TestChain {
     private       HashedCertifiedBlock synchronizeView;
 
     public TestChain(BlockStore store) {
+        this(store, Reconfigure.getDefaultInstance(), _ -> List.of());
+    }
+
+    /**
+     * A chain whose view blocks seat the supplied view and whose blocks carry the supplied certifications, so that a
+     * node which synchronizes from it can validate and apply it
+     */
+    public TestChain(BlockStore store, Reconfigure view, Function<Header, List<Certification>> certify) {
         this.store = store;
+        this.view = view;
+        this.certify = certify;
+    }
+
+    /** A checkpoint of the supplied state, in segments of the supplied size */
+    public TestChain checkpoint(File state, int segmentSize) {
+        checkpoint = lastBlock = checkpointBlock(state, segmentSize);
+        return this;
     }
 
     public TestChain anchor() {
@@ -42,19 +64,13 @@ public class TestChain {
     }
 
     public TestChain genesis() {
-        genesis = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
-                                                                                  .setBlock(Block.newBuilder()
-                                                                                                 .setHeader(
-                                                                                                 Header.newBuilder()
-                                                                                                       .setHeight(0)
-                                                                                                       .setLastCheckpoint(
-                                                                                                       -1)
-                                                                                                       .setLastReconfig(
-                                                                                                       -1))
-                                                                                                 .setGenesis(
-                                                                                                 Genesis.getDefaultInstance())
-                                                                                                 .build())
-                                                                                  .build());
+        genesis = certified(Block.newBuilder()
+                                 .setHeader(Header.newBuilder()
+                                                  .setHeight(0)
+                                                  .setLastCheckpoint(-1)
+                                                  .setLastReconfig(-1))
+                                 .setGenesis(Genesis.newBuilder().setInitialView(view))
+                                 .build());
         store.put(genesis);
         lastBlock = lastView = checkpoint = genesis;
         return this;
@@ -102,101 +118,52 @@ public class TestChain {
         return this;
     }
 
-    private HashedCertifiedBlock checkpointBlock() {
-        lastBlock = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
-                                                                                    .setBlock(Block.newBuilder()
-                                                                                                   .setHeader(
-                                                                                                   Header.newBuilder()
-                                                                                                         .setLastCheckpoint(
-                                                                                                         checkpoint.height()
-                                                                                                                   .longValue())
-                                                                                                         .setLastCheckpointHash(
-                                                                                                         checkpoint.hash.toDigeste())
-                                                                                                         .setLastReconfig(
-                                                                                                         lastView.height()
-                                                                                                                 .longValue())
-                                                                                                         .setLastReconfigHash(
-                                                                                                         lastView.hash.toDigeste())
-                                                                                                         .setHeight(
-                                                                                                         lastBlock.height()
-                                                                                                                  .add(
-                                                                                                                  1)
-                                                                                                                  .longValue())
-                                                                                                         .setPrevious(
-                                                                                                         lastBlock.hash.toDigeste()))
-                                                                                                   .setCheckpoint(
-                                                                                                   CHOAM.checkpoint(
-                                                                                                   DigestAlgorithm.DEFAULT,
-                                                                                                   null, 1,
-                                                                                                   checkpoint.hash, 2,
-                                                                                                   DigestAlgorithm.DEFAULT.getOrigin()))
-                                                                                                   .build())
-                                                                                    .build());
+    private HashedCertifiedBlock certified(Block block) {
+        return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
+                                                                               .setBlock(block)
+                                                                               .addAllCertifications(
+                                                                               certify.apply(block.getHeader()))
+                                                                               .build());
+    }
+
+    private Header.Builder header() {
+        return Header.newBuilder()
+                     .setLastCheckpoint(checkpoint.height().longValue())
+                     .setLastCheckpointHash(checkpoint.hash.toDigeste())
+                     .setLastReconfig(lastView.height().longValue())
+                     .setLastReconfigHash(lastView.hash.toDigeste())
+                     .setHeight(lastBlock.height().add(1).longValue())
+                     .setPrevious(lastBlock.hash.toDigeste());
+    }
+
+    private HashedCertifiedBlock append(Block block) {
+        lastBlock = certified(block);
         store.put(lastBlock);
+        return lastBlock;
+    }
+
+    private HashedCertifiedBlock checkpointBlock() {
+        return checkpointBlock(null, 1);
+    }
+
+    private HashedCertifiedBlock checkpointBlock(File state, int segmentSize) {
+        append(Block.newBuilder()
+                    .setHeader(header())
+                    .setCheckpoint(CHOAM.checkpoint(DigestAlgorithm.DEFAULT, state, segmentSize, checkpoint.hash, 2,
+                                                    DigestAlgorithm.DEFAULT.getOrigin()))
+                    .build());
         LoggerFactory.getLogger(TestChain.class).debug("Checkpoint: {}", lastBlock.hash);
         return lastBlock;
     }
 
     private HashedCertifiedBlock reconfigureBlock() {
-        lastBlock = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
-                                                                                    .setBlock(Block.newBuilder()
-                                                                                                   .setHeader(
-                                                                                                   Header.newBuilder()
-                                                                                                         .setLastCheckpoint(
-                                                                                                         checkpoint.height()
-                                                                                                                   .longValue())
-                                                                                                         .setLastCheckpointHash(
-                                                                                                         checkpoint.hash.toDigeste())
-                                                                                                         .setLastReconfig(
-                                                                                                         lastView.height()
-                                                                                                                 .longValue())
-                                                                                                         .setLastReconfigHash(
-                                                                                                         lastView.hash.toDigeste())
-                                                                                                         .setHeight(
-                                                                                                         lastBlock.height()
-                                                                                                                  .add(
-                                                                                                                  1)
-                                                                                                                  .longValue())
-                                                                                                         .setPrevious(
-                                                                                                         lastBlock.hash.toDigeste()))
-                                                                                                   .setReconfigure(
-                                                                                                   Reconfigure.getDefaultInstance())
-                                                                                                   .build())
-                                                                                    .build());
-        store.put(lastBlock);
+        append(Block.newBuilder().setHeader(header()).setReconfigure(view).build());
         LoggerFactory.getLogger(TestChain.class).debug("Reconfigure: {}", lastBlock.hash);
         return lastBlock;
     }
 
     private HashedCertifiedBlock userBlock() {
-        HashedCertifiedBlock block = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
-                                                                                                     .setBlock(
-                                                                                                     Block.newBuilder()
-                                                                                                          .setHeader(
-                                                                                                          Header.newBuilder()
-                                                                                                                .setLastCheckpoint(
-                                                                                                                checkpoint.height()
-                                                                                                                          .longValue())
-                                                                                                                .setLastCheckpointHash(
-                                                                                                                checkpoint.hash.toDigeste())
-                                                                                                                .setLastReconfig(
-                                                                                                                lastView.height()
-                                                                                                                        .longValue())
-                                                                                                                .setLastReconfigHash(
-                                                                                                                lastView.hash.toDigeste())
-                                                                                                                .setHeight(
-                                                                                                                lastBlock.height()
-                                                                                                                         .add(
-                                                                                                                         1)
-                                                                                                                         .longValue())
-                                                                                                                .setPrevious(
-                                                                                                                lastBlock.hash.toDigeste()))
-                                                                                                          .setExecutions(
-                                                                                                          Executions.getDefaultInstance())
-                                                                                                          .build())
-                                                                                                     .build());
-        store.put(block);
-        lastBlock = block;
+        append(Block.newBuilder().setHeader(header()).setExecutions(Executions.getDefaultInstance()).build());
         LoggerFactory.getLogger(TestChain.class).debug("Executions: {}", lastBlock.hash);
         return lastBlock;
     }

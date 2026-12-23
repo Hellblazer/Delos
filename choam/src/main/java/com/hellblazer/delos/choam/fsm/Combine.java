@@ -90,6 +90,11 @@ public interface Combine {
             public Transitions bootstrap(HashedCertifiedBlock anchor) {
                 return null;
             }
+
+            @Override
+            public Transitions synchronizationFailed() {
+                return RECOVERING; // the anchor cannot be completed
+            }
         },
         /**
          * Creating checkpoint while operational.

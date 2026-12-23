@@ -26,10 +26,10 @@ public class StateTransitionMatrixTest {
 
     @Test
     public void testMatrixCompleteness() {
-        // Verify expected size: 55 transitions
-        // 21 explicit valid + 13 PROTOCOL_FAILURE + 8 fail() + 7 nextView defaults + 6 rotateKeys defaults = 55
-        assertTrue(matrix.isComplete(), "Matrix should have exactly 55 transitions");
-        assertEquals(55, matrix.size());
+        // Verify expected size: 56 transitions
+        // 22 explicit valid + 13 PROTOCOL_FAILURE + 8 fail() + 7 nextView defaults + 6 rotateKeys defaults = 56
+        assertTrue(matrix.isComplete(), "Matrix should have exactly 56 transitions");
+        assertEquals(56, matrix.size());
     }
 
     @Test
@@ -218,8 +218,12 @@ public class StateTransitionMatrixTest {
 
     @Test
     public void testBootstrappingTransitions() {
-        // BOOTSTRAPPING has 5 valid transitions (3 explicit + 2 defaults: nextView, rotateViewKeys)
-        assertEquals(5, countTransitionsFor(BOOTSTRAPPING));
+        // BOOTSTRAPPING has 6 valid transitions (4 explicit + 2 defaults: nextView, rotateViewKeys)
+        assertEquals(6, countTransitionsFor(BOOTSTRAPPING));
+
+        var abandoned = matrix.getTransition(BOOTSTRAPPING, "synchronizationFailed");
+        assertTrue(abandoned.isPresent());
+        assertEquals(RECOVERING, abandoned.get().target());
 
         var combine = matrix.getTransition(BOOTSTRAPPING, "combine");
         assertTrue(combine.isPresent());

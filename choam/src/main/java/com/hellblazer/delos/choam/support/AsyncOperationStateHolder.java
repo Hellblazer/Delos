@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * <ul>
  *   <li>syncAttempts >= 0 and bounded (< 100, enforced by caller)</li>
  *   <li>At most one bootstrap operation active at a time</li>
+ *   <li>bootstrapRestarts counts the consecutive bootstraps abandoned since the last successful synchronization</li>
  * </ul>
  * </p>
  * <p>
@@ -59,6 +60,33 @@ public class AsyncOperationStateHolder {
      * Caller should enforce bound (< 100) to prevent infinite retries.
      */
     private final AtomicInteger syncAttempts = new AtomicInteger(0);
+
+    /**
+     * Consecutive bootstraps abandoned because their anchor could not be completed. Bounded by the caller, reset when
+     * a synchronization succeeds.
+     */
+    private final AtomicInteger bootstrapRestarts = new AtomicInteger(0);
+
+    /**
+     * @return the number of consecutive abandoned bootstraps
+     */
+    public int getBootstrapRestarts() {
+        return bootstrapRestarts.get();
+    }
+
+    /**
+     * @return the number of consecutive abandoned bootstraps, counting this one
+     */
+    public int incrementBootstrapRestarts() {
+        return bootstrapRestarts.incrementAndGet();
+    }
+
+    /**
+     * A synchronization succeeded
+     */
+    public void resetBootstrapRestarts() {
+        bootstrapRestarts.set(0);
+    }
 
     /**
      * Get the current bootstrap future.
@@ -195,8 +223,8 @@ public class AsyncOperationStateHolder {
      */
     @Override
     public String toString() {
-        return String.format("AsyncOperationStateHolder{bootstrapActive=%s, syncActive=%s, attempts=%d}",
-                             futureBootstrap.get() != null, futureSynchronization.get() != null,
-                             syncAttempts.get());
+        return String.format("AsyncOperationStateHolder{bootstrapActive=%s, syncActive=%s, attempts=%d, restarts=%d}",
+                             futureBootstrap.get() != null, futureSynchronization.get() != null, syncAttempts.get(),
+                             bootstrapRestarts.get());
     }
 }

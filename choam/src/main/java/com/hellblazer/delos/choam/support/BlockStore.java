@@ -225,6 +225,14 @@ public interface BlockStore {
     void put(HashedCertifiedBlock cb);
 
     /**
+     * Removes the block at the height, with its certifications, hash and view chain entry. Unlike {@link #gcFrom},
+     * nothing is retained. For discarding what was stored but never applied.
+     *
+     * @param height the block height
+     */
+    void remove(ULong height);
+
+    /**
      * Stores a checkpoint state file as segments in the checkpoint map.
      *
      * @param blockHeight the checkpoint block height

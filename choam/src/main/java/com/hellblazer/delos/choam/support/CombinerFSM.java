@@ -30,6 +30,10 @@ public class CombinerFSM implements Combine {
 
     @Override
     public void anchor() {
+        if (bootstrapExhausted()) {
+            choam.blockChainState().getPendingQueue().poll(); // no anchor will be taken, keep the queue from filling
+            return;
+        }
         HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
         if (anchor == null) {
             return;
@@ -71,7 +75,7 @@ public class CombinerFSM implements Combine {
 
     @Override
     public void awaitSynchronization() {
-        if (!choam.controlState().isStarted()) {
+        if (!choam.controlState().isStarted() || bootstrapExhausted()) {
             return;
         }
         HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
@@ -141,8 +145,19 @@ public class CombinerFSM implements Combine {
         choam.rotateViewKeys();
     }
 
+    /** As many consecutive bootstraps have been abandoned as synchronization attempts are allowed */
+    private boolean bootstrapExhausted() {
+        return choam.asyncOperationState().getBootstrapRestarts() > 0
+        && choam.asyncOperationState().getBootstrapRestarts() >= choam.params().maxSyncAttempts();
+    }
+
     private void synchronizationFailed() {
         choam.cancelSynchronization();
+        if (choam.asyncOperationState().getBootstrapRestarts() > 0 && choam.committeeState().getCommittee() == null) {
+            // A chain exists, as a bootstrap from one of its blocks has been abandoned: wait, never form genesis
+            awaitSynchronization();
+            return;
+        }
         Context<Member> memberContext = choam.context();
         var activeCount = memberContext.size();
         var count = choam.context().getRingCount();

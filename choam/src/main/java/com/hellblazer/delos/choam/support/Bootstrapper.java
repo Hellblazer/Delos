@@ -22,13 +22,16 @@ import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Pair;
 import com.hellblazer.delos.utils.Utils;
+import org.h2.mvstore.MVMap;
 import org.joou.ULong;
 import org.joou.Unsigned;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -36,6 +39,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 /**
+ * One attempt to synchronize a joining node from an anchor block.
+ * <p>
+ * An attempt ends in one of three ways. It synchronizes. It cannot obtain what it needs within its bounds, and fails
+ * with {@link Unobtainable}: the caller may {@link #abandon()} it and try again from a later anchor. Or what it was
+ * given does not validate, and it fails with another exception.
+ *
  * @author hal.hildebrand
  */
 public class Bootstrapper {
@@ -57,6 +66,11 @@ public class Bootstrapper {
     private final    AtomicInteger                             anchorAttempts        = new AtomicInteger(0);
     private final    AtomicInteger                             viewChainAttempts     = new AtomicInteger(0);
     private final    AtomicInteger                             sampleAttempts        = new AtomicInteger(0);
+    /* Heights this attempt put into a store which did not have them */
+    private final    Set<ULong>                                added                 = new HashSet<>();
+    private          boolean                                   abandoned             = false;
+    private          MVMap<Integer, byte[]>                    addedSegments;
+    private volatile CompletableFuture<CheckpointState>        assembling;
     private volatile HashedCertifiedBlock                      checkpoint;
     private volatile CompletableFuture<CheckpointState>        checkpointAssembled;
     private volatile CheckpointState                           checkpointState;
@@ -71,7 +85,7 @@ public class Bootstrapper {
         this.comms = bootstrapComm;
         this.scheduler = scheduler;
         CertifiedBlock g = store.getCertifiedBlock(ULong.valueOf(0));
-        store.put(anchor);
+        keep(anchor);
         if (g != null) {
             genesis = new HashedCertifiedBlock(params.digestAlgorithm(), g);
             log.info("Restore using genesis: {} on: {}", genesis.hash, params.member().getId());
@@ -79,6 +93,35 @@ public class Bootstrapper {
         } else {
             log.info("Restore using no prior state on: {}", params.member().getId());
             lastCheckpoint = null;
+        }
+    }
+
+    /** Whether the failure of an attempt is only that something could not be obtained */
+    public static boolean isUnobtainable(Throwable t) {
+        while (t instanceof CompletionException && t.getCause() != null) {
+            t = t.getCause();
+        }
+        return t instanceof Unobtainable;
+    }
+
+    /**
+     * Stop this attempt and discard everything it put into the store. Nothing it fetched has been applied, and the next
+     * attempt starts from the store as this one found it.
+     */
+    public void abandon() {
+        sync.completeExceptionally(new CancellationException("Bootstrap abandoned"));
+        var assembly = assembling;
+        if (assembly != null) {
+            assembly.cancel(false);
+        }
+        synchronized (this) {
+            abandoned = true;
+            added.forEach(store::remove);
+            added.clear();
+            if (addedSegments != null) {
+                addedSegments.clear();
+                addedSegments = null;
+            }
         }
     }
 
@@ -140,31 +183,43 @@ public class Bootstrapper {
                                                      .map(d -> params.context().getMember(d))
                                                      .filter(Objects::nonNull)
                                                      .toList();
+        synchronized (this) {
+            var segments = store.createCheckpoint(checkpoint.height());
+            if (segments.isEmpty()) {
+                addedSegments = segments;
+            }
+        }
         CheckpointAssembler assembler = new CheckpointAssembler(committee, params.gossipDuration(), checkpoint.height(),
                                                                 checkpoint.block.getCheckpoint(), params.member(),
                                                                 store, comms, params.context(), threshold,
                                                                 params.digestAlgorithm());
 
         // assemble the checkpoint
-        checkpointAssembled = assembler.assemble(scheduler, params.gossipDuration()).whenComplete((cps, t) -> {
+        assembling = assembler.assemble(scheduler, params.gossipDuration());
+        checkpointAssembled = assembling.thenAccept(cps -> {
             if (!cps.validate(crown, Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()))) {
                 throw new IllegalStateException("Cannot validate checkpoint: " + checkpoint.height());
             }
             // Store checkpoint and view AFTER state validation succeeds but BEFORE accepting it
-            store.put(checkpoint);
-            store.put(checkpointView);
+            keep(checkpoint);
+            keep(checkpointView);
             // Validate checkpoint chain integrity to ensure blocks are complete
             store.validateCheckpointChain(checkpoint.height());
             log.info("Restored checkpoint: {} diadem: {} chain validated on: {}", checkpoint.height(),
                      crown.compactWrapped(), params.member().getId());
             checkpointState = cps;
+        }).thenApply(_ -> checkpointState);
+        checkpointAssembled.whenComplete((_, t) -> {
+            if (t != null) {
+                sync.completeExceptionally(t);
+            }
         });
         // reconstruct a chain to genesis
         mostRecent.getViewChainList()
                   .stream()
                   .filter(cb -> cb.getBlock().hasReconfigure())
                   .map(cb -> new HashedCertifiedBlock(params.digestAlgorithm(), cb))
-                  .forEach(store::put);
+                  .forEach(this::keep);
         var lastReconfig = ULong.valueOf(checkpointView.block.getHeader().getLastReconfig());
         var zero = ULong.valueOf(0);
         if (lastReconfig.equals(zero)) {
@@ -192,8 +247,8 @@ public class Bootstrapper {
               .map(cb -> new HashedCertifiedBlock(params.digestAlgorithm(), cb))
               .peek(cb -> log.trace("Adding anchor completion: {} block[{}] from: {} on: {}", cb.height(), cb.hash,
                                     member.getId(), params.member().getId()))
-              .forEach(store::put);
-        if (store.firstGap(start.get(), end).equals(end)) {
+              .forEach(this::keep);
+        if (store.firstGap(start.get(), end).equals(end) && store.containsBlock(end)) {
             validateAnchor();
             return false;
         }
@@ -230,7 +285,7 @@ public class Bootstrapper {
               .map(cb -> new HashedCertifiedBlock(params.digestAlgorithm(), cb))
               .peek(cb -> log.trace("Adding view completion: {} block[{}] from: {} on: {}", cb.height(), cb.hash,
                                     member.getId(), params.member().getId()))
-              .forEach(store::put);
+              .forEach(this::keep);
         if (store.completeFrom(start.get())) {
             validateViewChain();
             log.debug("View chain complete ({} to {}) from: {} on: {}", start.get(), end, member.getId(),
@@ -318,7 +373,7 @@ public class Bootstrapper {
                                   .max(
                                   Comparator.comparingLong(a -> a.getCheckpoint().getBlock().getHeader().getHeight()))
                                   .orElse(null);
-        store.put(genesis);
+        keep(genesis);
 
         ULong anchorTo;
         boolean genesisBootstrap =
@@ -365,6 +420,16 @@ public class Bootstrapper {
         });
     }
 
+    private synchronized void keep(HashedCertifiedBlock block) {
+        if (abandoned) {
+            return;
+        }
+        if (!store.containsBlock(block.height())) {
+            added.add(block.height());
+        }
+        store.put(block);
+    }
+
     private void sample() {
         final HashedCertifiedBlock established = genesis;
         if (sync.isDone() || established != null) {
@@ -393,16 +458,15 @@ public class Bootstrapper {
     }
 
     private void scheduleAnchorCompletion(AtomicReference<ULong> start, ULong anchorTo) {
-        assert !start.get().equals(anchorTo) : "Should not schedule anchor completion on an empty interval: ["
-        + start.get() + ":" + anchorTo + "]";
         if (sync.isDone()) {
             return;
         }
         int attempts = anchorAttempts.incrementAndGet();
         if (attempts > MAX_ANCHOR_ATTEMPTS) {
             log.error("Anchor completion exceeded max attempts: {} on: {}", attempts, params.member().getId());
-            sync.completeExceptionally(new IllegalStateException("Anchor completion failed after " + attempts + " attempts"));
-            anchorSynchronized.completeExceptionally(new IllegalStateException("Anchor completion failed after " + attempts + " attempts"));
+            var failure = new Unobtainable("Anchor completion failed after " + attempts + " attempts");
+            sync.completeExceptionally(failure);
+            anchorSynchronized.completeExceptionally(failure);
             return;
         }
         if (attempts == MAX_ANCHOR_ATTEMPTS) {
@@ -430,7 +494,7 @@ public class Bootstrapper {
         int attempts = sampleAttempts.incrementAndGet();
         if (attempts > MAX_SAMPLE_ATTEMPTS) {
             log.error("Sample state exceeded max attempts: {} on: {}", attempts, params.member().getId());
-            sync.completeExceptionally(new IllegalStateException("Bootstrap sampling failed after " + attempts + " attempts"));
+            sync.completeExceptionally(new Unobtainable("Bootstrap sampling failed after " + attempts + " attempts"));
             return;
         }
         if (attempts == MAX_SAMPLE_ATTEMPTS) {
@@ -466,8 +530,9 @@ public class Bootstrapper {
         int attempts = viewChainAttempts.incrementAndGet();
         if (attempts > MAX_VIEW_CHAIN_ATTEMPTS) {
             log.error("View chain completion exceeded max attempts: {} on: {}", attempts, params.member().getId());
-            sync.completeExceptionally(new IllegalStateException("View chain completion failed after " + attempts + " attempts"));
-            viewChainSynchronized.completeExceptionally(new IllegalStateException("View chain completion failed after " + attempts + " attempts"));
+            var failure = new Unobtainable("View chain completion failed after " + attempts + " attempts");
+            sync.completeExceptionally(failure);
+            viewChainSynchronized.completeExceptionally(failure);
             return;
         }
         if (attempts == MAX_VIEW_CHAIN_ATTEMPTS) {
@@ -532,6 +597,7 @@ public class Bootstrapper {
         } catch (Throwable e) {
             log.error("Anchor chain from: {} to: {} does not validate on: {}", anchor.height(), to,
                       params.member().getId(), e);
+            sync.completeExceptionally(e);
             anchorSynchronized.completeExceptionally(e);
         }
     }
@@ -545,6 +611,7 @@ public class Bootstrapper {
             } catch (Throwable t) {
                 log.error("View chain from: {} to: {} does not validate on: {}", checkpointView.height(), 0,
                           params.member().getId(), t);
+                sync.completeExceptionally(t);
                 viewChainSynchronized.completeExceptionally(t);
             }
         }
@@ -552,6 +619,15 @@ public class Bootstrapper {
 
     public record SynchronizedState(HashedCertifiedBlock genesis, HashedCertifiedBlock lastView,
                                     HashedCertifiedBlock lastCheckpoint, CheckpointState checkpoint) {
+    }
+
+    /** Something an attempt needs could not be obtained within its bounds. Nothing was found to be invalid. */
+    public static class Unobtainable extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        public Unobtainable(String message) {
+            super(message);
+        }
     }
 
     public static class GenesisNotResolved extends Exception {

@@ -343,6 +343,19 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
+    public void remove(ULong height) {
+        transactionally(() -> {
+            blocks.remove(height);
+            certifications.remove(height);
+            viewChain.remove(height);
+            var digest = hashes.remove(height);
+            if (digest != null) {
+                hashToHeight.remove(digest);
+            }
+        });
+    }
+
+    @Override
     public void rollbackTo(long version) {
         blocks.store.rollbackTo(version);
     }

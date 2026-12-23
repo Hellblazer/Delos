@@ -20,13 +20,13 @@ import static com.hellblazer.delos.choam.fsm.Combine.Mercantile.*;
  * Complete mapping of all CHOAM state machine transitions with validation rules.
  * <p>
  * <b>Coverage:</b> 9 states × 13 transition methods = 117 possible combinations.
- * Of these, 55 are explicitly handled:
+ * Of these, 56 are explicitly handled:
  * <ul>
- *   <li>34 valid non-default transitions (state-specific implementations)</li>
+ *   <li>35 valid non-default transitions (state-specific implementations)</li>
  *   <li>13 PROTOCOL_FAILURE transitions (absorbing state, all return null)</li>
  *   <li>8 fail() transitions (all states → PROTOCOL_FAILURE)</li>
  * </ul>
- * Remaining 62 combinations throw InvalidTransitionException (Tron default behavior).
+ * Remaining 61 combinations throw InvalidTransitionException (Tron default behavior).
  * </p>
  * <p>
  * <b>Matrix Structure:</b>
@@ -87,10 +87,10 @@ public class StateTransitionMatrix {
 
     /**
      * Check if matrix is complete (all expected transitions defined).
-     * Expected: 55 transitions (34 valid + 13 PROTOCOL_FAILURE + 8 fail()).
+     * Expected: 56 transitions (35 valid + 13 PROTOCOL_FAILURE + 8 fail()).
      */
     public boolean isComplete() {
-        return matrix.size() == 55;
+        return matrix.size() == 56;
     }
 
     /**
@@ -129,7 +129,7 @@ public class StateTransitionMatrix {
             "Sync failed during recovery: RECOVERING → AWAITING_REGENERATION"
         );
 
-        // BOOTSTRAPPING state transitions (3 valid)
+        // BOOTSTRAPPING state transitions (4 valid)
         add(BOOTSTRAPPING, null, "combine",
             snapshot -> snapshot.started() && "GenesisFormation".equals(snapshot.committeeType()),
             (pre, post) -> post.fsmState().equals("BOOTSTRAPPING"),  // Queue blocks
@@ -146,6 +146,13 @@ public class StateTransitionMatrix {
             snapshot -> snapshot.started(),
             (pre, post) -> post.fsmState().equals("BOOTSTRAPPING"),
             "Additional bootstrap blocks (loopback)"
+        );
+
+        // The entry action of RECOVERING bootstraps at once when it has an anchor, so either state may follow
+        add(BOOTSTRAPPING, RECOVERING, "synchronizationFailed",
+            snapshot -> snapshot.started() && !snapshot.hasCommittee(),
+            (pre, post) -> post.fsmState().equals("RECOVERING") || post.fsmState().equals("BOOTSTRAPPING"),
+            "Anchor cannot be completed: BOOTSTRAPPING → RECOVERING"
         );
 
         // SYNCHRONIZING state transitions (2 valid)
