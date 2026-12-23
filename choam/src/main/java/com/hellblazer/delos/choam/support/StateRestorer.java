@@ -83,8 +83,12 @@ public class StateRestorer {
         blockChainState.setGenesis(geni);
         blockChainState.setHead(geni);
         ((CheckpointManagerImpl) checkpointManager).updateCheckpoint(geni);
-        CertifiedBlock lastCheckpoint = store.getCertifiedBlock(
-        ULong.valueOf(lastBlock.block.getHeader().getLastCheckpoint()));
+        // A node anchored on the checkpoint block itself has nothing above it. The header of a checkpoint names the
+        // checkpoint before it, which such a node does not have.
+        CertifiedBlock lastCheckpoint = lastBlock.block.hasCheckpoint() ? lastBlock.certifiedBlock
+                                                                        : store.getCertifiedBlock(ULong.valueOf(
+                                                                        lastBlock.block.getHeader()
+                                                                                       .getLastCheckpoint()));
         if (lastCheckpoint != null) {
             HashedCertifiedBlock ckpt = new HashedCertifiedBlock(digestAlgorithm, lastCheckpoint);
             ((CheckpointManagerImpl) checkpointManager).updateCheckpoint(ckpt);

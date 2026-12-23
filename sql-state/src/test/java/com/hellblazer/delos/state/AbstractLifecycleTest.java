@@ -18,7 +18,10 @@ import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
 import com.hellblazer.delos.choam.Parameters.Builder;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.choam.support.CheckpointState;
+import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContextImpl;
 import com.hellblazer.delos.cryptography.Digest;
@@ -46,6 +49,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -65,6 +69,10 @@ abstract public class AbstractLifecycleTest {
     "Give me food or give me slack or kill me".getBytes());
     protected final        AtomicReference<ULong>       checkpointHeight = new AtomicReference<>();
     protected final        Map<Member, SqlStateMachine> updaters         = new HashMap<>();
+    /** Height of the checkpoint the test subject restored, null if it restored none */
+    protected final        AtomicReference<ULong>       subjectRestored   = new AtomicReference<>();
+    /** Height of the first block the test subject's state machine processed */
+    protected final        AtomicReference<ULong>       subjectFirstBlock = new AtomicReference<>();
     //    static {
     //        ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(Session.class)).setLevel(Level.TRACE);
     //        ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(CHOAM.class)).setLevel(Level.TRACE);
@@ -358,8 +366,8 @@ abstract public class AbstractLifecycleTest {
                                                        .setMember(m)
                                                        .setCommunications(routers.get(m.getId()))
                                                        .setCheckpointer(wrap(up))
-                                                       .setRestorer(up.getBootstrapper())
-                                                       .setProcessor(up.getExecutor())
+                                                       .setRestorer(testSubject ? recordRestore(up) : up.getBootstrapper())
+                                                       .setProcessor(testSubject ? recordFirstBlock(up) : up.getExecutor())
                                                        .build()));
     }
 
@@ -388,6 +396,41 @@ abstract public class AbstractLifecycleTest {
         params.getProducer().ethereal().setNumberOfEpochs(2).setEpochLength(20);
 
         return params;
+    }
+
+    private BiConsumer<HashedBlock, CheckpointState> recordRestore(SqlStateMachine up) {
+        return (block, state) -> {
+            subjectRestored.set(block.height());
+            up.getBootstrapper().accept(block, state);
+        };
+    }
+
+    private TransactionExecutor recordFirstBlock(SqlStateMachine up) {
+        final var delegate = up.getExecutor();
+        return new TransactionExecutor() {
+            @Override
+            public void beginBlock(ULong height, Digest hash) {
+                subjectFirstBlock.compareAndSet(null, height);
+                delegate.beginBlock(height, hash);
+            }
+
+            @Override
+            public void endBlock(ULong height, Digest hash) {
+                delegate.endBlock(height, hash);
+            }
+
+            @Override
+            @SuppressWarnings("rawtypes")
+            public void execute(int index, Digest hash, Transaction tx, CompletableFuture onComplete) {
+                delegate.execute(index, hash, tx, onComplete);
+            }
+
+            @Override
+            public void genesis(Digest hash, List<Transaction> initialization) {
+                subjectFirstBlock.compareAndSet(null, ULong.valueOf(0));
+                delegate.genesis(hash, initialization);
+            }
+        };
     }
 
     private Function<ULong, File> wrap(SqlStateMachine up) {
