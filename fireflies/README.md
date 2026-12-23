@@ -316,8 +316,8 @@ Abstract membership context providing ring structure and BFT subset.
 ## Usage Examples
 
 A node takes part in a Fireflies context through a `View`
-(`com.hellblazer.delos.fireflies.View`). The class named `Fireflies` in this package is the gRPC interface the Views
-use to gossip with each other; applications do not call it.
+(`com.hellblazer.delos.fireflies.View`). `com.hellblazer.delos.fireflies.comm.gossip.Fireflies` is the RPC interface
+Views use to gossip with each other; applications do not call it.
 
 The examples run four members in one process over `LocalServer` routers, with an in-memory key store and KERL. A
 deployment supplies its own router, identity and KERL. `ProcessDomain` in the `model` module wires a `View` into a
