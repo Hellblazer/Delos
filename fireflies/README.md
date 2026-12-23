@@ -315,143 +315,92 @@ Abstract membership context providing ring structure and BFT subset.
 
 ## Usage Examples
 
-### 1. Bootstrap Node and Discover Membership
+A node takes part in a Fireflies context through a `View`
+(`com.hellblazer.delos.fireflies.View`). The class named `Fireflies` in this package is the gRPC interface the Views
+use to gossip with each other; applications do not call it.
+
+The examples run four members in one process over `LocalServer` routers, with an in-memory key store and KERL. A
+deployment supplies its own router, identity and KERL. `ProcessDomain` in the `model` module wires a `View` into a
+running process.
+
+### 1. Build a View for each member
 
 ```java
-// Create local identity via Stereotomy
-ControlledIdentifier id = stereotomy.newIdentifier(params);
+// Shared by the whole cluster
+var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, new SecureRandom());
+var parameters = Parameters.newBuilder().build(); // com.hellblazer.delos.fireflies.Parameters
+var network = UUID.randomUUID().toString();
 
-// Create local context for membership ring
-Context<Member> context = new StaticContext<>(
-    id.getIdentifier(),
-    0.25,  // probability Byzantine (f < n/3)
-    3,     // witness threshold
-    Collections.emptySet(),  // initial empty membership
-    0.1    // epsilon for gossip
-);
-
-// Create Fireflies instance
-Fireflies fireflies = new Fireflies(
-    params,
-    id,
-    context,
-    router,  // GRPC router for communications
-    metrics
-);
-
-// Start membership service
-fireflies.start();
-
-// Discover current membership from context updates
-fireflies.currentView().thenAccept(view -> {
-    System.out.println("Current view ID: " + view.getId());
-    System.out.println("Members: " + view.getMembers().size());
-});
+var identities = new ArrayList<ControlledIdentifier<SelfAddressingIdentifier>>();
+var routers = new ArrayList<Router>();
+var views = new ArrayList<View>();
+for (var i = 0; i < 4; i++) {
+    ControlledIdentifier<SelfAddressingIdentifier> identity = stereotomy.newIdentifier();
+    var member = new ControlledIdentifierMember(identity);
+    var router = new LocalServer(network, member).router(ServerConnectionCache.newBuilder());
+    router.start();
+    DynamicContext<View.Participant> context = DynamicContext.<View.Participant>newBuilder()
+                                                             .setpByz(0.1)        // probability of a Byzantine member
+                                                             .setCardinality(4)   // expected cluster size
+                                                             .build();
+    var view = new View(context, member, "0",        // the endpoint other members reach this one at
+                        EventValidation.NONE, Verifiers.from(kerl), router, parameters,
+                        DigestAlgorithm.DEFAULT, null); // no metrics
+    identities.add(identity);
+    routers.add(router);
+    views.add(view);
+}
 ```
 
-### 2. Join Existing Group
+A second constructor takes a separate `gateway` router for join requests, after `parameters`.
+
+### 2. Listen for view changes
+
+Register before starting to receive the first view. Listeners are called on virtual threads.
 
 ```java
-// Contact seed member (via bootstrap or DNS)
-Member seed = contactSeed("192.168.1.10:8443");
-
-// Bind to existing group
-Binding binding = fireflies.join(seed);
-
-// Get gateway with view ID and bloom filter
-Gateway gateway = binding.join(seed).get();
-
-// Validate bloom filter
-boolean valid = validateMembership(gateway.getCrown(), gateway.getBloomFilter());
-
-// Complete join - membership discovered asynchronously via gossip
-View joinedView = binding.complete(gateway).get();
-System.out.println("Joined view: " + joinedView.getId());
+views.forEach(view -> view.register("app", viewChange -> {
+    System.out.println("View " + viewChange.diadem() + ": " + viewChange.context().size() + " members, joined "
+                       + viewChange.joining() + ", left " + viewChange.leaving());
+}));
 ```
 
-### 3. Monitor Member Failures and View Changes
+### 3. Start: bootstrap the first member, join the others
+
+A View started with no seeds bootstraps a new cluster. The others are given at least one `View.Seed`, the identifier
+and endpoint of a member already in it. The future completes when the View has joined.
 
 ```java
-// Subscribe to membership changes
-fireflies.membership().changes().subscribe(newView -> {
-    System.out.println("View changed to: " + newView.getId());
-    System.out.println("Stable: " + newView.isStable());
-    System.out.println("Member count: " + newView.getMembers().size());
-});
+var gossip = Duration.ofMillis(5);
+var bootstrapped = new CompletableFuture<Void>();
+views.getFirst().start(bootstrapped, gossip, List.of());
+bootstrapped.get(30, TimeUnit.SECONDS);
 
-// Check individual member liveness
-Member member = context.getMember(digest);
-fireflies.isLive(member).thenAccept(alive -> {
-    if (!alive) {
-        System.out.println("Member " + digest + " is dead");
-    }
-});
-
-// Access failed/shunned members
-fireflies.currentView().thenAccept(view -> {
-    Set<Member> failed = view.getFailed();
-    System.out.println("Failed members: " + failed.size());
-});
+var seeds = List.of(new View.Seed(identities.getFirst().getIdentifier(), "0"));
+var joined = views.stream().skip(1).map(view -> {
+    var done = new CompletableFuture<Void>();
+    view.start(done, gossip, seeds);      // start(Runnable, Duration, List<Seed>) takes a callback instead
+    return done;
+}).toArray(CompletableFuture[]::new);
+CompletableFuture.allOf(joined).get(30, TimeUnit.SECONDS);
 ```
 
-### 4. Participate in View Consensus
+### 4. Inspect the membership, then stop
+
+Voting on view changes, accusation and rebuttal happen inside the View. An application sees the results as view
+changes, and can ask who is accused or shunned.
 
 ```java
-// Fireflies automatically participates if member is BFT observer
-// BFT subset is computed: Context.bftSubset(currentViewId)
-// Voting occurs when:
-// 1. New members join (joins pending)
-// 2. Members fail and are accused (leaves pending)
-// 3. View is stable (no active rebuttal timers)
+var view = views.getFirst();
+var context = view.getContext();
+System.out.println("Members: " + context.allMembers().count() + ", active: " + context.activeCount());
+var other = views.get(1).getNodeId();
+System.out.println("Is " + other + " active? " + context.isActive(other));
+System.out.println("Accused: " + view.getAccusedMembers().count() + ", shunned: " + view.getShunnedMembers());
 
-// Monitor voting state
-fireflies.viewManagement().votes().subscribe(vote -> {
-    System.out.println("Participated in vote: height=" + vote.height());
-});
-
-// View changes are atomic across all members
-fireflies.membership().changes()
-    .filter(view -> view.getId().equals(expectedViewId))
-    .findFirst()
-    .thenRun(() -> System.out.println("View change consensus reached"));
-```
-
-### 5. Handle Accusations and Rebuttals
-
-```java
-// Accusations are generated by monitors when liveness fails
-// Monitored members can rebut by demonstrating liveness
-// Fireflies automatically rebuts gossip failures
-
-// Shunning: Failed members that cannot rebut are excluded
-// Must use Join protocol to rejoin after shunning
-
-// Monitor accusation/rebuttal activity
-fireflies.accusations().subscribe(accusation -> {
-    System.out.println("Accused: " + accusation.getAccused() +
-                      " by: " + accusation.getAccuser());
-});
-
-fireflies.rebuttals().subscribe(rebuttal -> {
-    System.out.println("Rebutted: " + rebuttal.getAccused());
-});
-```
-
-### 6. Broadcast Messages (via Ethereal)
-
-```java
-// Fireflies provides secure overlay; Ethereal provides consensus broadcast
-BoundedEpidemicGossip broadcaster = ethereal.getBroadcaster();
-
-Message msg = buildMessage(payload);
-broadcaster.publish(msg).thenAccept(result -> {
-    System.out.println("Message " + result.height() + " globally ordered");
-});
-
-// All nodes process messages in same order
-broadcaster.subscribe(message -> {
-    processMessage(message);
-});
+views.forEach(View::stop);
+routers.forEach(router -> router.close(Duration.ZERO));
 ```
 
 ## Performance Characteristics

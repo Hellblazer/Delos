@@ -242,7 +242,7 @@ WitnessContext witnessCtx = WitnessContext.createWithAdapter(
 **Production monitoring:**
 ```java
 // With metrics (recommended for production)
-var metrics = new WitnessAdapterMetricsImpl(metricRegistry);
+var metrics = new MicrometerWitnessAdapterMetrics(meterRegistry);
 var adapter = new FirefliesWitnessAdapter(DigestAlgorithm.DEFAULT, metrics);
 
 // Health check
@@ -262,19 +262,20 @@ The `ByzantineIntelligenceCoordinator` aggregates Byzantine fault signals from m
 
 **Initialization Pattern**:
 ```java
-// 1. Create coordinator with factory (default config)
+// 1. Create the View, then the coordinator with factory (default config)
+var view = new View(...);
 var coordinator = ByzantineIntelligenceCoordinatorFactory.create(
-    new FirefliesResponseHandler(context),  // Handles critical/warning responses
+    new FirefliesResponseHandler(view),     // Handles critical/warning responses
     metrics                                  // Metrics for observability
 );
 
-// 2. Pass to layers via constructor (optional parameter for backward compatibility)
-var kerl = new KerlDHT(..., coordinator);
-var view = new View(..., coordinator);
+// 2. Give the coordinator to the layers
+var kerl = new KerlDHT(..., coordinator);    // registers its provider when started
+coordinator.registerProvider(new FireflyByzantineStateProvider(view));
 
-// 3. Start layers (auto-registers providers)
+// 3. Start layers
 kerl.start(Duration.ofSeconds(1), validator);
-view.start();
+view.start(() -> {}, Duration.ofMillis(5), seeds);
 
 // 4. Start coordinator (begins polling)
 coordinator.start();
@@ -328,7 +329,7 @@ var coordinator = ByzantineIntelligenceCoordinatorFactory.create(
 ```java
 // Integration test example
 var coordinator = ByzantineIntelligenceCoordinatorFactory.create(
-    responseHandler, metrics, Clock.fixed(...)); // Fixed clock for determinism
+    IntelligenceConfig.defaults(), responseHandler, metrics, Clock.fixed(...)); // Fixed clock for determinism
 
 coordinator.registerProvider(fireflyProvider);
 coordinator.registerProvider(thothProvider);
@@ -341,8 +342,8 @@ thothProvider.recordValidationFailure(memberId, "signature_mismatch");
 Thread.sleep(200);
 
 // Verify detection
-var profile = coordinator.getMemberProfile(memberId);
-assertThat(profile.getCompositeScore()).isGreaterThan(0.5);
+var profile = coordinator.getMemberProfile(memberId).orElseThrow();
+assertThat(profile.getAggregatedScore()).isGreaterThan(0.5);
 ```
 
 **Important**: Coordinator is **optional** - layers function without it (degraded to local-only detection). All constructor parameters are optional for backward compatibility.
