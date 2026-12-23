@@ -19,10 +19,11 @@ import com.hellblazer.delos.stereotomy.db.UniKERL;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
+import com.hellblazer.delos.stereotomy.event.proto.Validation_;
+import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
-import org.jooq.impl.DSL;
 
 import java.sql.Connection;
 import java.sql.JDBCType;
@@ -117,7 +118,34 @@ public class ShardedKERL extends UniKERL {
 
     @Override
     public Void appendValidations(EventCoordinates coordinates, Map<EventCoordinates, JohnHancock> validations) {
-        dsl.transaction(ctx -> UniKERL.appendValidations(DSL.using(ctx), coordinates, validations));
+        if (validations.isEmpty()) {
+            return null;
+        }
+        // a change to the replica: it goes through consensus, the connection this reads with cannot write
+        var serialized = Validations.newBuilder()
+                                    .setCoordinates(coordinates.toEventCoords())
+                                    .addAllValidations(validations.entrySet()
+                                                                  .stream()
+                                                                  .map(e -> Validation_.newBuilder()
+                                                                                       .setValidator(
+                                                                                       e.getKey().toEventCoords())
+                                                                                       .setSignature(
+                                                                                       e.getValue().toSig())
+                                                                                       .build())
+                                                                  .toList())
+                                    .build()
+                                    .toByteArray();
+        var call = mutator.call("{ ? = call stereotomy.appendValidations(?) }",
+                                Collections.singletonList(JDBCType.BINARY), serialized);
+        try {
+            mutator.execute(call, timeout).get();
+        } catch (InvalidTransaction e) {
+            throw new IllegalStateException(e);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         return null;
     }
 
