@@ -346,7 +346,7 @@ var profile = coordinator.getMemberProfile(memberId).orElseThrow();
 assertThat(profile.getAggregatedScore()).isGreaterThan(0.5);
 ```
 
-**Important**: Coordinator is **optional** - layers function without it (degraded to local-only detection). All constructor parameters are optional for backward compatibility.
+**Important**: The coordinator is optional. `KerlDHT` has constructors with and without it, and `View` takes none: nothing reaches the coordinator from a View unless you register a `FireflyByzantineStateProvider`. A layer without a coordinator detects only what it sees itself.
 
 ## Testing Structure
 

@@ -23,50 +23,50 @@ For complete implementation details, see the individual module READMEs linked th
 **Module**: `choam` | **Package**: `com.hellblazer.delos.choam`
 **Purpose**: Committee-based consensus for replicated state machines
 
-### CHOAM.Builder
+### CHOAM and Parameters
 
-**Class**: `com.hellblazer.delos.choam.CHOAM.Builder`
+**Class**: `com.hellblazer.delos.choam.CHOAM`, configured by `com.hellblazer.delos.choam.Parameters`
 **Purpose**: Configure and create a CHOAM state machine replication instance
 
 **Key Methods**:
 ```java
-Builder setComm(Comm comm)
-    // Set the communication layer (usually auto-configured)
-    // Typically not called directly
+// com.hellblazer.delos.choam.Parameters: protocol settings, then this node's runtime
+static Parameters.Builder newBuilder()
+Builder setGenesisViewId(Digest id)
+    // Identity of the first view; the same on every node
+Builder setGenerateGenesis(boolean generate)
+    // true when the cluster creates its genesis block
+Builder setGossipDuration(Duration duration)
+Builder setSubmitTimeout(Duration timeout)
+    // Default 30 seconds
+Builder setProducer(ProducerParameters producer)
+    // Batching: setMaxBatchByteSize (default 2 MB), setMaxBatchCount
+    // (default 10,000), setBatchInterval (default 100 ms)
+Parameters build(RuntimeParameters runtime)
 
-Builder setContext(Context<Member> context)
-    // Set the cluster membership context
-    // Required: cluster knowledge, member info
+// Parameters.RuntimeParameters.newBuilder()
+Builder setContext(Context<? extends Member> context)   // membership
+Builder setMember(SigningMember member)                 // this node
+Builder setCommunications(Router router)
+Builder setProcessor(TransactionExecutor processor)     // required: executes the log
+Builder setRestorer(BiConsumer<HashedBlock, CheckpointState> restorer)  // required
+Builder setCheckpointer(Function<ULong, File> checkpointer)
+Builder setGenesisData(Function<Map<Member, Join>, List<Transaction>> genesis)
+RuntimeParameters build()
 
-Builder setLogRoot(File logRoot)
-    // Set directory for consensus log persistence
-    // Path: /opt/delos/data/choam/ (typical)
-    // Required: must be writable
-
-Builder setLabel(String label)
-    // Optional label for this instance
-    // Used in logging and metrics
-
-Builder setMaxBatchByteSize(int maxBatchByteSize)
-    // Maximum bytes per batch (default 1MB)
-    // Tune for your workload
-
-Builder setMaxBatchSize(int maxBatchSize)
-    // Maximum transactions per batch (default 100)
-    // Tune for latency vs throughput
-
-CHOAM build()
-    // Create and initialize the CHOAM instance
-    // Throws: IOException if log directory issues
-
+// com.hellblazer.delos.choam.CHOAM
+CHOAM(Parameters params)
 void start()
-    // Start consensus (called on built instance)
-    // Initiates leader election and gossip
+void stop()
+boolean active()
+    // true once this node is operational and administers the current committee
+Session getSession()
+void rotateViewKeys(ViewChange change)
+    // Call for every membership view change
 ```
 
 **Properties**:
-- **Thread-safe**: Builder is thread-safe
-- **Configuration**: Must be called before build()
+- **Configuration**: Fixed once the Parameters are built
 - **Stateful**: start() must be called before submitting
 
 **Guarantees**:
@@ -77,20 +77,22 @@ void start()
 **Integration Notes**:
 - Typically created during application startup
 - Context must be initialized first (Fireflies membership)
-- LogRoot directory must be durable storage (SSD recommended)
+- The state machine's checkpoint directory should be durable storage
 
 **Example**:
 ```java
-// Create CHOAM instance
-Context<Member> context = fireflies.getContext();
-CHOAM choam = new CHOAM.Builder()
-    .setContext(context)
-    .setLogRoot(new File("/opt/delos/data/choam"))
-    .setLabel("my-state-machine")
-    .setMaxBatchSize(100)
-    .build();
+var params = Parameters.newBuilder().setGenesisViewId(genesisViewId).setGenerateGenesis(true);
+params.getProducer().ethereal().setSigner(member); // the key this node signs consensus units with
 
-// Start consensus
+var choam = new CHOAM(params.build(Parameters.RuntimeParameters.newBuilder()
+                                                              .setContext(context)   // e.g. view.getContext()
+                                                              .setMember(member)
+                                                              .setCommunications(router)
+                                                              .setProcessor(state.getExecutor()) // SqlStateMachine
+                                                              .setRestorer(state.getBootstrapper())
+                                                              .setCheckpointer(state.getCheckpointer())
+                                                              .setGenesisData(joins -> genesis) // List<Transaction>
+                                                              .build()));
 choam.start();
 
 // Use it (via Session - see below)
@@ -105,19 +107,15 @@ choam.start();
 
 **Key Methods**:
 ```java
-CompletableFuture<byte[]> submit(byte[] transaction, Digest txnId)
-    // Submit transaction to consensus
-    // txnId: unique transaction identifier
-    // Returns: CompletableFuture with result bytes
-    // Completes: when consensus reached and execution done
-    // Exception: cancelled if Byzantine failure
-
-Digest getTransactionId()
-    // Get the transaction ID (unique identifier)
-    // Used for logging and debugging
-
-byte[] getPayload()
-    // Get the transaction payload bytes
+<T> CompletableFuture<T> submit(Message transaction, Duration timeout) throws InvalidTransaction
+    // Sign the message as a transaction of this node and submit it.
+    // Completes with the executor's result once committed and executed.
+    // A null timeout means the configured submit timeout
+<T> CompletableFuture<T> submit(Message transaction, int retries, Duration timeout) throws InvalidTransaction
+int submitted()
+    // Number of transactions still waiting for completion
+void cancelAll()
+    // Cancel every pending transaction
 ```
 
 **Properties**:
@@ -131,65 +129,65 @@ byte[] getPayload()
 - Byzantine nodes cannot cause reordering
 
 **Integration Notes**:
-- Typically wrapped in JDBC interface (SqlStateMachine)
-- Don't create directly in application code (use JDBC)
-- Transaction ID should be UUID or content digest
+- Obtained from `CHOAM.getSession()`
+- `Mutator` (sql-state) builds the messages and submits them for you
+- There is no transaction id to supply; the Session derives it from the signed transaction
 
 **Example** (low-level):
 ```java
-// Get session from CHOAM
-Session session = choam.createSession();
+// Get the session from CHOAM
+Session session = choam.getSession();
 
-// Submit transaction
-byte[] txnData = serializeTransaction(...);
-Digest txnId = Digest.digest(DigestAlgorithm.DEFAULT, txnData);
-
-CompletableFuture<byte[]> result = session.submit(txnData, txnId);
+// Submit a transaction; Txn is com.hellblazer.delos.state.proto.Txn
+var txn = Txn.newBuilder().setBatch(Mutator.batch("insert into users values (10, 'Carol')")).build();
+CompletableFuture<int[]> result = session.submit(txn, Duration.ofSeconds(10));
 
 // Wait for completion
-byte[] response = result.get();  // Blocks until committed
+int[] updateCounts = result.get(15, TimeUnit.SECONDS);
 ```
 
 ---
 
 ## SQL-State: Replicated Database
 
-**Module**: `sql-state` | **Package**: `com.hellblazer.delos.sql_state`
+**Module**: `sql-state` | **Package**: `com.hellblazer.delos.state`
 **Purpose**: JDBC-accessible replicated SQL state machine
 
 ### SqlStateMachine
 
-**Class**: `com.hellblazer.delos.sql_state.SqlStateMachine`
-**Purpose**: Replicated SQL database via JDBC
+**Class**: `com.hellblazer.delos.state.SqlStateMachine`
+**Purpose**: Replicated SQL database: written through consensus, read through JDBC
 
 **Key Methods**:
 ```java
-Connection getConnection()
-    // Get JDBC connection to replicated database
-    // Returns: Standard java.sql.Connection
-    // Usage: Standard JDBC API (Statement, ResultSet, etc.)
-    // Note: Local connection to replica, not network remote
+SqlStateMachine(Digest id, String url, Properties info, File checkpointDirectory)
+    // url: the H2 JDBC URL of this node's database
 
-DataSource getDataSource()
-    // Get DataSource for connection pooling
-    // Returns: javax.sql.DataSource
-    // Usage: Inject into application layer
+// For CHOAM's RuntimeParameters
+TxnExec getExecutor()                                       // a TransactionExecutor
+Function<ULong, File> getCheckpointer()
+BiConsumer<HashedBlock, CheckpointState> getBootstrapper()
 
+Mutator getMutator(Session session)
+    // Writes: builds transactions and submits them through consensus
+Connection newConnection()
+    // Reads: a read-only JDBC connection to this node's replica
+SqlStateMachine.Current getCurrentBlock()
+    // Height and hash of the last block applied
 void close()
-    // Shutdown state machine gracefully
-    // Flushes pending transactions
-    // Closes database
 
-void start()
-    // Start state machine
-    // Must be called before getting connections
+// Mutator: each of these throws InvalidTransaction
+CompletableFuture<int[]> execute(Batch statements, Duration timeout)        // Mutator.batch("...", "...")
+CompletableFuture<int[]> execute(BatchUpdate update, Duration timeout)      // mutator.batchOf(sql, rows)
+CompletableFuture<CallResult> execute(Call call, Duration timeout)          // mutator.call(sql, args...)
+CompletableFuture<Boolean> execute(Migration migration, Duration timeout)   // Mutator.update(changeLog)
 ```
 
 **Properties**:
-- **JDBC Standard**: Uses standard Connection/Statement/ResultSet
+- **JDBC reads**: Standard Connection/Statement/ResultSet; the connections are read-only
 - **Deterministic**: Same input sequence → same output on all replicas
 - **Replicated**: Changes replicated to all nodes via CHOAM
-- **Local**: No network latency for reads/writes (local to replica)
+- **Local reads**: Reads need no network; writes take a round of consensus
 
 **Guarantees**:
 - ACID semantics (Atomicity, Consistency, Isolation, Durability)
@@ -197,35 +195,30 @@ void start()
 - All replicas reach identical state
 
 **Integration Notes**:
-- Single DataSource per replica (not pooled across cluster)
 - Typical: one SqlStateMachine per node
-- Connect via JDBC as usual
+- Write with the `Mutator`, read with `newConnection()`
 
 **Example**:
 ```java
-// Create and start state machine
-SqlStateMachine state = new SqlStateMachine.Builder()
-    .setChoam(choam)
-    .setDataDir(new File("/opt/delos/data/state"))
-    .build();
-state.start();
+// state and choam are built and started as in "Initialize Cluster" below
+var mutator = state.getMutator(choam.getSession());
 
-// Get JDBC connection
-try (Connection conn = state.getConnection();
-     Statement stmt = conn.createStatement()) {
+mutator.execute(Mutator.batch("create table users (id int primary key, name varchar(255))"), Duration.ofSeconds(10))
+       .get(15, TimeUnit.SECONDS);
+mutator.execute(mutator.batchOf("insert into users values (?, ?)", List.of(List.of(1, "Alice"), List.of(2, "Bob"))),
+                Duration.ofSeconds(10))
+       .get(15, TimeUnit.SECONDS);
 
-    // Standard SQL operations
-    stmt.execute("CREATE TABLE users (id INT, name VARCHAR(255))");
-    stmt.executeUpdate("INSERT INTO users VALUES (1, 'Alice')");
-
-    try (ResultSet rs = stmt.executeQuery("SELECT * FROM users")) {
-        while (rs.next()) {
-            System.out.println(rs.getInt(1) + ": " + rs.getString(2));
-        }
+try (Connection conn = state.newConnection();
+     Statement stmt = conn.createStatement();
+     ResultSet rs = stmt.executeQuery("select id, name from users order by id")) {
+    while (rs.next()) {
+        System.out.println(rs.getInt(1) + ": " + rs.getString(2));
     }
 }
 
 // Shutdown
+choam.stop();
 state.close();
 ```
 
@@ -243,28 +236,24 @@ state.close();
 
 **Key Methods**:
 ```java
-static Digest create(byte[] encoded)
-    // Create Digest from encoded bytes
-    // encoded: [algorithm_tag:1][hash_bytes:32-64]
+Digest DigestAlgorithm.digest(byte[]... content)
+    // Hash content. DigestAlgorithm.DEFAULT is BLAKE2B_256
 
-static Digest digest(DigestAlgorithm algo, byte[] content)
-    // Hash content into digest
-    // algo: algorithm to use (DigestAlgorithm.DEFAULT recommended)
-    // Returns: Digest with algorithm embedded
+byte[] getBytes()
+    // The hash bytes only, without the algorithm
 
-byte[] toBytes()
-    // Get encoded bytes (including algorithm tag)
-    // Size: 33-65 bytes (1 byte tag + 32-64 bytes hash)
+DigestAlgorithm getAlgorithm()
 
-String toHex()
-    // Get hex string representation
-    // For JSON/storage/logging
+Digeste toDigeste()
+static Digest from(Digeste digeste)
+    // Protobuf form, which carries the algorithm
 
-DigestAlgorithm algorithm()
-    // Get algorithm used
+static String QualifiedBase64.qb64(Digest digest)
+static Digest QualifiedBase64.digest(String qb64)
+    // Text form, which carries the algorithm
 
 boolean equals(Object o)
-    // Compare digests (algorithm-aware)
+int compareTo(Digest other)
 ```
 
 **Properties**:
@@ -280,18 +269,19 @@ boolean equals(Object o)
 
 **Integration Notes**:
 - Use for transaction IDs, event IDs, content addresses
-- Use DigestAlgorithm.DEFAULT (SHA-256) for new code
+- Use DigestAlgorithm.DEFAULT (BLAKE2B_256) for new code
 
 **Example**:
 ```java
-// Create digest of content
-Digest d = Digest.digest(DigestAlgorithm.DEFAULT, "hello".getBytes());
+// Create a digest of content
+Digest d = DigestAlgorithm.DEFAULT.digest("hello".getBytes(StandardCharsets.UTF_8));
 
-// Store hex representation in JSON
-String json = "{\"contentId\": \"" + d.toHex() + "\"}";
+// Store the text form in JSON
+String encoded = QualifiedBase64.qb64(d);
+String json = "{\"contentId\": \"" + encoded + "\"}";
 
-// Later: recreate from stored bytes
-Digest d2 = Digest.create(d.toBytes());
+// Later: recreate from the text form
+Digest d2 = QualifiedBase64.digest(encoded);
 
 // Both are equal
 assert d.equals(d2);
@@ -307,22 +297,15 @@ assert d.equals(d2);
 **Key Methods**:
 ```java
 // Signer interface
-byte[] sign(byte[] content)
-    // Create digital signature for content
-    // Returns: signature bytes (64 bytes for Ed25519)
-
-byte[] sign(byte[]... contents)
-    // Sign multiple content blocks (concatenated)
+JohnHancock sign(byte[]... content)
+    // Sign the content blocks, in order
+JohnHancock sign(String content)
+SignatureAlgorithm algorithm()
 
 // Verifier interface
-boolean verify(byte[] signature, byte[] content)
-    // Verify signature for content
-    // Returns: true if valid, false if invalid
-    // No exception thrown
-
-void verifyThrows(byte[] signature, byte[] content)
-    // Verify signature, throw if invalid
-    // Throws: SignatureException if verification fails
+boolean verify(JohnHancock signature, byte[]... content)
+    // true if the signature is valid for the content
+boolean verify(JohnHancock signature, String content)
 ```
 
 **Properties**:
@@ -336,19 +319,16 @@ void verifyThrows(byte[] signature, byte[] content)
 
 **Example**:
 ```java
-// Create signer from private key
-PrivateKey key = getPrivateKey();
-Signer signer = SignatureAlgorithm.DEFAULT.signer(key);
+// Create a key pair, a signer and a verifier
+KeyPair keys = SignatureAlgorithm.DEFAULT.generateKeyPair();
+Signer signer = new Signer.SignerImpl(keys.getPrivate(), ULong.valueOf(0)); // key event sequence number
+Verifier verifier = new Verifier.DefaultVerifier(keys.getPublic());
 
 // Sign content
-byte[] message = "transaction data".getBytes();
-byte[] signature = signer.sign(message);
+byte[] message = "transaction data".getBytes(StandardCharsets.UTF_8);
+JohnHancock signature = signer.sign(message);
 
-// Create verifier from public key
-PublicKey pub = key.getPublic();
-Verifier verifier = SignatureAlgorithm.DEFAULT.verifier(pub);
-
-// Verify signature
+// Verify the signature
 if (verifier.verify(signature, message)) {
     System.out.println("Signature valid");
 }
@@ -358,7 +338,7 @@ if (verifier.verify(signature, message)) {
 
 ## Memberships: Cluster Context
 
-**Module**: `memberships` | **Package**: `com.hellblazer.delos.memberships`
+**Module**: `memberships` | **Package**: `com.hellblazer.delos.context`
 **Purpose**: Membership model and cluster context
 
 ### Context<T>
@@ -368,32 +348,33 @@ if (verifier.verify(signature, message)) {
 
 **Key Methods**:
 ```java
-Member getMember()
-    // Get this node's member info
-    // Returns: Self in the cluster
+Digest getId()
 
-Collection<Member> getMembers()
-    // Get all members in the cluster
-    // Includes self
+Stream<T> allMembers()
+    // Every member the context tracks
 
-Set<Member> getMajority()
-    // Get majority quorum (f+1 members)
-    // For Byzantine consensus
+T getMember(Digest memberID)
+    // Look up a member by ID. Returns: null if not found
 
-Member getMember(Digest memberID)
-    // Look up member by ID
-    // Returns: null if not found
+boolean isMember(Digest digest)
 
+int size()
+    // Active and offline members
 int cardinality()
-    // Get cluster size (number of members)
+    // Maximum cardinality, which sizes the rings
 
-boolean isStale()
-    // Check if context needs refresh
-    // Called by gossip protocol
+short getRingCount()
+int toleranceLevel()
+    // Number of faulty rings tolerated
+int majority()
+    // getRingCount() - toleranceLevel()
+
+SequencedSet<T> bftSubset(Digest hash)
+    // The successors of hash on each ring
 ```
 
 **Properties**:
-- **Immutable**: Represents snapshot of membership
+- **Live**: A View's context changes as members join and leave
 - **Quorum-Aware**: Knows majority size
 - **Byzantine-Safe**: Supports 3f+1 model
 
@@ -404,16 +385,15 @@ boolean isStale()
 
 **Example**:
 ```java
-// Get context from membership service
-Context<Member> context = fireflies.getContext();
+// The context of a Fireflies View (see View below)
+var context = view.getContext();
 
-// Get cluster info
-System.out.println("Cluster size: " + context.cardinality());
-System.out.println("Majority: " + context.getMajority().size());
+// Cluster info
+System.out.println("Members: " + context.size() + " of " + context.cardinality());
+System.out.println("Rings: " + context.getRingCount() + ", majority: " + context.majority());
 
-// Check if Byzantine nodes can be tolerated
-int f = (context.cardinality() - 1) / 3;
-System.out.println("Byzantine fault tolerance: f=" + f);
+// How many faulty rings the context tolerates
+System.out.println("Tolerance: " + context.toleranceLevel());
 ```
 
 ---
@@ -430,24 +410,23 @@ System.out.println("Byzantine fault tolerance: f=" + f);
 
 **Key Methods**:
 ```java
-Identifier newIdentifier(String alias, SigningThreshold signing)
-    // Create new KERI identity
-    // alias: human-readable name
-    // signing: threshold for signing keys
-    // Returns: new Identifier
+ControlledIdentifier<SelfAddressingIdentifier> newIdentifier()
+<T extends Identifier> ControlledIdentifier<T> newIdentifier(IdentifierSpecification.Builder<T> spec)
+    // Create a new identity; the specification sets keys and thresholds
 
-Identifier getIdentifier(String alias)
-    // Look up existing identifier
-    // Returns: null if not found
+<D extends Identifier> ControlledIdentifier<D> controlOf(D identifier)
+    // The controller of an identifier whose keys this node holds
 
-void rotate(Identifier identifier, SigningThreshold newThreshold)
-    // Rotate keys for identity (change signing threshold)
-    // Appends key rotation event to KERL
-    // Makes previous keys invalid
+KeyState getKeyState(EventCoordinates coordinates)
+Verifier getVerifier(KeyCoordinates coordinates)
 
-KeyStateProof getKeyStateProof(Identifier identifier)
-    // Get cryptographic proof of key state
-    // For credential presentation
+// ControlledIdentifier
+Void rotate()
+Void rotate(RotationSpecification.Builder spec)
+    // Append a rotation event: new signing keys
+Signer getSigner()
+List<EventWithAttachments> getKerl()
+    // The identifier's key events
 ```
 
 **Properties**:
@@ -463,15 +442,17 @@ KeyStateProof getKeyStateProof(Identifier identifier)
 
 **Example**:
 ```java
-// Create KERI identity
-Stereotomy kes = new Stereotomy(...);
-Identifier node1 = kes.newIdentifier("node-1", defaultThreshold);
+// In-memory key store and KERL, for tests
+var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+Stereotomy stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, new SecureRandom());
 
-// Later: look up identity
-Identifier found = kes.getIdentifier("node-1");
+// Create a KERI identity and rotate its keys
+ControlledIdentifier<SelfAddressingIdentifier> node1 = stereotomy.newIdentifier();
+node1.rotate();
 
-// Get key state for attestation
-KeyStateProof proof = kes.getKeyStateProof(node1);
+// Later: its controller, and its current key state
+var controlled = stereotomy.controlOf(node1.getIdentifier());
+KeyState keyState = kerl.getKeyState(node1.getIdentifier());
 ```
 
 ---
@@ -488,19 +469,23 @@ KeyStateProof proof = kes.getKeyStateProof(node1);
 
 **Key Methods**:
 ```java
-Credential issue(Identifier subject, List<Identifier> witnesses)
-    // Issue credential for a subject
-    // witnesses: nodes that attest to subject's identity
-    // Returns: signed credential
+// The admitting node: Gorgoneion.builder()
+Builder verifier(Predicate<SignedAttestation> verifier)                  // accept or reject an attestation
+Builder provisioner(BiFunction<Credentials, Validations, Any> provisioner) // what an admitted node is given
+Builder parameters(Parameters parameters)                                // Parameters.newBuilder().setKerl(kerl).build()
+Builder member(ControlledIdentifierMember member)
+Builder context(Context<Member> context)
+Builder observer(ProtoEventObserver observer)                            // receives the validated KERLs
+Builder router(Router router)
+Gorgoneion build()
+void close()
 
-boolean validateCredential(Credential credential)
-    // Validate a credential
-    // Checks: signatures, timestamp, no replay
-    // Returns: true if valid
-
-void attest(Credential credential)
-    // Attest to a credential
-    // Signs and broadcasts to other nodes
+// The joining node: GorgoneionClient (module gorgoneion-client)
+GorgoneionClient(ControlledIdentifierMember member, Function<SignedNonce, Any> attester, Clock clock,
+                 Admissions client)
+BootstrapResult apply(Duration timeout)
+    // Success(establishment), PartialSuccess(credentials, cause) or Failure(cause)
+BootstrapResult retryRegistration(Credentials credentials, Duration timeout)
 ```
 
 **Properties**:
@@ -515,15 +500,24 @@ void attest(Credential credential)
 
 **Example**:
 ```java
-// Create credential for node
-Gorgoneion gorgoneion = ...;
-Credential cred = gorgoneion.issue(nodeIdentifier, witnesses);
+// Admitting node
+var gorgoneion = Gorgoneion.builder()
+                           .verifier(attestationVerifier)   // checks the platform's attestation
+                           .provisioner((credentials, validations) -> provisioning)
+                           .parameters(Parameters.newBuilder().setKerl(kerl).build())
+                           .member(member)
+                           .context(context)
+                           .observer(observer)
+                           .router(router)
+                           .build();
 
-// Validate credential
-if (gorgoneion.validateCredential(cred)) {
-    System.out.println("Credential valid - node authenticated");
-} else {
-    System.out.println("Credential invalid - reject node");
+// Joining node. admissions is its Admissions connection to a Gorgoneion member
+var client = new GorgoneionClient(joiner, nonce -> attestationFor(nonce), Clock.systemUTC(), admissions);
+switch (client.apply(Duration.ofSeconds(60))) {
+    case BootstrapResult.Success success -> System.out.println("Admitted: " + success.establishment());
+    case BootstrapResult.PartialSuccess partial ->
+        client.retryRegistration(partial.credentials(), Duration.ofSeconds(60));
+    case BootstrapResult.Failure failure -> System.out.println("Not admitted: " + failure.cause());
 }
 ```
 
@@ -541,26 +535,21 @@ if (gorgoneion.validateCredential(cred)) {
 
 **Key Methods**:
 ```java
-T push(State<T> state)
-    // Push state onto stack
-    // Triggers entry action if defined
+static <Context, Transitions> Fsm<Context, Transitions> construct(Context context,
+        Class<Transitions> transitions, Enum<?> initialState, boolean sync)
+    // sync: true if more than one thread fires transitions
 
-T pop()
-    // Pop state from stack
-    // Triggers exit action if defined
+Transitions getTransitions()
+    // Fire events by calling methods on this
 
-T transitionTo(State<T> newState)
-    // Transition to new state
-    // Triggers exit on current state, entry on new state
+Transitions getCurrentState()
+Transitions getPreviousState()
+Context getContext()
 
-T transitionToSelf()
-    // Self-transition (exit then entry)
-
-State<T> getCurrentState()
-    // Get current state
-
-void reset()
-    // Reset to initial state
+Transitions push(Transitions state)
+    // From a transition: save the current state and enter another
+Transitions pop()
+    // From a transition: return to the saved state
 ```
 
 **Properties**:
@@ -576,23 +565,48 @@ void reset()
 
 **Example**:
 ```java
-// Define states as enum
-enum OrderState {
-    INITIAL,
-    PENDING,
-    SHIPPED,
+// What the transitions act on
+public interface Order {
+    void notifyShipped();
+}
+
+// The events. A state overrides those it accepts; the rest are invalid
+public interface OrderFsm extends FsmExecutor<Order, OrderFsm> {
+    default OrderFsm ship() {
+        throw fsm().invalidTransitionOn();
+    }
+
+    default OrderFsm deliver() {
+        throw fsm().invalidTransitionOn();
+    }
+}
+
+public enum OrderState implements OrderFsm {
+    PENDING {
+        @Override
+        public OrderFsm ship() {
+            return SHIPPED;
+        }
+    },
+    SHIPPED {
+        @Entry
+        public void notifyCustomer() {
+            context().notifyShipped();
+        }
+
+        @Override
+        public OrderFsm deliver() {
+            return DELIVERED;
+        }
+    },
     DELIVERED
 }
 
-// Create FSM
-Fsm<Order> fsm = Fsm.construct(Order.class, OrderState.INITIAL);
+// Create the FSM and fire events
+var fsm = Fsm.construct(order, OrderFsm.class, OrderState.PENDING, true);
+fsm.getTransitions().ship();
+fsm.getTransitions().deliver();
 
-// Transition between states
-fsm.transitionTo(OrderState.PENDING);
-fsm.transitionTo(OrderState.SHIPPED);
-fsm.transitionTo(OrderState.DELIVERED);
-
-// Get current state
 assert fsm.getCurrentState() == OrderState.DELIVERED;
 ```
 
@@ -610,21 +624,27 @@ assert fsm.getCurrentState() == OrderState.DELIVERED;
 
 **Key Methods**:
 ```java
-boolean check(Principal principal, Permission permission, Resource resource)
-    // Check if principal has permission on resource
-    // Returns: true if authorized, false otherwise
+// Oracle is an interface. DirectOracle(Connection) works on a local database
+CompletableFuture<Asserted> add(Assertion assertion)
+    // Also adds the subject and object if they are new
+CompletableFuture<ULong> delete(Assertion assertion)
+CompletableFuture<ULong> map(Subject parent, Subject child)
+    // map(alice, editors): alice is one of the editors.
+    // Also map(Relation, Relation) and map(Object, Object)
 
-Set<Resource> query(Principal principal, Permission permission)
-    // Query all resources principal can access with permission
-    // Returns: Set of authorized resources
+boolean check(Assertion assertion) throws SQLException
+boolean check(Assertion assertion, ULong timestamp) throws SQLException
+List<Subject> expand(Object object) throws SQLException
+    // Direct and transitive subjects of the object
+List<Subject> read(Object... objects) throws SQLException
+    // Direct subjects of the objects
 
-Set<Principal> query(Permission permission, Resource resource)
-    // Query all principals that can access resource
-    // Returns: Set of authorized principals
-
-void addRelation(Principal principal, Relation relation, Resource resource)
-    // Add authorization relation
-    // relation: "owner", "editor", "viewer", etc.
+// Values
+static Namespace namespace(String name)
+Subject namespace.subject(String name)
+Object namespace.object(String name, Relation relation)
+Relation namespace.relation(String name)
+Assertion subject.assertion(Object object)
 ```
 
 **Properties**:
@@ -640,21 +660,26 @@ void addRelation(Principal principal, Relation relation, Resource resource)
 
 **Example**:
 ```java
-// Create oracle
-Oracle oracle = new Oracle(sqlStateMachine);
+// connection: a database holding the delphinius schema (/delphinius/initialize.xml, Liquibase)
+Oracle oracle = new DirectOracle(connection);
 
-// Add relation (Alice owns document D1)
-Document d1 = new Document("doc-1");
-User alice = new User("alice@example.com");
-oracle.addRelation(alice, Relation.OWNER, d1);
+var documents = Oracle.namespace("Document");
+var users = Oracle.namespace("User");
+
+// Alice is one of the editors, and editors may edit document doc-1
+var alice = users.subject("alice");
+var editors = users.subject("editors");
+oracle.map(alice, editors).get();
+var doc1 = documents.object("doc-1", documents.relation("edit"));
+oracle.add(editors.assertion(doc1)).get();
 
 // Check authorization
-if (oracle.check(alice, Permission.EDIT, d1)) {
-    System.out.println("Alice can edit document");
+if (oracle.check(alice.assertion(doc1))) {
+    System.out.println("Alice can edit the document");
 }
 
-// Query accessible resources
-Set<Document> alicesDocs = oracle.query(alice, Permission.OWNER);
+// Everyone who can edit it, directly or through a mapping
+var whoCanEdit = oracle.expand(doc1);
 ```
 
 ---
@@ -732,16 +757,18 @@ if (changes > 0) {
 
 **Key Methods**:
 ```java
+Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
+         Consumer<Integer> newEpochAction, String label, Verifier[] verifiers)
+    // Config.newBuilder().setnProc(n).setPid(pid).setSigner(signer).build()
+    // ds supplies the data to order: ByteString getData()
+    // blocker receives each ordered batch; the flag marks the last one
+
 void start()
-    // Start consensus protocol
-
 void stop()
-    // Stop consensus protocol
+void completeIt()
 
-CompletableFuture<Long> multicast(byte[] content)
-    // Multicast content to consensus
-    // Returns: Future with block number when committed
-    // Exception: Cancelled if Byzantine failure
+Processor processor()
+    // The gossip side: give it to ChRbcGossip, which exchanges units with the other members
 ```
 
 **Properties**:
@@ -791,58 +818,69 @@ open target/site/apidocs/index.html
 ### Pattern: Initialize Cluster
 
 ```java
-// 1. Start membership
-View view = new View.Builder()
-    .setMember(selfMember)
-    .setMembers(allMembers)
-    .build();
-view.start();
+// 1. Membership: the node's View. It is started in step 3, once CHOAM listens to it
+// CHOAM needs bias 3: four members then have four rings and can form a committee
+DynamicContext<View.Participant> membership = DynamicContext.<View.Participant>newBuilder()
+                                                            .setBias(3)
+                                                            .setpByz(0.1)
+                                                            .setCardinality(4)
+                                                            .build();
+var view = new View(membership, member, endpoint, EventValidation.NONE, verifiers, router,
+                    Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
 
-// 2. Start consensus
-Ethereal ethereal = new Ethereal.Builder()
-    .setContext(view.getContext())
-    .build();
-ethereal.start();
+// 2. The replicated database
+var state = new SqlStateMachine(member.getId(), "jdbc:h2:mem:node;DB_CLOSE_DELAY=-1", new Properties(), checkpointDir);
 
-// 3. Start state machine replication
-CHOAM choam = new CHOAM.Builder()
-    .setContext(view.getContext())
-    .setLogRoot(logDir)
-    .build();
+// 3. Replication over it. CHOAM runs consensus (Ethereal) itself
+var choamParams = com.hellblazer.delos.choam.Parameters.newBuilder()
+                                                       .setGenesisViewId(genesisViewId) // the same on every node
+                                                       .setGenerateGenesis(true)
+                                                       // Gossip timings for members in one process, as the tests use
+                                                       .setGossipDuration(Duration.ofMillis(10))
+                                                       .setProducer(ProducerParameters.newBuilder()
+                                                                                      .setGossipDuration(Duration.ofMillis(10))
+                                                                                      .setBatchInterval(Duration.ofMillis(15))
+                                                                                      .build());
+choamParams.getProducer().ethereal().setSigner(member);
+var choam = new CHOAM(choamParams.build(RuntimeParameters.newBuilder()
+                                                         .setContext(view.getContext())
+                                                         .setMember(member)
+                                                         .setCommunications(router)
+                                                         .setProcessor(state.getExecutor())
+                                                         .setRestorer(state.getBootstrapper())
+                                                         .setCheckpointer(state.getCheckpointer())
+                                                         .setGenesisData(joins -> genesis) // List<Transaction>
+                                                         .build()));
+
+// Register before the View starts: CHOAM learns the membership from the view changes
+view.register("choam", choam::rotateViewKeys);
+view.start(() -> System.out.println("Joined"), Duration.ofMillis(5), seeds);
+
+// 4. Once the cluster has joined, start consensus on each node
 choam.start();
 
-// 4. Start replicated database
-SqlStateMachine state = new SqlStateMachine.Builder()
-    .setChoam(choam)
-    .setDataDir(dataDir)
-    .build();
-state.start();
-
-// Application is now ready
+// When choam.active() is true the application is ready: write with a Mutator, read with state.newConnection()
 ```
 
 ### Pattern: Submit Transaction
 
 ```java
-try (Connection conn = state.getConnection();
-     Statement stmt = conn.createStatement()) {
+var mutator = state.getMutator(choam.getSession());
 
-    // Standard JDBC - automatically goes through consensus
-    stmt.executeUpdate("INSERT INTO users VALUES (?, ?)", id, name);
-    // Blocks until consensus reached and execution complete
-}
-// Transaction is durable and replicated to all nodes
+// Writes go through consensus. The future completes when this node has applied the transaction
+var insert = mutator.batchOf("insert into users values (?, ?)", List.of(List.of(id, name)));
+int[] updateCounts = mutator.execute(insert, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
 ```
 
 ### Pattern: Query Read-Only Data
 
 ```java
-try (Connection conn = state.getConnection();
+// Reads come from the local replica, without consensus. The connection is read-only
+try (Connection conn = state.newConnection();
      Statement stmt = conn.createStatement();
-     ResultSet rs = stmt.executeQuery("SELECT * FROM users")) {
+     ResultSet rs = stmt.executeQuery("select id, name from users")) {
 
     while (rs.next()) {
-        // Read from local replica (no consensus needed)
         int id = rs.getInt(1);
         String name = rs.getString(2);
     }
@@ -857,28 +895,28 @@ try (Connection conn = state.getConnection();
 
 | Exception | Cause | Handling |
 |-----------|-------|----------|
-| `SQLException` | SQL error | Check message, fix query |
-| `CancellationException` | Byzantine failure | Retry (may succeed after view change) |
-| `TimeoutException` | Consensus timeout | Likely network partition, check cluster health |
-| `IllegalStateException` | API misuse | Check state machine lifecycle (started?) |
+| `InvalidTransaction` | Not submitted, e.g. no view yet | Wait until CHOAM is active, then retry |
+| `CancellationException` | A later view, or `cancelAll()` | Check whether it was applied before retrying |
+| `ExecutionException` of `TransactionFailed` | Submission refused or retries exhausted | Retry later |
+| `ExecutionException` of `TimeoutException` | Not committed within the timeout | It may still commit; check before retrying, check cluster health |
+| `ExecutionException` of `SQLException` | The statement failed when executed | Check the message, fix the statement |
 
 ### Example: Handle Failures
 
 ```java
 try {
-    stmt.executeUpdate("INSERT INTO users ...");
-} catch (SQLException e) {
-    // SQL error - likely application error
-    log.error("SQL error", e);
-    // Fix query and retry
+    var insert = Mutator.batch("insert into users values (20, 'Dan')");
+    mutator.execute(insert, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
+} catch (InvalidTransaction e) {
+    log.warn("Not submitted", e);                       // e.g. CHOAM has no view yet
 } catch (CancellationException e) {
-    // Byzantine failure detected
-    log.warn("Byzantine failure, retrying", e);
-    // Retry - cluster will recover
+    log.warn("Cancelled: a later view, or cancelAll()", e);
+} catch (ExecutionException e) {
+    log.error("Failed", e.getCause());                  // TransactionFailed, TimeoutException or SQL error
 } catch (TimeoutException e) {
-    // Consensus timeout
-    log.error("Consensus timeout - possible partition", e);
-    // Check cluster health
+    log.error("No result yet: it may still commit", e);
+} catch (InterruptedException e) {
+    Thread.currentThread().interrupt();
 }
 ```
 
