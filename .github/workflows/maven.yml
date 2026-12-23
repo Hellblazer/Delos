@@ -70,6 +70,12 @@ jobs:
             echo "Cache miss detected - rebuilding dependencies"
             ./mvnw -batch-mode -T4 install -DskipTests --file pom.xml
           fi
+      # VSockTest binds VMADDR_CID_LOCAL, which fails with EADDRNOTAVAIL unless
+      # the vsock_loopback transport is loaded. The runner image does not load it.
+      - name: Load the vsock loopback transport
+        run: |
+          lsmod | grep vsock || echo "no vsock module loaded"
+          sudo modprobe vsock_loopback
       - name: Test Units (Infrastructure + Platform)
         run: CI=true ./mvnw -batch-mode test -pl cryptography,java-noise,protocols,memberships,grpc,tron,schemas,vm-socket,leyden --file pom.xml
 
