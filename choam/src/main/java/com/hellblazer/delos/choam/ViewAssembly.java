@@ -20,6 +20,7 @@ import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.proto.PubKey;
 import com.hellblazer.delos.ethereal.Dag;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.MockMember;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -215,12 +216,18 @@ public class ViewAssembly {
         }
     }
 
-    private Map<Digest, Member> assemblyOf(List<Digeste> committee) {
-        var last = view.pendingViews().last();
-        return committee.stream()
-                        .map(d -> last.context().getMember(Digest.from(d)))
-                        .filter(Objects::nonNull)
-                        .collect(Collectors.toMap(Member::getId, m -> m));
+    /**
+     * Every seat of the selected committee. A member the context no longer holds keeps its seat, and no join from it
+     * will verify: a committee short of a seat is not a committee.
+     */
+    private Map<Digest, Member> assemblyOf(View winner) {
+        var pendingViews = view.pendingViews();
+        var selectedFrom = pendingViews.get(Digest.from(winner.getDiadem()));
+        var context = (selectedFrom != null ? selectedFrom : pendingViews.last()).context();
+        return winner.getCommitteeList().stream().map(Digest::from).collect(Collectors.toMap(id -> id, id -> {
+            var member = context.getMember(id);
+            return member != null ? member : new MockMember(id);
+        }));
     }
 
     private boolean checkAssembly() {
@@ -368,7 +375,7 @@ public class ViewAssembly {
         var winner = ratification.getFirst();
         assert Dag.validate(winner.getCommitteeCount()) : "Winner committee: %s is not BFT".formatted(
         winner.getCommitteeList().size());
-        selected = new Vue(Digest.from(winner.getDiadem()), assemblyOf(winner.getCommitteeList()),
+        selected = new Vue(Digest.from(winner.getDiadem()), assemblyOf(winner),
                            winner.getMajority());
         if (log.isDebugEnabled()) {
             log.debug("Selected: {} on: {}", selected, params().member().getId());

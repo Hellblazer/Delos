@@ -809,6 +809,10 @@ public class CHOAM implements ConsensusEngine {
     }
 
     public void join(SignedViewMember nextView, Digest from) {
+        if (!controlState.isStarted()) {
+            // Stopped, possibly on a protocol failure, while still a member of the view: nothing it takes is published
+            throw new StatusRuntimeException(FAILED_PRECONDITION);
+        }
         var c = committeeState.getCommittee();
         if (c == null) {
             log.trace("No committee for: {} to join: {} diadem: {} on: {}", from,

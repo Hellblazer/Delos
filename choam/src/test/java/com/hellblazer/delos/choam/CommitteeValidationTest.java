@@ -104,7 +104,7 @@ public class CommitteeValidationTest {
     public void testValidatorsOf_throwsWhenExclusionDropsBelowBft() {
         FeatureFlags.VERIFIER_VALIDATION.setEnabled(true);
         try {
-            var reconfigure = createReconfigureWithoutConsensusKey(members.get(0));
+            var reconfigure = createReconfigureWithoutConsensusKey(members.get(0), members.get(3));
             var exception = assertThrows(
                 IllegalStateException.class,
                 () -> Committee.validatorsOf(reconfigure, context, members.get(1).getId(), log),
@@ -125,7 +125,7 @@ public class CommitteeValidationTest {
         FeatureFlags.VERIFIER_VALIDATION.setEnabled(true);
         try {
             var slowValidator = members.get(1);
-            var reconfigureWithoutKey = createReconfigureWithoutConsensusKey(slowValidator);
+            var reconfigureWithoutKey = createReconfigureWithoutConsensusKey(slowValidator, members.get(3));
             var startTime = System.currentTimeMillis();
             try {
                 Committee.validatorsOf(reconfigureWithoutKey, context, members.get(2).getId(), log);
@@ -169,7 +169,7 @@ public class CommitteeValidationTest {
         FeatureFlags.VERIFIER_VALIDATION.setEnabled(true);
         try {
             var validator = members.get(1);
-            var reconfigureWithoutKey = createReconfigureWithoutConsensusKey(validator);
+            var reconfigureWithoutKey = createReconfigureWithoutConsensusKey(validator, members.get(3));
             assertThrows(IllegalStateException.class,
                         () -> Committee.validatorsOf(reconfigureWithoutKey, context, members.get(2).getId(), log),
                         "Should fail when validator lacks consensus key");
@@ -205,15 +205,32 @@ public class CommitteeValidationTest {
         }
     }
 
-    private Reconfigure createReconfigureWithoutConsensusKey(SigningMember memberWithoutKey) {
+    @Test
+    public void testValidatorsOf_oneSeatWithoutKeyIsTolerated() {
+        FeatureFlags.VERIFIER_VALIDATION.setEnabled(true);
+        var reconfigure = createReconfigureWithoutConsensusKey(members.get(0));
+        var validators = Committee.validatorsOf(reconfigure, context, members.get(1).getId(), log);
+        assertEquals(CARDINALITY - 1, validators.size());
+        assertFalse(validators.containsKey(members.get(0)), "A member without a key is not a validator");
+    }
+
+    @Test
+    public void testQuorumOfCommitteeSizes() {
+        assertEquals(3, Committee.quorumOf(4));
+        assertEquals(4, Committee.quorumOf(5));
+        assertEquals(5, Committee.quorumOf(7));
+        assertEquals(7, Committee.quorumOf(10));
+    }
+
+    private Reconfigure createReconfigureWithoutConsensusKey(SigningMember... membersWithoutKey) {
         // BFT requires 4 members (3f+1, f=1)
         var builder = Reconfigure.newBuilder();
         for (var member : members) {
             var vmBuilder = ViewMember.newBuilder()
                 .setId(member.getId().toDigeste());
 
-            // Only add consensus key if not the target member
-            if (!member.equals(memberWithoutKey)) {
+            // Only add consensus key if not a target member
+            if (!List.of(membersWithoutKey).contains(member)) {
                 var consensusKey = SignatureAlgorithm.ED_25519.generateKeyPair(entropy);
                 vmBuilder.setConsensusKey(QualifiedBase64.bs(consensusKey.getPublic()));
             }

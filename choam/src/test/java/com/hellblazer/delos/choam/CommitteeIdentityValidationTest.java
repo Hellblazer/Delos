@@ -218,7 +218,7 @@ public class CommitteeIdentityValidationTest {
 
     /**
      * Integration test: BOTH NO_VERIFIER bypass paths in Committee are closed when flag is ON.
-     * Path 1: validatorsOf - missing consensus key → excluded → below BFT → throws
+     * Path 1: validatorsOf - two missing consensus keys → excluded → below the quorum → throws
      * Path 2: identityValidatorsOf - missing member → excluded → below BFT → throws
      */
     @Test
@@ -226,7 +226,7 @@ public class CommitteeIdentityValidationTest {
         // Default is true
         assertTrue(FeatureFlags.VERIFIER_VALIDATION.isEnabled());
 
-        // Path 1: validatorsOf excludes missing key, 3 remaining < BFT threshold
+        // Path 1: validatorsOf excludes the missing keys, 2 remaining of 4 < quorum
         var reconfigureNoKey = buildReconfigureWithMissingConsensusKey();
         assertThrows(IllegalStateException.class,
                      () -> Committee.validatorsOf(reconfigureNoKey, context,
@@ -343,8 +343,8 @@ public class CommitteeIdentityValidationTest {
         for (int i = 0; i < members.size(); i++) {
             var m = members.get(i);
             var vmBuilder = ViewMember.newBuilder().setId(m.getId().toDigeste());
-            if (i != 0) {
-                // Only first member lacks consensus key
+            if (i > 1) {
+                // The first two members lack a consensus key
                 var consensusKey = SignatureAlgorithm.DEFAULT.generateKeyPair(entropy);
                 vmBuilder.setConsensusKey(QualifiedBase64.bs(consensusKey.getPublic()));
             }

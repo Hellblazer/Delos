@@ -38,6 +38,21 @@ import static io.grpc.Status.ABORTED;
  */
 public interface Committee {
 
+    /**
+     * The least number of keyed validators a committee of the given size may be formed with: all but the members the
+     * committee tolerates as faulty ({@link Dag#threshold(int)}), 2f+1 of 3f+1. A seat without a key is one of those
+     * faults.
+     */
+    static int quorumOf(int committeeSize) {
+        return committeeSize - Dag.threshold(committeeSize);
+    }
+
+    /**
+     * The verifiers of the seated members which published a consensus key. The committee keeps every seat of the
+     * reconfiguration: a member without a key has no verifier and signs nothing.
+     *
+     * @throws IllegalStateException if fewer than {@link #quorumOf(int)} seats have a key
+     */
     static Map<Member, Verifier> validatorsOf(Reconfigure reconfigure, Context<Member> context, Digest member,
                                               Logger log) {
         assert Dag.validate(reconfigure.getJoinsCount()) : "Reconfigure joins: %s is not BFT".formatted(
@@ -68,7 +83,7 @@ public interface Committee {
         if (excluded > 0) {
             log.warn("Excluded {} validators missing consensus keys ({} remaining of {} total) on: {}",
                      excluded, validators.size(), reconfigure.getJoinsCount(), member);
-            if (!Dag.validate(validators.size())) {
+            if (validators.size() < quorumOf(reconfigure.getJoinsCount())) {
                 throw new IllegalStateException(
                     String.format("Insufficient BFT validators: %d remaining of %d after excluding %d missing keys on: %s",
                                  validators.size(), reconfigure.getJoinsCount(), excluded, member));

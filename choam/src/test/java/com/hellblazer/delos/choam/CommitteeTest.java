@@ -97,8 +97,8 @@ public class CommitteeTest {
     }
 
     /**
-     * Test that validators without consensus keys are excluded and BFT sufficiency is checked.
-     * With 4 validators (BFT minimum), excluding 1 drops below BFT threshold → throws.
+     * Test that a validator without a consensus key is excluded, and that the three remaining of four, which tolerate
+     * that one fault, form the committee.
      */
     @Test
     public void testStrictValidationExcludesValidatorsWithoutKeys() {
@@ -113,13 +113,11 @@ public class CommitteeTest {
             createViewMember(member4.getId(), generateFakeConsensusKey())
         );
 
-        // Should throw because excluding 1 of 4 drops below BFT threshold (need >= 4)
-        var exception = assertThrows(IllegalStateException.class, () -> {
-            Committee.validatorsOf(reconfigure, context, member1.getId(), log);
-        });
+        var validators = Committee.validatorsOf(reconfigure, context, member1.getId(), log);
 
-        assertTrue(exception.getMessage().contains("Insufficient BFT validators"),
-                   "Exception should indicate insufficient BFT validators");
+        assertEquals(3, validators.size());
+        assertTrue(validators.keySet().stream().noneMatch(m -> m.getId().equals(member1.getId())),
+                   "A member without a key is not a validator");
     }
 
     /**
@@ -174,15 +172,15 @@ public class CommitteeTest {
         context = new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1,
                                       List.of(member1, member2, member3, latePublisher), 3);
 
-        // Create reconfigure WITHOUT consensus key for latePublisher
+        // Create reconfigure WITHOUT consensus keys for latePublisher and member3
         var reconfigure = createReconfigure(
             createViewMember(member1.getId(), generateFakeConsensusKey()),
             createViewMember(member2.getId(), generateFakeConsensusKey()),
-            createViewMember(member3.getId(), generateFakeConsensusKey()),
+            createViewMember(member3.getId(), null),  // No key
             createViewMember(latePublisher.getId(), null)  // No key
         );
 
-        // Should throw because 3 remaining is below BFT threshold
+        // Should throw because 2 remaining of 4 tolerate no fault
         var exception = assertThrows(IllegalStateException.class, () -> {
             Committee.validatorsOf(reconfigure, context, member1.getId(), log);
         });
@@ -211,14 +209,14 @@ public class CommitteeTest {
             boolean hasKey = i % 20 != 0;
             var reconfigure = createReconfigure(
                 createViewMember(member1.getId(), hasKey ? generateFakeConsensusKey() : null),
-                createViewMember(member2.getId(), generateFakeConsensusKey()),
+                createViewMember(member2.getId(), hasKey ? generateFakeConsensusKey() : null),
                 createViewMember(member3.getId(), generateFakeConsensusKey()),
                 createViewMember(member4.getId(), generateFakeConsensusKey())
             );
 
             if (!hasKey) {
                 bftFailures.incrementAndGet();
-                // 1 of 4 excluded → 3 remaining → below BFT threshold → throws
+                // 2 of 4 excluded → 2 remaining → below BFT threshold → throws
                 assertThrows(IllegalStateException.class, () -> {
                     Committee.validatorsOf(reconfigure, context, member1.getId(), log);
                 });
@@ -266,10 +264,10 @@ public class CommitteeTest {
      */
     @Test
     public void testFeatureFlagRuntimeToggle() {
-        // Create reconfigure with validator lacking consensus key (1 of 4 missing)
+        // Create reconfigure with validators lacking consensus keys (2 of 4 missing: below the quorum)
         var reconfigure = createReconfigure(
             createViewMember(member1.getId(), null),  // No consensus key
-            createViewMember(member2.getId(), generateFakeConsensusKey()),
+            createViewMember(member2.getId(), null),  // No consensus key
             createViewMember(member3.getId(), generateFakeConsensusKey()),
             createViewMember(member4.getId(), generateFakeConsensusKey())
         );
