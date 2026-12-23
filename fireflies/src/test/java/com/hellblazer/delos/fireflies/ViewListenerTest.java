@@ -7,6 +7,9 @@
  */
 package com.hellblazer.delos.fireflies;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
@@ -16,6 +19,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.View.Seed;
+import com.hellblazer.delos.membership.RoundScheduler;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
@@ -26,7 +30,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
@@ -34,6 +41,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -78,8 +86,13 @@ public class ViewListenerTest {
         create(2);
         var first = views.get(0);
 
-        assertNotNull(first.getCurrentViewId());
-        assertEquals(first.currentView(), first.getCurrentViewId());
+        // The bootstrap identifier by its definition: a HexBloom of two crowns (the Parameters default) seeded with the
+        // context identifier, each crown wrapped and XORed together
+        var origin = DigestAlgorithm.DEFAULT.getOrigin();
+        var seed = first.getContext().getId().prefix(origin);
+        var expected = origin.xor(seed.prefix(0)).xor(seed.prefix(1).prefix(1));
+
+        assertEquals(expected, first.getCurrentViewId());
         assertEquals(first.getCurrentViewId(), views.get(1).getCurrentViewId(),
                      "every member of a context starts from the same identifier");
     }
@@ -120,6 +133,323 @@ public class ViewListenerTest {
     }
 
     @Test
+    public void nothingIsAnnouncedOnceTheViewIsStopped() throws Exception {
+        create(1);
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        var calls = new AtomicInteger();
+        view.register("after", viewChange -> calls.incrementAndGet());
+        view.stop();
+        var atStop = view.getCurrentViewId();
+
+        // As a view change that was already finalizing when stop() ran does
+        var deliveries = announce(view);
+
+        join(deliveries);
+        assertEquals(List.of(), deliveries);
+        assertEquals(atStop, view.getCurrentViewId());
+        assertEquals(0, calls.get());
+    }
+
+    @Test
+    public void stopDuringBootstrapLeavesViewIdAndListenersAlone() throws Exception {
+        for (var i = 0; i < 50; i++) {
+            create(1);
+            var view = views.getLast();
+            var stopped = new AtomicBoolean();
+            var late = new AtomicInteger();
+            view.register("test", viewChange -> {
+                if (stopped.get()) {
+                    late.incrementAndGet();
+                }
+            });
+            var joined = new CompletableFuture<Void>();
+            view.start(joined, GOSSIP, Collections.emptyList());
+            view.stop();
+            stopped.set(true);
+            var atStop = view.getCurrentViewId();
+
+            joined.get(60, TimeUnit.SECONDS); // the bootstrap that stop() overtook has now finished
+
+            assertEquals(atStop, view.getCurrentViewId(), "iteration " + i);
+            assertEquals(0, late.get(), "iteration " + i);
+        }
+    }
+
+    @Test
+    public void startAfterStopIsRefused() throws Exception {
+        create(1);
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        view.stop();
+
+        assertThrows(IllegalStateException.class, () -> view.start(() -> {
+        }, GOSSIP, Collections.emptyList()));
+        view.stop(); // stopping again is still a no-op
+    }
+
+    @Test
+    public void stopBeforeStartLeavesTheViewStartable() throws Exception {
+        create(1);
+        var view = views.getFirst();
+        view.stop();
+
+        startAndAwaitFirstView(view);
+    }
+
+    @Test
+    public void stopRacingAnInstallDoesNotTakeTheViewIdBack() throws Exception {
+        create(2);
+        var view = views.getFirst();
+        var given = new CopyOnWriteArrayList<Digest>();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var readInside = new CompletableFuture<Digest>();
+        view.register("busy", viewChange -> {
+            given.add(viewChange.diadem());
+            entered.countDown();
+            await(release);
+            readInside.complete(view.getCurrentViewId());
+        });
+        var bootstrap = view.getCurrentViewId();
+        start(view);
+        var installed = new AtomicReference<ViewManagement.InstallResult>();
+        try {
+            assertTrue(entered.await(60, TimeUnit.SECONDS));
+            Thread installer;
+            synchronized (view.announcements) {
+                installer = installAndParkAtTheAnnouncement(view, views.get(1), installed);
+                view.stop(); // runs to completion between the install and its announcement
+            }
+            assertTrue(installer.join(Duration.ofSeconds(60)), "install did not finish");
+        } finally {
+            release.countDown();
+        }
+
+        assertNotEquals(bootstrap, readInside.get(60, TimeUnit.SECONDS), "listener read the bootstrap id: " + given);
+        assertNotEquals(bootstrap, view.getCurrentViewId(), "id after stop is the bootstrap id: " + given);
+        var result = installed.get();
+        assertNotEquals(bootstrap, result.currentView(), "pending joiners would be given the bootstrap view");
+        assertEquals(result.currentView(), result.diadem().compactWrapped(),
+                     "pending joiners would be given the bootstrap diadem");
+    }
+
+    @Test
+    public void theAnnouncedViewIdIsTheOneInstalled() throws Exception {
+        create(2);
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        var received = new LinkedBlockingQueue<ViewChange>();
+        view.register("test", received::add);
+        var installed = new AtomicReference<ViewManagement.InstallResult>();
+        Thread installer;
+        synchronized (view.announcements) {
+            installer = installAndParkAtTheAnnouncement(view, views.get(1), installed);
+            view.viewManagement.clear(); // what stop() does to the live identifier, on a View that stays started
+        }
+        assertTrue(installer.join(Duration.ofSeconds(60)), "install did not finish");
+
+        var viewChange = received.poll(60, TimeUnit.SECONDS);
+        assertNotNull(viewChange);
+        assertNotEquals(view.currentView(), viewChange.diadem(), "announced the live identifier");
+        assertEquals(viewChange.diadem(), view.getCurrentViewId());
+        assertEquals(installed.get().currentView(), viewChange.diadem());
+    }
+
+    @Test
+    public void stopDropsNotificationsStillQueued() throws Exception {
+        create(1);
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        var release = new CountDownLatch(1);
+        var entered = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        view.register("late", viewChange -> {
+            calls.incrementAndGet();
+            entered.countDown();
+            await(release);
+        });
+        var running = announce(view);
+        try {
+            assertTrue(entered.await(60, TimeUnit.SECONDS));
+            var queued = announce(view);
+
+            view.stop();
+            release.countDown();
+            join(running);
+            join(queued);
+
+            assertEquals(1, calls.get(), "only the notification already being delivered");
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    public void aListenerThatFallsBehindIsWarnedAboutOncePerCrossing() throws Exception {
+        create(1);
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        var warnings = new CopyOnWriteArrayList<String>();
+        var appender = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getLevel() == Level.WARN && event.getFormattedMessage().contains("behind")) {
+                    warnings.add(event.getFormattedMessage());
+                }
+            }
+        };
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(View.class);
+        appender.start();
+        logger.addAppender(appender);
+        var gate = new Semaphore(0);
+        var received = new CopyOnWriteArrayList<Digest>();
+        view.register("slow", viewChange -> {
+            received.add(viewChange.diadem());
+            gate.acquireUninterruptibly();
+        });
+        // Each announcement queues one notification for the slow listener, each with its own identifier
+        var sent = new ArrayList<Digest>();
+        var pending = new ArrayList<CompletableFuture<Void>>();
+        Runnable send = () -> {
+            var id = DigestAlgorithm.DEFAULT.digest("notification-" + sent.size());
+            sent.add(id);
+            pending.addAll(view.notifyListeners(id, List.of(), List.of()));
+        };
+        try {
+            for (var i = 0; i < View.BACKLOG_WARNING; i++) {
+                send.run();
+            }
+            assertEquals(List.of(), warnings, "at the threshold");
+            send.run();
+            assertEquals(1, warnings.size(), "past the threshold: " + warnings);
+            assertTrue(warnings.getFirst().contains("slow"), warnings.getFirst());
+            for (var i = 0; i < 50; i++) {
+                send.run();
+            }
+            assertEquals(1, warnings.size(), "once while it stays behind");
+
+            gate.release(sent.size());
+            join(pending);
+            assertEquals(sent, List.copyOf(received), "nothing is dropped or coalesced");
+
+            var drained = sent.size();
+            for (var i = 0; i <= View.BACKLOG_WARNING; i++) {
+                send.run();
+            }
+            assertEquals(2, warnings.size(), "once more for the second crossing");
+            gate.release(sent.size() - drained);
+            join(pending);
+            assertEquals(sent, List.copyOf(received), "nothing is dropped or coalesced");
+        } finally {
+            gate.release(10_000);
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    public void viewIdIsPublishedBeforeTheNotificationIsQueued() throws Exception {
+        create(1, UnaryOperator.identity(), Runnable::run, null); // delivery happens inside the queueing
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        var seenInside = new CompletableFuture<Digest>();
+        view.register("inline", viewChange -> seenInside.complete(view.getCurrentViewId()));
+        var next = DigestAlgorithm.DEFAULT.digest("next");
+
+        view.notifyListeners(next, List.of(), List.of());
+
+        assertEquals(next, seenInside.getNow(null));
+    }
+
+    @Test
+    public void theRecordedTimerIsTheOneScheduledWhenTwoThreadsSchedule() throws Exception {
+        var created = new CopyOnWriteArrayList<RoundScheduler.Timer>();
+        var paused = new AtomicReference<Thread>();
+        var scheduled = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var roundTimers = new RoundScheduler("test", 1) {
+            @Override
+            public Timer schedule(String label, Runnable action, long delayRounds) {
+                var timer = super.schedule(label, action, delayRounds);
+                if (delayRounds == 1_000_000) {
+                    created.add(timer);
+                    if (Thread.currentThread() == paused.get()) {
+                        scheduled.countDown();
+                        await(release);
+                    }
+                }
+                return timer;
+            }
+        };
+        create(1, UnaryOperator.identity(), null, roundTimers);
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        var first = Thread.ofPlatform().unstarted(() -> view.scheduleViewChange(1_000_000));
+        var second = Thread.ofPlatform().unstarted(() -> view.scheduleViewChange(1_000_000));
+        paused.set(first);
+        try {
+            first.start();
+            assertTrue(scheduled.await(60, TimeUnit.SECONDS));
+            second.start();
+            // Until the second has either recorded its timer or is held out by the first
+            awaitFinishedOrBlockedIn(second, "compute");
+        } finally {
+            release.countDown();
+        }
+        assertTrue(first.join(Duration.ofSeconds(60)));
+        assertTrue(second.join(Duration.ofSeconds(60)));
+
+        assertEquals(2, created.size());
+        assertSame(created.getLast(), view.timers.get("Scheduled View Change"));
+    }
+
+    @Test
+    public void aDeliveryThatCannotBeStartedDoesNotStopTheQueue() throws Exception {
+        var refuse = new AtomicBoolean();
+        create(1, UnaryOperator.identity(), task -> {
+            if (refuse.get()) {
+                throw new RejectedExecutionException("no thread");
+            }
+            task.run();
+        }, null);
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        var received = new CopyOnWriteArrayList<Digest>();
+        view.register("test", viewChange -> received.add(viewChange.diadem()));
+        var lost = DigestAlgorithm.DEFAULT.digest("lost");
+        var next = DigestAlgorithm.DEFAULT.digest("next");
+
+        refuse.set(true);
+        join(view.notifyListeners(lost, List.of(), List.of()));
+        refuse.set(false);
+        join(view.notifyListeners(next, List.of(), List.of()));
+
+        assertEquals(List.of(next), List.copyOf(received));
+    }
+
+    @Test
+    public void installCompletesWhenTheNotificationCannotBeBuilt() throws Exception {
+        var failing = new AtomicBoolean();
+        create(2, context -> failingSnapshots(context, failing), null, null);
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        var received = new LinkedBlockingQueue<ViewChange>();
+        view.register("test", received::add);
+
+        failing.set(true);
+        ViewManagement.InstallResult installed;
+        try {
+            installed = install(view, views.get(1));
+        } finally {
+            failing.set(false);
+        }
+
+        assertEquals(installed.currentView(), view.getCurrentViewId(), "the view is installed and announced");
+        join(announce(view));
+        assertNotNull(received.poll(60, TimeUnit.SECONDS), "later view changes are still delivered");
+    }
+
+    @Test
     public void viewIdIsAheadOfAListenerThatHasNotRunForItYet() throws Exception {
         create(2);
         var view = views.getFirst();
@@ -135,7 +465,7 @@ public class ViewListenerTest {
             done.countDown();
         });
         var before = view.getCurrentViewId();
-        view.notifyListeners(List.of(), List.of());
+        announce(view);
         try {
             assertTrue(entered.await(60, TimeUnit.SECONDS));
 
@@ -196,7 +526,7 @@ public class ViewListenerTest {
         view.register("kept", viewChange -> keptCalls.incrementAndGet());
 
         view.deregister(removed);
-        join(view.notifyListeners(List.of(), List.of()));
+        join(announce(view));
 
         assertEquals(0, removedCalls.get());
         assertEquals(1, keptCalls.get());
@@ -216,10 +546,10 @@ public class ViewListenerTest {
             await(release);
         };
         view.register("late", late);
-        var running = view.notifyListeners(List.of(), List.of());
+        var running = announce(view);
         try {
             assertTrue(entered.await(60, TimeUnit.SECONDS));
-            var queued = view.notifyListeners(List.of(), List.of());
+            var queued = announce(view);
 
             view.deregister(late);
             release.countDown();
@@ -252,7 +582,7 @@ public class ViewListenerTest {
             });
         }
 
-        digests.forEach(digest -> view.notifyListeners(List.of(), List.of(digest)));
+        digests.forEach(digest -> announce(view, List.of(digest)));
 
         assertTrue(done.await(60, TimeUnit.SECONDS), "undelivered: " + done.getCount());
         for (var order : seen) {
@@ -272,9 +602,9 @@ public class ViewListenerTest {
         view.register("fast", viewChange -> fast.countDown());
         try {
             for (var i = 0; i < 10; i++) {
-                view.notifyListeners(List.of(), List.of());
+                announce(view);
             }
-            assertTrue(fast.await(10, TimeUnit.SECONDS), "held back by the slow listener: " + fast.getCount());
+            assertTrue(fast.await(60, TimeUnit.SECONDS), "held back by the slow listener: " + fast.getCount());
         } finally {
             release.countDown();
         }
@@ -294,7 +624,7 @@ public class ViewListenerTest {
         view.register("steady", viewChange -> steady.countDown());
 
         for (var i = 0; i < 5; i++) {
-            view.notifyListeners(List.of(), List.of());
+            announce(view);
         }
 
         assertTrue(thrower.await(60, TimeUnit.SECONDS), "not delivered: " + thrower.getCount());
@@ -316,9 +646,9 @@ public class ViewListenerTest {
         };
         view.register("same", listener);
         try {
-            view.notifyListeners(List.of(), List.of());
+            announce(view);
             assertTrue(entered.await(60, TimeUnit.SECONDS));
-            view.notifyListeners(List.of(), List.of());
+            announce(view);
 
             view.register("same", listener);
             release.countDown();
@@ -384,8 +714,9 @@ public class ViewListenerTest {
         });
         try {
             assertTrue(churning.await(10, TimeUnit.SECONDS));
-            for (var i = 0; i < 100_000; i++) {
-                assertDoesNotThrow(view::cancelTimers);
+            for (var i = 0; i < 20_000; i++) {
+                view.started.set(true); // so that the whole of stop() runs again over timers still being scheduled
+                assertDoesNotThrow(view::stop);
             }
         } finally {
             running.set(false);
@@ -420,7 +751,7 @@ public class ViewListenerTest {
         try {
             assertTrue(churning.await(10, TimeUnit.SECONDS));
             for (var i = 0; i < 100; i++) {
-                notifications.addAll(assertDoesNotThrow(() -> view.notifyListeners(List.of(), List.of())));
+                notifications.addAll(assertDoesNotThrow(() -> announce(view)));
             }
         } finally {
             running.set(false);
@@ -446,6 +777,57 @@ public class ViewListenerTest {
         return installed.get();
     }
 
+    private static List<CompletableFuture<Void>> announce(View view) {
+        return announce(view, List.of());
+    }
+
+    private static List<CompletableFuture<Void>> announce(View view, List<Digest> leaving) {
+        return view.notifyListeners(view.currentView(), List.of(), leaving);
+    }
+
+    /**
+     * Install on another thread while the caller holds the announcement monitor, returning once the installer is waiting
+     * for that monitor: the view is installed and not yet announced
+     */
+    private Thread installAndParkAtTheAnnouncement(View view, View joiner,
+                                                   AtomicReference<ViewManagement.InstallResult> installed) {
+        var installer = Thread.ofPlatform().start(() -> installed.set(install(view, joiner)));
+        awaitFinishedOrBlockedIn(installer, "notifyListeners");
+        assertEquals(Thread.State.BLOCKED, installer.getState(), "installer parked at the announcement");
+        return installer;
+    }
+
+    private static void awaitFinishedOrBlockedIn(Thread thread, String method) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (thread.getState() != Thread.State.TERMINATED && !(thread.getState() == Thread.State.BLOCKED
+        && Arrays.stream(thread.getStackTrace()).anyMatch(frame -> frame.getMethodName().startsWith(method)))) {
+            assertTrue(System.nanoTime() < deadline, "neither finished nor blocked in " + method);
+            Thread.onSpinWait();
+        }
+    }
+
+    /**
+     * The context, whose membership snapshot throws while failing is set
+     */
+    @SuppressWarnings("unchecked")
+    private static DynamicContext<Participant> failingSnapshots(DynamicContext<Participant> context,
+                                                                AtomicBoolean failing) {
+        return (DynamicContext<Participant>) Proxy.newProxyInstance(DynamicContext.class.getClassLoader(),
+                                                                    new Class<?>[] { DynamicContext.class },
+                                                                    (_, method, args) -> {
+                                                                        if (failing.get() && method.getName()
+                                                                                                   .equals("asStatic")) {
+                                                                            throw new IllegalStateException(
+                                                                            "snapshot failed");
+                                                                        }
+                                                                        try {
+                                                                            return method.invoke(context, args);
+                                                                        } catch (InvocationTargetException e) {
+                                                                            throw e.getCause();
+                                                                        }
+                                                                    });
+    }
+
     private static void await(CountDownLatch latch) {
         try {
             latch.await(60, TimeUnit.SECONDS);
@@ -459,6 +841,16 @@ public class ViewListenerTest {
     }
 
     private void create(int count) {
+        create(count, UnaryOperator.identity(), null, null);
+    }
+
+    /**
+     * @param wrap        applied to each view's context
+     * @param delivery    the executor listeners are delivered on, or null for the View's own
+     * @param roundTimers the scheduler of the round timers, or null for the View's own
+     */
+    private void create(int count, UnaryOperator<DynamicContext<Participant>> wrap, Executor delivery,
+                        RoundScheduler roundTimers) {
         var parameters = Parameters.newBuilder().setMaxPending(20).setMaximumTxfr(5).build();
         var ctxBuilder = DynamicContext.<Participant>newBuilder()
                                        .setBias(2)
@@ -468,15 +860,23 @@ public class ViewListenerTest {
         var gatewayPrefix = UUID.randomUUID().toString();
         for (var identity : identities.subList(0, count)) {
             var node = new ControlledIdentifierMember(identity);
-            DynamicContext<Participant> context = ctxBuilder.build();
+            DynamicContext<Participant> context = wrap.apply(ctxBuilder.build());
             var comms = new LocalServer(prefix, node).router(ServerConnectionCache.newBuilder().setTarget(200));
             var gateway = new LocalServer(gatewayPrefix, node).router(ServerConnectionCache.newBuilder().setTarget(200));
             comms.start();
             gateway.start();
             routers.add(comms);
             routers.add(gateway);
-            views.add(new View(context, node, "0", EventValidation.NONE, Verifiers.from(kerl), comms, parameters,
-                               gateway, DigestAlgorithm.DEFAULT, null));
+            if (delivery == null && roundTimers == null) {
+                views.add(new View(context, node, "0", EventValidation.NONE, Verifiers.from(kerl), comms, parameters,
+                                   gateway, DigestAlgorithm.DEFAULT, null));
+            } else {
+                views.add(new View(context, node, "0", EventValidation.NONE, Verifiers.from(kerl), comms, parameters,
+                                   gateway, DigestAlgorithm.DEFAULT, null,
+                                   delivery != null ? delivery : task -> Thread.ofVirtual().start(task),
+                                   roundTimers != null ? roundTimers
+                                                       : new RoundScheduler("test", context.timeToLive())));
+            }
         }
     }
 

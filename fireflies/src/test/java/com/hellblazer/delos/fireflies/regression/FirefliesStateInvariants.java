@@ -213,36 +213,6 @@ public final class FirefliesStateInvariants {
     }
 
     /**
-     * Check: viewSerialization semaphore permits in valid range [0,1]
-     * The viewSerialization semaphore should never have more than 1 permit.
-     */
-    public static InvariantCheckResult checkViewSerializationInvariant(View view) {
-        var invariantName = "VIEW_SERIALIZATION_PERMITS";
-        try {
-            var semaphore = getPrivateField(view, "viewSerialization", java.util.concurrent.Semaphore.class);
-            var permits = semaphore.availablePermits();
-
-            if (permits >= 0 && permits <= 1) {
-                return InvariantCheckResult.pass(invariantName);
-            }
-
-            return InvariantCheckResult.fail(new InvariantViolation(
-                invariantName,
-                "viewSerialization semaphore has invalid permit count",
-                "permits in [0,1]",
-                permits
-            ));
-        } catch (Exception e) {
-            return InvariantCheckResult.fail(new InvariantViolation(
-                invariantName,
-                "Failed to check invariant: " + e.getMessage(),
-                "No exception",
-                e.getClass().getSimpleName()
-            ));
-        }
-    }
-
-    /**
      * Check all invariants and return results.
      */
     public static List<InvariantCheckResult> checkAllInvariants(View view) {
@@ -250,8 +220,7 @@ public final class FirefliesStateInvariants {
             checkObservationsSizeInvariant(view),
             checkObservationsKeysInvariant(view),
             checkPendingRebuttalsInvariant(view),
-            checkShunnedNotActiveInvariant(view),
-            checkViewSerializationInvariant(view)
+            checkShunnedNotActiveInvariant(view)
         );
     }
 

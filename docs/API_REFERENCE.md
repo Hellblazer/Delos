@@ -671,21 +671,28 @@ Set<Document> alicesDocs = oracle.query(alice, Permission.OWNER);
 
 **Key Methods**:
 ```java
-Context<Member> getContext()
+void start(CompletableFuture<Void> onJoin, Duration gossip, List<Seed> seeds)
+    // Join through the seeds, or bootstrap if there are none, and start gossip.
+    // Also start(Runnable, Duration, List<Seed>).
+    // A View that has been stopped cannot be started again
+
+void stop()
+    // Stop gossip and membership service, for good
+
+DynamicContext<Participant> getContext()
     // Get current membership context
     // Updated by gossip protocol
 
-void start()
-    // Start gossip and membership service
+Digest getCurrentViewId()
+    // Identifier of the current view as last announced to listeners,
+    // or the bootstrap identifier before the first view
 
-void stop()
-    // Stop gossip and membership service
+void register(String key, Consumer<ViewChange> listener)
+    // Notify the listener of each view change, one at a time and in install
+    // order, replacing any listener under that key
 
-long getRound()
-    // Get current gossip round number
-
-int getViewChanges()
-    // Get number of view changes (Byzantine detection)
+void deregister(Consumer<ViewChange> listener)
+    // Remove the listener under every key it is registered with
 ```
 
 **Properties**:

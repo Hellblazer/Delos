@@ -53,6 +53,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -82,6 +83,11 @@ import static com.hellblazer.delos.fireflies.comm.gossip.FfClient.getCreate;
  * @since 220
  */
 public class View {
+    /**
+     * A listener with more than this many notifications not yet delivered is logged as falling behind
+     */
+    static final int BACKLOG_WARNING = 100;
+
     private static final Executor DELIVERY = task -> Thread.ofVirtual().start(task);
 
     private static final String FINALIZE_VIEW_CHANGE  = "Finalize View Change";
@@ -96,8 +102,10 @@ public class View {
     private final    DigestAlgorithm                             digestAlgo;
     private final    AtomicBoolean                               introduced          = new AtomicBoolean();
     private final    Map<String, Subscription>                   viewChangeListeners = new ConcurrentHashMap<>();
-    private final    Object                                      announcements       = new Object();
+    final            Object                                      announcements       = new Object();
+    private          boolean                                     stopped; // guarded by announcements
     private final    FireflyMetrics                              metrics;
+    private final    Executor                                    delivery;
     private final    Node                                        node;
     private final    Map<Digest, SVU>                            observations        = new ConcurrentSkipListMap<>();
     private final    Parameters                                  params;
@@ -105,7 +113,7 @@ public class View {
     private final    RoundScheduler                              roundTimers;
     private final    Set<Digest>                                 shunned             = new ConcurrentSkipListSet<>();
     // Written by gossip, scheduler and join threads, under the view change read lock, the write lock or neither
-    private final    Map<String, RoundScheduler.Timer>           timers              = new ConcurrentHashMap<>();
+    final            Map<String, RoundScheduler.Timer>           timers              = new ConcurrentHashMap<>();
     private final    ReadWriteLock                               viewChange;
     final            ViewManagement                              viewManagement;
     private final    EventValidation                             validation;
@@ -124,14 +132,26 @@ public class View {
     public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
                 EventValidation validation, Verifiers verifiers, Router communications, Parameters params,
                 Router gateway, DigestAlgorithm digestAlgo, FireflyMetrics metrics) {
+        // CRITICAL: Must use static timeToLive() for safety-critical timers (accusations, rebuttals, view changes)
+        // dynamicTimeToLive() can cause timing violations during network growth - see Delos-8b7
+        this(context, member, endpoint, validation, verifiers, communications, params, gateway, digestAlgo, metrics,
+             DELIVERY, new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive()));
+    }
+
+    /**
+     * As the public constructor, with the executor that view changes are delivered to listeners on and the scheduler of
+     * the view's round timers supplied
+     */
+    View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
+         EventValidation validation, Verifiers verifiers, Router communications, Parameters params, Router gateway,
+         DigestAlgorithm digestAlgo, FireflyMetrics metrics, Executor delivery, RoundScheduler roundTimers) {
+        this.delivery = delivery;
         scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         this.metrics = metrics;
         this.params = params;
         this.digestAlgo = digestAlgo;
         this.context = context;
-        // CRITICAL: Must use static timeToLive() for safety-critical timers (accusations, rebuttals, view changes)
-        // dynamicTimeToLive() can cause timing violations during network growth - see Delos-8b7
-        this.roundTimers = new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive());
+        this.roundTimers = roundTimers;
         this.node = new Node(member, endpoint);
         viewManagement = new ViewManagement(this, context, params, metrics, node, digestAlgo, scheduler);
         announcedViewId = viewManagement.currentView();
@@ -194,10 +214,10 @@ public class View {
      * <p>
      * Before the first view this is the bootstrap identifier. It is never null, it is derived from the context id and
      * the crown count (so it is the same on every member of the context), and it is not the identifier of an installed
-     * view. After {@link #stop()} the identifier last announced is retained.
+     * view. {@link #stop()} leaves it at the identifier last announced: nothing is announced once stop has returned.
      * <p>
-     * Consistency with listeners: this is the most recently installed view, published before any listener is notified
-     * of it. A caller may therefore see a new identifier before its listener has run, and a listener with notifications
+     * Consistency with listeners: while the View is started this is the most recently installed view, published before
+     * any listener is notified of it. A caller may therefore see a new identifier before its listener has run, and a listener with notifications
      * still queued is being given older views than the one answered here. A running listener reads the identifier of its
      * own notification or a later one, never an earlier one. While a view is being installed or joined, the protocol
      * may already be working in a view that is not yet announced here.
@@ -223,7 +243,9 @@ public class View {
      * Each registration is notified of the views installed after it was made, one at a time and in the order they were
      * installed. Delivery is on virtual threads, separately for each registration: a listener that is slow or throws
      * affects only itself, so different listeners may run concurrently. Notifications wait, without bound, behind a slow
-     * listener.
+     * listener. A listener may run before the members whose join this view admits have been answered.
+     *
+     * @throws NullPointerException if key or listener is null
      */
     public void register(String key, Consumer<ViewChange> listener) {
         Objects.requireNonNull(listener, "listener must not be null");
@@ -234,13 +256,19 @@ public class View {
     }
 
     /**
-     * Start the View. A View is started once: this does nothing if the View is started, and it must not be called after
-     * {@link #stop()}.
+     * Start the View. This does nothing if the View is already started.
+     *
+     * @throws IllegalStateException if the View has been stopped
      */
     public void start(CompletableFuture<Void> onJoin, Duration d, List<Seed> seedpods) {
         Objects.requireNonNull(onJoin, "Join completion must not be null");
-        if (!started.compareAndSet(false, true)) {
-            return;
+        synchronized (announcements) {
+            if (stopped) {
+                throw new IllegalStateException("A stopped View cannot be started again: " + node.getId());
+            }
+            if (!started.compareAndSet(false, true)) {
+                return;
+            }
         }
         var seeds = new ArrayList<>(seedpods);
         Entropy.secureShuffle(seeds);
@@ -262,8 +290,9 @@ public class View {
     }
 
     /**
-     * Start the View. A View is started once: this does nothing if the View is started, and it must not be called after
-     * {@link #stop()}.
+     * Start the View. This does nothing if the View is already started.
+     *
+     * @throws IllegalStateException if the View has been stopped
      */
     public void start(Runnable onJoin, Duration d, List<Seed> seedpods) {
         final var futureSailor = new CompletableFuture<Void>();
@@ -272,14 +301,21 @@ public class View {
     }
 
     /**
-     * Stop the view from performing gossip and monitoring rounds. Stopping is final: a stopped View cannot be started
-     * again, because stop removes it from its communications router and shuts down its scheduler. Create a new View to
-     * rejoin. Listeners stay registered but are notified of nothing further; a notification already being delivered runs
-     * to completion, and stop does not wait for it.
+     * Stop the view from performing gossip and monitoring rounds. Stopping is final: a View that has been stopped
+     * cannot be started again, because stop removes it from its communications router and shuts down its scheduler.
+     * Create a new View to rejoin. Stopping a View that was never started does nothing.
+     * <p>
+     * Once stop has returned nothing further is announced, {@link #getCurrentViewId()} no longer changes, and queued
+     * notifications are dropped. Listeners stay registered. A listener whose delivery had already begun may still be
+     * running, and stop does not wait for it.
      */
     public void stop() {
-        if (!started.compareAndSet(true, false)) {
-            return;
+        // Under the announcement monitor: an announcement in progress finishes first, and none is made afterwards
+        synchronized (announcements) {
+            if (!started.compareAndSet(true, false)) {
+                return;
+            }
+            stopped = true;
         }
         roundTimers.reset();
         comm.deregister(context.getId());
@@ -561,27 +597,56 @@ public class View {
     }
 
     /**
-     * Announce the view just installed and queue the notification of it for every listener. The caller has installed
-     * the view and still holds the lock it installed it under, so announcements are made in install order and each
-     * carries the identifier and membership of its own install.
+     * Announce the view just installed and queue the notification of it for every listener. The caller announces as its
+     * view is installed, under the lock: in installCore, or in join() for a joiner's first view. So announcements are
+     * made in install order and each carries the identifier and membership of its own install. Nothing is announced
+     * unless the View is started. Never throws: the caller is part way through an install.
      *
-     * @return the pending delivery of this notification to each listener
+     * @param installed the identifier of the view the caller installed; the live identifier may have been reset since
+     * @return the pending delivery of this notification to each listener, empty if nothing was announced
      */
-    List<CompletableFuture<Void>> notifyListeners(List<SelfAddressingIdentifier> joining, List<Digest> leaving) {
+    List<CompletableFuture<Void>> notifyListeners(Digest installed, List<SelfAddressingIdentifier> joining,
+                                                  List<Digest> leaving) {
         synchronized (announcements) {
-            final var viewId = currentView();
-            announcedViewId = viewId; // published before any listener runs
-            final var viewChange = new ViewChange(context.asStatic(), viewId,
-                                                  joining.stream().map(SelfAddressingIdentifier::getDigest).toList(),
-                                                  Collections.unmodifiableList(leaving));
+            if (!started.get()) {
+                return Collections.emptyList();
+            }
+            announcedViewId = installed; // published before any listener runs
             final var deliveries = new ArrayList<CompletableFuture<Void>>();
-            viewChangeListeners.forEach((key, subscription) -> {
-                subscription.tail = subscription.tail.thenRunAsync(() -> deliver(key, subscription, viewChange),
-                                                                   DELIVERY);
-                deliveries.add(subscription.tail);
-            });
+            try {
+                final var viewChange = new ViewChange(context.asStatic(), installed, joining.stream()
+                                                                                           .map(
+                                                                                           SelfAddressingIdentifier::getDigest)
+                                                                                           .toList(),
+                                                      Collections.unmodifiableList(leaving));
+                viewChangeListeners.forEach(
+                (key, subscription) -> deliveries.add(queue(key, subscription, viewChange)));
+            } catch (Throwable e) {
+                log.error("Error notifying view change: {} on: {}", installed, node.getId(), e);
+            }
             return deliveries;
         }
+    }
+
+    /**
+     * Queue one notification behind those the listener has not yet been given. Called holding announcements
+     */
+    private CompletableFuture<Void> queue(String key, Subscription subscription, ViewChange viewChange) {
+        if (subscription.pending.incrementAndGet() == BACKLOG_WARNING + 1) {
+            log.warn("View change listener: {} is falling behind, more than: {} notifications pending on: {}", key,
+                     BACKLOG_WARNING, node.getId());
+        }
+        // A delivery that could not be run must not fail the tail, which would stop the listener's queue
+        subscription.tail = subscription.tail.thenRunAsync(() -> deliver(key, subscription, viewChange), delivery)
+                                             .handle((_, failure) -> {
+                                                 subscription.pending.decrementAndGet();
+                                                 if (failure != null) {
+                                                     log.error("View change: {} not delivered to: {} on: {}",
+                                                               viewChange.diadem(), key, node.getId(), failure);
+                                                 }
+                                                 return null;
+                                             });
+        return subscription.tail;
     }
 
     /**
@@ -589,12 +654,12 @@ public class View {
      */
     private void deliver(String key, Subscription subscription, ViewChange viewChange) {
         try {
-            if (!started.get() || viewChangeListeners.get(key) != subscription) {
-                return; // Stopped, deregistered or replaced while this notification was queued
-            }
             log.trace("Notifying: {} view change: {} cardinality: {} joins: {} leaves: {} on: {} ", key,
                       viewChange.diadem(), viewChange.context().size(), viewChange.joining().size(),
                       viewChange.leaving().size(), node.getId());
+            if (!started.get() || viewChangeListeners.get(key) != subscription) {
+                return; // Stopped, deregistered or replaced while this notification was queued
+            }
             subscription.listener.accept(viewChange);
         } catch (Throwable e) {
             log.error("error in view change listener: {} on: {} ", key, node.getId(), e);
@@ -672,6 +737,7 @@ public class View {
         Thread.ofVirtual().start(Utils.wrapped(() -> gossip(duration), log));
     }
 
+    /** Has no callers; whether to wire it in or remove it is undecided. */
     void scheduleClearObservations() {
         if (!started.get()) {
             return;
@@ -1856,6 +1922,7 @@ public class View {
      */
     private static final class Subscription {
         private final Consumer<ViewChange>    listener;
+        private final AtomicInteger           pending = new AtomicInteger(); // queued or being delivered
         private       CompletableFuture<Void> tail = CompletableFuture.completedFuture(null); // guarded by announcements
 
         private Subscription(Consumer<ViewChange> listener) {

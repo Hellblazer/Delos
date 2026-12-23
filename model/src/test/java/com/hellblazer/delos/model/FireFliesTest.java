@@ -43,6 +43,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -111,6 +112,14 @@ public class FireFliesTest {
             routers.put(node, localRouter);
             localRouter.start();
         });
+    }
+
+    @Test
+    public void aStoppedDomainCannotBeStartedAgain() {
+        var domain = domains.getFirst();
+        domain.stop();
+
+        assertThrows(IllegalStateException.class, domain::start);
     }
 
     @Test
