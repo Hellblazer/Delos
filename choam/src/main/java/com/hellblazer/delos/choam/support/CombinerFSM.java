@@ -20,9 +20,6 @@ import org.slf4j.Logger;
  * @author hal.hildebrand
  */
 public class CombinerFSM implements Combine {
-    private static final String AWAIT_REGEN = "Await Regeneration";
-    private static final String AWAIT_SYNC  = "Await Synchronization";
-
     private final CHOAM  choam;
     private final Logger log;
 
