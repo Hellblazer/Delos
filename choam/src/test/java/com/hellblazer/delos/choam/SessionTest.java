@@ -194,7 +194,8 @@ public class SessionTest {
     /**
      * What retries mean today: any failure of an attempt, including a view change or a timeout after the committee has
      * accepted the transaction, submits the content again as a new transaction with a new nonce and a new hash. Both
-     * can commit. This is at-least-once, and CHOAM cannot tell the pair from two intended submissions.
+     * can commit, and both can be dropped, so this is neither at-least-once nor at-most-once. CHOAM cannot tell the pair
+     * from two intended submissions.
      */
     @Test
     public void aRetryAfterAViewChangeIsASecondTransaction() throws Exception {
@@ -218,9 +219,22 @@ public class SessionTest {
     @Test
     public void aRetryAfterATimeoutIsASecondTransaction() throws Exception {
         var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
-        var session = acceptingSession(accepted);
+        var timeouts = new LinkedBlockingQueue<Callable<?>>();
+        var session = acceptingSession(accepted, new ScheduledThreadPoolExecutor(1) {
+            @Override
+            public <V> ScheduledFuture<V> schedule(Callable<V> timeout, long delay, TimeUnit unit) {
+                timeouts.add(timeout);
+                return super.schedule(() -> null, delay, unit);
+            }
+        });
 
-        var result = session.submit(message("once"), 1, Duration.ofMillis(1));
+        var result = session.submit(message("once"), 1, Duration.ofMinutes(1));
+        // the test fires the timeouts, one per attempt, and no clock does
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var timeout = timeouts.poll(60, TimeUnit.SECONDS);
+            assertNotNull(timeout, "no timeout for attempt: " + attempt);
+            timeout.call();
+        }
         var failure = assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
 
         assertInstanceOf(TimeoutException.class, failure.getCause());
@@ -247,6 +261,11 @@ public class SessionTest {
 
     /** a session whose committee accepts every transaction and never completes one */
     private Session acceptingSession(List<SubmittedTransaction> accepted) throws Exception {
+        return acceptingSession(accepted, Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
+    }
+
+    private Session acceptingSession(List<SubmittedTransaction> accepted, ScheduledExecutorService scheduler)
+    throws Exception {
         var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, Collections.emptyList(), 2);
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
@@ -263,7 +282,7 @@ public class SessionTest {
             accepted.add(stx);
             return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
         };
-        var session = new Session(params, service, Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
+        var session = new Session(params, service, scheduler);
         session.setView(viewAt(100));
         return session;
     }

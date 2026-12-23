@@ -34,10 +34,11 @@ import static com.hellblazer.delos.state.Mutator.batch;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * A committed transaction is executed once on every member, across blocks, checkpoints and view changes, and a member
- * that restores from a checkpoint has the same effects. The statement under test adds 1 to a row, so an execution too
- * many or too few shows in the value. The checkpoint is restored here from the member's own state and not over the network;
- * CheckpointBootstrapTest covers the synchronization of a joining member.
+ * A committed transaction is executed once on every member, in blocks before and after a checkpoint, and a state machine
+ * restored from a member's checkpoint has the same effects. The statement under test adds 1 to a row, so an execution too
+ * many or too few shows in the value.
+ * <p>
+ * The restore runs in this process, from the member's own checkpoint and blocks. No member joins over the network here.
  *
  * @author hal.hildebrand
  */
@@ -224,10 +225,9 @@ public class TransactionExecutedOnceTest extends AbstractLifecycleTest {
         return counts;
     }
 
-    /** nothing in flight, and all members at the same height */
+    /** All members are at the same height. The futures of this test are done by then, submit() waits for each. */
     private boolean settled() {
-        return choams.get(members.getLast().getId()).getSession().submitted() == 0
-        && members.stream().map(m -> choams.get(m.getId())).map(CHOAM::currentHeight).distinct().count() == 1;
+        return members.stream().map(m -> choams.get(m.getId())).map(CHOAM::currentHeight).distinct().count() == 1;
     }
 
     /** submit the same statement again and again, one transaction each. Answers how many were confirmed. */

@@ -412,8 +412,11 @@ public class Session {
     /**
      * Submit a transaction, and submit it again if the attempt fails for any reason: a view change, a timeout, or a
      * failure of the execution. Each attempt is a new transaction with its own nonce and hash, and a failed attempt may
-     * still commit, so with retries > 0 the content can be executed more than once. With retries == 0 it is executed at
-     * most once, and a cancelled or timed out result leaves the outcome unknown.
+     * still commit, so with retries > 0 the content can be executed more than once.
+     * <p>
+     * With retries == 0 one transaction is submitted. It may never execute, and a cancelled or timed out result leaves
+     * the outcome unknown. It executes no more than once provided that every member that can submit is honest and that
+     * the whole committee runs one version: nothing rejects a resubmitted copy of a transaction.
      *
      * @param transaction - the Message to submit as a transaction
      * @param retries     - how many times to submit again after a failed attempt
