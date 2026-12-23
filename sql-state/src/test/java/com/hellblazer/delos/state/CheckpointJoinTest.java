@@ -15,17 +15,19 @@ import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.stream.LongStream;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A node joins a running group by restoring a checkpoint. Every member has accepted the checkpoint before the node
- * starts, and the checkpoint is later than the transaction the group executed, so the node can only have the effect of
- * that transaction from the checkpoint.
+ * A node joins a running group by restoring a checkpoint. The group has executed a transaction before the checkpoint and
+ * another after it, so the node ends with the group's rows only if it restores the one and replays the other.
  * <p>
  * Which block a joining node takes as its anchor depends on what gossip delivers first. Here the test queues that block
- * itself, before the node starts. The node takes its anchor while starting, and the members ignore its gossip until it
- * is active in their context, so no other block can take the place of the chosen one.
+ * and the ones above it itself, before the node starts. The node takes its anchor while starting, and the members
+ * ignore its gossip until it is active in their context, so no other block can take the place of the chosen one.
  *
  * @author hal.hildebrand
  */
@@ -73,26 +75,30 @@ public class CheckpointJoinTest extends AbstractLifecycleTest {
     }
 
     private void joinAt(ULong checkpoint, ULong anchorHeight) throws Exception {
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> members.stream()
-                                                                       .map(m -> choams.get(m.getId()).currentHeight())
-                                                                       .allMatch(h -> h.compareTo(anchorHeight) >= 0)),
-                   "Group did not reach: " + anchorHeight);
-        var anchor = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, choams.get(members.getFirst().getId())
-                                                                             .getBlockStore()
-                                                                             .getCertifiedBlock(anchorHeight));
+        transact();
+        var member = choams.get(members.getLast().getId());
+        var executed = member.currentHeight();
+        assertTrue(executed.compareTo(checkpoint) > 0);
+
         var choam = choams.get(testSubject.getId());
-        assertTrue(choam.blockChainState().addPending(anchor));
+        for (var h = anchorHeight; h.compareTo(executed) <= 0; h = h.add(1)) {
+            assertTrue(choam.blockChainState().addPending(
+            new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, member.getBlockStore().getCertifiedBlock(h))));
+        }
         choam.start();
         ((DynamicContext<Member>) choam.context().delegate()).activate(testSubject);
         routers.get(testSubject.getId()).start();
 
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 100, choam::active),
                    "Test subject did not become active: " + choam.logState());
-        assertEquals(checkpoint, subjectRestored.get(), "restored checkpoint");
-        assertEquals(checkpoint.add(1), subjectFirstBlock.get(), "first block processed after the restore");
 
         // Reaches the group's height, and holds the same rows
         members.add(testSubject);
         post();
+        assertEquals(List.of(checkpoint), subjectRestored, "restored checkpoint");
+        assertEquals(LongStream.rangeClosed(checkpoint.longValue() + 1, subjectApplied.getLast().longValue())
+                               .mapToObj(ULong::valueOf)
+                               .toList(), subjectApplied, "heights applied after the restore");
+        assertTrue(subjectApplied.contains(executed), "the transaction after the checkpoint was replayed");
     }
 }

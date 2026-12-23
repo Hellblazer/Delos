@@ -10,7 +10,6 @@ package com.hellblazer.delos.choam.support;
 import com.hellblazer.delos.choam.CheckpointManager;
 import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.Parameters;
-import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -19,7 +18,6 @@ import org.slf4j.Logger;
 
 import java.util.function.BiFunction;
 
-import static com.hellblazer.delos.choam.Committee.validatorsOf;
 
 /**
  * Restores CHOAM state from persistent storage. Rebuilds the blockchain state, checkpoint state,
@@ -67,44 +65,39 @@ public class StateRestorer {
     }
 
     /**
-     * Restores CHOAM state from the block store. Rebuilds genesis, checkpoint, and view state
-     * from the last committed blocks. If no state exists in the store, logs a message and returns.
+     * Rebuilds the genesis, head, view and committee state on the checkpoint this node has just restored. The caller
+     * names that checkpoint because the store cannot: its last block is the anchor, and the members may have answered
+     * with an earlier checkpoint than the one the anchor is, or names.
      *
-     * @throws IllegalStateException if state restoration fails
+     * @param restored the checkpoint whose state was restored
+     * @throws IllegalStateException if the store lacks the genesis block or the view of the checkpoint
      */
-    public void restore() throws IllegalStateException {
-        HashedCertifiedBlock lastBlock = store.getLastBlock();
-        if (lastBlock == null) {
-            log.info("No state to restore from on: {}", params.member().getId());
-            return;
-        }
-        HashedCertifiedBlock geni = new HashedCertifiedBlock(digestAlgorithm,
-                                                             store.getCertifiedBlock(ULong.valueOf(0)));
-        blockChainState.setGenesis(geni);
-        blockChainState.setHead(geni);
-        ((CheckpointManagerImpl) checkpointManager).updateCheckpoint(geni);
-        // A node anchored on the checkpoint block itself has nothing above it. The header of a checkpoint names the
-        // checkpoint before it, which such a node does not have.
-        CertifiedBlock lastCheckpoint = lastBlock.block.hasCheckpoint() ? lastBlock.certifiedBlock
-                                                                        : store.getCertifiedBlock(ULong.valueOf(
-                                                                        lastBlock.block.getHeader()
-                                                                                       .getLastCheckpoint()));
-        if (lastCheckpoint != null) {
-            HashedCertifiedBlock ckpt = new HashedCertifiedBlock(digestAlgorithm, lastCheckpoint);
-            ((CheckpointManagerImpl) checkpointManager).updateCheckpoint(ckpt);
-            blockChainState.setHead(ckpt);
-            HashedCertifiedBlock lastView = new HashedCertifiedBlock(digestAlgorithm, store.getCertifiedBlock(
-            ULong.valueOf(ckpt.block.getHeader().getLastReconfig())));
-            Reconfigure reconfigure = lastView.block.hasGenesis() ? lastView.block.getGenesis().getInitialView()
-                                                                  : lastView.block.getReconfigure();
-            blockChainState.setView(lastView);
-            var validators = validatorsOf(reconfigure, params.context(), params.member().getId(), log);
-            committeeState.setCommittee(committeeSynchronizerFactory.apply(reconfigure, log));
-            log.info("Reconfigured to checkpoint view: {} committee: {} on: {}", new Digest(reconfigure.getId()),
-                     committeeState.getCommittee().getClass().getSimpleName(), params.member().getId());
-        }
+    public void restore(HashedCertifiedBlock restored) throws IllegalStateException {
+        var genesis = required(ULong.valueOf(0), "genesis", restored);
+        var view = required(ULong.valueOf(restored.block.getHeader().getLastReconfig()), "view", restored);
+        Reconfigure reconfigure = view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
+                                                          : view.block.getReconfigure();
+        var committee = committeeSynchronizerFactory.apply(reconfigure, log);
 
-        log.info("Restored to: {} lastView: {} lastCheckpoint: {} lastBlock: {} on: {}", geni.hash, blockChainState.getView().hash,
-                 checkpointManager.currentCheckpoint().hash, lastBlock.hash, params.member().getId());
+        blockChainState.setGenesis(genesis);
+        blockChainState.setHead(restored);
+        blockChainState.setView(view);
+        ((CheckpointManagerImpl) checkpointManager).updateCheckpoint(restored);
+        committeeState.setCommittee(committee);
+        log.info("Restored to: {} height: {} view: {} committee: {} on: {}", restored.hash, restored.height(),
+                 new Digest(reconfigure.getId()), committee.getClass().getSimpleName(), params.member().getId());
+    }
+
+    private HashedCertifiedBlock required(ULong height, String role, HashedCertifiedBlock restored) {
+        var block = store.getCertifiedBlock(height);
+        if (block == null) {
+            throw new IllegalStateException(
+            "Cannot restore checkpoint: %s height: %s, missing its %s block: %s on: %s".formatted(restored.hash,
+                                                                                                  restored.height(),
+                                                                                                  role, height,
+                                                                                                  params.member()
+                                                                                                        .getId()));
+        }
+        return new HashedCertifiedBlock(digestAlgorithm, block);
     }
 }

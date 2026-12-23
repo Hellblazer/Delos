@@ -44,7 +44,6 @@ import java.util.stream.IntStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -116,14 +115,27 @@ public class OvertakenAnchorTest {
     @Test
     public void synchronizesFromGenesisViewCheckpoint() throws Exception {
         // The shape of the CI failure of CheckpointBootstrapTest: the preceding checkpoint is still in the genesis view
-        acceptCheckpoint();
+        synchronizesFromGenesisViewCheckpointAfter(0);
+    }
+
+    /** The members have collected the blocks between genesis and the checkpoint */
+    @Test
+    public void synchronizesFromGenesisViewCheckpointAfterUserBlocks() throws Exception {
+        synchronizesFromGenesisViewCheckpointAfter(3);
+    }
+
+    private void synchronizesFromGenesisViewCheckpointAfter(int userBlocks) throws Exception {
+        chain.userBlocks(userBlocks);
+        var preceding = acceptCheckpoint();
         chain.userBlocks(3).viewChange().userBlocks(3).anchor().viewChange();
         acceptCheckpoint();
 
         var state = synchronize();
 
         assertEquals(chain.getGenesis().hash, state.genesis().hash);
-        assertNull(state.lastCheckpoint(), "a checkpoint in the genesis view is synchronized from genesis");
+        assertEquals(preceding.hash, state.lastCheckpoint().hash);
+        assertEquals(chain.getGenesis().hash, state.lastView().hash);
+        assertNotNull(state.checkpoint());
     }
 
     @Test
@@ -155,6 +167,30 @@ public class OvertakenAnchorTest {
                  .forEach(i -> assertTrue(memberStore.containsBlock(ULong.valueOf(i)), "missing block: " + i));
     }
 
+    /** A member that itself joined from a checkpoint holds none before it, and says so to a joiner that needs one */
+    @Test
+    public void joinedMemberHasNoEarlierCheckpoint() {
+        acceptCheckpoint();                 // 1
+        chain.userBlocks(3).viewChange();   // 2, 3, 4 and view 5
+        var restored = acceptCheckpoint();  // 6
+        var store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
+        store.put(chain.getGenesis());
+        store.put(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, memberStore.getCertifiedBlock(ULong.valueOf(5))));
+        store.put(restored);
+        var manager = new CheckpointManagerImpl(store, params);
+        manager.updateCheckpoint(restored);
+        var joined = new RecoveryCoordinator(chainState, manager, store, params.runtime(), null, null, null,
+                                             LoggerFactory.getLogger(OvertakenAnchorTest.class),
+                                             DigestAlgorithm.DEFAULT, null);
+
+        var held = joined.buildSyncState(Synchronize.newBuilder().setHeight(6).build(), params.member().getId());
+        assertEquals(restored.certifiedBlock, held.getCheckpoint());
+
+        var lacking = joined.buildSyncState(Synchronize.newBuilder().setHeight(5).build(), params.member().getId());
+        assertEquals(chain.getGenesis().certifiedBlock, lacking.getGenesis());
+        assertFalse(lacking.hasCheckpoint());
+    }
+
     /** Accept a new checkpoint block on the member, as CHOAM does when the block is dispatched */
     private HashedCertifiedBlock acceptCheckpoint() {
         var checkpoint = chain.checkpoint().getLastBlock();
@@ -168,8 +204,14 @@ public class OvertakenAnchorTest {
         CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
         when(comms.connect(any())).thenAnswer(invoke -> member(invoke.getArgument(0, Member.class)));
         var joinerStore = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
-        return new Bootstrapper(chain.getAnchor(), params, joinerStore, comms, scheduler).synchronize()
-                                                                                         .get(30, TimeUnit.SECONDS);
+        var state = new Bootstrapper(chain.getAnchor(), params, joinerStore, comms, scheduler).synchronize()
+                                                                                              .get(60,
+                                                                                                   TimeUnit.SECONDS);
+        // Every block the joiner applies after the restore, up to its anchor
+        for (var h = state.lastCheckpoint().height().add(1); h.compareTo(chain.getAnchor().height()) <= 0; h = h.add(1)) {
+            assertEquals(memberStore.hash(h), joinerStore.hash(h), "block: " + h);
+        }
+        return state;
     }
 
     private Terminal member(Member to) {

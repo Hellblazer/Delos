@@ -180,17 +180,10 @@ public interface ConsensusEngine {
     void recover(HashedCertifiedBlock anchor);
 
     /**
-     * Restore consensus state from persistent storage.
-     * <p>
-     * This method rebuilds the consensus engine's in-memory state from the block store after a restart. It is
-     * called during engine initialization to restore the last known committed state.
-     * </p>
-     * <p>
-     * <strong>Visibility Note:</strong> This method was promoted from private to public as part of the ConsensusEngine
-     * interface extraction. It represents a legitimate bootstrap entry point.
-     * </p>
+     * Rebuild the engine's in-memory consensus state on a checkpoint whose application state has been restored.
      *
-     * @throws IllegalStateException if restoration fails due to corrupted state or missing blocks
+     * @param checkpoint the checkpoint block that was restored
+     * @throws IllegalStateException if the store lacks the genesis block or the view of the checkpoint
      */
-    void restore() throws IllegalStateException;
+    void restore(HashedCertifiedBlock checkpoint) throws IllegalStateException;
 }

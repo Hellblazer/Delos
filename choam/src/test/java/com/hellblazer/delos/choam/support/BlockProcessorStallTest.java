@@ -1,0 +1,111 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.choam.support;
+
+import com.hellblazer.delos.choam.Parameters;
+import com.hellblazer.delos.choam.TestChain;
+import com.hellblazer.delos.context.StaticContext;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.membership.impl.SigningMemberImpl;
+import com.hellblazer.delos.utils.Utils;
+import org.h2.mvstore.MVStore;
+import org.joou.ULong;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The consumer puts a block that is above the next height back in the queue. A queue that holds only such blocks makes
+ * no progress, and must be reported as a stall in the same way as an empty one.
+ *
+ * @author hal.hildebrand
+ */
+public class BlockProcessorStallTest {
+    private final AtomicBoolean                         started = new AtomicBoolean(true);
+    private final CompletableFuture<StallDetectedEvent> stalled = new CompletableFuture<>();
+    private       BlockChainStateHolder                 state;
+    private       BlockProcessorImpl                    processor;
+    private       MVBlockStore                          store;
+
+    @BeforeEach
+    public void before() {
+        store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
+        new TestChain(store).genesis().userBlocks(4);
+        SigningMember member = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
+        var params = Parameters.newBuilder()
+                               .build(Parameters.RuntimeParameters.newBuilder()
+                                                                  .setContext(new StaticContext<Member>(
+                                                                  DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
+                                                                  List.of(member), 3))
+                                                                  .setMember(member)
+                                                                  .setProcessor(
+                                                                  Parameters.RuntimeParameters.NOOP_PROCESSOR)
+                                                                  .setRestorer(
+                                                                  Parameters.RuntimeParameters.NOOP_RESTORER)
+                                                                  .build());
+        state = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 100);
+        state.setHead(block(1));
+        processor = new BlockProcessorImpl(state.getPendingQueue(), started, params, state.getHeadRef(), next -> {
+            var expected = state.getHead().height().add(1);
+            if (next.height().equals(expected)) {
+                state.setHead(next);
+            } else if (next.height().compareTo(expected) > 0) {
+                state.addPending(next);
+            }
+        });
+        processor.setStallListener(stalled::complete);
+    }
+
+    @AfterEach
+    public void after() {
+        started.set(false);
+        processor.stop();
+    }
+
+    @Test
+    public void reportsGapAsStall() throws Exception {
+        state.addPending(block(2));
+        state.addPending(block(4));
+
+        processor.start();
+
+        assertEquals(ULong.valueOf(2), stalled.get(60, TimeUnit.SECONDS).lastProcessedHeight());
+        assertTrue(Utils.waitForCondition(10_000, 1, () -> state.getPendingSize() == 1), "the waiting block is kept");
+    }
+
+    /** An idle node is reported once. A block it cannot reach is reported again, however long it was idle before */
+    @Test
+    public void reportsGapAfterIdle() throws Exception {
+        var idle = new CompletableFuture<StallDetectedEvent>();
+        processor.setStallListener(event -> {
+            if (!idle.complete(event)) {
+                stalled.complete(event);
+            }
+        });
+        processor.start();
+        idle.get(60, TimeUnit.SECONDS);
+
+        state.addPending(block(3));
+
+        assertEquals(ULong.valueOf(1), stalled.get(60, TimeUnit.SECONDS).lastProcessedHeight());
+    }
+
+    private HashedCertifiedBlock block(int height) {
+        return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, store.getCertifiedBlock(ULong.valueOf(height)));
+    }
+}

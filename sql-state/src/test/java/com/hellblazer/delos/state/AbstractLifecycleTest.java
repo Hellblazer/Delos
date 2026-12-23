@@ -69,10 +69,10 @@ abstract public class AbstractLifecycleTest {
     "Give me food or give me slack or kill me".getBytes());
     protected final        AtomicReference<ULong>       checkpointHeight = new AtomicReference<>();
     protected final        Map<Member, SqlStateMachine> updaters         = new HashMap<>();
-    /** Height of the checkpoint the test subject restored, null if it restored none */
-    protected final        AtomicReference<ULong>       subjectRestored   = new AtomicReference<>();
-    /** Height of the first block the test subject's state machine processed */
-    protected final        AtomicReference<ULong>       subjectFirstBlock = new AtomicReference<>();
+    /** Heights of the checkpoints the test subject restored */
+    protected final        List<ULong>                  subjectRestored  = new CopyOnWriteArrayList<>();
+    /** Heights of the blocks the test subject's state machine processed, in order */
+    protected final        List<ULong>                  subjectApplied   = new CopyOnWriteArrayList<>();
     //    static {
     //        ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(Session.class)).setLevel(Level.TRACE);
     //        ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(CHOAM.class)).setLevel(Level.TRACE);
@@ -291,9 +291,7 @@ abstract public class AbstractLifecycleTest {
 
     protected void pre() throws Exception {
 
-        final Duration timeout = Duration.ofSeconds(6);
         transactioneers = new ArrayList<>();
-        final CountDownLatch countdown = new CountDownLatch(1);
 
         routers.entrySet()
                .stream()
@@ -305,8 +303,6 @@ abstract public class AbstractLifecycleTest {
               .filter(e -> !e.getKey().equals(testSubject.getId()))
               .map(Map.Entry::getValue)
               .forEach(CHOAM::start);
-
-        var txneer = updaters.get(members.getLast());
 
         final var activated = Utils.waitForCondition(IS_CI ? 60_000 : 30_000, 1_000, () -> choams.entrySet()
                                                                                 .stream()
@@ -324,12 +320,21 @@ abstract public class AbstractLifecycleTest {
                                                                        .map(CHOAM::logState)
                                                                        .toList()));
 
+        transact();
+    }
+
+    /** Execute one transaction that changes every row, and wait for it to complete */
+    protected void transact() throws Exception {
+        final Duration timeout = Duration.ofSeconds(6);
+        final CountDownLatch countdown = new CountDownLatch(1);
+        var txneer = updaters.get(members.getLast());
         var mutator = txneer.getMutator(choams.get(members.getLast().getId()).getSession());
-        transactioneers.add(
-        new Transactioneer(scheduler, () -> update(entropy, mutator), mutator, timeout, 1, countdown));
+        var transactioneer = new Transactioneer(scheduler, () -> update(entropy, mutator), mutator, timeout, 1,
+                                                countdown);
+        transactioneers.add(transactioneer);
         System.out.println("Transaction member: " + members.getLast().getId());
         System.out.println("Starting txns");
-        transactioneers.forEach(Transactioneer::start);
+        transactioneer.start();
         var success = countdown.await(60, TimeUnit.SECONDS);
         assertTrue(success, "Did not complete transactions: " + (transactioneers.stream()
                                                                                 .mapToInt(Transactioneer::completed)
@@ -367,7 +372,7 @@ abstract public class AbstractLifecycleTest {
                                                        .setCommunications(routers.get(m.getId()))
                                                        .setCheckpointer(wrap(up))
                                                        .setRestorer(testSubject ? recordRestore(up) : up.getBootstrapper())
-                                                       .setProcessor(testSubject ? recordFirstBlock(up) : up.getExecutor())
+                                                       .setProcessor(testSubject ? recordApplied(up) : up.getExecutor())
                                                        .build()));
     }
 
@@ -400,17 +405,17 @@ abstract public class AbstractLifecycleTest {
 
     private BiConsumer<HashedBlock, CheckpointState> recordRestore(SqlStateMachine up) {
         return (block, state) -> {
-            subjectRestored.set(block.height());
+            subjectRestored.add(block.height());
             up.getBootstrapper().accept(block, state);
         };
     }
 
-    private TransactionExecutor recordFirstBlock(SqlStateMachine up) {
+    private TransactionExecutor recordApplied(SqlStateMachine up) {
         final var delegate = up.getExecutor();
         return new TransactionExecutor() {
             @Override
             public void beginBlock(ULong height, Digest hash) {
-                subjectFirstBlock.compareAndSet(null, height);
+                subjectApplied.add(height);
                 delegate.beginBlock(height, hash);
             }
 
@@ -427,7 +432,7 @@ abstract public class AbstractLifecycleTest {
 
             @Override
             public void genesis(Digest hash, List<Transaction> initialization) {
-                subjectFirstBlock.compareAndSet(null, ULong.valueOf(0));
+                subjectApplied.add(ULong.valueOf(0));
                 delegate.genesis(hash, initialization);
             }
         };
