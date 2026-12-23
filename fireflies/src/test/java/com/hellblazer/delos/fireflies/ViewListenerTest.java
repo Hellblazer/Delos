@@ -758,16 +758,51 @@ public class ViewListenerTest {
             }
         });
         var notifications = new ArrayList<CompletableFuture<Void>>();
+        // notifyListeners never throws: a failure to walk the registrations shows only as its ERROR
+        var errors = new CopyOnWriteArrayList<String>();
+        var appender = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getLevel() == Level.ERROR) {
+                    errors.add(event.getFormattedMessage() + " " + event.getThrowableProxy().getClassName());
+                }
+            }
+        };
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(View.class);
+        appender.start();
+        logger.addAppender(appender);
         try {
             assertTrue(churning.await(10, TimeUnit.SECONDS));
             for (var i = 0; i < 100; i++) {
-                notifications.addAll(assertDoesNotThrow(() -> announce(view)));
+                notifications.addAll(announce(view));
             }
         } finally {
             running.set(false);
             churn.join(Duration.ofSeconds(10));
+            logger.detachAppender(appender);
         }
+        assertEquals(List.of(), errors);
         join(notifications);
+    }
+
+    @Test
+    public void startCannotReviveAViewThatIsStopping() throws Exception {
+        create(1);
+        var view = views.getFirst();
+        startAndAwaitFirstView(view);
+        var stopper = Thread.ofPlatform().unstarted(view::stop);
+        // Holding the monitor keeps stop() part way through; this thread may still enter start()
+        synchronized (view.announcements) {
+            stopper.start();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (stopper.getState() != Thread.State.BLOCKED) {
+                assertTrue(System.nanoTime() < deadline, "stop() did not reach the monitor: " + stopper.getState());
+                Thread.onSpinWait();
+            }
+            view.start(new CompletableFuture<>(), Duration.ofMillis(5), List.of());
+        }
+        assertTrue(stopper.join(Duration.ofSeconds(10)), "stop() did not finish");
+        assertFalse(view.started.get(), "start() revived a View that was stopping");
     }
 
     /**

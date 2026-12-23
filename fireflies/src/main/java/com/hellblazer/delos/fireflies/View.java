@@ -737,7 +737,7 @@ public class View {
         Thread.ofVirtual().start(Utils.wrapped(() -> gossip(duration), log));
     }
 
-    /** Has no callers; whether to wire it in or remove it is undecided. */
+    /** Nothing calls this method, and CLEAR_OBSERVATIONS is used only here. */
     void scheduleClearObservations() {
         if (!started.get()) {
             return;
