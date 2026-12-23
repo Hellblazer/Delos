@@ -34,7 +34,9 @@ import java.util.function.Consumer;
  */
 public class BlockProcessorImpl implements BlockProcessor {
     private static final Logger log = LoggerFactory.getLogger(BlockProcessorImpl.class);
-    private static final int MAX_EMPTY_POLLS = 10; // ~5 seconds at 500ms poll + 100ms sleep
+    private static final int MAX_EMPTY_POLLS      = 10; // ~5 seconds at 500ms poll + 100ms sleep
+    private static final int WAIT_MS              = 10; // pause when the lowest pending block is above the next height
+    private static final int WAITS_PER_EMPTY_POLL = 60; // waits that last as long as one empty poll
 
     private final AtomicReference<HashedCertifiedBlock> head;
     private final Consumer<HashedCertifiedBlock> blockConsumer;
@@ -121,11 +123,13 @@ public class BlockProcessorImpl implements BlockProcessor {
      * <p>
      * This method runs in a dedicated virtual thread and continuously:
      * 1. Polls the pending queue for new blocks (500ms timeout)
-     * 2. Detects consumer stall (> 5 seconds of empty polls)
+     * 2. Detects consumer stall (> 5 seconds without a block that advances the head)
      * 3. Consumes valid blocks with proper locking
      * 4. Handles interruption gracefully during shutdown
      */
     private void consumer() {
+        int waits = 0;
+        boolean waiting = false; // the queue holds only blocks above the next height
         try {
             while (started.get()) {
                 HashedCertifiedBlock next = null;
@@ -144,48 +148,82 @@ public class BlockProcessorImpl implements BlockProcessor {
                     return;
                 }
                 if (next == null) {
-                    int count = emptyPolls.incrementAndGet();
-                    if (count == MAX_EMPTY_POLLS) {
-                        log.warn("Consumer stall detected: {} empty polls (~5 seconds) on: {}", count,
-                                 params.member().getId());
-                        // Emit stall event to listener (if registered)
-                        var listener = stallListener; // Local copy for thread safety
-                        if (listener != null) {
-                            try {
-                                var event = new StallDetectedEvent(head.get().height(),
-                                                                   Duration.ofMillis(count * 600L), // poll + sleep time
-                                                                   count, params.context());
-                                listener.accept(event);
-                            } catch (Throwable t) {
-                                log.error("Error in stall listener callback on: {}", params.member().getId(), t);
-                            }
-                        }
-                    } else if (count > MAX_EMPTY_POLLS && count % 5 == 0) {
-                        log.warn("Consumer still stalled: {} empty polls on: {}", count, params.member().getId());
-                    }
-                    try {
-                        Thread.sleep(100);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        if (!started.get()) {
-                            log.debug("Consumer thread interrupted during sleep on: {}", params.member().getId());
-                        } else {
-                            log.warn("Consumer thread interrupted during sleep on: {}", params.member().getId(), e);
-                        }
+                    waiting = false;
+                    noProgress();
+                    if (!pause(100)) {
                         return;
                     }
                     continue;
                 }
-                emptyPolls.set(0);
+                final var before = head.get();
                 try {
                     processBlock(next);
                 } catch (Throwable t) {
                     log.error("Error consuming block: {} hash: {} height: {} on: {}", next.block.getBodyCase(),
                               next.hash, next.height(), params.member().getId(), t);
                 }
+                if (head.get() != before) {
+                    emptyPolls.set(0);
+                    waiting = false;
+                } else if (before.height() == null || next.height().compareTo(before.height()) > 0) {
+                    // The block is waiting for the one below it, and is back in the queue. Only a block that advances
+                    // the head is progress; a queue of waiting blocks is as stalled as an empty one. It is a new stall,
+                    // though: a node that was idle until now has lost nothing.
+                    if (!waiting) {
+                        waiting = true;
+                        waits = 0;
+                        emptyPolls.set(0);
+                    }
+                    if (++waits == WAITS_PER_EMPTY_POLL) {
+                        waits = 0;
+                        noProgress();
+                    }
+                    if (!pause(WAIT_MS)) {
+                        return;
+                    }
+                }
             }
         } finally {
             log.debug("Consumer thread exiting on: {}", params.member().getId());
+        }
+    }
+
+    /** Count one empty poll, and tell the listener when there have been enough of them to call it a stall */
+    private void noProgress() {
+        int count = emptyPolls.incrementAndGet();
+        if (count == MAX_EMPTY_POLLS) {
+            log.warn("Consumer stall detected: {} empty polls (~5 seconds) pending: {} on: {}", count, pending.size(),
+                     params.member().getId());
+            // Emit stall event to listener (if registered)
+            var listener = stallListener; // Local copy for thread safety
+            if (listener != null) {
+                try {
+                    var event = new StallDetectedEvent(head.get().height(),
+                                                       Duration.ofMillis(count * 600L), // poll + sleep time
+                                                       count, params.context());
+                    listener.accept(event);
+                } catch (Throwable t) {
+                    log.error("Error in stall listener callback on: {}", params.member().getId(), t);
+                }
+            }
+        } else if (count > MAX_EMPTY_POLLS && count % 5 == 0) {
+            log.warn("Consumer still stalled: {} empty polls on: {}", count, params.member().getId());
+        }
+    }
+
+    /** @return false if interrupted, and the consumer should exit */
+    private boolean pause(long millis) {
+        try {
+            Thread.sleep(millis);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (!started.get()) {
+                log.debug("Consumer thread interrupted during sleep on: {}", params.member().getId());
+            } else {
+                log.warn("Consumer thread interrupted during sleep on: {}", params.member().getId(), e);
+            }
+            return false;
         }
     }
 

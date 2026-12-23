@@ -111,9 +111,9 @@ public class BlockDispatcher {
         }
         case CHECKPOINT: {
             params.processor().beginBlock(h.height(), h.hash);
-            ULong lastCheckpoint = checkpointManager.currentCheckpoint().height();
+            var preceding = checkpointManager.currentCheckpoint();
             ((CheckpointManagerImpl) checkpointManager).updateCheckpoint(h);
-            store.gcFrom(h.height(), lastCheckpoint.add(1));
+            collectBelow(preceding);
         }
         default:
             break;
@@ -121,5 +121,17 @@ public class BlockDispatcher {
         params.processor().endBlock(h.height(), h.hash);
         log.info("End block: {} hash: {} height: {} on: {}", h.block.getBodyCase(), h.hash, h.height(),
                  params.member().getId());
+    }
+
+    /**
+     * Collect the blocks between the preceding checkpoint and the one before it. The blocks above the preceding
+     * checkpoint are retained: a joining node whose anchor is below the new checkpoint is given the preceding one to
+     * bootstrap from ({@link RecoveryCoordinator#buildSyncState}), and needs every block from there up to its anchor.
+     */
+    private void collectBelow(HashedCertifiedBlock preceding) {
+        if (preceding.height().equals(ULong.valueOf(0))) {
+            return; // genesis, nothing below it
+        }
+        store.gcFrom(preceding.height(), ULong.valueOf(preceding.block.getHeader().getLastCheckpoint()).add(1));
     }
 }

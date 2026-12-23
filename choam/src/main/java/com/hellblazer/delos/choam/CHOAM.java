@@ -270,6 +270,11 @@ public class CHOAM implements ConsensusEngine {
                  event.emptyPollCount(), event.lastProcessedHeight(), event.stallDuration(),
                  params.member().getId());
 
+        if (awaitingFirstView() && blockChainState.getPendingSize() > 0) {
+            failUnlessAdvanced(event.lastProcessedHeight());
+            return;
+        }
+
         // Diagnose root cause
         var cause = stallDiagnostics.diagnose(event);
         log.info("Stall diagnosed as {} on: {}", cause, params.member().getId());
@@ -277,6 +282,31 @@ public class CHOAM implements ConsensusEngine {
         // Initiate recovery
         var strategy = StallRecoveryStrategy.forCause(cause);
         strategy.recover(this, event, cause);
+    }
+
+    /**
+     * A node that has synchronized, and is not active until it applies its first view change
+     */
+    private boolean awaitingFirstView() {
+        return transitions.fsm().getCurrentState() == Mercantile.OPERATIONAL
+        && !(committeeState.getCommittee() instanceof Administration);
+    }
+
+    /**
+     * This node holds only blocks above its next height. Fail it if the missing block has not arrived by the time gossip
+     * has dropped every message now in flight, since after that nothing will bring it.
+     */
+    private void failUnlessAdvanced(ULong height) {
+        var patience = params.producer().gossipDuration().multipliedBy(params.context().timeToLive());
+        log.warn("Joining node is missing the block after: {} pending: {}, waiting: {} on: {}", height,
+                 blockChainState.getPendingSize(), patience, params.member().getId());
+        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+            if (controlState.isStarted() && awaitingFirstView() && Objects.equals(height, currentHeight())) {
+                log.error("Joining node cannot get past: {}, the block after it never arrived on: {}", height,
+                          params.member().getId());
+                transitions.fail();
+            }
+        }, log)), patience.toNanos(), TimeUnit.NANOSECONDS);
     }
 
     /**
@@ -959,13 +989,13 @@ public class CHOAM implements ConsensusEngine {
     }
 
     @Override
-    public void restore() throws IllegalStateException {
-        stateRestorer.restore();
+    public void restore(HashedCertifiedBlock checkpoint) throws IllegalStateException {
+        stateRestorer.restore(checkpoint);
     }
 
     private void restoreFrom(HashedCertifiedBlock block, CheckpointState checkpoint) {
         checkpointManager.restoreFromCheckpoint(block, checkpoint);
-        restore();
+        restore(block);
     }
 
     public void rotateViewKeys() {

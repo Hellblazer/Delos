@@ -75,9 +75,11 @@ public class SynchronizedBlockValidator {
      * </ul>
      * <p>
      * Blocks that pass validation are deferred to the pending queue for processing by the block
-     * processor. Invalid blocks are rejected with error logging.
+     * processor.
      *
      * @param certifiedBlock the certified block to validate and process
+     * @throws IllegalStateException if the block is not linked to the head or not certified. The node cannot get past
+     *                               such a block, so its synchronization has failed.
      */
     public void processSynchronizedBlock(CertifiedBlock certifiedBlock) {
         if (!controlState.isStarted()) {
@@ -125,10 +127,8 @@ public class SynchronizedBlockValidator {
                 }
             }
             if (!previousBlock.hash.equals(prev)) {
-                log.error(
-                "Protocol violation on: {}. New block does not refer to current block hash. Should be: {} and next block's prev is: {}, current height: {} next height: {} on: {}",
-                params.member().getId(), previousBlock.hash, prev, prevHeight, hcb.height(), params.member().getId());
-                return;
+                throw violation("does not refer to the current block: %s height: %s but to: %s".formatted(
+                previousBlock.hash, prevHeight, prev), hcb);
             }
             final var c = committeeState.getCommittee();
             if (c == null) {
@@ -137,9 +137,7 @@ public class SynchronizedBlockValidator {
                 return;
             }
             if (!c.validate(hcb)) {
-                log.error("Protocol violation. New block is not validated: {} hash: {} on: {}", hcb.block.getBodyCase(),
-                          hcb.hash, params.member().getId());
-                return;
+                throw violation("is not certified by its committee", hcb);
             }
         } else {
             if (!block.hasGenesis()) {
@@ -158,9 +156,7 @@ public class SynchronizedBlockValidator {
                 return;
             }
             if (!c.validateRegeneration(hcb)) {
-                log.error("Protocol violation. Genesis block is not validated: {} hash {} on: {}",
-                          hcb.block.getBodyCase(), hcb.hash, params.member().getId());
-                return;
+                throw violation("is not certified by the genesis committee", hcb);
             }
         }
         log.info("Deferring block on: {}. Block: {} hash: {} height is {}", params.member().getId(),
@@ -169,5 +165,13 @@ public class SynchronizedBlockValidator {
             log.warn("Rejected pending block: {} hash: {} height: {} on: {}", hcb.block.getBodyCase(), hcb.hash,
                      hcb.height(), params.member().getId());
         }
+    }
+
+    private IllegalStateException violation(String reason, HashedCertifiedBlock block) {
+        return new IllegalStateException(
+        "Protocol violation, synchronized block: %s hash: %s height: %s %s on: %s".formatted(block.block.getBodyCase(),
+                                                                                             block.hash, block.height(),
+                                                                                             reason, params.member()
+                                                                                                           .getId()));
     }
 }

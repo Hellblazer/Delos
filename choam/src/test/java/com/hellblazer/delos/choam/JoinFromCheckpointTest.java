@@ -1,0 +1,621 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.choam;
+
+import com.google.protobuf.Empty;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.StringValue;
+import com.hellblazer.delos.archipelago.LocalServer;
+import com.hellblazer.delos.archipelago.Router;
+import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
+import com.hellblazer.delos.archipelago.ServerConnectionCache;
+import com.hellblazer.delos.bloomFilters.BloomFilter;
+import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.comm.Concierge;
+import com.hellblazer.delos.choam.comm.Terminal;
+import com.hellblazer.delos.choam.comm.TerminalClient;
+import com.hellblazer.delos.choam.comm.TerminalServer;
+import com.hellblazer.delos.choam.fsm.Combine.Mercantile;
+import com.hellblazer.delos.choam.proto.*;
+import com.hellblazer.delos.choam.support.*;
+import com.hellblazer.delos.context.StaticContext;
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Signer;
+import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.utils.Utils;
+import org.h2.mvstore.MVStore;
+import org.joou.ULong;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
+import org.mockito.stubbing.Answer;
+import org.slf4j.LoggerFactory;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.KeyPair;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.UnaryOperator;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
+
+import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+/**
+ * A real CHOAM joins from a checkpoint, over the real block processor. The members are stubs that answer from one
+ * certified chain, so which checkpoint each of them has reached, and which block the joiner takes as its anchor, are
+ * set by the test and not by timing.
+ * <p>
+ * The replicated state is a list of the transactions executed. A joiner that skips a block, or applies one twice, ends
+ * with a different list.
+ * <pre>
+ *  0 genesis   1 checkpoint   2 txn   3 view      4 txn    5 txn    6 CHECKPOINT (preceding)
+ *  7 txn       8 view         9 txn  10 CHECKPOINT (latest)  11 txn  12 txn  13 view
+ * </pre>
+ *
+ * @author hal.hildebrand
+ */
+public class JoinFromCheckpointTest {
+    private static final int             CARDINALITY = 5;
+    private static final int             DEADLINE_MS = 60_000;
+    private static final int             PRECEDING   = 6;
+    private static final int             LATEST      = 10;
+    private static final int             LAST        = 13;
+    private static final DigestAlgorithm ALGO        = DigestAlgorithm.DEFAULT;
+
+    private final List<String>                     ledger   = new ArrayList<>();
+    private final List<String>                     replica  = Collections.synchronizedList(new ArrayList<>());
+    private final List<Long>                       applied  = Collections.synchronizedList(new ArrayList<>());
+    private final List<Long>                       restored = Collections.synchronizedList(new ArrayList<>());
+    private final Map<Member, KeyPair>             keys     = new HashMap<>();
+    private final Map<Member, Voter>               voters   = new HashMap<>();
+    private final List<Router>                     routers  = new ArrayList<>();
+    private       List<SigningMember>              members;
+    private       List<SigningMember>              committee;
+    private       StaticContext<Member>            context;
+    private       BlockStore                       store;
+    private       BlockChainStateHolder            chainState;
+    private       CheckpointManagerImpl            checkpoints;
+    private       HashedCertifiedBlock             head;
+    private       HashedCertifiedBlock             view;
+    private       Parameters.Builder               params;
+    private       ExecutorService                  executor;
+    private       CHOAM                            joiner;
+
+    @BeforeEach
+    public void before() throws Exception {
+        executor = Executors.newVirtualThreadPerTaskExecutor();
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(ALGO), entropy);
+        members = IntStream.range(0, CARDINALITY)
+                           .mapToObj(_ -> (SigningMember) new ControlledIdentifierMember(stereotomy.newIdentifier()))
+                           .toList();
+        committee = members.subList(0, CARDINALITY - 1);
+        committee.forEach(m -> keys.put(m, SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)));
+        context = new StaticContext<>(ALGO.getOrigin(), 0.2, new ArrayList<Member>(members), 3);
+        params = Parameters.newBuilder()
+                           .setGenesisViewId(ALGO.getOrigin())
+                           .setGossipDuration(Duration.ofMillis(5))
+                           .setProducer(Parameters.ProducerParameters.newBuilder()
+                                                                     .setGossipDuration(Duration.ofMillis(5))
+                                                                     .build());
+        params.getProducer().ethereal().setSigner(members.getLast());
+
+        store = new MVBlockStore(ALGO, new MVStore.Builder().open());
+        chainState = new BlockChainStateHolder(ALGO, 100);
+        var memberParams = params.build(runtime(members.getFirst()).build());
+        checkpoints = new CheckpointManagerImpl(store, memberParams);
+
+        var origin = new HashedCertifiedBlock.NullBlock(ALGO);
+        head = view = new HashedCertifiedBlock(ALGO, CertifiedBlock.newBuilder()
+                                                                   .setBlock(CHOAM.genesis(ALGO.getOrigin(),
+                                                                                           joins(keys), origin, origin,
+                                                                                           memberParams, origin,
+                                                                                           List.of()))
+                                                                   .build());
+        store.put(head);
+        chainState.setGenesis(head);
+        checkpoints.updateCheckpoint(head);
+
+        checkpoint();
+        transaction();
+        viewChange();
+        transaction();
+        transaction();
+        checkpoint();
+        transaction();
+        viewChange();
+        transaction();
+        checkpoint();
+        transaction();
+        transaction();
+        viewChange();
+        assertEquals(LAST, head.height().longValue());
+
+        final var prefix = UUID.randomUUID().toString();
+        for (var member : committee) {
+            var voter = new Voter(memberParams);
+            voter.reached(LATEST);
+            voters.put(member, voter);
+            var router = router(prefix, member);
+            router.create(member, context.getId(), (Concierge) voter, ConciergeService.class.getCanonicalName(),
+                          r -> new TerminalServer(router.getClientIdentityProvider(), null, r),
+                          TerminalClient.getCreate(null), Terminal.getLocalLoopback(member, voter));
+            router.start();
+        }
+        var router = router(prefix, members.getLast());
+        joiner = new CHOAM(params.setGenerateGenesis(false)
+                                 .build(runtime(members.getLast()).setCommunications(router)
+                                                                  .setProcessor(new Replica())
+                                                                  .setRestorer(this::restore)
+                                                                  .build()));
+        router.start();
+    }
+
+    @AfterEach
+    public void after() {
+        joiner.stop();
+        routers.forEach(r -> r.close(Duration.ofSeconds(0)));
+        executor.shutdownNow();
+    }
+
+    @Test
+    public void anchoredOnCheckpoint() {
+        joinAt(LATEST);
+        assertReplayedFrom(LATEST);
+    }
+
+    @Test
+    public void anchoredOnCheckpointNoVoterHasReached() {
+        voters.values().forEach(v -> v.reached(PRECEDING));
+        joinAt(LATEST);
+        assertReplayedFrom(PRECEDING);
+    }
+
+    @Test
+    public void anchoredAfterCheckpoint() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+    }
+
+    @Test
+    public void anchoredAfterCheckpointNoVoterHasReached() {
+        voters.values().forEach(v -> v.reached(PRECEDING));
+        joinAt(LATEST + 1);
+        assertReplayedFrom(PRECEDING);
+    }
+
+    /** The members have accepted a further checkpoint since the joiner picked its anchor */
+    @Test
+    public void anchoredBeforeCheckpointEveryVoterHasReached() {
+        joinAt(LATEST - 1);
+        assertReplayedFrom(PRECEDING);
+    }
+
+    @Test
+    public void oneVoterAhead() {
+        voters.values().forEach(v -> v.reached(PRECEDING));
+        voters.get(committee.getFirst()).reached(LATEST);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(PRECEDING);
+    }
+
+    /**
+     * The first member asked offers a checkpoint of its own making, later than the real one and certified by keys it
+     * made up. It is at the height of the anchor, so there is no block between the two to give it away.
+     */
+    @Test
+    public void refusesCheckpointOneVoterFabricates() throws Exception {
+        for (var voter : voters.values()) {
+            voter.fabricate(LATEST + 2);
+        }
+        var forger = forgeFirstReply();
+        joinAt(LATEST + 2);
+        assertReplayedFrom(LATEST);
+        assertTrue(forger.get());
+    }
+
+    /**
+     * Repeated, since the order in which the votes are counted is not that in which they arrive. The view of this
+     * checkpoint is the first after genesis, so there is no view chain to fetch that would bring the real genesis along.
+     */
+    @RepeatedTest(20)
+    public void refusesGenesisOneVoterFabricates() {
+        for (var voter : voters.values()) {
+            voter.reached(PRECEDING);
+            voter.forgery = i -> i.toBuilder().setGenesis(forged(i.getGenesis())).build();
+        }
+        var forger = forgeFirstReply();
+        joinAt(PRECEDING + 1);
+        assertReplayedFrom(PRECEDING);
+        assertTrue(forger.get());
+    }
+
+    /** The joiner samples some of the members, so the forger is the first it asks */
+    private AtomicBoolean forgeFirstReply() {
+        var forged = new AtomicBoolean();
+        voters.values()
+              .forEach(v -> v.initial = i -> forged.compareAndSet(false, true) ? v.forgery.apply(i) : i);
+        return forged;
+    }
+
+    /** The first member asked for the blocks below the anchor answers with blocks that are not in its chain */
+    @Test
+    public void ignoresFabricatedAnchorChain() {
+        var first = new AtomicBoolean(true);
+        voters.values().forEach(v -> v.anchorChain = b -> first.compareAndSet(true, false) ? forged(b) : b);
+        joinAt(LATEST + 2);
+        assertReplayedFrom(LATEST);
+        assertFalse(first.get());
+    }
+
+    @Test
+    public void ignoresFabricatedViewChain() {
+        var first = new AtomicBoolean(true);
+        voters.values().forEach(v -> v.viewChain = b -> first.compareAndSet(true, false) ? forged(b) : b);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        assertFalse(first.get());
+    }
+
+    /** The first block after the checkpoint is not certified, so nothing after the checkpoint can be applied */
+    @Test
+    public void failsWhenSynchronizedBlockIsNotCertified() {
+        uncertify(LATEST + 1);
+        joinAt(LATEST + 2);
+        assertFails(List.of());
+    }
+
+    /** No view change has happened when this checkpoint is made: its view is the one the genesis block sets up */
+    @Test
+    public void restoresCheckpointInGenesisView() {
+        voters.values().forEach(v -> v.reached(1));
+        joinAt(2);
+        assertReplayedFrom(1);
+    }
+
+    /**
+     * The blocks below the anchor and the view chain can both be complete before the state of the checkpoint is. Here
+     * the members withhold the state until the joiner has validated the two.
+     */
+    @Test
+    public void validatesChainsBeforeCheckpointIsAssembled() throws Exception {
+        var validated = new CountDownLatch(2);
+        Answer<?> validation = invocation -> {
+            try {
+                return invocation.callRealMethod();
+            } finally {
+                validated.countDown();
+            }
+        };
+        voters.values().forEach(v -> v.withhold = validated);
+        var joinerStore = spy(new MVBlockStore(ALGO, new MVStore.Builder().open()));
+        doAnswer(validation).when(joinerStore).validateViewChain(any());
+        doAnswer(validation).when(joinerStore).validate(any(), any());
+        @SuppressWarnings("unchecked")
+        CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
+        when(comms.connect(any())).thenAnswer(connect -> terminal(connect.getArgument(0, Member.class)));
+        try (var scheduler = Executors.newScheduledThreadPool(CARDINALITY, Thread.ofVirtual().factory())) {
+            var state = new Bootstrapper(block(LATEST + 2), params.build(runtime(members.getLast()).build()),
+                                         joinerStore, comms, scheduler).synchronize()
+                                                                       .get(DEADLINE_MS, TimeUnit.MILLISECONDS);
+            assertEquals(block(LATEST).hash, state.lastCheckpoint().hash);
+            assertEquals(0, validated.getCount());
+        }
+    }
+
+    private Terminal terminal(Member to) {
+        var voter = voters.getOrDefault(to, voters.get(committee.getFirst()));
+        var from = members.getLast().getId();
+        var client = mock(Terminal.class);
+        when(client.getMember()).thenReturn(to);
+        when(client.sync(any())).then(i -> voter.sync(i.getArgument(0), from));
+        when(client.fetch(any())).then(i -> voter.fetch(i.getArgument(0), from));
+        when(client.fetchBlocks(any())).then(i -> voter.fetchBlocks(i.getArgument(0), from));
+        when(client.fetchViewChain(any())).then(i -> voter.fetchViewChain(i.getArgument(0), from));
+        return client;
+    }
+
+    /** The genesis block of this chain carries no certifications */
+    @Test
+    public void failsWhenGenesisIsNotCertified() {
+        voters.values().forEach(v -> v.reached(0));
+        joinAt(2);
+        assertFails(List.of());
+    }
+
+    /** A block is refused while blocks above it wait for it */
+    @Test
+    public void failsWhenBlockBelowPendingNeverArrives() {
+        uncertify(LATEST + 2);
+        joinAt(LATEST + 1);
+        assertFails(List.of(LATEST + 1L));
+    }
+
+    private void assertFails(List<Long> heights) {
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::failed),
+                   "Neither joined nor failed, applied: " + applied + " " + joiner.logState());
+        assertEquals(heights, List.copyOf(applied));
+    }
+
+    private void uncertify(int height) {
+        store.put(new HashedCertifiedBlock(ALGO, block(height).certifiedBlock.toBuilder()
+                                                                             .clearCertifications()
+                                                                             .build()));
+    }
+
+    private static CertifiedBlock forged(CertifiedBlock original) {
+        var forged = original.toBuilder();
+        forged.getBlockBuilder().getHeaderBuilder().setBodyHash(ALGO.digest("forged").toDigeste());
+        return forged.build();
+    }
+
+    private static Blocks forged(Blocks original) {
+        return Blocks.newBuilder()
+                     .addAllBlocks(original.getBlocksList().stream().map(b -> forged(b)).toList())
+                     .build();
+    }
+
+    /** Queue the blocks the joiner has from gossip, the lowest of which becomes its anchor, and start it */
+    private void joinAt(int anchor) {
+        LongStream.rangeClosed(anchor, LAST).forEach(h -> assertTrue(joiner.blockChainState().addPending(block(h))));
+        joiner.start();
+    }
+
+    private void assertReplayedFrom(int checkpoint) {
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
+                   "Did not reach: " + LAST + " applied: " + applied + " " + joiner.logState());
+        assertFalse(failed(), "Protocol failure, applied: " + applied);
+        assertEquals(block(0).hash, joiner.blockChainState().getGenesis().hash, "genesis");
+        assertEquals(List.of((long) checkpoint), restored, "restored checkpoint");
+        assertEquals(LongStream.rangeClosed(checkpoint + 1, LAST).boxed().toList(), List.copyOf(applied),
+                     "heights applied after the restore");
+        assertEquals(ledger, List.copyOf(replica), "replicated state");
+        assertEquals(LAST, joiner.currentHeight().longValue());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, joiner::active), joiner.logState());
+    }
+
+    private boolean failed() {
+        return joiner.getCurrentState() == Mercantile.PROTOCOL_FAILURE;
+    }
+
+    private HashedCertifiedBlock block(long height) {
+        return new HashedCertifiedBlock(ALGO, store.getCertifiedBlock(ULong.valueOf(height)));
+    }
+
+    private void restore(HashedBlock block, CheckpointState state) {
+        restored.add(block.height().longValue());
+        try (var is = state.assembled()) {
+            new String(is.readAllBytes(), StandardCharsets.UTF_8).lines().forEach(replica::add);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Router router(String prefix, SigningMember member) {
+        var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(30), executor);
+        routers.add(router);
+        return router;
+    }
+
+    private RuntimeParameters.Builder runtime(SigningMember member) {
+        return RuntimeParameters.newBuilder()
+                                .setContext(context)
+                                .setMember(member)
+                                .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                .setRestorer(RuntimeParameters.NOOP_RESTORER);
+    }
+
+    private static Map<Digest, Join> joins(Map<Member, KeyPair> keys) {
+        var joins = new HashMap<Digest, Join>();
+        keys.forEach((m, k) -> joins.put(m.getId(), Join.newBuilder()
+                                                        .setMember(SignedViewMember.newBuilder()
+                                                                                   .setVm(ViewMember.newBuilder()
+                                                                                                    .setId(m.getId()
+                                                                                                            .toDigeste())
+                                                                                                    .setConsensusKey(
+                                                                                                    bs(k.getPublic()))))
+                                                        .build()));
+        return joins;
+    }
+
+    private void transaction() {
+        var txn = "txn-" + ledger.size();
+        ledger.add(txn);
+        var body = Executions.newBuilder()
+                             .addAllExecutions(CHOAM.toGenesisData(List.of(StringValue.of(txn))))
+                             .build();
+        accept(Block.newBuilder().setHeader(header(body)).setExecutions(body).build());
+    }
+
+    private void viewChange() {
+        var body = CHOAM.reconfigure(ALGO.digest("view-" + head.height()), joins(keys), 0);
+        accept(Block.newBuilder().setHeader(header(body)).setReconfigure(body).build());
+        view = head;
+    }
+
+    private void checkpoint() throws IOException {
+        var file = File.createTempFile("ledger-", ".txt");
+        file.deleteOnExit();
+        Files.write(file.toPath(), ledger);
+        var body = checkpoints.createCheckpointAndGet(head.height().add(1), file);
+        accept(Block.newBuilder().setHeader(header(body)).setCheckpoint(body).build());
+        checkpoints.updateCheckpoint(head);
+    }
+
+    private Header header(com.google.protobuf.Message body) {
+        var checkpoint = checkpoints.currentCheckpoint();
+        return HashedBlock.buildHeader(ALGO, body, head.hash, head.height().add(1), checkpoint.height(),
+                                       checkpoint.hash, view.height(), view.hash);
+    }
+
+    private void accept(Block block) {
+        head = certify(block, keys);
+        store.put(head);
+    }
+
+    private static HashedCertifiedBlock certify(Block block, Map<Member, KeyPair> keys) {
+        var certified = CertifiedBlock.newBuilder().setBlock(block);
+        keys.forEach((m, k) -> {
+            Signer signer = new SignerImpl(k.getPrivate(), ULong.MIN);
+            certified.addCertifications(Certification.newBuilder()
+                                                     .setId(m.getId().toDigeste())
+                                                     .setSignature(
+                                                     signer.sign(block.getHeader().toByteString()).toSig()));
+        });
+        return new HashedCertifiedBlock(ALGO, certified.build());
+    }
+
+    /** The joiner's state machine */
+    private class Replica implements TransactionExecutor {
+        @Override
+        public void beginBlock(ULong height, Digest hash) {
+            applied.add(height.longValue());
+        }
+
+        @Override
+        @SuppressWarnings("rawtypes")
+        public void execute(int index, Digest hash, Transaction tx, CompletableFuture onComplete) {
+            try {
+                replica.add(StringValue.parseFrom(tx.getContent()).getValue());
+            } catch (InvalidProtocolBufferException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        public void genesis(Digest hash, List<Transaction> initialization) {
+            applied.add(0L);
+        }
+    }
+
+    /** A member, answering from the chain with the checkpoint it has reached */
+    private class Voter implements Concierge {
+        private final CheckpointManagerImpl reached;
+        private final RecoveryCoordinator   recovery;
+        private final Parameters            params;
+        private       UnaryOperator<Initial> initial     = i -> i;
+        private       UnaryOperator<Initial> forgery     = i -> i;
+        private       UnaryOperator<Blocks>  anchorChain = b -> b;
+        private       UnaryOperator<Blocks>  viewChain   = b -> b;
+        private       CheckpointManagerImpl  segments    = checkpoints;
+        private       CountDownLatch         withhold    = new CountDownLatch(0);
+
+        private Voter(Parameters params) {
+            this.params = params;
+            reached = new CheckpointManagerImpl(store, params);
+            recovery = new RecoveryCoordinator(chainState, reached, store, params.runtime(), null, null, null,
+                                               LoggerFactory.getLogger(JoinFromCheckpointTest.class), ALGO, null);
+        }
+
+        private void reached(int checkpoint) {
+            reached.updateCheckpoint(block(checkpoint));
+        }
+
+        /** Offer a checkpoint at this height, in a view whose members have other keys */
+        private void fabricate(int height) throws IOException {
+            var forgedKeys = new HashMap<Member, KeyPair>();
+            keys.keySet().forEach(m -> forgedKeys.put(m, SignatureAlgorithm.DEFAULT.generateKeyPair()));
+            var genuine = block(LATEST);
+            var reconfigure = CHOAM.reconfigure(ALGO.digest("forged view"), joins(forgedKeys), 0);
+            var forgedView = certify(Block.newBuilder()
+                                          .setHeader(HashedBlock.buildHeader(ALGO, reconfigure, ALGO.getOrigin(),
+                                                                             ULong.valueOf(8), ULong.valueOf(PRECEDING),
+                                                                             block(PRECEDING).hash, ULong.valueOf(3),
+                                                                             block(3).hash))
+                                          .setReconfigure(reconfigure)
+                                          .build(), forgedKeys);
+            segments = new CheckpointManagerImpl(new MVBlockStore(ALGO, new MVStore.Builder().open()), params);
+            segments.updateCheckpoint(genuine);
+            var file = File.createTempFile("forged-", ".txt");
+            file.deleteOnExit();
+            Files.writeString(file.toPath(), "forged state");
+            var body = segments.createCheckpointAndGet(ULong.valueOf(height), file);
+            var forged = certify(Block.newBuilder()
+                                      .setHeader(HashedBlock.buildHeader(ALGO, body, genuine.hash,
+                                                                         ULong.valueOf(height), genuine.height(),
+                                                                         genuine.hash, forgedView.height(),
+                                                                         forgedView.hash))
+                                      .setCheckpoint(body)
+                                      .build(), forgedKeys);
+            forgery = i -> i.toBuilder()
+                            .setCheckpoint(forged.certifiedBlock)
+                            .setCheckpointView(forgedView.certifiedBlock)
+                            .build();
+        }
+
+        @Override
+        public CheckpointSegments fetch(CheckpointReplication request, Digest from) {
+            try {
+                assertTrue(withhold.await(DEADLINE_MS, TimeUnit.MILLISECONDS));
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            var state = segments.getCheckpointState(ULong.valueOf(request.getCheckpoint()));
+            if (state == null) {
+                state = checkpoints.getCheckpointState(ULong.valueOf(request.getCheckpoint()));
+            }
+            if (state == null) {
+                return CheckpointSegments.getDefaultInstance();
+            }
+            return CheckpointSegments.newBuilder()
+                                     .addAllSegments(state.fetchSegments(
+                                     BloomFilter.from(request.getCheckpointSegments()), 10))
+                                     .build();
+        }
+
+        @Override
+        public Blocks fetchBlocks(BlockReplication request, Digest from) {
+            var blocks = Blocks.newBuilder();
+            store.fetchBlocks(BloomFilter.from(request.getBlocksBff()), blocks, 100, ULong.valueOf(request.getFrom()),
+                              ULong.valueOf(request.getTo()));
+            return anchorChain.apply(blocks.build());
+        }
+
+        @Override
+        public Blocks fetchViewChain(BlockReplication request, Digest from) {
+            var blocks = Blocks.newBuilder();
+            store.fetchViewChain(BloomFilter.from(request.getBlocksBff()), blocks, 100,
+                                 ULong.valueOf(request.getFrom()), ULong.valueOf(request.getTo()));
+            return viewChain.apply(blocks.build());
+        }
+
+        @Override
+        public Empty join(SignedViewMember nextView, Digest from) {
+            return Empty.getDefaultInstance();
+        }
+
+        @Override
+        public Initial sync(Synchronize request, Digest from) {
+            return initial.apply(recovery.buildSyncState(request, from));
+        }
+    }
+}
