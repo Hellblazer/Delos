@@ -708,21 +708,20 @@ void deregister(Consumer<ViewChange> listener)
 
 **Example**:
 ```java
-// Create and start membership
-View view = new View.Builder()
-    .setMember(selfMember)
-    .setMembers(clusterMembers)
-    .build();
-view.start();
+// Create the node's View. The routers carry gossip (router) and join requests (gateway)
+DynamicContext<View.Participant> membership = DynamicContext.<View.Participant>newBuilder().build();
+var view = new View(membership, member, endpoint, EventValidation.NONE, verifiers, router,
+                    Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
+
+// Be told of each view change
+view.register("app", viewChange -> System.out.println("View " + viewChange.diadem() + " with "
+    + viewChange.context().size() + " members, left: " + viewChange.leaving()));
+
+// Join through the seeds; an empty list bootstraps a new cluster
+view.start(() -> System.out.println("Joined"), Duration.ofMillis(5), seeds); // List<View.Seed>
 
 // Get context (used by consensus)
-Context<Member> context = view.getContext();
-
-// Monitor Byzantine detection
-long changes = view.getViewChanges();
-if (changes > 0) {
-    System.out.println("Byzantine nodes detected: " + changes);
-}
+var context = view.getContext();
 ```
 
 ---
@@ -799,11 +798,9 @@ open target/site/apidocs/index.html
 
 ```java
 // 1. Start membership
-View view = new View.Builder()
-    .setMember(selfMember)
-    .setMembers(allMembers)
-    .build();
-view.start();
+var view = new View(membership, member, endpoint, EventValidation.NONE, verifiers, router,
+                    Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
+view.start(() -> System.out.println("Joined"), Duration.ofMillis(5), seeds);
 
 // 2. Start consensus
 Ethereal ethereal = new Ethereal.Builder()

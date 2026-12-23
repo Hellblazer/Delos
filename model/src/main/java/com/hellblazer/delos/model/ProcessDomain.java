@@ -122,6 +122,10 @@ public class ProcessDomain extends Domain {
         super.start();
     }
 
+    /**
+     * Stop the domain and its View, and dispose its connection pool. Stopping is final, also for a domain that was never
+     * started, unlike {@link View#stop()}: the constructor has already acquired the pool, and this releases it.
+     */
     @Override
     public void stop() {
         stopped = true;

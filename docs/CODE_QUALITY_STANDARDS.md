@@ -301,28 +301,31 @@ Unit next = lastTiming.poll();
 
 #### ReadWriteLock (ReentrantReadWriteLock)
 
-```java
-private final ReadWriteLock viewSerialization = new ReentrantReadWriteLock();
+The `viewChange` lock of the Fireflies `View` is one: work that needs the view to stay put takes the read lock, and
+installing a new view takes the write lock.
 
-// Read lock for frequent reads:
-viewSerialization.readLock().lock();
+```java
+private final ReadWriteLock viewChange = new ReentrantReadWriteLock(true); // fair
+
+// Read lock for work that needs the current view:
+viewChange.readLock().lock();
 try {
     View current = getView();  // Multiple threads can read concurrently
 } finally {
-    viewSerialization.readLock().unlock();
+    viewChange.readLock().unlock();
 }
 
 // Write lock for exclusive updates:
-viewSerialization.writeLock().lock();
+viewChange.writeLock().lock();
 try {
     updateView(newView);  // Only one thread at a time
 } finally {
-    viewSerialization.writeLock().unlock();
+    viewChange.writeLock().unlock();
 }
 ```
 
 **Use Cases**:
-- View serialization during membership changes
+- Installing a new view during membership changes
 - Config updates with many readers
 - State transitions requiring exclusivity
 

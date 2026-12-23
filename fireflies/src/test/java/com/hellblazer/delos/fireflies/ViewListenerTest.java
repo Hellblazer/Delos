@@ -98,6 +98,16 @@ public class ViewListenerTest {
     }
 
     @Test
+    public void registerRefusesANullKeyOrListener() {
+        create(1);
+        var view = views.getFirst();
+
+        assertThrows(NullPointerException.class, () -> view.register(null, viewChange -> {
+        }));
+        assertThrows(NullPointerException.class, () -> view.register("key", null));
+    }
+
+    @Test
     public void listenerRegisteredBeforeStartReceivesTheFirstView() throws Exception {
         create(1);
         var view = views.getFirst();
@@ -294,7 +304,8 @@ public class ViewListenerTest {
         var appender = new AppenderBase<ILoggingEvent>() {
             @Override
             protected void append(ILoggingEvent event) {
-                if (event.getLevel() == Level.WARN && event.getFormattedMessage().contains("behind")) {
+                // Only the slow listener's: the helper's no-op listener can fall behind too while 150 are queued at once
+                if (event.getLevel() == Level.WARN && event.getFormattedMessage().contains("listener: slow is falling")) {
                     warnings.add(event.getFormattedMessage());
                 }
             }
@@ -323,7 +334,6 @@ public class ViewListenerTest {
             assertEquals(List.of(), warnings, "at the threshold");
             send.run();
             assertEquals(1, warnings.size(), "past the threshold: " + warnings);
-            assertTrue(warnings.getFirst().contains("slow"), warnings.getFirst());
             for (var i = 0; i < 50; i++) {
                 send.run();
             }
