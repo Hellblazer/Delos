@@ -39,7 +39,7 @@ public class RoundScheduler extends AtomicInteger {
             cancelled = true;
             boolean remove = scheduled.remove(this);
             if (label != null) {
-                timers.remove(label);
+                timers.remove(label, this); // leaves the timer that replaced this one registered
             }
             log.trace("Cancelling: {} target: {} on: {}", label, deadline, RoundScheduler.this.label);
             return remove;
@@ -60,7 +60,7 @@ public class RoundScheduler extends AtomicInteger {
                 return;
             }
             if (label != null) {
-                timers.remove(label);
+                timers.remove(label, this);
             }
             try {
                 action.run();
