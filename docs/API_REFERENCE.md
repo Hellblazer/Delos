@@ -798,9 +798,11 @@ open target/site/apidocs/index.html
 
 ```java
 // 1. Start membership
-var view = new View(membership, member, endpoint, EventValidation.NONE, verifiers, router,
-                    Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
-view.start(() -> System.out.println("Joined"), Duration.ofMillis(5), seeds);
+View view = new View.Builder()
+    .setMember(selfMember)
+    .setMembers(allMembers)
+    .build();
+view.start();
 
 // 2. Start consensus
 Ethereal ethereal = new Ethereal.Builder()
