@@ -93,8 +93,9 @@ public class View {
     private final    DynamicContext<Participant>                 context;
     private final    DigestAlgorithm                             digestAlgo;
     private final    AtomicBoolean                               introduced          = new AtomicBoolean();
-    private final    Map<String, Consumer<ViewChange>>           viewChangeListeners = new HashMap<>();
+    private final    Map<String, Consumer<ViewChange>>           viewChangeListeners = new ConcurrentHashMap<>();
     private final    Semaphore                                   viewSerialization   = new Semaphore(1);
+    private final    AtomicReference<Digest>                     announcedViewId     = new AtomicReference<>();
     private final    FireflyMetrics                              metrics;
     private final    Node                                        node;
     private final    Map<Digest, SVU>                            observations        = new ConcurrentSkipListMap<>();
@@ -130,6 +131,7 @@ public class View {
         this.roundTimers = new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive());
         this.node = new Node(member, endpoint);
         viewManagement = new ViewManagement(this, context, params, metrics, node, digestAlgo, scheduler);
+        announcedViewId.set(viewManagement.currentView());
         var service = new Service();
         this.comm = communications.create(node, context.getId(), service,
                                           r -> new FfServer(communications.getClientIdentityProvider(), r, metrics),
@@ -168,10 +170,11 @@ public class View {
     }
 
     /**
-     * Deregister the listener
+     * Deregister the listener, under every key it is registered with. A notification whose delivery has not begun when
+     * this returns is dropped; one being delivered at that moment runs to completion.
      */
     public void deregister(Consumer<ViewChange> listener) {
-        viewChangeListeners.remove(listener);
+        viewChangeListeners.values().removeIf(registered -> registered.equals(listener));
     }
 
     /**
@@ -182,6 +185,26 @@ public class View {
     }
 
     /**
+     * Answer the identifier of the current view as announced to view change listeners: the
+     * {@link ViewChange#diadem()} of the most recent notification this View has issued, whether or not any listener is
+     * registered. Safe to call from any thread.
+     * <p>
+     * Before the first view this is the bootstrap identifier. It is never null, it is derived from the context id and
+     * the crown count (so it is the same on every member of the context), and it is not the identifier of an installed
+     * view. After {@link #stop()} the identifier last announced is retained.
+     * <p>
+     * Consistency with listeners: an identifier is published here before any listener is notified of it, so a caller
+     * may see a new identifier before its listener has run. A running listener reads the identifier of its own
+     * notification or a later one, never an earlier one. While a view is being installed, or while this member is still
+     * joining, the protocol may already be working in a view that is not yet announced here.
+     *
+     * @return the identifier of the current view
+     */
+    public Digest getCurrentViewId() {
+        return announcedViewId.get();
+    }
+
+    /**
      * @return the Digest ID of the Node of this View
      */
     public Digest getNodeId() {
@@ -189,7 +212,11 @@ public class View {
     }
 
     /**
-     * Register the listener to receive view changes
+     * Register the listener to receive view changes, replacing any listener registered under the same key. A listener
+     * registered before the View is started receives the first view.
+     * <p>
+     * Each notification is delivered on its own virtual thread, one at a time across all listeners. Delivery order is
+     * not guaranteed: view changes in quick succession may reach a listener out of order.
      */
     public void register(String key, Consumer<ViewChange> listener) {
         viewChangeListeners.put(key, listener);
@@ -519,12 +546,21 @@ public class View {
         return viewManagement.join(duration, startNanos);
     }
 
-    void notifyListeners(List<SelfAddressingIdentifier> joining, List<Digest> leaving) {
-        final var viewChange = new ViewChange(context.asStatic(), currentView(),
+    /**
+     * Announce the current view and notify the listeners of it
+     *
+     * @return the threads delivering the notification, one per listener
+     */
+    List<Thread> notifyListeners(List<SelfAddressingIdentifier> joining, List<Digest> leaving) {
+        // Published before any listener runs. The update function is re-run on contention, so a concurrent
+        // announcement cannot be overwritten with an older view
+        final var viewId = announcedViewId.updateAndGet(_ -> currentView());
+        final var viewChange = new ViewChange(context.asStatic(), viewId,
                                               joining.stream().map(SelfAddressingIdentifier::getDigest).toList(),
                                               Collections.unmodifiableList(leaving));
+        final var notifications = new ArrayList<Thread>();
         viewChangeListeners.forEach((key, value) -> {
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            notifications.add(Thread.ofVirtual().start(Utils.wrapped(() -> {
                 try {
                     viewSerialization.acquire();
                 } catch (InterruptedException e) {
@@ -535,16 +571,20 @@ public class View {
                     return;
                 }
                 try {
+                    if (viewChangeListeners.get(key) != value) {
+                        return; // Deregistered or replaced while this notification was queued
+                    }
                     log.trace("Notifying: {} view change: {} cardinality: {} joins: {} leaves: {} on: {} ", key,
-                              currentView(), context.size(), joining.size(), leaving.size(), node.getId());
+                              viewId, context.size(), joining.size(), leaving.size(), node.getId());
                     value.accept(viewChange);
                 } catch (Throwable e) {
                     log.error("error in view change listener: {} on: {} ", key, node.getId(), e);
                 } finally {
                     viewSerialization.release();
                 }
-            }, log));
+            }, log)));
         });
+        return notifications;
     }
 
     /**
