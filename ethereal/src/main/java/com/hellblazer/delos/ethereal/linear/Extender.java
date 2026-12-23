@@ -28,7 +28,7 @@ import java.util.stream.Stream;
  * @author hal.hildebrand
  */
 public class Extender {
-    static final         int    FIRST_DECIDED_ROUND = 3;
+    private static final int    FIRST_DECIDED_ROUND = 3;
     private static final Logger log                 = LoggerFactory.getLogger(Extender.class);
 
     private final Config                                conf;
@@ -170,12 +170,13 @@ public class Extender {
         new UnanimousVoter(dag, uc, new ConcurrentHashMap<>(), logLabel)));
     }
 
-    /** the last FIRST_DECIDED_ROUND timing units, newest first */
+    /** the last ZERO_VOTE_ROUND timing units, newest first */
     private List<Unit> precedingTUs(TimingRound last) {
         if (last == null) {
             return List.of();
         }
-        return Stream.concat(Stream.of(last.currentTU()), last.lastTUs().stream()).limit(FIRST_DECIDED_ROUND).toList();
+        return Stream.concat(Stream.of(last.currentTU()), last.lastTUs().stream()).limit(UnanimousVoter.ZERO_VOTE_ROUND)
+                     .toList();
     }
 
     private List<Unit> permutation(int level, List<Unit> unitsOnLevel, Unit previousTU) {

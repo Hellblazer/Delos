@@ -22,7 +22,7 @@ import com.hellblazer.delos.ethereal.Unit;
  * @param currentTU the timing unit of this round
  * @param level     the level of the timing unit
  * @param lastTUs   the timing units of the preceding rounds, newest first, at most
- *                  {@link Extender#FIRST_DECIDED_ROUND} of them
+ *                  {@link UnanimousVoter#ZERO_VOTE_ROUND} of them
  * @author hal.hildebrand
  *
  */
@@ -48,14 +48,20 @@ public record TimingRound(Unit currentTU, int level, List<Unit> lastTUs) {
     }
 
     /**
-     * NOTE we can prove that comparing with last k timing units, where k is the
-     * first round for which the deterministic common vote is zero, is enough to
-     * verify if a unit was already ordered. Since the common vote for round k is 0,
-     * every unit on level tu.Level()+k must be above a timing unit tu, otherwise
-     * some unit would decide 0 for it.
+     * A unit was ordered in an earlier round if it is below the timing unit of that round. It is enough to look at the
+     * last k timing units, where k is UnanimousVoter.ZERO_VOTE_ROUND, the first round whose common vote is UNPOPULAR.
      * <p>
-     * The newest timing unit alone is not enough: it need not be above the timing
-     * unit before it, so it can miss a unit which that one ordered.
+     * Write TU(L) for the timing unit of level L; round m has level m. Every unit v at level L+k or above is above
+     * TU(L). Suppose a v at level L+3 is not. Then nothing below v is above TU(L), so the quorum of units at L+2 below
+     * v all vote UNPOPULAR. Every other unit at L+3 has a quorum below it too, which shares a correct process with that
+     * one, so it votes UNPOPULAR or is undecided, and undecided counts as the common vote of round 3, UNPOPULAR. All
+     * votes from L+4 on are then UNPOPULAR. A popular decision at L+2 needs a quorum at L+1 above TU(L), which shares a
+     * correct process with the quorum below any unit at L+2, so v would be above TU(L). None is made at L+3, whose
+     * common vote is UNPOPULAR. TU(L) could not have been decided popular. A unit above level L+3 is above some unit of
+     * level L+3.
+     * <p>
+     * So in round m, for every j <= m-4, TU(j) is below TU(m-1), and so is all that TU(j) ordered. That leaves TU(m-1),
+     * TU(m-2) and TU(m-3) to look at. The newest alone is not enough: it need not be above the two before it.
      */
     private boolean checkIfAlreadyOrdered(Unit u) {
         for (var tu : lastTUs) {
