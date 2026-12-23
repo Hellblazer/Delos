@@ -720,7 +720,8 @@ view.register("app", viewChange -> System.out.println("View " + viewChange.diade
 // Join through the seeds; an empty list bootstraps a new cluster
 view.start(() -> System.out.println("Joined"), Duration.ofMillis(5), seeds); // List<View.Seed>
 
-// Get context (used by consensus)
+// The View's context. A View that CHOAM runs over must be built with .setBias(3) or more: with the
+// default, 2, four members have three rings, too few for a committee
 var context = view.getContext();
 ```
 
