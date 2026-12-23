@@ -125,6 +125,20 @@ public class ExpandTest {
         assertExpansion(alice);
     }
 
+    @Test
+    public void aRevokedAssertionIsNotRead() throws Exception {
+        var alice = users.subject("alice", member);
+        var doc = documents.object("doc", view);
+        oracle.add(doc.assertion(alice)).get();
+        assertEquals(List.of(alice), oracle.read(doc));
+        oracle.delete(doc.assertion(alice)).get();
+
+        assertEquals(List.of(), oracle.read(doc));
+        assertEquals(List.of(), oracle.read(member, doc));
+        assertEquals(List.of(), oracle.read(alice));
+        assertEquals(List.of(), oracle.read(view, alice));
+    }
+
     @ParameterizedTest
     @ValueSource(longs = { 1, 2, 3, 4, 5, 6, 7, 8 })
     public void checkAndExpandAgree(long seed) throws Exception {

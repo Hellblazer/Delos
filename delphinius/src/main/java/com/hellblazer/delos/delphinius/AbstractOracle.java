@@ -969,7 +969,8 @@ abstract public class AbstractOracle implements Oracle {
                           .on(relNs.ID.eq(RELATION.NAMESPACE))
                           .join(ASSERTION)
                           .on(OBJECT.ID.eq(ASSERTION.OBJECT))
-                          .and(ASSERTION.SUBJECT.eq(resolved.id()));
+                          .and(ASSERTION.SUBJECT.eq(resolved.id()))
+                          .and(ASSERTION.DELETED_AT.isNull());
         if (relation != null) {
             query = query.and(OBJECT.RELATION.eq(relation.id()));
         }
@@ -1003,7 +1004,8 @@ abstract public class AbstractOracle implements Oracle {
                           .on(relNs.ID.eq(RELATION.NAMESPACE))
                           .join(ASSERTION)
                           .on(SUBJECT.ID.eq(ASSERTION.SUBJECT))
-                          .and(ASSERTION.OBJECT.eq(resolved.id()));
+                          .and(ASSERTION.OBJECT.eq(resolved.id()))
+                          .and(ASSERTION.DELETED_AT.isNull());
         if (relation != null) {
             query = query.and(SUBJECT.RELATION.eq(relation.id()));
         }
