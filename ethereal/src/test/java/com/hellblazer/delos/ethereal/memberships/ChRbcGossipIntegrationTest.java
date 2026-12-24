@@ -147,13 +147,14 @@ public class ChRbcGossipIntegrationTest {
     }
 
     /**
-     * Test retry logic with exponential backoff on transient failures.
+     * Test recovery from transient failures.
      * <p>
-     * Validates: ChRbcGossip retries failed RPCs with backoff.
+     * Validates: ChRbcGossip comes back to a peer whose call failed. There is no in line retry by default; see
+     * ChRbcGossipRetryTest for the configured one.
      * References: Delos-a96z (No Gossip Retry on RPC Failure)
      */
     @Test
-    void testGossipRetryOnTransientFailure() throws Exception {
+    void testGossipRecoversFromTransientFailure() throws Exception {
         // Use 2-node cluster for simpler retry testing
         setupClusterWithCustomProcessor(2, i -> {
             if (i == 1) {
@@ -163,7 +164,7 @@ public class ChRbcGossipIntegrationTest {
         });
         startAllGossip();
 
-        // Wait for retries and eventual success
+        // Wait for later turns and eventual success
         Thread.sleep(1000);
 
         // Node 1's processor should have been called multiple times (retries + success)
