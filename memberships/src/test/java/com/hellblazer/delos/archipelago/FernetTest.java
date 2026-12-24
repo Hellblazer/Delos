@@ -13,6 +13,8 @@ import com.hellblazer.delos.membership.impl.SigningMemberImpl;
 import com.hellblazer.delos.test.proto.ByteMessage;
 import com.hellblazer.delos.test.proto.TestItGrpc;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +29,7 @@ import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Test Token Auth via Fernet Tokens
@@ -117,6 +120,44 @@ public class FernetTest {
 
         routerA.close(Duration.ofSeconds(0));
         routerB.close(Duration.ofSeconds(0));
+    }
+
+    /** A service registered again with no validator of its own is still held to the router's */
+    @Test
+    public void registeringWithoutAValidatorKeepsTheRoutersValidator() throws Exception {
+        final var memberA = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
+        final var memberB = new SigningMemberImpl(Utils.getMember(1), ULong.MIN);
+        final var context = DigestAlgorithm.DEFAULT.getOrigin().prefix(0x666);
+        final var prefix = UUID.randomUUID().toString();
+
+        var routerA = new LocalServer(prefix, memberA).router(ServerConnectionCache.newBuilder(),
+                                                              () -> RouterImpl.defaultServerLimit(), null,
+                                                              Collections.singletonList(new FernetServerInterceptor()),
+                                                              _ -> false);
+        var routerB = new LocalServer(prefix, memberB).router(
+        ServerConnectionCache.newBuilder().setCredentials(FernetCallCredentials.blocking(() -> token)));
+        try {
+            RouterImpl.CommonCommunications<TestItService, TestIt> commsA = routerA.create(memberA, context,
+                                                                                           new ServerA(), "A",
+                                                                                           r -> new Server(r),
+                                                                                           c -> new TestItClient(c),
+                                                                                           local);
+            commsA.register(context, new ServerA(), null);
+            RouterImpl.CommonCommunications<TestItService, TestIt> commsB = routerB.create(memberB, context,
+                                                                                           new ServerB(), "A",
+                                                                                           r -> new Server(r),
+                                                                                           c -> new TestItClient(c),
+                                                                                           local);
+            routerA.start();
+            routerB.start();
+
+            var refused = assertThrows(StatusRuntimeException.class,
+                                       () -> commsB.connect(memberA).ping(Any.getDefaultInstance()));
+            assertEquals(Status.Code.UNAUTHENTICATED, refused.getStatus().getCode());
+        } finally {
+            routerA.close(Duration.ofSeconds(0));
+            routerB.close(Duration.ofSeconds(0));
+        }
     }
 
     public interface TestIt {
