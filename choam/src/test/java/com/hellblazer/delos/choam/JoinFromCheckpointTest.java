@@ -812,7 +812,10 @@ public class JoinFromCheckpointTest {
     }
 
     private void assertAppliesGenuineHead() {
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LAST + 1L)), joiner.logState());
+        // the height is recorded when the block begins, its transactions as they execute
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5,
+                                          () -> applied.contains(LAST + 1L) && replica.size() >= ledger.size()),
+                   joiner.logState());
         assertEquals(head.hash, joiner.blockChainState().getHead().hash);
         assertEquals(ledger, List.copyOf(replica));
     }
