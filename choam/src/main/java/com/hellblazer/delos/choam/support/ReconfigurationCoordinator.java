@@ -102,8 +102,7 @@ public class ReconfigurationCoordinator {
             viewStateHolder.setNextViewId(hash);
 
             // Update pending views
-            var advanced = viewStateHolder.getPendingViews().advance();
-            viewStateHolder.setPendingViews(advanced);
+            var advanced = viewStateHolder.advancePendingViews();
             var pv = advanced.last();
             if (pv != null) {
                 params.runtime().context().setContext(pv.context());
@@ -203,7 +202,8 @@ public class ReconfigurationCoordinator {
             // Step 1: Create new committee (may throw, old committee remains active if this fails)
             try {
                 if (validators.containsKey(params.runtime().member())) {
-                    if (Dag.validate(validators.size())) {
+                    // validatorsOf has established that a quorum of the committee's seats have keys
+                    if (Dag.validate(reconfigure.getJoinsCount())) {
                         newCommittee = callbacks.createAssociate(h, validators, (NextView) currentView);
                     } else {
                         log.warn("Reconfiguration to associate failed: {} committee: {} in view: {} on:{}",

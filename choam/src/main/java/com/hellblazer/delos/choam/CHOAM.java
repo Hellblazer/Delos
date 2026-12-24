@@ -20,6 +20,7 @@ import com.hellblazer.delos.choam.fsm.Combine.Mercantile;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.proto.SubmitResult.Result;
 import com.hellblazer.delos.choam.support.*;
+import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.choam.support.CheckpointManagerImpl;
 import com.hellblazer.delos.choam.support.Bootstrapper.SynchronizedState;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock.NullBlock;
@@ -434,6 +435,10 @@ public class CHOAM implements ConsensusEngine {
 
     public void setPendingViews(ImmutablePendingViews views) {
         viewStateHolder.setPendingViews(views);
+    }
+
+    public void addPendingView(Digest diadem, Context<Member> context) {
+        viewStateHolder.addPendingView(diadem, context);
     }
 
     public void transitionsNextView() {
@@ -902,6 +907,10 @@ public class CHOAM implements ConsensusEngine {
     }
 
     public void join(SignedViewMember nextView, Digest from) {
+        if (!controlState.isStarted()) {
+            // Stopped, possibly on a protocol failure, while still a member of the view: nothing it takes is published
+            throw new StatusRuntimeException(FAILED_PRECONDITION);
+        }
         var c = committeeState.getCommittee();
         if (c == null) {
             log.trace("No committee for: {} to join: {} diadem: {} on: {}", from,
@@ -991,7 +1000,7 @@ public class CHOAM implements ConsensusEngine {
         bootstrap.whenComplete((_, t) -> {
             if (t != null) {
                 certifier.cancel();
-                bootstrapper.discard();
+                bootstrapper.abandon(currentHeight());
             }
         });
         // on a thread of its own: it may be complete already, and the state machine is not yet out of this transition
@@ -1003,25 +1012,18 @@ public class CHOAM implements ConsensusEngine {
     }
 
     private void bootstrapped(HashedCertifiedBlock anchor, SynchronizedState state, Throwable failure) {
-        if (failure == null) {
-            try {
+        try {
+            if (failure == null) {
                 synchronize(state);
-            } catch (Throwable e) {
-                log.error("Cannot synchronize on: {}", params.member().getId(), e);
+                asyncOperationState.resetBootstrapRestarts();
+            } else if (Bootstrapper.isUnobtainable(failure)) {
+                resynchronize(anchor, failure);
+            } else {
+                log.error("Synchronization failed on: {}", params.member().getId(), failure);
                 transitions.fail();
             }
-        } else if (UnusableAnchor.isCauseOf(failure)) {
-            log.warn("Cannot synchronize from anchor: {} height: {}, pending: {}, trying another on: {}", anchor.hash,
-                     anchor.height(), blockChainState.getPendingSize(), params.member().getId(), failure);
-            asyncOperationState.clearBootstrapFuture();
-            var formation = committeeState.getCommittee();
-            if (formation != null) {
-                formation.complete();
-                committeeState.setCommittee(null);
-            }
-            transitions.synchronizationFailed();
-        } else {
-            log.error("Synchronization failed on: {}", params.member().getId(), failure);
+        } catch (Throwable e) {
+            log.error("Cannot synchronize from anchor: {} on: {}", anchor.hash, params.member().getId(), e);
             transitions.fail();
         }
     }
@@ -1041,9 +1043,85 @@ public class CHOAM implements ConsensusEngine {
         }
     }
 
+    /**
+     * The bootstrap from the anchor could not obtain what it needed: the members have moved on. Discard it and return to
+     * RECOVERING, to take a later block as the anchor. Nothing fetched for the abandoned anchor has been applied, and
+     * all of it is removed from the store, so the next attempt validates from the beginning.
+     */
+    private void resynchronize(HashedCertifiedBlock anchor, Throwable cause) {
+        if (!controlState.isStarted()) {
+            return;
+        }
+        if (transitions.fsm().getCurrentState() != Combine.Mercantile.BOOTSTRAPPING) {
+            // Not a join (stall recovery bootstraps a running member): the committee it has stays
+            log.warn("Cannot complete anchor: {} height: {} while: {}, discarding it: {} on: {}", anchor.hash,
+                     anchor.height(), transitions.fsm().getCurrentState(), cause.getMessage(), params.member().getId());
+            return;
+        }
+        asyncOperationState.clearBootstrapFuture();
+        var attempt = asyncOperationState.incrementBootstrapRestarts();
+
+        // Only the newest block heard of can be a later anchor than the one abandoned
+        HashedCertifiedBlock newest = null;
+        for (var next = blockChainState.pollPending(); next != null; next = blockChainState.pollPending()) {
+            newest = next;
+        }
+        if (newest != null && newest.height().compareTo(anchor.height()) > 0) {
+            blockChainState.addPending(newest);
+        }
+
+        if (attempt >= params.maxSyncAttempts()) {
+            // As a failed bootstrap: onFailure is completed and the node stops
+            log.error("Cannot join after {} attempts, the last from anchor: {} height: {} because: {} on: {}", attempt,
+                      anchor.hash, anchor.height(), cause.getMessage(), params.member().getId());
+            transitions.fail();
+            return;
+        }
+        log.warn("Cannot complete anchor: {} height: {}, discarding it: attempt: {} of: {} because: {} on: {}",
+                 anchor.hash, anchor.height(), attempt, params.maxSyncAttempts(), cause.getMessage(),
+                 params.member().getId());
+
+        var formation = committeeState.getCommittee();
+        committeeState.setCommittee(null);
+        if (formation != null) {
+            formation.complete();
+        }
+        transitions.synchronizationFailed();
+    }
+
     @Override
     public void restore(HashedCertifiedBlock checkpoint) throws IllegalStateException {
         stateRestorer.restore(checkpoint);
+    }
+
+    /**
+     * Ask the other members whether there is a chain, which is whether they have a genesis block. A genesis may be formed
+     * only when a quorum of the members, this one included, has answered and none has one: silence is not an answer, and
+     * the members with the chain may be the slow ones. One report of a chain is enough to refuse: a faulty member which
+     * makes one up keeps a new group from forming, as it can anyway by taking no part, since genesis needs every member.
+     */
+    public CompletableFuture<Boolean> membersAllowAGenesis() {
+        var others = params.context()
+                           .allMembers()
+                           .filter(m -> !m.getId().equals(params.member().getId()))
+                           .toList();
+        if (others.isEmpty()) {
+            return CompletableFuture.completedFuture(true);
+        }
+        var needed = Committee.quorumOf(others.size() + 1) - 1;
+        var without = ConcurrentHashMap.<Digest>newKeySet();
+        var allowed = new CompletableFuture<Boolean>();
+        var request = Synchronize.newBuilder().setHeight(0).build();
+        new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
+                            scheduler).iterate(link -> link.sync(request), (reply, _, _, member) -> {
+            if (reply.map(Initial::hasGenesis).orElse(false)) {
+                allowed.complete(false);
+                return false;
+            }
+            reply.ifPresent(_ -> without.add(member.getId()));
+            return true;
+        }, () -> allowed.complete(without.size() >= needed), params.gossipDuration());
+        return allowed;
     }
 
     /** The committee that certifies the blocks of the view, for a node that is catching up */

@@ -19,6 +19,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
+import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.ethereal.Dag;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.MockMember;
@@ -40,12 +41,31 @@ import static io.grpc.Status.ABORTED;
  */
 public interface Committee {
 
+    /**
+     * The least number of keyed validators a committee of n seats may be formed with: n - floor((n-1)/3), all but the
+     * members it tolerates as faulty ({@link Config#quorum(int, double)} with the bias of 3 that {@link #viewFor} gives a committee). That is 3 of 4, 4 of 5, 5 of 7 and 6 of 8.
+     * <p>
+     * A seat without a key stays a seat, and is one of those faults. Safety is unchanged, since every quorum is counted
+     * over all n seats. Availability is not: with k keyless seats the committee tolerates f - k further faults for as
+     * long as it serves, and at k = f one more failure halts production, and rotation with it, since rotation needs this
+     * committee. There is no re-selection. A selected member which never returns stays seated until a later rotation, and
+     * with f+1 selected members absent, assembly never completes. Genesis needs all n.
+     */
+    static int quorumOf(int committeeSize) {
+        return Config.quorum(committeeSize, 3);
+    }
+
+    /**
+     * The verifiers of the seated members which published a consensus key. The committee keeps every seat of the
+     * reconfiguration: a member without a key has no verifier and signs nothing.
+     *
+     * @throws IllegalStateException if fewer than {@link #quorumOf(int)} seats have a key
+     */
     static Map<Member, Verifier> validatorsOf(Reconfigure reconfigure, Context<Member> context, Digest member,
                                               Logger log) {
         assert Dag.validate(reconfigure.getJoinsCount()) : "Reconfigure joins: %s is not BFT".formatted(
         reconfigure.getJoinsCount());
 
-        final boolean strictValidation = FeatureFlags.VERIFIER_VALIDATION.isEnabled();
         var validators = new HashMap<Member, Verifier>();
         int excluded = 0;
 
@@ -57,20 +77,17 @@ public interface Committee {
 
             if (vm.hasConsensusKey()) {
                 validators.put(memberKey, new DefaultVerifier(publicKey(vm.getConsensusKey())));
-            } else if (strictValidation) {
-                // Exclude validator without consensus key — no NO_VERIFIER bypass
+            } else {
                 log.warn("Validator {} missing consensus key, excluded from committee on: {}",
                          Digest.from(vm.getId()), member);
                 excluded++;
-            } else {
-                validators.put(memberKey, Verifier.NO_VERIFIER);
             }
         }
 
         if (excluded > 0) {
             log.warn("Excluded {} validators missing consensus keys ({} remaining of {} total) on: {}",
                      excluded, validators.size(), reconfigure.getJoinsCount(), member);
-            if (!Dag.validate(validators.size())) {
+            if (validators.size() < quorumOf(reconfigure.getJoinsCount())) {
                 throw new IllegalStateException(
                     String.format("Insufficient BFT validators: %d remaining of %d after excluding %d missing keys on: %s",
                                  validators.size(), reconfigure.getJoinsCount(), excluded, member));

@@ -137,6 +137,44 @@ public class EvictingPendingStoreTest {
         assertTrue(store.size() <= MAX_CAPACITY, "Should not exceed capacity despite concurrent access");
     }
 
+    /** A read in access order moves the entry it reads, so it must not run beside another read of the store */
+    @Test
+    public void aGetDoesNotChangeTheStoreUnderAnotherReader() throws Exception {
+        var reading = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var slow = new Object() {
+            @Override
+            public boolean equals(Object other) {
+                reading.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                return false;
+            }
+
+            @Override
+            public int hashCode() {
+                return 0;
+            }
+        };
+        var store = new EvictingPendingStore<Object>(MAX_CAPACITY);
+        var eldest = DigestAlgorithm.DEFAULT.digest("eldest".getBytes());
+        store.put(eldest, slow);
+        store.put(DigestAlgorithm.DEFAULT.digest("next".getBytes()), "next");
+
+        var scan = new FutureTask<>(() -> store.containsValue("absent"));
+        Thread.ofPlatform().start(scan);
+        assertTrue(reading.await(30, TimeUnit.SECONDS));
+        var get = Thread.ofPlatform().start(() -> store.get(eldest));
+        get.join(1_000); // either it moves the entry here, under the scan, or it waits for the scan
+        release.countDown();
+
+        assertFalse(scan.get(30, TimeUnit.SECONDS)); // ConcurrentModificationException when the get did not wait
+        get.join(30_000);
+    }
+
     @Test
     public void testEvictionCallback() {
         AtomicInteger evictionCount = new AtomicInteger(0);

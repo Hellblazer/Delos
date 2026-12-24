@@ -132,7 +132,8 @@ public class EvictingPendingStore<V> implements Map<Digest, V> {
 
     @Override
     public V get(Object key) {
-        lock.readLock().lock();
+        // in access order a get moves the entry, so it is a write
+        lock.writeLock().lock();
         try {
             if (!(key instanceof Digest)) {
                 return null;
@@ -140,7 +141,7 @@ public class EvictingPendingStore<V> implements Map<Digest, V> {
             ValueWithHeight<V> wrapper = store.get(key);
             return wrapper != null ? wrapper.value : null;
         } finally {
-            lock.readLock().unlock();
+            lock.writeLock().unlock();
         }
     }
 

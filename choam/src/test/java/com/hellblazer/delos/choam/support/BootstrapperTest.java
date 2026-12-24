@@ -103,7 +103,7 @@ public class BootstrapperTest {
                                         .map(e -> (Member) e)
                                         .toList();
         var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2, members, 3);
-        TestChain testChain = new TestChain(bootstrapStore);
+        TestChain testChain = TestChain.certifiedBy(bootstrapStore, members, entropy);
         testChain.genesis()
                  .checkpoint()
                  .userBlocks(10)

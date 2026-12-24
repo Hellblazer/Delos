@@ -60,6 +60,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.stubbing.Answer;
 import org.slf4j.LoggerFactory;
 
@@ -67,6 +68,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -137,6 +139,7 @@ public class JoinFromCheckpointTest {
     private       CHOAM                            joiner;
     /** The genesis block of the chain, given the one that this build makes */
     private       UnaryOperator<Block>             genesis  = g -> g;
+    private       HashedCertifiedBlock             offered;
 
     @BeforeEach
     public void before() throws Exception {
@@ -153,6 +156,7 @@ public class JoinFromCheckpointTest {
         params = Parameters.newBuilder()
                            .setGenesisViewId(ALGO.getOrigin())
                            .setGossipDuration(Duration.ofMillis(5))
+                           .setMaxSyncAttempts(3)
                            .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                      .setGossipDuration(Duration.ofMillis(5))
                                                                      .build());
@@ -326,6 +330,30 @@ public class JoinFromCheckpointTest {
         voters.values().forEach(v -> v.reached(PRECEDING));
         joinAt(LATEST + 1);
         assertReplayedFrom(PRECEDING);
+    }
+
+    /**
+     * The members keep one checkpoint. The one the joiner was given is dropped before it has the state, so it asks
+     * again and is given the next.
+     */
+    @Test
+    public void joinsWhenTheCheckpointItWasGivenIsEvicted() {
+        var evicted = new CountDownLatch(1);
+        voters.values().forEach(v -> {
+            v.reached(PRECEDING);
+            v.evicted = PRECEDING;
+            v.onEvicted = () -> {
+                voters.values().forEach(voter -> voter.reached(LATEST)); // the checkpoint which replaced it
+                evicted.countDown();
+            };
+        });
+        joinAt(LATEST + 1);
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> evicted.getCount() == 0), joiner.logState());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 50, () -> {
+            joiner.blockChainState().addPending(block(LAST)); // the group keeps gossiping blocks
+            return applied.contains((long) LAST);
+        }), joiner.logState());
+        assertReplayedFrom(LATEST);
     }
 
     /** The members have accepted a further checkpoint since the joiner picked its anchor */
@@ -600,6 +628,36 @@ public class JoinFromCheckpointTest {
         return new HashedCertifiedBlock(ALGO, forged.build());
     }
 
+    /**
+     * Anyone can gossip a block, and the lowest the joiner has is its anchor. One that no member certifies, or that is
+     * not in the chain, or that does not parse, is discarded for a later block.
+     */
+    @Test
+    public void joinsFromLaterBlockWhenAnchorIsForged() {
+        var uncertified = block(LATEST + 1).certifiedBlock.toBuilder().clearCertifications();
+        uncertified.getBlockBuilder().getHeaderBuilder().setLastCheckpoint(PRECEDING);
+        joinFromLaterBlockThan(uncertified.build());
+    }
+
+    @Test
+    public void joinsFromLaterBlockWhenAnchorIsNotInTheChain() {
+        var unlinked = block(LATEST + 1).certifiedBlock.toBuilder();
+        unlinked.getBlockBuilder().getHeaderBuilder().setPrevious(ALGO.digest("forged").toDigeste());
+        joinFromLaterBlockThan(unlinked.build());
+    }
+
+    @Test
+    public void joinsFromLaterBlockWhenAnchorDoesNotParse() {
+        var malformed = block(LATEST + 1).certifiedBlock.toBuilder();
+        malformed.getBlockBuilder().getHeaderBuilder().setPrevious(MALFORMED);
+        joinFromLaterBlockThan(malformed.build());
+    }
+
+    private void joinFromLaterBlockThan(CertifiedBlock anchor) {
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, anchor), block(LATEST + 2), block(LAST)));
+        assertReplayedFrom(LATEST);
+    }
+
     private void certifyGenesis() {
         var genesis = block(0).certifiedBlock.toBuilder();
         committee.forEach(m -> genesis.addCertifications(
@@ -725,7 +783,7 @@ public class JoinFromCheckpointTest {
             var bootstrapper = new Bootstrapper(anchor, params.build(runtime(members.getLast()).build()), joinerStore,
                                                 null, scheduler);
             assertEquals(anchor.hash, joinerStore.hash(anchor.height()));
-            bootstrapper.discard();
+            bootstrapper.abandon(null);
         }
         assertEquals(before, Map.copyOf(joinerStore.hashes()));
         assertEquals(block(PRECEDING + 2).certifiedBlock, joinerStore.getCertifiedBlock(anchor.height()));
@@ -796,6 +854,83 @@ public class JoinFromCheckpointTest {
         uncertify(LATEST + 2);
         joinAt(LATEST + 1);
         assertFails(List.of(LATEST + 1L));
+    }
+
+    /**
+     * A member restarted with nothing, in a quiet group: it hears no block for longer than it waits before forming a
+     * genesis. The members report a chain, so it keeps waiting for a block of it.
+     */
+    @Test
+    public void formsNoGenesisWhileMembersReportAChain() {
+        params.setGenerateGenesis(true);
+        var asked = new AtomicInteger();
+        voters.values().forEach(v -> v.initial = i -> {
+            asked.incrementAndGet();
+            return i;
+        });
+        joinWith(List.of());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 || regenerating()), joiner.logState());
+        assertFalse(regenerating(), "formed a genesis beside the chain of the members: " + joiner.logState());
+
+        joiner.blockChainState().addPending(block(LAST)); // the next block of the group
+        assertReplayedFrom(LATEST);
+    }
+
+    /** A new group: no member has a chain to report, so they form one */
+    @Test
+    public void formsAGenesisWhenNoMemberReportsAChain() {
+        params.setGenerateGenesis(true);
+        voters.values().forEach(v -> v.initial = _ -> Initial.getDefaultInstance());
+        joinWith(List.of());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::regenerating), joiner.logState());
+    }
+
+    /**
+     * The members with the chain are slow to answer. The others answer that they have none, but they are not a quorum:
+     * the member does not form a genesis, and joins the chain when its holders are heard from.
+     */
+    @Test
+    public void formsNoGenesisWhileTheMembersWithTheChainAreSilent() {
+        params.setGenerateGenesis(true);
+        var asked = new AtomicInteger();
+        answerWithoutAChain(2, asked);
+        joinWith(List.of());
+        // several rounds of asking everyone
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size() || regenerating()),
+                   joiner.logState());
+        assertFalse(regenerating(), "formed a genesis without a quorum of answers: " + joiner.logState());
+
+        joiner.blockChainState().addPending(block(LAST));
+        voters.values().forEach(v -> v.initial = i -> i);
+        assertReplayedFrom(LATEST);
+    }
+
+    /** With this member, three of the others are a quorum of five */
+    @Test
+    public void formsAGenesisWhenAQuorumHasNoChain() {
+        params.setGenerateGenesis(true);
+        answerWithoutAChain(3, new AtomicInteger());
+        joinWith(List.of());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::regenerating), joiner.logState());
+    }
+
+    /** So many members answer that they have no chain, and the rest do not answer */
+    private void answerWithoutAChain(int answering, AtomicInteger asked) {
+        var i = new AtomicInteger();
+        voters.values().forEach(v -> {
+            var answers = i.getAndIncrement() < answering;
+            v.initial = _ -> {
+                asked.incrementAndGet();
+                if (!answers) {
+                    throw new IllegalStateException("too slow to answer");
+                }
+                return Initial.getDefaultInstance();
+            };
+        });
+    }
+
+    private boolean regenerating() {
+        return joiner.getCurrentState() == Mercantile.REGENERATING;
     }
 
     /** A node that is refused recovery, since it has no block to recover from, goes on with the bootstrap it is in */
@@ -1023,6 +1158,45 @@ public class JoinFromCheckpointTest {
                                                         Duration.ofSeconds(6), 10, context), cause);
     }
 
+    @Test
+    public void restartsWithPersistedGenesis(@TempDir Path directory) {
+        restartsWithChainTo(0, directory);
+    }
+
+    @Test
+    public void restartsWithChainPersistedToEarlierCheckpoint(@TempDir Path directory) {
+        restartsWithChainTo(PRECEDING + 1, directory);
+    }
+
+    @Test
+    public void restartsWithChainPersistedToAnchor(@TempDir Path directory) {
+        restartsWithChainTo(LATEST + 1, directory);
+    }
+
+    /** The node has run before, and its block store holds the chain up to this height */
+    private void restartsWithChainTo(int height, Path directory) {
+        persist(directory, LongStream.rangeClosed(0, height).mapToObj(this::block).toList());
+        joinAt(LATEST + 2);
+        assertReplayedFrom(LATEST);
+    }
+
+    /** The members this node can reach are on another chain than the one it ran on */
+    @Test
+    public void failsWhenPersistedGenesisIsNotThatOfTheMembers(@TempDir Path directory) {
+        persist(directory, List.of(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock))));
+        joinAt(LATEST + 2);
+        assertFails(List.of());
+    }
+
+    private void persist(Path directory, List<HashedCertifiedBlock> blocks) {
+        var file = directory.resolve("blocks").toFile();
+        params.getMvBuilder().setFileName(file);
+        try (var mvStore = params.getMvBuilder().build()) {
+            var persisted = new MVBlockStore(ALGO, mvStore);
+            blocks.forEach(persisted::put);
+        }
+    }
+
     /**
      * The certifications of a block sign its header, so they hold for any body put under that header. A member passes on
      * such a forgery, and later the genuine block.
@@ -1152,6 +1326,11 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
+    @Test
+    public void joinsFromLaterBlockWhenAnchorHasForgedBody() {
+        joinFromLaterBlockThan(forgedBody(block(LATEST + 1)).certifiedBlock);
+    }
+
     /**
      * The first member asked for the blocks below the anchor answers with the genuine headers over other bodies. The
      * hash of a block covers its body, so these are not the blocks that the chain names, whatever is checked of a body
@@ -1210,7 +1389,10 @@ public class JoinFromCheckpointTest {
     }
 
     private void assertAppliesGenuineHead() {
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LAST + 1L)), joiner.logState());
+        // the height is recorded when the block begins, its transactions as they execute
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5,
+                                          () -> applied.contains(LAST + 1L) && replica.size() >= ledger.size()),
+                   joiner.logState());
         assertEquals(head.hash, joiner.blockChainState().getHead().hash);
         assertEquals(ledger, List.copyOf(replica));
     }
@@ -1297,9 +1479,17 @@ public class JoinFromCheckpointTest {
         }
     }
 
+    /**
+     * An attempt which cannot get or verify what it needs is abandoned for another, from a later block. Keep offering the
+     * last block until the joiner has used its attempts.
+     */
     private void assertFails(List<Long> heights) {
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::failed),
-                   "Neither joined nor failed, applied: " + applied + " " + joiner.logState());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 100, () -> {
+            if (!failed()) {
+                joiner.blockChainState().addPending(offered);
+            }
+            return failed();
+        }), "Neither joined nor failed, applied: " + applied + " " + joiner.logState());
         assertEquals(heights, List.copyOf(applied));
     }
 
@@ -1339,11 +1529,13 @@ public class JoinFromCheckpointTest {
     }
 
     private void joinWith(List<HashedCertifiedBlock> blocks) {
+        // built here, so that it opens the block store a test has prepared
         joiner = new CHOAM(params.build(runtime(members.getLast()).setCommunications(joinerRouter)
                                                                   .setProcessor(new Replica())
                                                                   .setRestorer(this::restore)
                                                                   .build()));
         blocks.forEach(b -> assertTrue(joiner.blockChainState().addPending(b)));
+        offered = blocks.isEmpty() ? null : blocks.getLast();
         joiner.start();
     }
 
@@ -1488,6 +1680,9 @@ public class JoinFromCheckpointTest {
         private volatile boolean             asked;
         private volatile Consumer<BlockReplication> requested = _ -> {
         };
+        private volatile long                evicted     = -1;
+        private          Runnable            onEvicted   = () -> {
+        };
 
         private Voter(Parameters params) {
             this.params = params;
@@ -1539,6 +1734,10 @@ public class JoinFromCheckpointTest {
                 assertTrue(withhold.await(DEADLINE_MS, TimeUnit.MILLISECONDS));
             } catch (InterruptedException e) {
                 throw new IllegalStateException(e);
+            }
+            if (request.getCheckpoint() == evicted) {
+                onEvicted.run();
+                return CheckpointSegments.getDefaultInstance();
             }
             var state = segments.getCheckpointState(ULong.valueOf(request.getCheckpoint()));
             if (state == null) {

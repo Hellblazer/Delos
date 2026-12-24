@@ -22,11 +22,11 @@ import static com.hellblazer.delos.choam.fsm.Combine.Mercantile.*;
  * <b>Coverage:</b> 9 states × 13 transition methods = 117 possible combinations.
  * Of these, 56 are explicitly handled:
  * <ul>
- *   <li>34 valid non-default transitions (state-specific implementations)</li>
+ *   <li>35 valid non-default transitions (state-specific implementations)</li>
  *   <li>13 PROTOCOL_FAILURE transitions (absorbing state, all return null)</li>
  *   <li>8 fail() transitions (all states → PROTOCOL_FAILURE)</li>
  * </ul>
- * Remaining 62 combinations throw InvalidTransitionException (Tron default behavior).
+ * Remaining 61 combinations throw InvalidTransitionException (Tron default behavior).
  * </p>
  * <p>
  * <b>Matrix Structure:</b>
@@ -148,10 +148,11 @@ public class StateTransitionMatrix {
             "Additional bootstrap blocks (loopback)"
         );
 
+        // The entry action of RECOVERING bootstraps at once when it has an anchor, so either state may follow
         add(BOOTSTRAPPING, RECOVERING, "synchronizationFailed",
             snapshot -> snapshot.started() && !snapshot.hasCommittee(),
-            (pre, post) -> post.started(),
-            "Anchor cannot be used: BOOTSTRAPPING → RECOVERING"
+            (pre, post) -> post.fsmState().equals("RECOVERING") || post.fsmState().equals("BOOTSTRAPPING"),
+            "Anchor cannot be completed: BOOTSTRAPPING → RECOVERING"
         );
 
         // SYNCHRONIZING state transitions (2 valid)

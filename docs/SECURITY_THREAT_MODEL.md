@@ -331,6 +331,34 @@ SELECT UUID()                                      -- Random value
 - [ ] View changes don't cause state divergence
 - [ ] Byzantine member can't cause divergence
 
+#### Committee seats without a key
+
+A committee is seated with all n members of the selected view. A member whose view key has not reached consensus
+when assembly ends keeps its seat without a key, and no certification of that seat is accepted. Assembly ends only when at
+least n - floor((n-1)/3) seats have keys: 3 of 4, 4 of 5, 5 of 7, 6 of 8.
+
+Safety does not change, because every quorum is counted over all n seats. Availability does. With k keyless seats the
+committee tolerates only f - k further faults, f = floor((n-1)/3), for as long as it serves. At k = f one more failure
+halts block production, and rotation with it, since rotation is decided by that committee. There is no re-selection: a
+selected member which never returns stays seated until a later rotation replaces the committee, and with f+1 selected
+members absent, assembly never completes. Genesis needs all n.
+
+Earlier releases shrank some committees which were missing members, and their thresholds with them. This one does not.
+
+#### What a joining node trusts
+
+The genesis block and the latest checkpoint are taken on the word of more members than can be faulty. A node has no
+other source for the genesis block, unless it has stored it. From genesis to the checkpoint, each view block and the
+checkpoint itself must be certified by the committee of the view below, so those are not a matter of the members' word.
+The blocks from the checkpoint up to the gossiped anchor are linked by hash and then certified, each by the committee of
+its view, before the checkpoint is restored. A certification a member left out is asked of the others. A block nobody can
+certify, as when the anchor is a forgery, ends that attempt and the joiner tries a later anchor. A forger can use up the
+attempts, `maxSyncAttempts` of them, after which the joiner completes `onFailure` and stops. It cannot make the joiner
+accept a forged block.
+
+A proposal for the next committee is a vote for a view diadem only. The members and majority of the committee are those
+of the view a node holds under that diadem, and a node which does not hold it takes no part.
+
 ### 2.6 Identity Management: Stereotomy / KERI
 
 **Threat**: Private key compromise, unauthorized rotation, identity forgery

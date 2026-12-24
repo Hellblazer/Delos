@@ -101,7 +101,7 @@ abstract class Administration implements Committee {
 
     @Override
     public void nextView(Digest diadem, Context<Member> pendingView) {
-        choam.viewStateHolder().setPendingViews(choam.viewStateHolder().getPendingViews().add(diadem, pendingView));
+        choam.viewStateHolder().addPendingView(diadem, pendingView);
         log.info("Pending context for view: {} size: {} on: {}",
                  choam.viewStateHolder().getNextViewId() == null ? "<null>" : choam.viewStateHolder().getNextViewId(), pendingView.size(),
                  choam.params().member().getId());

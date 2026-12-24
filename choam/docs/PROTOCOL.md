@@ -325,6 +325,20 @@ Algorithm: ViewReconfiguration()
       return V_{n+1}
 ```
 
+### Keyless Seats
+
+A committee is seated with all n members of the selected view. A member whose view key has not reached consensus
+when assembly ends keeps its seat without a key, and no certification of that seat is accepted. Assembly ends only when at
+least n - floor((n-1)/3) seats have keys: 3 of 4, 4 of 5, 5 of 7, 6 of 8.
+
+Safety does not change, because every quorum is counted over all n seats. Availability does. With k keyless seats the
+committee tolerates only f - k further faults, f = floor((n-1)/3), for as long as it serves. At k = f one more failure
+halts block production, and rotation with it, since rotation is decided by that committee. There is no re-selection: a
+selected member which never returns stays seated until a later rotation replaces the committee, and with f+1 selected
+members absent, assembly never completes. Genesis needs all n.
+
+Earlier releases shrank some committees which were missing members, and their thresholds with them. This one does not.
+
 ### View Key Generation
 
 **Key properties**:
@@ -464,6 +478,24 @@ Algorithm: BootstrapFromCheckpoint(cp)
   7. Return state:
      return state
 ```
+
+### Joining and Resynchronization
+
+A joining node takes a block it hears by gossip as its anchor and asks the members for the genesis block and the latest
+checkpoint. It takes each when more members vouch for it than can be faulty. A checkpoint block names its view by hash,
+so the votes for the checkpoint are votes for that view. It then fetches the checkpoint state, the blocks from the anchor
+down to the checkpoint, and the view blocks from the checkpoint down to genesis. Each view block names the one below it
+by hash, and each, and the checkpoint, must be certified by the committee of the view below it.
+
+Whatever fails before this state is complete, because something cannot be obtained or does not validate, ends the attempt
+and nothing else: the node discards what it fetched and tries again from a later anchor. After `maxSyncAttempts`
+attempts it completes `onFailure` and stops. Once the checkpoint has been restored, a block which is missing, unlinked or
+uncertified fails the node at once. Such a node must be restarted with an empty block store. A node restarted with its
+store for any other reason synchronizes in the same way, and takes only votes which name the genesis block it holds.
+
+Before the restore, the blocks from the checkpoint up to the anchor are also certified, each by the committee of its
+view. A certification the first reply left out is asked of other members; if no member has it, the attempt ends like any
+other which cannot get what it needs.
 
 ---
 

@@ -94,7 +94,7 @@ public class OvertakenAnchorTest {
 
         var log = LoggerFactory.getLogger(OvertakenAnchorTest.class);
         memberStore = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
-        chain = new TestChain(memberStore);
+        chain = TestChain.certifiedBy(memberStore, members, entropy);
         chainState = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 100);
         checkpoints = new CheckpointManagerImpl(memberStore, params);
         var committee = new CommitteeStateHolder();

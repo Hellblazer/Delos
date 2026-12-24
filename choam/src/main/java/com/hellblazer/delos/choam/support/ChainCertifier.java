@@ -84,7 +84,7 @@ public class ChainCertifier {
         } catch (RuntimeException | AssertionError e) {
             // a view that no committee can be made of
             return CompletableFuture.failedFuture(
-            new UnusableAnchor("Cannot check the certifications below anchor: %s".formatted(anchor.hash), e));
+            new Bootstrapper.Unobtainable("Cannot check the certifications below anchor: %s".formatted(anchor.hash), e));
         }
         if (lacking.isEmpty()) {
             certified.complete(null);
@@ -187,9 +187,12 @@ public class ChainCertifier {
             return;
         }
         if (attempts.incrementAndGet() >= MAX_ATTEMPTS) {
-            certified.completeExceptionally(new UnusableAnchor(
-            "No member has the certifications of: %s, anchor: %s height: %s".formatted(lacking.keySet(), anchor.hash,
-                                                                                       anchor.height()), null));
+            certified.completeExceptionally(new Bootstrapper.Unobtainable(
+            "No member has the certifications of: %s below anchor: %s height: %s on: %s".formatted(lacking.keySet(),
+                                                                                                   anchor.hash,
+                                                                                                   anchor.height(),
+                                                                                                   params.member()
+                                                                                                         .getId())));
             return;
         }
         scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(this::fetch, log)),
