@@ -698,8 +698,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         QuorumResponseTracker<KeyEvent_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
         var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
-        result = iter.voteAsync(link -> link.getKeyEvent(coordinates), context.majority(), operationsFrequency,
-                                operationTimeout);
+        result = iter.voteAsync(link -> link.getKeyEvent(coordinates),
+                                context.size() == 1 ? 1 : context.majority(), operationsFrequency, operationTimeout);
         return awaitQuorumRead(result, startNanos, "getKeyEvent", operation,
                                KeyEvent_.getDefaultInstance(), "Get key event failed");
     }

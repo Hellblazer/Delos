@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -54,6 +55,10 @@ public class AniTest extends AbstractDhtTest {
 
         dht.append(Collections.singletonList(inception.toKeyEvent_()));
         assertTrue(ani.eventValidation(Duration.ofSeconds(10)).validate(inception));
+        // every member finds the event, the one that knows of no other member as well
+        for (var each : dhts.values()) {
+            assertEquals(inception.toKeyEvent_(), each.getKeyEvent(inception.getCoordinates().toEventCoords()));
+        }
     }
 
     @Test
