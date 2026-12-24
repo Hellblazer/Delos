@@ -16,16 +16,13 @@ import com.hellblazer.delos.stereotomy.event.InceptionEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
-import com.hellblazer.delos.utils.BbBackedInputStream;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static com.hellblazer.delos.stereotomy.processing.KerlValidationException.FailureType.*;
 
-import java.security.PublicKey;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -151,46 +148,36 @@ public class KerlValidator {
             return state.getWitnessThreshold() == 0;
         }
 
-        // Build witness public key map
-        SignatureAlgorithm algo = null;
-        var witnesses = new HashMap<Integer, PublicKey>();
-        for (int i = 0; i < state.getWitnesses().size(); i++) {
-            PublicKey publicKey = state.getWitnesses().get(i).getPublicKey();
-            witnesses.put(i, publicKey);
-            if (algo == null) {
-                algo = SignatureAlgorithm.lookup(publicKey);
-            }
-        }
-
-        // Build signature array from endorsements
-        byte[][] signatures = new byte[state.getWitnesses().size()][];
-        int validCount = 0;
+        var message = event.toKeyEvent_().toByteString();
+        int verifiedCount = 0;
         for (var entry : endorsements.entrySet()) {
             int idx = entry.getKey();
-            if (idx >= 0 && idx < signatures.length) {
-                var sigBytes = entry.getValue().getBytes();
-                if (sigBytes != null && sigBytes.length > 0) {
-                    signatures[idx] = sigBytes[0];
-                    validCount++;
+            if (idx < 0 || idx >= state.getWitnesses().size()) {
+                log.warn("Endorsement index {} out of bounds (0-{}) for witnesses", idx,
+                         state.getWitnesses().size() - 1);
+                continue;
+            }
+            var sigBytes = entry.getValue().getBytes();
+            if (sigBytes == null || sigBytes.length == 0 || sigBytes[0] == null) {
+                log.warn("Endorsement at index {} has no signature bytes", idx);
+                continue;
+            }
+            var publicKey = state.getWitnesses().get(idx).getPublicKey();
+            try {
+                var algorithm = SignatureAlgorithm.lookup(publicKey);
+                var signature = new JohnHancock(algorithm, sigBytes[0], state.getSequenceNumber());
+                if (algorithm.verify(publicKey, signature, message)) {
+                    verifiedCount++;
                 } else {
-                    log.warn("Endorsement at index {} has no signature bytes", idx);
+                    log.warn("Endorsement at index {} does not verify for: {}", idx, state.getCoordinates());
                 }
-            } else {
-                log.warn("Endorsement index {} out of bounds (0-{}) for witnesses",
-                        idx, signatures.length - 1);
+            } catch (RuntimeException e) {
+                // A malformed signature is one bad endorsement, not a failure of the others
+                log.warn("Endorsement at index {} is malformed for: {}", idx, state.getCoordinates(), e);
             }
         }
 
-        if (validCount == 0) {
-            log.warn("No valid endorsements found for event: {}", state.getCoordinates());
-            return state.getWitnessThreshold() == 0;
-        }
-
-        // Verify endorsements
-        var aggregateSignature = new JohnHancock(algo, signatures, state.getSequenceNumber());
-        var eventStream = BbBackedInputStream.aggregate(event.toKeyEvent_().toByteString());
-        boolean verified = aggregateSignature.verify(state.getSigningThreshold(), witnesses, eventStream);
-
+        boolean verified = verifiedCount >= state.getWitnessThreshold();
         log.trace("Witness endorsement validation: {} for: {}", verified, state.getCoordinates());
         return verified;
     }

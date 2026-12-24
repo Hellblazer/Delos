@@ -103,6 +103,10 @@ public class MemKERL implements KERL.AppendKERL {
         var lock = lockFor(event.getIdentifier());
         lock.lock();
         try {
+            var stored = processor.admit(event);
+            if (stored.isPresent()) {
+                return stored.get();
+            }
             final var newState = processor.process(event);
             append(event, newState);
             return newState;
@@ -173,6 +177,11 @@ public class MemKERL implements KERL.AppendKERL {
 
     @Override
     public KeyState getKeyState(Identifier identifier, ULong sequenceNumber) {
+        var current = getKeyState(identifier);
+        if (current == null || sequenceNumber.compareTo(current.getSequenceNumber()) > 0) {
+            // anything stored beyond the current state has been superseded
+            return null;
+        }
         var location = sequenceNumberToLocation.get(locationOrdering(identifier, sequenceNumber));
         return location == null ? null : keyState.get(location);
     }
@@ -185,7 +194,10 @@ public class MemKERL implements KERL.AppendKERL {
     private void append(KeyEvent event, KeyState newState) {
         // Lock is already held by public append(KeyEvent) caller
         String coordinates = coordinateOrdering(event.getCoordinates());
-        events.put(coordinates, event);
+        if (events.put(coordinates, event) != null) {
+            // A superseded event with the same ordering; its attachments do not speak for this one
+            receipts.remove(coordinates);
+        }
         eventsByHash.put(newState.getDigest(), coordinates);
         locationToHash.put(coordinates, newState.getDigest());
         sequenceNumberToLocation.put(locationOrdering(event.getIdentifier(), event.getSequenceNumber()), coordinates);

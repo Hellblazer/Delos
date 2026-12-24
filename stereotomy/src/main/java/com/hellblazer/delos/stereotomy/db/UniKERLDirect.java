@@ -12,12 +12,17 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
 
 import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+
+import static com.hellblazer.delos.stereotomy.schema.tables.CurrentKeyState.CURRENT_KEY_STATE;
+import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
+import static com.hellblazer.delos.utils.Utils.b64;
 
 /**
  * @author hal.hildebrand
@@ -30,9 +35,7 @@ public class UniKERLDirect extends UniKERL {
 
     @Override
     public KeyState append(KeyEvent event) {
-        KeyState newState = processor.process(event);
-        dsl.transaction(ctx -> append(DSL.using(ctx), event, newState, digestAlgorithm));
-        return newState;
+        return dsl.transactionResult(ctx -> append(DSL.using(ctx), event));
     }
 
     @Override
@@ -46,11 +49,7 @@ public class UniKERLDirect extends UniKERL {
         List<KeyState> states = new ArrayList<>();
         dsl.transaction(ctx -> {
             var context = DSL.using(ctx);
-            events.forEach(event -> {
-                KeyState newState = processor.process(event);
-                append(context, event, newState, digestAlgorithm);
-                states.add(newState);
-            });
+            events.forEach(event -> states.add(append(context, event)));
             attachments.forEach(attach -> append(context, attach));
         });
         return states;
@@ -60,5 +59,25 @@ public class UniKERLDirect extends UniKERL {
     public Void appendValidations(EventCoordinates coordinates, Map<EventCoordinates, JohnHancock> validations) {
         dsl.transaction(ctx -> appendValidations(DSL.using(ctx), coordinates, validations));
         return null;
+    }
+
+    private KeyState append(DSLContext context, KeyEvent event) {
+        // Appends to one identifier are serialized, so that the state an event was checked against is still current
+        // when the event is written
+        context.select(CURRENT_KEY_STATE.IDENTIFIER)
+               .from(CURRENT_KEY_STATE)
+               .where(CURRENT_KEY_STATE.IDENTIFIER.eq(context.select(IDENTIFIER.ID)
+                                                             .from(IDENTIFIER)
+                                                             .where(IDENTIFIER.PREFIX.eq(
+                                                             b64(event.getIdentifier().toIdent())))))
+               .forUpdate()
+               .fetch();
+        var stored = processor.admit(event);
+        if (stored.isPresent()) {
+            return stored.get();
+        }
+        KeyState newState = processor.process(event);
+        append(context, event, newState, digestAlgorithm);
+        return newState;
     }
 }

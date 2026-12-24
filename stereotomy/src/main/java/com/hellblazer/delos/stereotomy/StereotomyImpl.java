@@ -209,8 +209,34 @@ public class StereotomyImpl implements Stereotomy {
         return eventFactory.interaction(specification.build());
     }
 
-    private <I extends Identifier> ControlledIdentifier<I> newIdentifier(
-    ControlledIdentifier<? extends Identifier> delegator, IdentifierSpecification.Builder<I> spec) {
+    /**
+     * The state to build the next event on. Another handle may have extended the log since this state was read, or a
+     * rotation may have superseded it. A store that lags behind the state does not replace it.
+     */
+    private KeyState latest(KeyState state) {
+        var stored = kerl.getKeyState(state.getIdentifier());
+        if (stored == null || !state.getIdentifier().equals(stored.getIdentifier())) {
+            return state;
+        }
+        var order = stored.getLastEstablishmentEvent()
+                          .getSequenceNumber()
+                          .compareTo(state.getLastEstablishmentEvent().getSequenceNumber());
+        if (order == 0) {
+            order = stored.getSequenceNumber().compareTo(state.getSequenceNumber());
+        }
+        return order < 0 ? state : stored;
+    }
+
+    private KeyState append(KeyEvent event) {
+        var state = kerl.append(event);
+        if (state == null) {
+            throw new IllegalStateException("Unable to append event: " + event.getCoordinates());
+        }
+        return state;
+    }
+
+    private <I extends Identifier> ControlledIdentifier<I> newIdentifier(ControlledIdentifierImpl<?> delegator,
+                                                                         IdentifierSpecification.Builder<I> spec) {
         log.warn("New identifier, controller: {}", delegator.getIdentifier());
         // The delegated inception
         var event = inception(delegator.getIdentifier(), spec);
@@ -223,12 +249,16 @@ public class StereotomyImpl implements Stereotomy {
 
         // Interaction event with the seal
         kerl.append(event);
-        var interaction = interaction(delegator, seals);
+        delegator.setState(latest(delegator.getState()));
+        var interaction = interaction(delegator.getState(), seals);
         // Attachment of the interaction event, verifying the delegated inception
         var attachment = eventFactory.attachment(event, new AttachmentImpl(
         EventSeal.construct(interaction.getIdentifier(), interaction.hash(kerl.getDigestAlgorithm()),
                             interaction.getSequenceNumber().longValue())));
-        kerl.append(Collections.singletonList(interaction), Collections.singletonList(attachment));
+        var sealed = kerl.append(Collections.singletonList(interaction), Collections.singletonList(attachment));
+        if (sealed != null && !sealed.isEmpty()) {
+            delegator.setState(sealed.getFirst());
+        }
         var delegatedState = kerl.append(event);
         if (delegatedState == null) {
             log.warn("Unable to append inception event for identifier: {}", event.getIdentifier());
@@ -286,15 +316,22 @@ public class StereotomyImpl implements Stereotomy {
 
         keyStore.storeKey(nextKeyCoordinates, nextKeyPair);
         keyStore.storeNextKey(nextKeyCoordinates, newNextKeyPair);
-
-        keyStore.removeKey(currentKeyCoordinates);
-        keyStore.removeNextKey(currentKeyCoordinates);
         return event;
+    }
+
+    /**
+     * Forget the keys that controlled the state before a rotation
+     */
+    private void retireKeys(KeyState rotated) {
+        var retired = KeyCoordinates.of(getLastEstablishingEvent(rotated), 0);
+        keyStore.removeKey(retired);
+        keyStore.removeNextKey(retired);
     }
 
     private KeyState rotateDelegated(KeyState state, RotationSpecification.Builder spec) {
         RotationEvent re = rotate(spec, state, true);
-        var ks = kerl.append(re);
+        var ks = append(re);
+        retireKeys(state);
         var delegator = ks.getDelegatingIdentifier();
         log.info("Rotated delegated: {} identifier: {} coordinates: {} old coordinates: {}", delegator.get(),
                  state.getIdentifier(), ks.getCoordinates(), state.getCoordinates());
@@ -303,7 +340,8 @@ public class StereotomyImpl implements Stereotomy {
 
     private KeyState rotateUndelegated(KeyState state, RotationSpecification.Builder spec) {
         RotationEvent event = rotate(spec, state, false);
-        KeyState ks = kerl.append(event);
+        KeyState ks = append(event);
+        retireKeys(state);
 
         log.info("Rotated identifier: {} coordinates: {} old coordinates: {}", state.getIdentifier(),
                  ks.getCoordinates(), state.getCoordinates());
@@ -311,8 +349,7 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     private KeyState seal(KeyState state, InteractionSpecification.Builder spec) {
-        KeyEvent event = interaction(state, spec);
-        return kerl.append(event);
+        return append(interaction(state, spec));
     }
 
     private abstract static class AbstractCtrlId implements KeyState {
@@ -503,7 +540,9 @@ public class StereotomyImpl implements Stereotomy {
         public DelegatedRotationEvent delegateRotate(Builder spec) {
             stateLock.lock();
             try {
-                RotationEvent rot = StereotomyImpl.this.rotate(spec, getState(), true);
+                var state = latest(getState());
+                RotationEvent rot = StereotomyImpl.this.rotate(spec, state, true);
+                retireKeys(state);
                 return (DelegatedRotationEvent) rot;
             } finally {
                 stateLock.unlock();
@@ -549,7 +588,12 @@ public class StereotomyImpl implements Stereotomy {
 
         @Override
         public <I extends Identifier> ControlledIdentifier<I> newIdentifier(IdentifierSpecification.Builder<I> spec) {
-            return StereotomyImpl.this.newIdentifier(this, spec);
+            stateLock.lock();
+            try {
+                return StereotomyImpl.this.newIdentifier(this, spec);
+            } finally {
+                stateLock.unlock();
+            }
         }
 
         @Override
@@ -578,7 +622,7 @@ public class StereotomyImpl implements Stereotomy {
         public Void rotate() {
             stateLock.lock();
             try {
-                KeyState state = StereotomyImpl.this.rotate(getState());
+                KeyState state = StereotomyImpl.this.rotate(latest(getState()));
                 setState(state);
                 return null;
             } finally {
@@ -590,7 +634,7 @@ public class StereotomyImpl implements Stereotomy {
         public Void rotate(Builder spec) {
             stateLock.lock();
             try {
-                KeyState state = StereotomyImpl.this.rotate(getState(), spec);
+                KeyState state = StereotomyImpl.this.rotate(latest(getState()), spec);
                 setState(state);
                 return null;
             } finally {
@@ -602,7 +646,7 @@ public class StereotomyImpl implements Stereotomy {
         public EventCoordinates seal(InteractionSpecification.Builder spec) {
             stateLock.lock();
             try {
-                final var state = getState();
+                final var state = latest(getState());
                 KeyState ks = StereotomyImpl.this.seal(state, spec);
                 setState(ks);
                 log.info("Seal interaction identifier: {} coordinates: {} old coordinates: {}", ks.getIdentifier(),
