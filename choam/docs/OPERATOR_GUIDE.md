@@ -832,8 +832,9 @@ curl http://node1:8080/api/byzantine/verify-signatures?member=node3
 
 A joining node logs `Cannot complete anchor` at WARN for each attempt it abandons, with the cause, and tries again. After
 `maxSyncAttempts` attempts it logs `Cannot join after` once at ERROR, completes `onFailure` and stops. Check that the
-members it samples are reachable and have the checkpoint (`maxCachedCheckpoints` is at least 2, since a joiner may be
-given the one before the latest), then restart it.
+members it samples are reachable and have the checkpoint, then restart it. A joiner may be given the checkpoint before
+the latest; with `maxCachedCheckpoints` 1 (the default is 5) the members drop it sooner and the joiner takes another
+attempt.
 
 A node which fails after restoring a checkpoint, on a missing, unlinked or uncertified block, stops at once. Restart it
 with an empty block store.
