@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.membership.messaging.beg;
 
+import com.google.common.base.Suppliers;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
@@ -25,6 +26,8 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Thread-safe message buffer for BoundedEpidemicGossip.
@@ -41,7 +44,8 @@ public class MessageBuffer {
     // Max messages per source per round (prevents flooding attacks)
     private static final int MAX_MESSAGES_PER_SOURCE = 100;
 
-    // In the filter of a member that knows messages by their present hash, and not only by the former one
+    // With the seed of a filter, what that filter holds if its sender knows messages by their present hash, and not
+    // only by the former one
     private static final Digest PRESENT_HASHES = DigestAlgorithm.DEFAULT.digest("beg: present message hashes");
 
     private final int              bufferSize;
@@ -68,10 +72,11 @@ public class MessageBuffer {
      * The AgedMessage is immutable; age is tracked separately via AtomicInteger
      * to allow lock-free concurrent updates.
      *
-     * @param formerHash the hash by which members of an earlier build know the message, or null
+     * @param formerHash the hash by which members of an earlier build know the message, or null. It is computed when a
+     *                   filter needs it, and so not for a duplicate
      */
-    record State(Digest hash, Digest formerHash, AgedMessage msg, AtomicInteger age) {
-        State(Digest hash, Digest formerHash, AgedMessage msg) {
+    record State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg, AtomicInteger age) {
+        State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg) {
             this(hash, formerHash, msg, new AtomicInteger(msg.getAge()));
         }
 
@@ -120,18 +125,28 @@ public class MessageBuffer {
     }
 
     /**
-     * The messages this member has. If earlier builds hash messages in another way, the filter holds the former hashes
-     * too, for a member of such a build to look up. That can put twice the buffer size in the filter, whose false
-     * positive rate is then higher; it has a new seed every time, so a message it hides is sent on a later occasion.
+     * The messages this member has. If earlier builds hash messages in another way, the filter holds two hashes of each:
+     * the former, for a member of such a build to look up, and the present, which this build looks up. Messages can be
+     * made up to have a given former hash, so the present ones, and the marker which says that they are there, depend on
+     * the seed of the filter. That is not known until the filter is made.
      */
     public BloomFilter<Digest> forReconcilliation() {
-        var biff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), bufferSize, falsePositiveRate);
-        // Bloom filter doesn't require ordering - skip shuffle (Delos-2ft7)
-        state.keySet().forEach(biff::add);
-        if (adapter.formerHasher() != null) {
-            biff.add(PRESENT_HASHES);
-            state.values().stream().map(State::formerHash).filter(Objects::nonNull).forEach(biff::add);
+        long seed = Entropy.nextBitsStreamLong();
+        if (adapter.formerHasher() == null) {
+            var biff = new DigestBloomFilter(seed, bufferSize, falsePositiveRate);
+            // Bloom filter doesn't require ordering - skip shuffle (Delos-2ft7)
+            state.keySet().forEach(biff::add);
+            return biff;
         }
+        var biff = new DigestBloomFilter(seed, 2 * bufferSize + 1, falsePositiveRate);
+        biff.add(PRESENT_HASHES.prefix(seed));
+        state.values().forEach(s -> {
+            biff.add(s.hash.prefix(seed));
+            var former = s.formerHash.get();
+            if (former != null) {
+                biff.add(former);
+            }
+        });
         return biff;
     }
 
@@ -265,31 +280,38 @@ public class MessageBuffer {
     }
 
     private State stateOf(AgedMessage message) {
-        var former = adapter.formerHasher();
-        return new State(adapter.hasher().apply(message.getContent()),
-                         former == null ? null : former.apply(message.getContent()), message);
+        var content = message.getContent();
+        return new State(adapter.hasher().apply(content), Suppliers.memoize(
+        () -> adapter.formerHasher() == null ? null : adapter.formerHasher().apply(content))::get, message);
     }
 
     /**
-     * Whether the member that sent the filter lacks the message. The former hash counts only if that member knows no
-     * other: messages can share it, and a member that has one of them may still need the other.
+     * How to tell from a filter whether the member that sent it lacks a message. The former hash counts only if that
+     * member knows no other: messages can share it, and a member that has one of them may still need the other.
      */
-    private boolean lacks(BloomFilter<Digest> biff, State s, boolean presentHashes) {
-        if (presentHashes) {
-            return !biff.contains(s.hash);
+    private Predicate<State> lackedBy(BloomFilter<Digest> biff) {
+        if (adapter.formerHasher() == null) {
+            return s -> !biff.contains(s.hash);
         }
-        return s.formerHash != null && !biff.contains(s.formerHash);
+        long seed = biff.getSeed();
+        if (biff.contains(PRESENT_HASHES.prefix(seed))) {
+            return s -> !biff.contains(s.hash.prefix(seed));
+        }
+        return s -> {
+            var former = s.formerHash.get();
+            return former != null && !biff.contains(former);
+        };
     }
 
     public Iterable<? extends AgedMessage> reconcile(BloomFilter<Digest> biff, Digest from) {
         // PriorityQueue sorts by age - no need to shuffle first (Delos-2ft7)
-        var presentHashes = adapter.formerHasher() == null || biff.contains(PRESENT_HASHES);
+        var lacked = lackedBy(biff);
         PriorityQueue<State> mailBox = new PriorityQueue<>(
         Comparator.comparingInt(s -> s.age.get()));
         state.values()
              .stream()
-             .filter(s -> lacks(biff, s, presentHashes))
              .filter(s -> s.age.get() < maxAge)
+             .filter(lacked)
              .forEach(mailBox::add);
         List<AgedMessage> reconciled = mailBox.stream().map(State::buildWithCurrentAge).toList();
         if (!reconciled.isEmpty()) {

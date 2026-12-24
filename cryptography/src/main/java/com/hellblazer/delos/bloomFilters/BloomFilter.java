@@ -122,6 +122,10 @@ abstract public class BloomFilter<T> {
         return population(bits, h.getK(), h.getM());
     }
 
+    public long getSeed() {
+        return h.getSeed();
+    }
+
     public Biff toBff() {
         Biff.Builder builder = Biff.newBuilder().setSeed(h.getSeed()).setM(h.getM()).setK(h.getK()).setType(getType());
 

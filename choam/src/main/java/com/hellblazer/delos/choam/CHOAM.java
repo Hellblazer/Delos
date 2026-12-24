@@ -137,12 +137,9 @@ public class CHOAM implements ConsensusEngine {
 
         rotateViewKeys();
         var bContext = new DelegatedContext<>(params.context());
-        var adapter = new MessageAdapter(this::hasOwnBody, this::gossipHash, _ -> Collections.emptyList(),
-                                         (_, any) -> any, AgedMessageOrBuilder::getContent, this::formerGossipHash);
-
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
-                                            adapter);
+                                            gossipAdapter(params.digestAlgorithm()));
         combine.registerHandler((_, messages) -> Thread.ofVirtual().start(() -> {
             if (!controlState.isStarted()) {
                 return;
@@ -1035,12 +1032,19 @@ public class CHOAM implements ConsensusEngine {
         };
     }
 
+    /** How gossip handles blocks */
+    static MessageAdapter gossipAdapter(DigestAlgorithm digestAlgorithm) {
+        return new MessageAdapter(any -> hasOwnBody(any, digestAlgorithm), any -> gossipHash(any, digestAlgorithm),
+                                  _ -> Collections.emptyList(), (_, any) -> any, AgedMessageOrBuilder::getContent,
+                                  any -> formerGossipHash(any, digestAlgorithm));
+    }
+
     /** Whether the content is a block with the body that its header names. Gossip drops it if not. */
-    private boolean hasOwnBody(ByteString any) {
+    private static boolean hasOwnBody(ByteString any, DigestAlgorithm digestAlgorithm) {
         try {
-            return HashedBlock.hasOwnBody(CertifiedBlock.parseFrom(any).getBlock(), params.digestAlgorithm());
+            return HashedBlock.hasOwnBody(CertifiedBlock.parseFrom(any).getBlock(), digestAlgorithm);
         } catch (InvalidProtocolBufferException e) {
-            log.debug("Not a block, dropped on: {}", params.member().getId());
+            log.debug("Not a block, dropped");
             return false;
         }
     }
@@ -1051,39 +1055,40 @@ public class CHOAM implements ConsensusEngine {
      * would keep that from arriving. The digests of the certifications are digested once more and not combined with an
      * exclusive or, since certifications can be made up that give any value that way.
      */
-    private Digest gossipHash(ByteString any) {
+    private static Digest gossipHash(ByteString any, DigestAlgorithm digestAlgorithm) {
         CertifiedBlock cb;
         try {
             cb = CertifiedBlock.parseFrom(any);
         } catch (InvalidProtocolBufferException e) {
-            return params.digestAlgorithm().digest(any);
+            return digestAlgorithm.digest(any);
         }
         var digests = new ArrayList<ByteBuffer>();
-        digests.add(HashedBlock.hash(cb.getBlock(), params.digestAlgorithm()).toByteBuffer());
+        digests.add(HashedBlock.hash(cb.getBlock(), digestAlgorithm).toByteBuffer());
         cb.getCertificationsList()
           .stream()
-          .map(cert -> params.digestAlgorithm().digest(cert.toByteString()))
+          .map(cert -> digestAlgorithm.digest(cert.toByteString()))
           .sorted()
           .map(Digest::toByteBuffer)
           .forEach(digests::add);
-        return params.digestAlgorithm().digest(digests);
+        return digestAlgorithm.digest(digests);
     }
 
     /**
      * What gossip knew a block by in earlier builds: the hash of the body and the signatures, and nothing else of the
-     * block. It tells a member of such a build which blocks this node has, and is to go when there are none left.
+     * block. It tells a member of such a build which blocks this node has. When there are none left it is to return
+     * null always, and not go: gossip looks up the present hash in another way when there is a former one.
      *
      * @return null if there is no such hash
      */
-    private Digest formerGossipHash(ByteString any) {
+    private static Digest formerGossipHash(ByteString any, DigestAlgorithm digestAlgorithm) {
         try {
             var cb = CertifiedBlock.parseFrom(any);
             return cb.getCertificationsList()
                      .stream()
-                     .map(cert -> JohnHancock.from(cert.getSignature()).toDigest(params.digestAlgorithm()))
+                     .map(cert -> JohnHancock.from(cert.getSignature()).toDigest(digestAlgorithm))
                      .reduce(Digest.from(cb.getBlock().getHeader().getBodyHash()), Digest::xor);
         } catch (InvalidProtocolBufferException | RuntimeException e) {
-            log.trace("No former hash of block on: {}", params.member().getId(), e);
+            log.trace("No former hash of block", e);
             return null;
         }
     }
