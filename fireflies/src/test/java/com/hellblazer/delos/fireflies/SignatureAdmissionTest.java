@@ -45,8 +45,8 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Join notes and accusations are admitted only when the member they speak for signed them, and a join only with a
- * note that carries a usable ring mask
+ * Join notes and accusations are admitted only when the member they speak for signed them, the note carries a usable
+ * ring mask, and the accusation belongs to the current view
  *
  * @author hal.hildebrand
  */
@@ -165,6 +165,58 @@ public class SignatureAdmissionTest {
     }
 
     @Test
+    public void accusationsOfAnotherViewAreNotAccepted() {
+        for (var member : members.subList(1, CARDINALITY)) {
+            context.activate(view.new Participant(new NoteWrapper(note(member, member), DigestAlgorithm.DEFAULT)));
+        }
+        var elsewhere = DigestAlgorithm.DEFAULT.digest("another view");
+        var checked = 0;
+        for (var member : members.subList(1, CARDINALITY)) {
+            var accused = context.getMember(member.getId());
+            for (int ring = 0; ring < context.getRingCount(); ring++) {
+                var accuser = context.predecessor(ring, accused, m -> !m.isAccused());
+                if (accused.isDisabled(ring) || accuser == null || accuser.equals(accused)) {
+                    continue;
+                }
+                var signer = members.stream().filter(m -> m.getId().equals(accuser.getId())).findFirst().orElseThrow();
+
+                assertFalse(view.add(accusation(accuser, accused, ring, signer, elsewhere)),
+                            "an accusation made in another view");
+                assertFalse(accused.isAccusedOn(ring));
+                checked++;
+            }
+        }
+        assertTrue(checked > 0, "no accusation was exercised");
+    }
+
+    /** A member answers an accusation with a note of a later epoch, which an accusation made before does not outlive */
+    @Test
+    public void anAnsweredAccusationIsNotAcceptedAgain() {
+        for (var member : members.subList(1, CARDINALITY)) {
+            context.activate(view.new Participant(new NoteWrapper(note(member, member), DigestAlgorithm.DEFAULT)));
+        }
+        var checked = 0;
+        for (var member : members.subList(1, CARDINALITY)) {
+            var accused = context.getMember(member.getId());
+            for (int ring = 0; ring < context.getRingCount(); ring++) {
+                var accuser = context.predecessor(ring, accused, m -> !m.isAccused());
+                if (accused.isDisabled(ring) || accuser == null || accuser.equals(accused)) {
+                    continue;
+                }
+                var signer = members.stream().filter(m -> m.getId().equals(accuser.getId())).findFirst().orElseThrow();
+                var old = accusation(accuser, accused, ring, signer);
+                accused.setNote(new NoteWrapper(note(member, member, accused.getEpoch() + 1, initialMask()),
+                                                DigestAlgorithm.DEFAULT));
+
+                assertFalse(view.add(old));
+                assertFalse(accused.isAccusedOn(ring));
+                checked++;
+            }
+        }
+        assertTrue(checked > 0, "no accusation was exercised");
+    }
+
+    @Test
     public void joinNotesWithAnUnusableMaskAreRefused() throws Exception {
         var started = new CountDownLatch(1);
         view.start(started::countDown, Duration.ofMillis(50), List.of());
@@ -221,12 +273,17 @@ public class SignatureAdmissionTest {
 
     private AccusationWrapper accusation(Participant accuser, Participant accused, int ring,
                                          ControlledIdentifierMember signer) {
+        return accusation(accuser, accused, ring, signer, view.currentView());
+    }
+
+    private AccusationWrapper accusation(Participant accuser, Participant accused, int ring,
+                                         ControlledIdentifierMember signer, Digest in) {
         var accusation = Accusation.newBuilder()
                                    .setEpoch(accused.getEpoch())
                                    .setRingNumber(ring)
                                    .setAccuser(accuser.getId().toDigeste())
                                    .setAccused(accused.getId().toDigeste())
-                                   .setCurrentView(view.currentView().toDigeste())
+                                   .setCurrentView(in.toDigeste())
                                    .build();
         return new AccusationWrapper(SignedAccusation.newBuilder()
                                                      .setAccusation(accusation)

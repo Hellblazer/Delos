@@ -948,6 +948,12 @@ public class View {
             return false;
         }
 
+        if (!currentView().equals(accusation.currentView())) {
+            log.trace("Accusation discarded, view: {} != current: {} on: {}", accusation.currentView(), currentView(),
+                      node.getId());
+            return false;
+        }
+
         if (accused.getEpoch() >= 0 && accused.getEpoch() != accusation.getEpoch()) {
             log.trace("Accusation discarded, epoch: {}  for: {} != epoch: {} on: {}", accusation.getEpoch(),
                       accused.getId(), accused.getEpoch(), node.getId());
