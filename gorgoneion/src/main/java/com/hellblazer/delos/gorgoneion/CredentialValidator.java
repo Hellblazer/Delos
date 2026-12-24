@@ -11,10 +11,12 @@ import com.google.protobuf.Timestamp;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.gorgoneion.proto.MemberSignature;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -40,6 +42,8 @@ import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactor
  *   <li>All timestamp validations use clock skew tolerance for future timestamps
  *       and maxDuration for past timestamps</li>
  *   <li>Signature verification requires member to be in expected BFT subset</li>
+ *   <li>Member signatures are verified with the keys the member holds now, as recorded in the KERL of the
+ *       parameters: a signature by keys since rotated out, or by a member that KERL does not know, is not valid</li>
  *   <li>Majority calculation accounts for single-member contexts (returns 1)</li>
  *   <li>Methods return primitives (boolean, int) - callers handle logging</li>
  *   <li>Thread-safe: all methods are stateless after construction</li>
@@ -189,7 +193,7 @@ public class CredentialValidator {
             if (!expectedSigners.contains(id)) {
                 continue;
             }
-            if (!member.verify(JohnHancock.from(sig.getSignature()), signedData)) {
+            if (!verifiedWithCurrentKeys(member, JohnHancock.from(sig.getSignature()), signedData)) {
                 continue;
             }
             counted.add(id);
@@ -203,14 +207,21 @@ public class CredentialValidator {
      * @param memberId   the digest ID of the signing member
      * @param signature  the signature to verify
      * @param signedData the data that was signed
-     * @return true if the member exists and the signature is valid
+     * @return true if the member exists and the signature is valid under its current keys
      */
     public boolean verifySignature(Digest memberId, JohnHancock signature, ByteString signedData) {
         var member = context.getMember(memberId);
         if (member == null) {
             return false;
         }
-        return member.verify(signature, signedData);
+        return verifiedWithCurrentKeys(member, signature, signedData);
+    }
+
+    // A signature names the sequence number of the keys that made it, and nothing signs that number. Member.verify
+    // chooses the keys by it, so keys that have been rotated out still verify there
+    private boolean verifiedWithCurrentKeys(Member signer, JohnHancock signature, ByteString signedData) {
+        var state = parameters.kerl().getKeyState(new SelfAddressingIdentifier(signer.getId()));
+        return state != null && new DefaultVerifier(state.getKeys()).verify(signature, signedData);
     }
 
     // ==================== BFT Helpers ====================

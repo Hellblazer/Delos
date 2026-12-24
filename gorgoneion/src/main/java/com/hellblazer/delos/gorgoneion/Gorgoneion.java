@@ -811,6 +811,9 @@ public class Gorgoneion implements Closeable {
      * - Event signatures against prior state
      * - Sequence number monotonicity
      * - KERL ends with EstablishmentEvent
+     * <p>
+     * A chain that is valid in itself is still refused if this member's KERL knows that its keys have since been
+     * rotated out.
      *
      * @param kerl the KERL protobuf containing the event chain
      * @return the final KeyState after validating all events
@@ -819,7 +822,9 @@ public class Gorgoneion implements Closeable {
     private KeyState validateChain(KERL_ kerl) throws StatusRuntimeException {
         try {
             var validator = new KerlValidator(parameters.kerl());
-            return validator.validateChain(kerl);
+            var presented = validator.validateChain(kerl);
+            refuseSuperseded(presented);
+            return presented;
         } catch (KerlValidationException e) {
             log.warn("KERL validation failed: {} (type: {})", e.getMessage(), e.getFailureType());
             // Map validation exceptions to appropriate gRPC status codes using type-safe discrimination
@@ -830,6 +835,20 @@ public class Gorgoneion implements Closeable {
             } else {
                 throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription(e.getMessage()));
             }
+        }
+    }
+
+    private void refuseSuperseded(KeyState presented) {
+        var known = parameters.kerl().getKeyState(presented.getIdentifier());
+        if (known == null) {
+            return;
+        }
+        var newer = known.getLastEstablishmentEvent()
+                         .getSequenceNumber()
+                         .compareTo(presented.getLastEstablishmentEvent().getSequenceNumber());
+        if (newer > 0 || (newer == 0 && !known.getKeys().equals(presented.getKeys()))) {
+            throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription(
+            "KERL has been superseded for: %s".formatted(presented.getIdentifier())));
         }
     }
 
@@ -1167,7 +1186,17 @@ public class Gorgoneion implements Closeable {
                                      validator.getIdentifier(), identifier, from, member.getId());
                             continue;
                         }
-                        if (new DefaultVerifier(parameters.kerl().getKeyState(validator).getKeys()).verify(
+                        // Nothing signs the coordinates, so the sender of the notarization chooses them. The signature
+                        // has to be by the validator's current keys, and the coordinates have to name those keys
+                        var current = parameters.kerl().getKeyState(id);
+                        var stated = parameters.kerl().getKeyState(validator);
+                        if (current == null || stated == null || !stated.getLastEstablishmentEvent()
+                                                                       .equals(current.getLastEstablishmentEvent())) {
+                            log.warn("Invalid notarization, validator: {} keys are not current, for: {} from: {} on: {}",
+                                     validator, identifier, from, member.getId());
+                            continue;
+                        }
+                        if (new DefaultVerifier(current.getKeys()).verify(
                         JohnHancock.from(validation.getSignature()), establishment.getSignedBytes())) {
                             validators.add(validator.getIdentifier());
                         } else {

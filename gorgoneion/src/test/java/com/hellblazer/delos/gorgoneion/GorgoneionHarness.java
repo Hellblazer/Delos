@@ -1,0 +1,111 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.gorgoneion;
+
+import com.google.protobuf.Any;
+import com.google.protobuf.Timestamp;
+import com.hellblazer.delos.archipelago.LocalServer;
+import com.hellblazer.delos.archipelago.Router;
+import com.hellblazer.delos.archipelago.ServerConnectionCache;
+import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.Signer;
+import com.hellblazer.delos.gorgoneion.comm.admissions.AdmissionsServer;
+import com.hellblazer.delos.gorgoneion.comm.admissions.AdmissionsService;
+import com.hellblazer.delos.gorgoneion.proto.Attestation;
+import com.hellblazer.delos.gorgoneion.proto.Credentials;
+import com.hellblazer.delos.gorgoneion.proto.SignedAttestation;
+import com.hellblazer.delos.gorgoneion.proto.SignedNonce;
+import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.stereotomy.services.proto.ProtoEventObserver;
+
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.mockito.Mockito.mock;
+
+/**
+ * A context of members, a Gorgoneion on the first of them and a client link to it
+ */
+class GorgoneionHarness implements AutoCloseable {
+    final MemKERL                          kerl     = new MemKERL(DigestAlgorithm.DEFAULT);
+    final ProtoEventObserver               observer = mock(ProtoEventObserver.class);
+    final String                           prefix   = UUID.randomUUID().toString();
+    final List<ControlledIdentifierMember> members  = new ArrayList<>();
+    final StereotomyImpl                   stereotomy;
+    final DynamicContext<Member>           context;
+    final Parameters                       parameters;
+    final Gorgoneion                       gorgoneion;
+    private final List<Router>             routers  = new ArrayList<>();
+
+    GorgoneionHarness(int size, int seed) throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 4, 2, (byte) seed });
+        stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var builder = DynamicContext.<Member>newBuilder();
+        builder.setCardinality(size);
+        context = builder.build();
+        for (int i = 0; i < size; i++) {
+            var member = new ControlledIdentifierMember(stereotomy.newIdentifier());
+            members.add(member);
+            context.activate(member);
+        }
+        parameters = Parameters.newBuilder().setKerl(kerl).build();
+        gorgoneion = new Gorgoneion(t -> true, (c, v) -> Any.getDefaultInstance(), parameters, members.getFirst(),
+                                    context, observer, router(members.getFirst()), null);
+    }
+
+    static Credentials credentials(SignedNonce nonce, KERL_ kerl, Signer signer) {
+        var now = Instant.now();
+        var attestation = Attestation.newBuilder()
+                                     .setAttestation(Any.getDefaultInstance())
+                                     .setTimestamp(Timestamp.newBuilder()
+                                                            .setSeconds(now.getEpochSecond())
+                                                            .setNanos(now.getNano()))
+                                     .setNonce(signer.sign(nonce.toByteString()).toSig())
+                                     .setKerl(kerl)
+                                     .build();
+        return Credentials.newBuilder()
+                          .setNonce(nonce)
+                          .setAttestation(SignedAttestation.newBuilder()
+                                                           .setAttestation(attestation)
+                                                           .setSignature(signer.sign(attestation.toByteString())
+                                                                               .toSig()))
+                          .build();
+    }
+
+    Admissions admissionsFor(ControlledIdentifierMember client) {
+        var router = router(client);
+        var communications = router.create(client, context.getId(), mock(AdmissionsService.class), ":admissions",
+                                           r -> new AdmissionsServer(router.getClientIdentityProvider(), r, null),
+                                           AdmissionsClient.getCreate(), Admissions.getLocalLoopback(client));
+        return communications.connect(members.getFirst());
+    }
+
+    @Override
+    public void close() {
+        gorgoneion.close();
+        routers.forEach(r -> r.close(Duration.ofSeconds(0)));
+    }
+
+    Router router(ControlledIdentifierMember member) {
+        var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(2));
+        router.start();
+        routers.add(router);
+        return router;
+    }
+}
