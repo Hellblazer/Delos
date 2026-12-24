@@ -8,6 +8,7 @@
 package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.Dag.DagImpl;
@@ -17,8 +18,11 @@ import com.hellblazer.delos.ethereal.linear.Extender;
 import com.hellblazer.delos.ethereal.linear.TimingRound;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
 import com.hellblazer.delos.ethereal.proto.Gossip;
+import com.hellblazer.delos.ethereal.proto.Have;
 import com.hellblazer.delos.ethereal.proto.Missing;
+import com.hellblazer.delos.ethereal.proto.PreUnit_s;
 import com.hellblazer.delos.ethereal.proto.Update;
+import com.hellblazer.delos.utils.Entropy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,32 +33,48 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-
-import static java.util.concurrent.Executors.newSingleThreadScheduledExecutor;
+import java.util.function.IntConsumer;
 
 /**
+ * A member opens epoch e+1 when it reaches the end of e itself and deals its first unit of e+1, or when f+1 members
+ * have dealt theirs: no f members, lying or not, can move it on. It goes on taking, gossiping and voting on the units of
+ * e while it holds e, that is until it opens e+2, so that members still in e do not lose its vote. The proof that e has ended, which a dealing carries, is checked but protects nothing with the
+ * default {@link WeakThresholdKey}, which accepts any.
+ *
  * @author hal.hildebrand
  */
 public class Ethereal {
 
     private static final Logger                          log          = LoggerFactory.getLogger(Ethereal.class);
+    // Members this many epochs on have closed the one after ours: they hold the two newest only
+    private static final int                             OUT_OF_REACH = 3;
+    private static final int                             MOST_NAMED   = 3; // the epochs an honest peer names
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
     private final        ThreadPoolExecutor              consumer;
     private final        Creator                         creator;
     private final        AtomicInteger                   currentEpoch = new AtomicInteger(-1);
+    private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
     private final        Map<Integer, epoch>             epochs       = new ConcurrentHashMap<>();
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
+    private final        BitSet                          farDealers   = new BitSet(); // out of reach; guarded by epochs
+    private final        AtomicBoolean                   signalled    = new AtomicBoolean();
     private final        Queue<Unit>                     lastTiming;
     private final        int                             maxSerializedSize;
     private final        EtherealMetrics                 metrics;
     private final        Consumer<Integer>               newEpochAction;
     private final        AtomicBoolean                   started      = new AtomicBoolean();
-    private final        ScheduledExecutorService        timeoutChecker;
+    private final        EpochOrder                      order;
     private final        BiConsumer<Boolean, List<Unit>> toPreblock;
     private final        Verifier[]                      verifiers;
-    private volatile     boolean                         completeIt   = false;
+    private volatile     int                             overtaken    = -1; // the epoch a peer was last heard past
+    private volatile     int                             completedAt  = Integer.MAX_VALUE; // the last epoch or before
+    private volatile     IntConsumer                     haltedAction = epoch -> {
+    };
+    private volatile     IntConsumer                     beginsAction = epoch -> {
+    };
+    private              boolean                         closed       = false; // guarded by epochs
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers) {
@@ -77,7 +97,7 @@ public class Ethereal {
     private Ethereal(String label, Config conf, int maxSerializedSize, DataSource ds,
                      BiConsumer<Boolean, List<Unit>> toPreblock, Consumer<Integer> newEpochAction,
                      Verifier[] verifiers, BlacklistStore blacklistStore, EtherealMetrics metrics) {
-        if (!Dag.validate(conf.nProc())) {
+        if (!Dag.validate(conf.nProc(), conf.bias())) {
             throw new IllegalArgumentException("Invalid # of processes, unable to build quorum: " + conf.nProc());
         }
         this.config = conf;
@@ -88,6 +108,9 @@ public class Ethereal {
         this.maxSerializedSize = maxSerializedSize;
         this.metrics = metrics;
         this.verifiers = verifiers;
+        this.order = new EpochOrder(conf.lastLevel(), conf.logLabel(),
+                                    round -> this.toPreblock.accept(round.getLast().epoch() >= completedAt, round),
+                                    this::halted, this::begins);
         this.consumer = consumer(label, conf.consumerThreadCount());
 
         creator = new Creator(config, ds, lastTiming, u -> {
@@ -95,10 +118,6 @@ public class Ethereal {
             log.trace("Sending: {} on: {}", u, config.logLabel());
             insert(u);
         }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers);
-
-        // Create scheduler for periodic timeout checks (Byzantine withholding detection)
-        this.timeoutChecker = newSingleThreadScheduledExecutor(
-            Thread.ofVirtual().name("Ethereal Timeout Checker[" + label + "]").factory());
 
         log.trace("Configured {} processes, {} consumer threads {}", config.nProc(), conf.consumerThreadCount(),
                   config.logLabel());
@@ -159,8 +178,65 @@ public class Ethereal {
         };
     }
 
+    /**
+     * This epoch, and any after it, is the last: its last preblock says so. An earlier one, whose preblocks a member
+     * which lags may still be producing, is not. The caller names the epoch, since the next may be open by the time it
+     * decides. It has no effect on a preblock already produced.
+     */
+    public synchronized void completeIt(int epoch) {
+        completedAt = Math.min(completedAt, epoch);
+    }
+
+    /**
+     * The current epoch, and any after it, is the last.
+     *
+     * @deprecated the next epoch may be open by the time the caller decides: use {@link #completeIt(int)} and name the
+     * one meant
+     */
+    @Deprecated
     public void completeIt() {
-        completeIt = true;
+        completeIt(currentEpoch.get());
+    }
+
+    /**
+     * Set what is told that an epoch begins, in the sequence of the preblocks: after the last of the epoch before and
+     * before the first of this one. The constructor's newEpochAction is told when the epoch is opened, which for a
+     * member which lags is sooner. Set before {@link #start}. It is called on a thread of the consensus, as the
+     * preblocks are.
+     */
+    public void whenEpochBegins(IntConsumer action) {
+        beginsAction = Objects.requireNonNull(action);
+    }
+
+    /**
+     * Set what is told that this member cannot go on producing preblocks, because an epoch was closed before all of it
+     * was ordered here, or because f+1 members are three or more epochs on and so no longer hold the epoch after this
+     * member's (another, only two on, may still). It is
+     * given the epoch this member does not get past, once at most. The member goes on taking part in consensus, and has
+     * to get the blocks it lacks some other way. It is called on a thread of the consensus, which may hold its locks: it
+     * must not block, or call back into this.
+     */
+    public void whenHalted(IntConsumer action) {
+        haltedAction = Objects.requireNonNull(action);
+    }
+
+    private void halted(int epoch) {
+        if (!signalled.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            haltedAction.accept(epoch);
+        } catch (RuntimeException e) {
+            log.error("Error signalling the halt at epoch: {} on: {}", epoch, config.logLabel(), e);
+        }
+    }
+
+    private void begins(int epoch) {
+        try {
+            beginsAction.accept(epoch);
+        } catch (RuntimeException e) {
+            log.error("Error telling that epoch: {} begins on: {}", epoch, config.logLabel(), e);
+        }
     }
 
     public String dump() {
@@ -185,10 +261,11 @@ public class Ethereal {
             public Gossip gossip(Digest context) {
                 final var builder = Gossip.newBuilder();
                 final var current = currentEpoch.get();
-                epochs.entrySet()
-                      .stream()
-                      .filter(e -> e.getKey() >= current)
-                      .forEach(e -> builder.addHaves(e.getValue().adder().have()));
+                // every epoch still held: a member which is done with one still votes on the units others make of it
+                epochs.values().forEach(e -> builder.addHaves(e.adder().have()));
+                if (isOvertaken(current)) {
+                    builder.addHaves(nothingOf(current + 1));
+                }
                 return builder.build();
             }
 
@@ -196,53 +273,75 @@ public class Ethereal {
             public Update gossip(Gossip gossip) {
                 final var builder = Update.newBuilder();
                 final var haves = new HashSet<Integer>();
+                final var answered = new HashMap<Adder, Have>();
                 gossip.getHavesList().forEach(have -> {
                     var epoch = retreiveEpoch(have.getEpoch());
-                    if (epoch != null) {
-                        haves.add(epoch.id());
-                        builder.addMissings(epoch.adder().updateFor(have));
+                    if (epoch != null && haves.add(epoch.id())) {
+                        answered.put(epoch.adder(), have);
                     }
                 });
                 final var current = currentEpoch.get();
                 epochs.entrySet()
                       .stream()
-                      .filter(e -> e.getKey() >= current)
                       .filter(e -> !haves.contains(e.getKey()))
                       .forEach(e -> builder.addMissings(
                       Missing.newBuilder().setEpoch(e.getKey()).setHaves(e.getValue().adder().have())));
+                if (isOvertaken(current)) {
+                    builder.addMissings(Missing.newBuilder().setEpoch(current + 1).setHaves(nothingOf(current + 1)));
+                }
+                // Epochs out of reach which this message names are asked of its sender, in this reply only. A name is no
+                // evidence, and one kept would let a member naming an epoch no one has decide what is asked of the others
+                gossip.getHavesList()
+                      .stream()
+                      .map(Have::getEpoch)
+                      .filter(named -> isOutOfReach(named, current))
+                      .distinct()
+                      .limit(MOST_NAMED)
+                      .forEach(far -> builder.addMissings(
+                      Missing.newBuilder().setEpoch(far).setHaves(nothingOf(far))));
+                answer(answered, builder);
                 return builder.build();
             }
 
             @Override
             public Update update(Update update) {
                 final var builder = Update.newBuilder();
-                final var current = currentEpoch.get();
+                final var haves = new HashMap<Adder, Have>();
                 update.getMissingsList().forEach(missing -> {
-                    var epoch = retreiveEpoch(missing.getEpoch());
+                    var epoch = epochFor(missing);
                     if (epoch != null) {
-                        final var adder = epoch.adder();
-                        if (epoch.id() >= current) {
-                            adder.updateFrom(missing);
-                        }
-                        builder.addMissings(adder.updateFor(missing.getHaves()));
+                        epoch.adder().updateFrom(missing);
+                        haves.put(epoch.adder(), missing.getHaves());
                     }
                 });
+                answer(haves, builder);
                 return builder.build();
             }
 
             @Override
             public void updateFrom(Update update) {
-                final var current = currentEpoch.get();
                 update.getMissingsList().forEach(missing -> {
-                    if (missing.getEpoch() >= current) {
-                        var epoch = retreiveEpoch(missing.getEpoch());
-                        if (epoch != null) {
-                            epoch.adder().updateFrom(missing);
-                        }
+                    var epoch = epochFor(missing);
+                    if (epoch != null) {
+                        epoch.adder().updateFrom(missing);
                     }
                 });
             }
         };
+    }
+
+    /** Add what the partner lacks of each epoch to a response which has all else in it */
+    private static void answer(Map<Adder, Have> partners, Update.Builder response) {
+        final var room = new Room();
+        room.reserve(response.build());
+        final var own = new HashMap<Adder, Have>();
+        partners.keySet().forEach(adder -> {
+            var mine = adder.have();
+            room.reserve(mine);
+            own.put(adder, mine);
+        });
+        Room.offer(partners.entrySet(), e -> response.addMissings(
+        e.getKey().updateFor(e.getValue(), own.get(e.getKey()), room)));
     }
 
     public void start() {
@@ -251,11 +350,6 @@ public class Ethereal {
         }
         newEpoch(0);
         creator.start();
-
-        // Schedule periodic timeout checks for Byzantine withholding detection
-        var interval = config.timeoutCheckIntervalMillis();
-        timeoutChecker.scheduleAtFixedRate(this::runTimeoutChecks, interval, interval, TimeUnit.MILLISECONDS);
-        log.trace("Started timeout checker with {}ms interval on: {}", interval, config.logLabel());
     }
 
     public void stop() {
@@ -263,18 +357,7 @@ public class Ethereal {
             return;
         }
         log.trace("Stopping Ethereal on: {}", config.logLabel());
-        completeIt();
-
-        // Stop timeout checker first
-        timeoutChecker.shutdown();
-        try {
-            if (!timeoutChecker.awaitTermination(1000, TimeUnit.MILLISECONDS)) {
-                timeoutChecker.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            timeoutChecker.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
+        completeIt(currentEpoch.get());
 
         consumer.shutdown();
 
@@ -296,9 +379,14 @@ public class Ethereal {
         }
 
         creator.stop();
-        // Use snapshot iteration for defensive programming during concurrent close
-        new ArrayList<>(epochs.values()).forEach(epoch::close);
-        epochs.clear();
+        // Closed under the lock: a message still on its way must not open an epoch which nothing would close
+        final List<epoch> open;
+        synchronized (epochs) {
+            closed = true;
+            open = new ArrayList<>(epochs.values());
+            epochs.clear();
+        }
+        open.forEach(epoch::close);
         failed.clear();
         lastTiming.clear();
         log.trace("Ethereal stopped on: {}", config.logLabel());
@@ -306,7 +394,7 @@ public class Ethereal {
 
     private epoch createEpoch(int epoch) {
         Dag dg = new DagImpl(config, epoch);
-        final var handleTimingRounds = handleTimingRounds();
+        final Consumer<List<Unit>> handleTimingRounds = this::handleTimingRound;
         Extender ext = new Extender(dg, config);
         final var lastTU = new AtomicReference<TimingRound>();
         // Per-epoch lock to prevent TOCTOU race in timing round selection.
@@ -353,41 +441,27 @@ public class Ethereal {
     }
 
     private epochWithNewer getEpoch(int epoch) {
-        final epoch e = epochs.get(epoch);
+        // The current id is read first: an epoch created between the two reads is then answered as newer, and newEpoch
+        // returns it. Read the other way round it is neither there nor newer, and this node's own unit is lost
         final var currentId = currentEpoch.get();
-
-        if (epoch == currentId) {
-            return new epochWithNewer(e, false);
-        }
-        if (epoch > currentId) {
-            return new epochWithNewer(e, true);
-        }
-        return new epochWithNewer(e, false);
+        final epoch e = epochs.get(epoch);
+        return new epochWithNewer(e, epoch > currentId);
     }
 
     /**
-     * Waits for ordered round of units produced by Extenders and produces Preblocks based on them. Since Extenders in
-     * multiple epochs can supply ordered rounds simultaneously, handleTimingRounds needs to ensure that Preblocks are
-     * produced in ascending order with respect to epochs. For the last ordered round of the epoch, the timing unit
-     * defining it is sent to the creator (to produce signature shares.)
+     * An ordered round of units from the Extender of some epoch. The last round of an epoch gives its timing unit to the
+     * creator at once (to produce signature shares); the preblocks are produced in the order of the epochs, by
+     * {@link EpochOrder}.
      */
-    private Consumer<List<Unit>> handleTimingRounds() {
-        AtomicInteger current = new AtomicInteger(0);
-        return round -> {
-            var timingUnit = round.getLast();
-            var epoch = timingUnit.epoch();
+    private void handleTimingRound(List<Unit> round) {
+        var timingUnit = round.getLast();
 
-            if (timingUnit.level() >= config.lastLevel()) {
-                log.trace("Last Timing: {}  on: {}", timingUnit, config.logLabel());
-                lastTiming.add(timingUnit);
-                finishEpoch(epoch);
-            }
-            if (epoch >= current.get() && timingUnit.level() <= config.lastLevel()) {
-                toPreblock.accept(completeIt, round);
-                log.trace("Preblock produced: {} on: {}", timingUnit, config.logLabel());
-            }
-            current.set(epoch);
-        };
+        if (timingUnit.level() >= config.lastLevel()) {
+            log.trace("Last Timing: {}  on: {}", timingUnit, config.logLabel());
+            lastTiming.add(timingUnit);
+            finishEpoch(timingUnit.epoch());
+        }
+        order.offer(round);
     }
 
     /**
@@ -404,46 +478,60 @@ public class Ethereal {
         if (ep != null) {
             ep.adder().produce(unit);
             log.debug("Produced: {} {}", unit, config.logLabel());
+            // A dealing says this member has left the epoch before. Until then it goes on making units of it, also after
+            // it has published its share of its end
+            if (unit.dealing() && unit.epoch() > 0) {
+                noMoreOwnUnitsOf(unit.epoch() - 1);
+            }
         } else {
-            log.trace("Unable to retrieve epic for Unit creator: {} epoch: {} height: {} level: {} on: {}",
+            log.warn("Unable to retrieve epoch for own unit, dropped. creator: {} epoch: {} height: {} level: {} on: {}",
                       unit.creator(), unit.epoch(), unit.height(), unit.level(), config.logLabel());
+        }
+    }
+
+    private void noMoreOwnUnitsOf(int epoch) {
+        var e = epochs.get(epoch);
+        if (e != null) {
+            e.adder().noMoreOwnUnits();
         }
     }
 
     /**
      * newEpoch creates and returns a new epoch object with the given EpochID. If the epoch already exists, return it.
+     * <p>
+     * A node reaches an epoch by several roads at once, its own unit and its peers' gossip, so the test and the
+     * registration are one step. A second instance would replace the first, and a unit put into the first would never be
+     * sent to anyone.
      */
     private epoch newEpoch(int epoch) {
-        //        var n = config.numberOfEpochs();
-        //        if (epoch >= n) {
-        //            log.trace("Finished, beyond last epoch: {} on: {}", epoch, config.logLabel());
-        //            return null;
-        //        }
-        final var currentId = currentEpoch.get();
-        epoch e = epochs.get(epoch);
-        if (e == null && epoch == currentId + 1) {
+        final epoch e;
+        final epoch prev;
+        synchronized (epochs) {
+            if (closed || epoch != currentEpoch.get() + 1) {
+                return epochs.get(epoch);
+            }
             e = createEpoch(epoch);
             epochs.put(epoch, e);
-            log.trace("new epoch created: {} on: {}", epoch, config.logLabel());
-        }
-
-        if (epoch == currentId + 1) {
-            assert e != null;
-            var prev = epochs.remove(currentId - 1);
-            if (prev != null) {
-                prev.close();
-            }
+            prev = epochs.remove(epoch - 2);
             currentEpoch.set(epoch);
-
-            if (newEpochAction != null) {
-                newEpochAction.accept(epoch);
-            }
+            dealers.clear();
+            farDealers.clear();
+        }
+        log.trace("new epoch created: {} on: {}", epoch, config.logLabel());
+        if (prev != null) {
+            prev.close();
+            order.closed(prev.id());
+        }
+        // the order first: a member which does not lag is told that the epoch begins before it is told that it opened
+        order.opened(epoch);
+        if (newEpochAction != null) {
+            newEpochAction.accept(epoch);
         }
         return e;
     }
 
     /**
-     * newEpoch creates and returns a new epoch object with the given EpochID. If the epoch already exists, return it.
+     * The epoch of this id, if it is open. A peer naming a later one opens nothing, except epoch 0 where there is none.
      */
     private epoch retreiveEpoch(int epoch) {
         final var currentId = currentEpoch.get();
@@ -451,18 +539,146 @@ public class Ethereal {
         if (e != null && epoch == e.id()) {
             return e;
         }
-        if (e == null && epoch == currentId + 1) {
+        if (e == null && currentId == -1 && epoch == 0) {
             // CRITICAL: Delegate to newEpoch() to ensure currentEpoch is updated
-            // and newEpochAction callback is invoked. This fixes the bug where
-            // epochs advanced via gossip bypassed the callback, preventing termination.
+            // and newEpochAction callback is invoked.
             return newEpoch(epoch);
+        }
+        if (epoch > currentId) {
+            overtaken = currentId;
         }
         return null;
     }
 
     /**
+     * The epoch a peer's message is for. A message for the epoch after the current one opens it only if it, with those
+     * before it, carries the first units of f+1 members; then the epoch takes what its window admits.
+     * Until then nothing of it is kept but who dealt, and nothing is marked failed, so gossip brings it again.
+     */
+    private epoch epochFor(Missing missing) {
+        final var id = missing.getEpoch();
+        final var open = retreiveEpoch(id);
+        if (open != null || id != currentEpoch.get() + 1) {
+            if (open == null) {
+                countFarDealers(missing, id);
+            }
+            return open;
+        }
+        final var counted = new BitSet();
+        synchronized (epochs) {
+            counted.or(dealers);
+        }
+        // signatures are verified outside the lock, and only as many as are still needed
+        for (var u : missing.getUnitsList()) {
+            if (counted.cardinality() > config.toleranceLevel()) {
+                break;
+            }
+            final var creator = dealerOf(u, id, counted);
+            if (creator >= 0) {
+                counted.set(creator);
+            }
+        }
+        synchronized (epochs) {
+            // the current epoch only rises, so if the id is still the next one, those counted are dealers of it
+            if (closed || id != currentEpoch.get() + 1) {
+                return epochs.get(id);
+            }
+            dealers.or(counted);
+            if (dealers.cardinality() <= config.toleranceLevel()) {
+                return null;
+            }
+        }
+        return newEpoch(id);
+    }
+
+    /** Whether no peer which has reached the far epoch still holds the one after the current */
+    private boolean isOutOfReach(int far, int current) {
+        return current >= 0 && far >= current + OUT_OF_REACH && !signalled.get();
+    }
+
+    /**
+     * The first units of an epoch out of reach. Once f+1 members have dealt such epochs one of them is honest, this
+     * member will not get the next epoch, and it is told that it has halted. Nothing else is done with the units.
+     */
+    private void countFarDealers(Missing missing, int id) {
+        final var current = currentEpoch.get();
+        if (!isOutOfReach(id, current)) {
+            return;
+        }
+        final var counted = new BitSet();
+        synchronized (epochs) {
+            counted.or(farDealers);
+        }
+        for (var u : missing.getUnitsList()) {
+            if (counted.cardinality() > config.toleranceLevel()) {
+                break;
+            }
+            final var creator = dealerOf(u, id, counted);
+            if (creator >= 0) {
+                counted.set(creator);
+            }
+        }
+        synchronized (epochs) {
+            if (closed || current != currentEpoch.get()) {
+                return;
+            }
+            farDealers.or(counted);
+            if (farDealers.cardinality() <= config.toleranceLevel()) {
+                return;
+            }
+        }
+        if (!signalled.get()) {
+            log.error("Epoch: {} is as far as this member gets, others have reached: {} on: {}", current, id,
+                      config.logLabel());
+            halted(current);
+        }
+    }
+
+    /** The member, not among those counted, whose signed first unit of the epoch this is, or -1 */
+    private int dealerOf(PreUnit_s u, int epoch, BitSet counted) {
+        final var id = PreUnit.decode(u.getId());
+        final var creator = id.creator();
+        if (id.height() != 0 || id.epoch() != epoch || creator < 0 || creator >= config.nProc()
+        || counted.get(creator) || blacklistStore.isBlacklisted(creator) || u.toByteString().size() > maxSerializedSize) {
+            return -1;
+        }
+        // Unlike the Adder, which takes a unit where there is no verifier for its creator, this counts none
+        if (verifiers == null || creator >= verifiers.length || verifiers[creator] == null) {
+            return -1;
+        }
+        try {
+            final var unit = PreUnit.from(u, config.digestAlgorithm());
+            return unit.verify(verifiers) && EpochProofBuilder.epochProof(unit, config.WTKey()) ? creator : -1;
+        } catch (RuntimeException e) {
+            log.debug("Malformed dealing from: {} of epoch: {} on: {}", creator, epoch, config.logLabel(), e);
+            return -1;
+        }
+    }
+
+    /**
+     * Whether a peer has named an epoch after the current one. If so this member asks for the next: by that it gets the
+     * dealings which open it, also from a peer which is further on and no longer names it.
+     */
+    private boolean isOvertaken(int current) {
+        return current >= 0 && overtaken == current;
+    }
+
+    /** What a member which holds nothing of an epoch says it has of it, so that a peer sends all it has */
+    private static Have nothingOf(int epoch) {
+        final var none = new DigestBloomFilter(Entropy.nextBitsStreamLong(), 1, 0.01).toBff();
+        return Have.newBuilder()
+                   .setEpoch(epoch)
+                   .setHaveCommits(none)
+                   .setHavePreVotes(none)
+                   .setHaveUnits(none)
+                   .build();
+    }
+
+    /**
      * retrieveEpoch returns an epoch for the given preunit. If the preunit comes from a future epoch, it is checked for
-     * new epoch proof.
+     * new epoch proof. Only this member's own units come this way: its dealing opens the next epoch. With the default
+     * {@link WeakThresholdKey} the proof check verifies nothing; what keeps a peer from moving this member on is the f+1
+     * dealings of {@link #epochFor}.
      */
     private epoch retrieveEpoch(PreUnit pu) {
         var epochId = pu.epoch();
@@ -474,27 +690,6 @@ public class Ethereal {
             }
         }
         return epoch;
-    }
-
-    /**
-     * Run timeout checks on all active epochs to detect Byzantine parent withholding.
-     * Called periodically by the timeout checker scheduler.
-     */
-    private void runTimeoutChecks() {
-        if (!started.get()) {
-            return;
-        }
-        final var current = currentEpoch.get();
-        epochs.entrySet()
-              .stream()
-              .filter(e -> e.getKey() >= current)
-              .forEach(e -> {
-                  try {
-                      e.getValue().adder().runTimeoutCheck();
-                  } catch (Exception ex) {
-                      log.warn("Error running timeout check for epoch {} on: {}", e.getKey(), config.logLabel(), ex);
-                  }
-              });
     }
 
     record epoch(int id, Dag dag, Adder adder, AtomicBoolean more) {

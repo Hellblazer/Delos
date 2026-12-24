@@ -8,7 +8,6 @@
 package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
-import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Verifier;
@@ -23,6 +22,10 @@ import java.util.List;
  */
 public interface Unit extends PreUnit {
 
+    /**
+     * The level of a unit with these parents: one above the highest level its parents are on if a quorum of them is on
+     * that level, and that level if not
+     */
     static int levelFromParents(Unit[] parents, double bias) {
         var nProc = (short) parents.length;
         var level = 0;
@@ -38,7 +41,7 @@ public interface Unit extends PreUnit {
                 level = p.level();
             }
         }
-        if (onLevel >= Context.minimalQuorum(nProc, bias)) {
+        if (onLevel >= Config.quorum(nProc, bias)) {
             level++;
         }
 

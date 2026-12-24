@@ -8,7 +8,6 @@
 package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
-import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Verifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,6 +44,13 @@ public class Creator {
      * hundred units in depth even under heavy load.
      */
     private static final int                                  MAX_UNIT_DEPTH = 10_000;
+    /**
+     * How many levels past the last level of an epoch a member which has published its share goes on making units. The
+     * others need them while they order the epoch, which has been seen to take 13; the common vote is fixed for the first
+     * 10 and alternates after. Without a bound an epoch which never ends is given units until their height, 16 bits of
+     * the unit id, overflows.
+     */
+    static final         int                                  LEVELS_PAST_LAST = 64;
     private final        List<Unit>                           candidates;
     private final        Config                               conf;
     private final        DataSource                           ds;
@@ -70,14 +76,18 @@ public class Creator {
         }
         this.lastTiming = lastTiming;
 
-        quorum = Context.minimalQuorum(config.nProc(), config.bias()) + 1;
+        quorum = config.quorum();
     }
 
+    /**
+     * The number of parents of the unit on the level below it. The height of a unit is its level, as each unit of a
+     * process is one level above the one before.
+     */
     public static int parentsOnPreviousLevel(PreUnit pu) {
         var heights = pu.view().heights();
         int count = 0;
         for (short creator = 0; creator < heights.length; creator++) {
-            if (heights[creator] < pu.height()) {
+            if (heights[creator] == pu.height() - 1) {
                 count++;
             }
         }
@@ -256,6 +266,11 @@ public class Creator {
             log.trace("No datasource for timing unit: {} on: {}", level, conf.logLabel());
             return ByteString.EMPTY;
         }
+        // One share per epoch. The rounds past the last level, which this member's later units help to decide, each leave
+        // another timing unit here, and a share over one of those would be a second, different one
+        if (epochDone.get()) {
+            return ByteString.EMPTY;
+        }
         Unit timingUnit = lastTiming.poll();
         if (timingUnit == null) {
             log.trace("No timing unit: {} on: {}", level, conf.logLabel());
@@ -340,8 +355,10 @@ public class Creator {
 
     /**
      * ready checks if the creator is ready to produce a new unit. Usually that means: "do we have enough new candidates
-     * to produce a unit with level higher than the previous one?" Besides that, we stop producing units for the current
-     * epoch after creating a unit with signature share.
+     * to produce a unit with level higher than the previous one?" A member goes on after it has published its share of
+     * the end of the epoch, until it leaves the epoch: a member still ordering it needs a quorum of parents to publish its
+     * own share, and may have none without this member's. Those units carry no data, and there are no more than
+     * {@link #LEVELS_PAST_LAST} levels of them.
      */
     private built ready() {
         final var unit = candidates.get(conf.pid());
@@ -349,11 +366,10 @@ public class Creator {
             log.trace("Candidate not set on: {}", conf.logLabel());
             return null;
         }
-        if (epochDone.get()) {
-            log.trace("Epoch finished : {} on: {}", unit, conf.logLabel());
+        final int l = unit.level();
+        if (epochDone.get() && l >= conf.lastLevel() + LEVELS_PAST_LAST) {
             return null;
         }
-        final int l = unit.level();
         log.trace("Ready to create epoch: {} candidate level: {} on: {}", epoch.get(), l, conf.logLabel());
         return buildParents();
     }

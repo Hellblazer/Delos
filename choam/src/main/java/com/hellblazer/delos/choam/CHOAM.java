@@ -374,6 +374,15 @@ public class CHOAM implements ConsensusEngine {
         return BlockBuilders.assembly(nextViewId, view, head, lastViewChange, params, lastCheckpoint);
     }
 
+    /**
+     * The epoch at which the consensus of this member's current committee reported that it halted, if it has. The member
+     * then refuses new transactions; the next view builds a new consensus
+     */
+    public OptionalInt halted() {
+        final var c = committeeState.getCommittee();
+        return c == null ? OptionalInt.empty() : c.halted();
+    }
+
     @Override
     public boolean active() {
         final var c = committeeState.getCommittee();

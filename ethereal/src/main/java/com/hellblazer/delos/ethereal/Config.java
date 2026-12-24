@@ -22,10 +22,13 @@ import java.util.Objects;
  * <p>
  * <strong>Byzantine Fault Tolerance Requirements:</strong>
  * <p>
- * Ethereal uses Aleph-BFT consensus which requires:
- * - n >= 3f+1 nodes to tolerate f Byzantine failures
- * - Byzantine quorum: > 2n/3 nodes (equivalent to 2f+1 for n=3f+1)
- * - Minimum network size: n=4 (tolerates f=1)
+ * Aleph-BFT requires n >= 3f+1 nodes to tolerate f Byzantine failures, which is a bias of 3. The fault bound and the
+ * quorum of a committee follow from nProc and bias, and every part of Ethereal takes them from here:
+ * - {@link #toleranceLevel()}: f = (nProc - 1) / bias
+ * - {@link #quorum()}: nProc - f. It is what remains when f nodes are silent, so no more can be waited for
+ * <p>
+ * With a bias of 2, f is just under half of the nodes. Two quorums then have a node in common, but not one that is known
+ * to be honest: such a committee tolerates f nodes that stop, and none that lie.
  * <p>
  * <strong>Reliable Broadcast (RBC) Delivery Guarantees:</strong>
  * <p>
@@ -41,13 +44,12 @@ import java.util.Objects;
  * <p>
  * <strong>Quorum Intersection Property:</strong>
  * <p>
- * Any two quorums Q1, Q2 of size 2f+1 intersect in at least f+1 nodes:
- * - Overlap = |Q1| + |Q2| - n = (2f+1) + (2f+1) - (3f+1) = f+1
- * - Since overlap > f, at least one honest node is in the intersection
+ * Any two quorums Q1, Q2 intersect in at least n - 2f nodes, as |Q1| + |Q2| - n = 2(n-f) - n:
+ * - With a bias of 3 that is f+1 or more, so at least one honest node is in the intersection
  * - This guarantees Byzantine safety for consensus
  *
  * @param label             Human-readable label for logging
- * @param nProc             Total number of nodes (must satisfy n >= 3f+1)
+ * @param nProc             Total number of nodes (must satisfy n >= bias * f + 1)
  * @param epochLength       Number of levels per epoch
  * @param pid               Process ID of this node
  * @param signer            Cryptographic signer for this node
@@ -56,8 +58,8 @@ import java.util.Objects;
  * @param WTKey             Weak threshold key for aggregation
  * @param bias              BFT bias parameter (typically 3 for n=3f+1)
  * @param fpr               False positive rate for Bloom filters
- * @param unitTimeoutMillis Timeout threshold for stale waiting units (1000-60000ms, default 5000ms)
- * @param timeoutCheckIntervalMillis Interval for running timeout check (100-10000ms, default 1000ms)
+ * @param unitTimeoutMillis Deprecated, has no effect (still validated: 1000-60000ms, default 5000ms)
+ * @param timeoutCheckIntervalMillis Deprecated, has no effect (still validated: 100-10000ms, default 1000ms)
  * @param shutdownDrainTimeoutMillis Timeout for draining pending units during shutdown (1000-60000ms, default 5000ms)
  * @param parentFailureRetryTimeoutMillis Timeout for retrying transient parent failures before cascading (1000-120000ms, default 30000ms)
  * @param consumerErrorHandler Error handler for consumer failures (null for default behavior)
@@ -65,7 +67,8 @@ import java.util.Objects;
  * @param gossipBaseBackoffMs Base backoff delay in milliseconds for gossip retry (50-1000ms, default 100ms)
  * @param gossipMaxBackoffMs Maximum backoff delay in milliseconds for gossip retry (1000-30000ms, default 5000ms)
  * @param consumerThreadCount Number of threads for parallel unit consumption (1-32, default min(4, cores-1))
- * @param replayCacheSize Size of replay protection caches for signatures (1-1000000, default 10000)
+ * @param replayCacheSize Size of replay protection caches for signatures (1-1000000, default 10000). Gossip messages grow with it: at
+ *                          several times the default they can exceed the 4 MiB which gRPC takes
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,
@@ -75,8 +78,36 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
                      long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize) {
 
+    /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
+    @Deprecated
+    @Override
+    public long unitTimeoutMillis() {
+        return unitTimeoutMillis;
+    }
+
+    /** @deprecated has no effect: there is no timeout check */
+    @Deprecated
+    @Override
+    public long timeoutCheckIntervalMillis() {
+        return timeoutCheckIntervalMillis;
+    }
+
     public static Builder newBuilder() {
         return new Builder();
+    }
+
+    /**
+     * @return the most faulty members a committee of nProc members tolerates with the bias
+     */
+    public static int toleranceLevel(int nProc, double bias) {
+        return Context.toleranceLevel(nProc, (int) bias);
+    }
+
+    /**
+     * @return the members a committee of nProc members waits for with the bias: all but those that may be faulty
+     */
+    public static int quorum(int nProc, double bias) {
+        return nProc - toleranceLevel(nProc, bias);
     }
 
     public int lastLevel() {
@@ -85,6 +116,20 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
 
     public String logLabel() {
         return label + "(" + pid + ")";
+    }
+
+    /**
+     * @return the number of units, votes or shares of different members that make a quorum
+     */
+    public int quorum() {
+        return quorum(nProc, bias);
+    }
+
+    /**
+     * @return f, the most members that may be faulty. More than f members have an honest one among them
+     */
+    public int toleranceLevel() {
+        return toleranceLevel(nProc, bias);
     }
 
     public static class Builder implements Cloneable {
@@ -120,18 +165,19 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 pByz = 1.0 / bias;
             }
 
-            // CRITICAL: Validate nProc meets Byzantine fault tolerance requirements (f < n/3)
-            // Requires minimum 3f+1 nodes to tolerate f faults. Also validates that n is valid
-            // for BFT consensus (e.g., 3f+1, 3f+2, or 3f+3).
-            if (!Dag.validate(nProc)) {
+            if (bias < 2) {
                 throw new IllegalArgumentException(
-                    "Invalid nProc: " + nProc + ". Must be >= 4 and satisfy Byzantine fault tolerance requirements (n >= 3f+1)");
+                    "Invalid bias: " + bias + ". With less than 2, two quorums need not have a member in common");
+            }
+            // CRITICAL: Validate nProc meets the fault tolerance requirements of the bias
+            if (!Dag.validate(nProc, bias)) {
+                throw new IllegalArgumentException(
+                    "Invalid nProc: " + nProc + ". Must be >= " + (bias + 1) + " and satisfy Byzantine fault tolerance "
+                    + "requirements (n = " + bias + "f+1 or " + bias + "f+2)");
             }
 
-            final var minimalQuorum = Context.minimalQuorum(nProc, bias);
-            if (wtk == null) {
-                wtk = new NoOpWeakThresholdKey(minimalQuorum + 1);
-            }
+            // not kept in the builder, which may build for another nProc next
+            var key = wtk == null ? new NoOpWeakThresholdKey(Config.quorum(nProc, bias)) : wtk;
             Objects.requireNonNull(signer, "Signer cannot be null");
             Objects.requireNonNull(digestAlgorithm, "Digest Algorithm cannot be null");
             if (epochLength <= 10) {
@@ -173,7 +219,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException(
                     "replayCacheSize must be between 1 and 1,000,000: " + replayCacheSize);
             }
-            return new Config(label, nProc, epochLength, pid, signer, digestAlgorithm, numberOfEpochs, wtk, bias, fpr,
+            return new Config(label, nProc, epochLength, pid, signer, digestAlgorithm, numberOfEpochs, key, bias, fpr,
                               unitTimeoutMillis, timeoutCheckIntervalMillis, shutdownDrainTimeoutMillis,
                               parentFailureRetryTimeoutMillis, consumerErrorHandler, gossipRetryLimit,
                               gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize);
@@ -287,19 +333,27 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
             return this;
         }
 
+        /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
+        @Deprecated
         public long getUnitTimeoutMillis() {
             return unitTimeoutMillis;
         }
 
+        /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
+        @Deprecated
         public Builder setUnitTimeoutMillis(long unitTimeoutMillis) {
             this.unitTimeoutMillis = unitTimeoutMillis;
             return this;
         }
 
+        /** @deprecated has no effect: there is no timeout check */
+        @Deprecated
         public long getTimeoutCheckIntervalMillis() {
             return timeoutCheckIntervalMillis;
         }
 
+        /** @deprecated has no effect: there is no timeout check */
+        @Deprecated
         public Builder setTimeoutCheckIntervalMillis(long timeoutCheckIntervalMillis) {
             this.timeoutCheckIntervalMillis = timeoutCheckIntervalMillis;
             return this;

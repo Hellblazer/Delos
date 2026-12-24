@@ -60,9 +60,15 @@ public class MockConsensusOracle implements ConsensusOracle {
     }
 
     @Override
-    public void completeIt() {
+    public void completeIt(int epoch) {
         completed.set(true);
         state.compareAndSet(State.STARTED, State.COMPLETED);
+    }
+
+    @Override
+    @Deprecated
+    public void completeIt() {
+        completeIt(0);
     }
 
     @Override
@@ -99,7 +105,7 @@ public class MockConsensusOracle implements ConsensusOracle {
     }
 
     /**
-     * Check if completeIt() was called.
+     * Check if completeIt(int) was called.
      *
      * @return true if completed
      */

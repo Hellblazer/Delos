@@ -107,7 +107,7 @@ class MockConsensusOracleContractTest {
     @DisplayName("completeIt sets completed flag")
     void completeIt_SetsCompletedFlag() {
         oracle.start(Duration.ofMillis(100));
-        oracle.completeIt();
+        oracle.completeIt(0);
 
         assertThat(oracle.isCompleted()).isTrue();
         assertThat(oracle.getState()).isEqualTo(MockConsensusOracle.State.COMPLETED);
@@ -116,7 +116,7 @@ class MockConsensusOracleContractTest {
     @Test
     @DisplayName("completeIt can be called before start")
     void completeIt_CanBeCalledBeforeStart() {
-        oracle.completeIt();
+        oracle.completeIt(0);
 
         assertThat(oracle.isCompleted()).isTrue();
         // State may remain INITIAL since we weren't STARTED
@@ -138,7 +138,7 @@ class MockConsensusOracleContractTest {
     @DisplayName("reset allows reuse (test-only feature)")
     void reset_AllowsReuse() {
         oracle.start(Duration.ofMillis(100));
-        oracle.completeIt();
+        oracle.completeIt(0);
 
         oracle.reset();
 
@@ -176,7 +176,7 @@ class MockConsensusOracleContractTest {
         oracle.start(Duration.ofMillis(100));
         assertThat(oracle.getState()).isEqualTo(MockConsensusOracle.State.STARTED);
 
-        oracle.completeIt();
+        oracle.completeIt(0);
         assertThat(oracle.getState()).isEqualTo(MockConsensusOracle.State.COMPLETED);
         assertThat(oracle.isStopped()).isTrue();
     }

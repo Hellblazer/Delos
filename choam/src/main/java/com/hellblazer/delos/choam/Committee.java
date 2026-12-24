@@ -24,6 +24,7 @@ import com.hellblazer.delos.membership.MockMember;
 import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
 
+import java.util.OptionalInt;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -240,6 +241,11 @@ public interface Committee {
 
         assert !validators.isEmpty() : "No validators in this reconfiguration of: " + context.getId();
         return validators;
+    }
+
+    /** The epoch the consensus of this committee's member did not get past, if it has halted */
+    default OptionalInt halted() {
+        return OptionalInt.empty();
     }
 
 }

@@ -197,6 +197,8 @@ public class DeterminismVerificationTest {
             int waitSeconds = LARGE_TESTS ? (IS_CI ? 120 : 60) : (IS_CI ? 120 : 40);
             final var complete = countdown.await(waitSeconds, TimeUnit.SECONDS);
             assertTrue(complete, "Transactions did not complete in time");
+            // While they can still talk: a member may be a block or more behind at any one moment
+            verifyHeightConsistency();
         } finally {
             routers.values().forEach(e -> e.close(Duration.ofSeconds(0)));
             choams.values().forEach(CHOAM::stop);
@@ -204,7 +206,6 @@ public class DeterminismVerificationTest {
 
         // Verify determinism: all members produced consistent blocks
         verifyConsistentBlockProduction();
-        verifyHeightConsistency();
     }
 
     /**
@@ -230,33 +231,25 @@ public class DeterminismVerificationTest {
     }
 
     /**
-     * Verifies that all CHOAM members reached roughly the same height.
-     * This demonstrates that all members processed the same transaction sequence
-     * and produced the same number of blocks (proof of determinism).
+     * Verifies that every member reaches the height the furthest one is at now. The height is the member's own, not that
+     * of its last checkpoint: members a block apart can be a whole checkpoint interval apart in those.
      */
-    private void verifyHeightConsistency() {
-        Collection<DeterminismRecorder> recordersCollection = recorders.values();
-        if (recordersCollection.isEmpty()) {
-            return;
-        }
+    private void verifyHeightConsistency() throws Exception {
+        final int furthest = choams.values().stream().mapToInt(c -> height(c)).max().orElse(0);
+        assertTrue(furthest > 0, "No blocks were produced");
 
-        int maxHeight = recordersCollection.stream()
-                                          .mapToInt(DeterminismRecorder::blockCount)
-                                          .max()
-                                          .orElse(0);
-        int minHeight = recordersCollection.stream()
-                                          .mapToInt(DeterminismRecorder::blockCount)
-                                          .min()
-                                          .orElse(0);
+        final var reached = Utils.waitForCondition(IS_CI ? 60_000 : 20_000, 100,
+                                                   () -> choams.values().stream().allMatch(c -> height(c) >= furthest));
 
-        // Allow up to 2 blocks difference due to network timing
-        // In a deterministic system, all members should be at same height within this margin
-        int allowedDifference = 2;
-        int actualDifference = maxHeight - minHeight;
+        assertTrue(reached, () -> "Not all members reached height %s: %s".formatted(furthest, choams.values()
+                                                                                                    .stream()
+                                                                                                    .map(c -> height(c))
+                                                                                                    .toList()));
+    }
 
-        assertTrue(actualDifference <= allowedDifference,
-                  String.format("Height divergence indicates non-determinism: max=%d, min=%d, difference=%d (allowed=%d)",
-                               maxHeight, minHeight, actualDifference, allowedDifference));
+    private static int height(CHOAM choam) {
+        final var height = choam.currentHeight();
+        return height == null ? 0 : height.intValue();
     }
 
     private java.util.function.Function<ULong, File> wrap(
@@ -285,10 +278,6 @@ public class DeterminismVerificationTest {
         void recordCheckpoint(ULong height) {
             checkpointCount.incrementAndGet();
             maxHeight.getAndSet(Math.max(maxHeight.get(), height.intValue()));
-        }
-
-        int blockCount() {
-            return maxHeight.get();
         }
 
         int getCheckpointCount() {
