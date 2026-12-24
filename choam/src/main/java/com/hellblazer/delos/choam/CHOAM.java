@@ -174,7 +174,8 @@ public class CHOAM implements ConsensusEngine {
 
         // Wrap concrete implementation with interface adapter
         var bftValidator = new DefaultBFTValidator(byzantineMapper);
-        this.stallDiagnostics = new StallDiagnostics(params.context(), comm, bftValidator, diagnosticsMetrics);
+        this.stallDiagnostics = new StallDiagnostics(params.context(), comm, bftValidator, combine::recentContacts,
+                                                     diagnosticsMetrics);
         combine.setContactListener((with, answered) -> {
             if (answered) {
                 stallDiagnostics.recordHeartbeatSuccess(with);
@@ -262,7 +263,7 @@ public class CHOAM implements ConsensusEngine {
      */
     private boolean noBlockIsDue() {
         return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy()
-        && combine.recentContacts() > params.context().toleranceLevel();
+        && combine.recentContacts().size() > params.context().toleranceLevel();
     }
 
     /**

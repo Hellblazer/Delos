@@ -820,6 +820,28 @@ public class JoinFromCheckpointTest {
         assertStalls("PARTITION");
     }
 
+    /** The others are heard from after the stall has begun, and no longer when it is diagnosed */
+    @Test
+    public void membersCutOffDuringTheStallAreOutOfReach() {
+        IntStream.range(0, committee.size()).forEach(this::gossipFrom);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var log = new StallLog();
+        try {
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> log.idle.get() > 3));
+            var other = gossips.get(partner());
+            gossips.stream().filter(g -> g != other).forEach(BoundedEpidemicGossip::stop);
+            // all of them were heard from within the duration of this stall
+            var stall = new StallDetectedEvent(joiner.currentHeight(), Duration.ofHours(1), 10, context);
+            assertTrue(Utils.waitForCondition(10_000, 50, () -> {
+                joiner.handleStallDetected(stall);
+                return log.ofThisThread.stream().anyMatch(m -> m.contains("Stall diagnosed as PARTITION"));
+            }), log.ofThisThread::toString);
+        } finally {
+            log.detach();
+        }
+    }
+
     /** The strategies give up for a while after some failures in a row, whichever stall each of those was for */
     @Test
     public void failedRecoveriesOfSuccessiveStallsOpenTheBreaker() {
@@ -871,10 +893,13 @@ public class JoinFromCheckpointTest {
 
     /** What the nodes in this process log about stalls */
     private static class StallLog extends AppenderBase<ILoggingEvent> {
-        private final Logger        choam     = (Logger) LoggerFactory.getLogger(CHOAM.class.getPackageName());
-        private final Logger        processor = (Logger) LoggerFactory.getLogger(BlockProcessorImpl.class);
-        private final AtomicInteger idle      = new AtomicInteger();
-        private final List<String>  stalls    = new CopyOnWriteArrayList<>();
+        private final Logger        choam        = (Logger) LoggerFactory.getLogger(CHOAM.class.getPackageName());
+        private final Logger        processor    = (Logger) LoggerFactory.getLogger(BlockProcessorImpl.class);
+        private final AtomicInteger idle         = new AtomicInteger();
+        private final List<String>  stalls       = new CopyOnWriteArrayList<>();
+        private final Thread        thread       = Thread.currentThread();
+        /** Of the stalls, those that the thread which made this log reports itself */
+        private final List<String>  ofThisThread = new CopyOnWriteArrayList<>();
 
         private StallLog() {
             start();
@@ -890,6 +915,9 @@ public class JoinFromCheckpointTest {
             } else if (event.getLevel().isGreaterOrEqual(Level.WARN) && (message.toLowerCase().contains("stall")
             || message.contains("recovery aborted"))) {
                 stalls.add(event.getLevel() + " " + message);
+                if (Thread.currentThread() == thread) {
+                    ofThisThread.add(message);
+                }
             }
         }
 

@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * Diagnoses the root cause of CHOAM consensus stalls.
@@ -62,7 +63,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * var diagnostics = new StallDiagnostics(
  *     context,
  *     communications,
- *     byzantineMapper,
+ *     bftValidator,
+ *     gossip::recentContacts,
  *     metrics
  * );
  *
@@ -94,7 +96,7 @@ public class StallDiagnostics {
         public final double  byzantineSignatureFailureThreshold;
         /** Timing anomaly rate above which triggers BYZANTINE (default: 0.1, window: 5min) */
         public final double  byzantineTimingAnomalyThreshold;
-        /** How long at most a member counts as reached after a heartbeat (default: 30s) */
+        /** Not in use: gossip says which members it has reached of late, and counts rounds (default: 30s) */
         public final Duration partitionWindow;
         /** Time window for measuring consensus participation (default: 1min) */
         public final Duration consensusWindow;
@@ -137,7 +139,7 @@ public class StallDiagnostics {
 
     // Partition detection state
     private final Map<Member, AtomicLong>          consecutiveHeartbeatFailures = new ConcurrentHashMap<>();
-    private final Map<Member, Instant>             lastHeartbeatSuccess         = new ConcurrentHashMap<>();
+    private final Supplier<List<Digest>>           recentContacts;
 
     // Consensus participation tracking
     private final AtomicLong                       consensusProposals           = new AtomicLong(0);
@@ -162,11 +164,12 @@ public class StallDiagnostics {
      * @param context         The CHOAM context for membership information
      * @param communications  The communications layer for heartbeat tracking
      * @param bftValidator    The BFT validator for violation tracking
+     * @param recentContacts  The members that gossip has exchanged digests with of late
      * @param metrics         The metrics registry for diagnostic counters
      */
     public StallDiagnostics(Context<?> context, CommonCommunications<?, ?> communications,
-                            BFTValidator bftValidator, MeterRegistry metrics) {
-        this(context, communications, bftValidator, Thresholds.defaults(), metrics);
+                            BFTValidator bftValidator, Supplier<List<Digest>> recentContacts, MeterRegistry metrics) {
+        this(context, communications, bftValidator, recentContacts, Thresholds.defaults(), metrics);
     }
 
     /**
@@ -175,15 +178,17 @@ public class StallDiagnostics {
      * @param context         The CHOAM context for membership information
      * @param communications  The communications layer for heartbeat tracking
      * @param bftValidator    The BFT validator for violation tracking
+     * @param recentContacts  The members that gossip has exchanged digests with of late
      * @param thresholds      Custom diagnostic thresholds
      * @param metrics         The metrics registry for diagnostic counters
      */
     public StallDiagnostics(Context<?> context, CommonCommunications<?, ?> communications,
-                            BFTValidator bftValidator, Thresholds thresholds,
+                            BFTValidator bftValidator, Supplier<List<Digest>> recentContacts, Thresholds thresholds,
                             MeterRegistry metrics) {
         this.context = context;
         this.communications = communications;
         this.bftValidator = bftValidator;
+        this.recentContacts = recentContacts;
         this.thresholds = thresholds;
         this.metrics = metrics;
 
@@ -226,8 +231,8 @@ public class StallDiagnostics {
         }
 
         // Check partition indicators (network-level)
-        if (isPartitioned(event)) {
-            log.warn("Stall diagnosed as PARTITION: out of reach: {} reached: {} on: {}", outOfReach(), reached(event),
+        if (isPartitioned()) {
+            log.warn("Stall diagnosed as PARTITION: out of reach: {} reached: {} on: {}", outOfReach(), reached(),
                      context.getId());
             if (partitionDiagnoses != null) {
                 partitionDiagnoses.increment();
@@ -274,7 +279,6 @@ public class StallDiagnostics {
      */
     public void recordHeartbeatSuccess(Member member) {
         consecutiveHeartbeatFailures.remove(member);
-        lastHeartbeatSuccess.put(member, Instant.now());
 
         log.trace("Heartbeat success to {} on: {}", member.getId(), context.getId());
     }
@@ -351,8 +355,8 @@ public class StallDiagnostics {
      *
      * @return true if partitioned
      */
-    private boolean isPartitioned(StallDetectedEvent event) {
-        return !outOfReach().isEmpty() && reached(event).size() <= context.toleranceLevel();
+    private boolean isPartitioned() {
+        return !outOfReach().isEmpty() && reached().size() <= context.toleranceLevel();
     }
 
     private List<Digest> outOfReach() {
@@ -364,18 +368,13 @@ public class StallDiagnostics {
                                            .toList();
     }
 
-    /** The members reached since the stall began. One reached before that may be out of reach now. */
-    private List<Digest> reached(StallDetectedEvent event) {
-        var window = event.stallDuration();
-        var since = Instant.now()
-                           .minus(window.compareTo(thresholds.partitionWindow) < 0 ? window : thresholds.partitionWindow);
+    /**
+     * The members in reach now. That one was reached since the stall began does not show it, and nor does the lack of
+     * failures: a member that this node does not gossip to itself never fails to answer.
+     */
+    private List<Digest> reached() {
         var outOfReach = outOfReach();
-        return lastHeartbeatSuccess.entrySet()
-                                   .stream()
-                                   .filter(e -> e.getValue().isAfter(since))
-                                   .map(e -> e.getKey().getId())
-                                   .filter(id -> !outOfReach.contains(id))
-                                   .toList();
+        return recentContacts.get().stream().filter(id -> !outOfReach.contains(id)).toList();
     }
 
     /**

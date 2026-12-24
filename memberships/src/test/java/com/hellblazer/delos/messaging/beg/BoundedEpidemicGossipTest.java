@@ -343,10 +343,10 @@ class BoundedEpidemicGossipUnitTest {
         var first = gossips.getFirst();
         var answered = new ConcurrentHashMap<Digest, Boolean>();
         first.setContactListener((with, yes) -> answered.put(with.getId(), yes));
-        assertThat(first.recentContacts()).isZero();
+        assertThat(first.recentContacts()).isEmpty();
 
         gossips.forEach(g -> g.start(GOSSIP_DURATION));
-        await(() -> first.recentContacts() == partners(first, gossips).size());
+        await(() -> first.recentContacts().size() == partners(first, gossips).size());
         assertThat(answered).containsOnlyKeys(partners(first, gossips)).doesNotContainValue(false);
 
         // One of them remains
@@ -356,7 +356,7 @@ class BoundedEpidemicGossipUnitTest {
                 gossips.get(i).stop();
             }
         }
-        await(() -> first.recentContacts() == 1);
+        await(() -> first.recentContacts().size() == 1);
         await(() -> answered.containsValue(false));
         assertThat(answered.get(remains)).isTrue();
     }

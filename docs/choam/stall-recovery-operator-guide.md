@@ -58,7 +58,7 @@ A stall is given one of three causes:
 
 ### 1. PARTITION (Network Partition)
 
-**Diagnosis**: some member has not answered gossip more than 3 times in a row, and since the stall began (or in the last 30 seconds of it) the node has exchanged gossip with no more members than can be faulty. One member that is down is not a partition.
+**Diagnosis**: some member has not answered gossip more than 3 times in a row, and in its last 3 gossip rounds the node has exchanged gossip with no more members than can be faulty. One member that is down is not a partition.
 
 **Symptoms**:
 - Network connectivity lost to most of the members

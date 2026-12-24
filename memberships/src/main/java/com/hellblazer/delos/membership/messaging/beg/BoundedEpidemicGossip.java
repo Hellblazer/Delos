@@ -287,12 +287,12 @@ public class BoundedEpidemicGossip {
     }
 
     /**
-     * The number of distinct members that this one has exchanged digests with in the last {@value RECENT_ROUNDS} rounds,
+     * The members that this one has exchanged digests with in the last {@value RECENT_ROUNDS} rounds,
      * whichever of the two began it. Each of them has sent what it had that this member lacked, unless it is faulty.
      */
-    public int recentContacts() {
+    public List<Digest> recentContacts() {
         var since = buffer.round() - RECENT_ROUNDS;
-        return (int) contacts.values().stream().filter(round -> round >= since).count();
+        return contacts.entrySet().stream().filter(e -> e.getValue() >= since).map(Map.Entry::getKey).toList();
     }
 
     /** @param listener told of every exchange, and of every member that did not answer */
