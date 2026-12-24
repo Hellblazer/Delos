@@ -234,6 +234,30 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(PRECEDING);
     }
 
+    /**
+     * The members keep one checkpoint. The one the joiner was given is dropped before it has the state, so it asks
+     * again and is given the next.
+     */
+    @Test
+    public void joinsWhenTheCheckpointItWasGivenIsEvicted() {
+        var evicted = new CountDownLatch(1);
+        voters.values().forEach(v -> {
+            v.reached(PRECEDING);
+            v.evicted = PRECEDING;
+            v.onEvicted = () -> {
+                voters.values().forEach(voter -> voter.reached(LATEST)); // the checkpoint which replaced it
+                evicted.countDown();
+            };
+        });
+        joinAt(LATEST + 1);
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> evicted.getCount() == 0), joiner.logState());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 50, () -> {
+            joiner.blockChainState().addPending(block(LAST)); // the group keeps gossiping blocks
+            return applied.contains((long) LAST);
+        }), joiner.logState());
+        assertReplayedFrom(LATEST);
+    }
+
     /** The members have accepted a further checkpoint since the joiner picked its anchor */
     @Test
     public void anchoredBeforeCheckpointEveryVoterHasReached() {
@@ -1135,6 +1159,9 @@ public class JoinFromCheckpointTest {
         private       CheckpointManagerImpl  segments    = checkpoints;
         private       CountDownLatch         withhold    = new CountDownLatch(0);
         private volatile boolean             asked;
+        private volatile long                evicted     = -1;
+        private          Runnable            onEvicted   = () -> {
+        };
 
         private Voter(Parameters params) {
             this.params = params;
@@ -1186,6 +1213,10 @@ public class JoinFromCheckpointTest {
                 assertTrue(withhold.await(DEADLINE_MS, TimeUnit.MILLISECONDS));
             } catch (InterruptedException e) {
                 throw new IllegalStateException(e);
+            }
+            if (request.getCheckpoint() == evicted) {
+                onEvicted.run();
+                return CheckpointSegments.getDefaultInstance();
             }
             var state = segments.getCheckpointState(ULong.valueOf(request.getCheckpoint()));
             if (state == null) {

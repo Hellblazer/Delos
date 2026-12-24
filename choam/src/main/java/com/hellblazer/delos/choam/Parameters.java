@@ -1161,14 +1161,10 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             return this;
         }
 
-        /*
-         * At least two: a joiner is given the latest checkpoint more members vouch for than can be faulty, which may be
-         * the one before the latest, and fetches its state from the members' cache.
-         */
         private static void validateCachedCheckpoints(int maxCachedCheckpoints) {
-            if (maxCachedCheckpoints < 2 || maxCachedCheckpoints > 100) {
+            if (maxCachedCheckpoints < 1 || maxCachedCheckpoints > 100) {
                 throw new IllegalArgumentException(
-                "maxCachedCheckpoints must be in range [2, 100], got: " + maxCachedCheckpoints);
+                "maxCachedCheckpoints must be in range [1, 100], got: " + maxCachedCheckpoints);
             }
         }
 

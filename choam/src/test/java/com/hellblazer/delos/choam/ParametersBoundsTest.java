@@ -9,6 +9,7 @@ package com.hellblazer.delos.choam;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -16,9 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class ParametersBoundsTest {
 
-    /** A joiner may be given the checkpoint before the latest, so the members keep at least those two */
+    /** A joiner whose checkpoint the members have dropped asks again, so one is enough */
     @Test
-    public void keepsThePrecedingCheckpoint() {
-        assertThrows(IllegalArgumentException.class, () -> Parameters.newBuilder().setMaxCachedCheckpoints(1));
+    public void keepsAsFewAsOneCheckpoint() {
+        assertEquals(1, Parameters.newBuilder().setMaxCachedCheckpoints(1).getMaxCachedCheckpoints());
+        assertThrows(IllegalArgumentException.class, () -> Parameters.newBuilder().setMaxCachedCheckpoints(0));
     }
 }
