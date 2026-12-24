@@ -51,12 +51,16 @@ class Associate extends Administration {
      * @param choam      CHOAM coordinator instance
      * @param viewChange the certified block triggering this view change
      * @param validators committee member validators
-     * @param nextView   the next view configuration
+     * @param seat       the key this member has in the committee, and the log of what it has done there
+     * @param lastCheckpoint  the checkpoint before the view
+     * @param firstCheckpoint the checkpoint the view began with, if this member has the block already, else null
      */
-    Associate(CHOAM choam, HashedCertifiedBlock viewChange, Map<Member, Verifier> validators, NextView nextView) {
+    Associate(CHOAM choam, HashedCertifiedBlock viewChange, Map<Member, Verifier> validators,
+              ConsensusRecords.Seat seat, HashedCertifiedBlock lastCheckpoint, HashedCertifiedBlock firstCheckpoint) {
         super(choam, validators, new Digest(
         viewChange.block.hasGenesis() ? viewChange.block.getGenesis().getInitialView().getId()
                                       : viewChange.block.getReconfigure().getId()));
+        var nextView = seat.key();
         // Every seat of the committee, with or without a key: the consensus thresholds are those of the committee's size
         var seats = seatsOf(choam.params().context(), viewChange, validators);
         var context = new StaticContext<Member>(viewId, choam.params().context().getProbabilityByzantine(), 3, seats,
@@ -69,8 +73,8 @@ class Associate extends Administration {
         var pv = choam.pendingViews();
         producer = new Producer(choam.viewStateHolder().getNextViewId(),
                                 new ViewContext(context, choam.params(), pv, signer, validators, choam.constructBlock()),
-                                choam.blockChainState().getHead(), choam.getCheckpointManager().currentCheckpoint(), choam.getLabel(), choam.getScheduler(),
-                                choam::isValid);
+                                viewChange, lastCheckpoint, choam.getLabel(), choam.getScheduler(), choam::isValid,
+                                seat.journal(), firstCheckpoint, choam.blockChainState().getHead().height());
         producer.start();
     }
 

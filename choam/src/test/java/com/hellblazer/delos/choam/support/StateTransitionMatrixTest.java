@@ -26,10 +26,10 @@ public class StateTransitionMatrixTest {
 
     @Test
     public void testMatrixCompleteness() {
-        // Verify expected size: 56 transitions
-        // 22 explicit valid + 13 PROTOCOL_FAILURE + 8 fail() + 7 nextView defaults + 6 rotateKeys defaults = 56
-        assertTrue(matrix.isComplete(), "Matrix should have exactly 56 transitions");
-        assertEquals(56, matrix.size());
+        // Verify expected size: 58 transitions
+        // 23 explicit valid + 14 PROTOCOL_FAILURE + 8 fail() + 7 nextView defaults + 6 rotateKeys defaults = 58
+        assertTrue(matrix.isComplete(), "Matrix should have exactly 58 transitions");
+        assertEquals(58, matrix.size());
     }
 
     @Test

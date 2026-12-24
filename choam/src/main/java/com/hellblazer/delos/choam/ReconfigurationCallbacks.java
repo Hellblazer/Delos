@@ -26,7 +26,8 @@ import java.util.Map;
 public interface ReconfigurationCallbacks {
 
     /**
-     * Create an Associate committee member (block-producing).
+     * Create an Associate committee member (block-producing), or a Client if this member cannot sign as the member of
+     * the committee that the view names.
      *
      * @param viewChange certified block triggering the view change
      * @param validators committee member validators
@@ -43,4 +44,12 @@ public interface ReconfigurationCallbacks {
      * @return new Client committee instance
      */
     Committee createClient(Map<Member, Verifier> validators, Digest viewId);
+
+    /**
+     * The committee of the view has taken over from the one before it, which has been stopped.
+     *
+     * @param viewId view identifier
+     */
+    default void entered(Digest viewId) {
+    }
 }

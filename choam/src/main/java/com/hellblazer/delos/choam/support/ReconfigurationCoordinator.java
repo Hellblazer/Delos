@@ -82,17 +82,14 @@ public class ReconfigurationCoordinator {
     }
 
     /**
-     * Execute view reconfiguration with memory pressure check and atomic committee transition.
+     * Execute view reconfiguration with an atomic committee transition. Warns if the heap is nearly full.
      *
      * @param hash        view identifier hash
      * @param reconfigure reconfiguration proto
      */
     public void reconfigure(Digest hash, Reconfigure reconfigure) {
-        // Check memory pressure before proceeding with reconfiguration
-        if (isMemoryPressureHigh()) {
-            log.error("Rejecting reconfiguration due to high memory pressure on: {}", params.runtime().member().getId());
-            throw new IllegalStateException("Memory pressure too high for reconfiguration - heap usage exceeds threshold");
-        }
+        // Only warns. The block is part of the chain already, and refusing it would leave this member in the old view
+        isMemoryPressureHigh();
 
         // Phase 1 (locked): Collect callbacks for deterministic computation
         List<Runnable> callbacks;
@@ -136,7 +133,33 @@ public class ReconfigurationCoordinator {
     }
 
     /**
-     * Check if memory pressure is too high for safe reconfiguration.
+     * Take up the view this member was in when it stopped. The chain is restored, and there is no committee yet.
+     *
+     * @param view the block that began the view
+     */
+    public void resume(HashedCertifiedBlock view) {
+        var reconfigure = view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
+                                                  : view.block.getReconfigure();
+        viewStateLock.lock();
+        try {
+            viewStateHolder.setNextViewId(view.hash);
+        } finally {
+            viewStateLock.unlock();
+        }
+        session.setView(view);
+        var validators = validatorsOf(reconfigure, params.runtime().context(), params.runtime().member().getId(), log);
+        var committee = validators.containsKey(params.runtime().member()) ? callbacks.createAssociate(view, validators,
+                                                                                                      (NextView) viewStateHolder.getNext())
+                                                                          : callbacks.createClient(validators,
+                                                                                                   view.hash);
+        committeeState.setCommittee(committee);
+        callbacks.entered(view.hash);
+        log.info("Resumed view: {} height: {} committee: {} on: {}", view.hash, view.height(),
+                 committee.getClass().getSimpleName(), params.runtime().member().getId());
+    }
+
+    /**
+     * Check if the heap is nearly full, and warn if so.
      * Uses MemoryMXBean to check heap usage against configured threshold.
      *
      * @return true if heap usage exceeds (1.0 - minFreeMemoryRatio), false otherwise
@@ -240,6 +263,7 @@ public class ReconfigurationCoordinator {
 
         // Callback 4: Log completion
         callbackList.add(() -> {
+            this.callbacks.entered(hash);
             if (controlState.endJoinWithCAS()) {
                 log.trace("Halting ongoing join on: {}", params.runtime().member().getId());
             }

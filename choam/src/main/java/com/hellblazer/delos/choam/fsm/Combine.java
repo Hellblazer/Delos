@@ -271,6 +271,11 @@ public interface Combine {
             }
 
             @Override
+            public Transitions resumed() {
+                return OPERATIONAL;
+            }
+
+            @Override
             public Transitions synchronizationFailed() {
                 return AWAITING_REGENERATION;
             }
@@ -365,6 +370,11 @@ public interface Combine {
         }
 
         default Transitions regenerated() {
+            throw fsm().invalidTransitionOn();
+        }
+
+        /** The member goes on with the chain and the view it had when it stopped */
+        default Transitions resumed() {
             throw fsm().invalidTransitionOn();
         }
 

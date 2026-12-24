@@ -6,7 +6,6 @@
 package com.hellblazer.delos.state;
 
 import com.hellblazer.delos.utils.Utils;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -56,7 +55,6 @@ public class RestartFromStoreTest {
         }
     }
 
-    @Disabled("The members have their chain again, but not the consensus keys of the committee, so no block can be certified")
     @Test
     public void aRestartedCommitteeGoesOn() throws Exception {
         try (var committee = committee(true, "before")) {
@@ -65,6 +63,7 @@ public class RestartFromStoreTest {
         }
         try (var committee = committee(true, "after")) {
             assertEquals("started", committee.ask("start"));
+            awaitActive(committee);
             assertEquals("ok", committee.ask("execute insert into t values (" + ROWS + ")"));
             assertTrue(Utils.waitForCondition(30_000, 100, () -> rows(committee).equals(all(ROWS + 1))),
                        "rows: " + rows(committee));
@@ -73,6 +72,16 @@ public class RestartFromStoreTest {
 
     private String all(int count) {
         return Collections.nCopies(CommitteeProcess.CARDINALITY, String.valueOf(count)).toString();
+    }
+
+    private void awaitActive(CommitteeProcess committee) {
+        assertTrue(Utils.waitForCondition(60_000, 100, () -> {
+            try {
+                return committee.ask("active").equals("true");
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }), "not active");
     }
 
     private CommitteeProcess committee(boolean generateGenesis, String name) throws Exception {
@@ -116,13 +125,7 @@ public class RestartFromStoreTest {
     // start a new committee and give it a table with rows, the genesis is the answer
     private String run(CommitteeProcess committee) throws Exception {
         assertEquals("started", committee.ask("start"));
-        assertTrue(Utils.waitForCondition(60_000, 100, () -> {
-            try {
-                return committee.ask("active").equals("true");
-            } catch (InterruptedException e) {
-                throw new IllegalStateException(e);
-            }
-        }), "not active");
+        awaitActive(committee);
         execute(committee, "create table if not exists t (id int primary key)");
         for (int i = 0; i < ROWS; i++) {
             execute(committee, "merge into t values (" + i + ")");

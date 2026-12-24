@@ -233,3 +233,26 @@ message Bootstrapping_ {
   repeated Validate validations = 1;
   repeated Join joins = 2;
 }
+
+/* What a member keeps to take up its seat in a committee again after a restart. Holds a private key */
+message ConsensusKey {
+  ViewMember member = 1;
+  string algorithm = 2;
+  bytes privateKey = 3;
+}
+
+message ConsensusKeys {
+  repeated ConsensusKey keys = 1;
+}
+
+/* What the member of a committee writes in its consensus log, besides consensus itself */
+message ConsensusNote {
+  oneof note {
+    /* the key it has in this committee */
+    ConsensusKey key = 1;
+    /* a view it held, that the next committee can be chosen from */
+    View view = 2;
+    /* a join it verified */
+    SignedViewMember join = 3;
+  }
+}

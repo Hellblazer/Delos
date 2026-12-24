@@ -20,12 +20,14 @@ import com.hellblazer.delos.choam.support.TxDataSource;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.Config;
+import com.hellblazer.delos.ethereal.ConsensusLog;
 import com.hellblazer.delos.ethereal.Config.Builder;
 import com.hellblazer.delos.ethereal.Dag;
 import com.hellblazer.delos.ethereal.Ethereal;
 import com.hellblazer.delos.ethereal.memberships.ChRbcGossip;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.utils.Utils;
+import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,11 +68,35 @@ public class Producer {
     private final        AtomicInteger                epoch              = new AtomicInteger(-1);
     private final        AtomicInteger                preblocks          = new AtomicInteger();
     private final        HashedCertifiedBlock         initialBlock;
+    private final        ConsensusLog                 journal;
+    private final        HashedCertifiedBlock         firstCheckpoint; // null if this member has yet to make it
+    private final        ULong                        restored; // the last block this member had when it began
+    private final        Object                       replay             = new Object();
+    private              boolean                      replaying; // guarded by replay
 
     public Producer(Digest nextViewId, ViewContext view, HashedCertifiedBlock lastBlock,
                     HashedCertifiedBlock checkpoint, String label, ScheduledExecutorService scheduler,
                     Predicate<Transaction> valid) {
+        this(nextViewId, view, lastBlock, checkpoint, label, scheduler, valid, ConsensusLog.NONE, null,
+             lastBlock.height());
+    }
+
+    /**
+     * @param lastBlock       - the block that began the view
+     * @param checkpoint      - the last checkpoint before that
+     * @param journal         - of what this member has done in the view. If it has entries, the producer first goes
+     *                        through the whole of the view again, up to where the member stopped
+     * @param firstCheckpoint - the checkpoint the view began with, if this member has it already, else null
+     * @param restored        - the height of the last block this member has
+     */
+    Producer(Digest nextViewId, ViewContext view, HashedCertifiedBlock lastBlock, HashedCertifiedBlock checkpoint,
+             String label, ScheduledExecutorService scheduler, Predicate<Transaction> valid, ConsensusLog journal,
+             HashedCertifiedBlock firstCheckpoint, ULong restored) {
         assert view != null;
+        this.journal = journal;
+        this.firstCheckpoint = firstCheckpoint;
+        this.restored = restored;
+        this.replaying = !journal.entries().isEmpty();
         this.view = view;
         this.previousBlock.set(lastBlock);
         this.checkpoint.set(checkpoint);
@@ -140,7 +166,8 @@ public class Producer {
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter
         final var etherealConfig = config.build();
         var ethereal = new Ethereal(etherealConfig, params().producer().maxBatchByteSize() + (8 * 1024), ds, this::serial,
-                                    this::epochOpened, label, view.verifiersByPid(), data -> vouches(data, valid));
+                                    this::epochOpened, label, view.verifiersByPid(), data -> vouches(data, valid),
+                                    journal);
         ethereal.whenEpochBegins(this::newEpoch);
         this.finalBlock = FinalBlock.of(ethereal);
         this.haltWatch = HaltWatch.of(ethereal, label);
@@ -159,7 +186,8 @@ public class Producer {
                 log.warn("Error in view consensus on: {}", params.member().getId(), throwable);
             }
         });
-        assembly = new ViewAssembly(nextViewId, view, Producer.this::addAssembly, onConsensus) {
+        assembly = new ViewAssembly(nextViewId, view, Producer.this::addAssembly, onConsensus,
+                                    new AssemblyNotes(journal)) {
             @Override
             public boolean complete() {
                 if (super.complete()) {
@@ -215,6 +243,7 @@ public class Producer {
         log.trace("Closing producer for: {} on: {}", getViewId(), params().member().getId());
         serialize.shutdown();
         consensusOracle.stop();  // Stops both ethereal and gossip
+        journal.close();
         ds.close();
     }
 
@@ -357,6 +386,9 @@ public class Producer {
         final var txns = aggregate.stream().flatMap(e -> e.getTransactionsList().stream()).toList();
 
         if (txns.isEmpty()) {
+            if (isReplaying()) {
+                return;
+            }
             pending.values()
                    .stream()
                    .filter(pb -> pb.published.get())
@@ -375,7 +407,7 @@ public class Producer {
         previousBlock.set(next);
 
         final var validation = view.generateValidation(next);
-        ds.offer(validation);
+        offer(validation);
         final var p = new PendingBlock(next, new HashMap<>(), new AtomicBoolean());
         addPendingBlock(next.hash, p);
         p.witnesses.put(params().member(), validation);
@@ -400,10 +432,42 @@ public class Producer {
         final var p = new PendingBlock(assemble, new HashMap<>(), new AtomicBoolean());
         addPendingBlock(assemble.hash, p);
         p.witnesses.put(params().member(), validation);
-        ds.offer(validation);
+        offer(validation);
         log.debug("View assembly: {} block: {} height: {} body: {} from: {} on: {}", nextViewId, assemble.hash,
                   assemble.height(), assemble.block.getBodyCase(), getViewId(), params().member().getId());
         transitions.assembled();
+    }
+
+    /** Have this member's validation ordered, unless it may have been already */
+    private void offer(Validate validation) {
+        synchronized (replay) {
+            if (!replaying) {
+                ds.offer(validation);
+            }
+        }
+    }
+
+    /**
+     * This member has gone through all it knew of the view when it stopped. Its validations which had not been ordered
+     * by then were lost with the process. They are among those of the blocks which still lack a majority.
+     */
+    private void replayed() {
+        synchronized (replay) {
+            if (!replaying) {
+                return;
+            }
+            replaying = false;
+            var lacking = pending.values().stream().filter(p -> !p.published.get()).toList();
+            log.info("Resumed view: {} epoch: {} preblocks: {} last block: {} not certified: {} on: {}", getViewId(),
+                     epoch, preblocks, previousBlock.get().height(), lacking.size(), params().member().getId());
+            lacking.stream().map(p -> p.witnesses.get(params().member())).filter(Objects::nonNull).forEach(ds::offer);
+        }
+    }
+
+    private boolean isReplaying() {
+        synchronized (replay) {
+            return replaying;
+        }
     }
 
     private void publish(PendingBlock p) {
@@ -417,6 +481,9 @@ public class Producer {
             log.trace("Already published: {} hash: {} height: {} witnesses: {} on: {}", p.block.block.getBodyCase(),
                       p.block.hash, p.block.height(), p.witnesses.values().size(), params().member().getId());
             return;
+        }
+        if (p.block.height().compareTo(restored) <= 0 && isReplaying()) {
+            return; // was published before the restart
         }
         log.trace("Publishing {}: {} hash: {} height: {} witnesses: {} on: {}", beacon ? "(beacon) " : "(pending)",
                   p.block.block.getBodyCase(), p.block.hash, p.block.height(), p.witnesses.values().size(),
@@ -440,7 +507,7 @@ public class Producer {
         final var p = new PendingBlock(reconfiguration, new HashMap<>(), new AtomicBoolean());
         addPendingBlock(reconfiguration.hash, p);
         p.witnesses.put(params().member(), validation);
-        ds.offer(validation);
+        offer(validation);
         log.trace("Produced: {} hash: {} height: {} slate: {} on: {}", reconfiguration.block.getBodyCase(),
                   reconfiguration.hash, reconfiguration.height(), slate.keySet().stream().sorted().toList(),
                   params().member().getId());
@@ -533,15 +600,17 @@ public class Producer {
         @Override
         public void assemble() {
             log.debug("Starting view diadem consensus for: {} on: {}", nextViewId, params().member().getId());
-            startProduction();
+            // First, as the preblocks from before a restart come at once
             assembly.start();
+            startProduction();
         }
 
         @Override
         public void checkpoint() {
             // Execute synchronously - FSM context preserved (no virtual thread)
             log.info("Generating checkpoint block on: {}", params().member().getId());
-            Block ckpt = view.checkpoint();
+            // The state has gone on since, if this member has the block already
+            Block ckpt = firstCheckpoint != null ? firstCheckpoint.block : view.checkpoint();
             if (ckpt == null) {
                 log.error("Cannot generate checkpoint block on: {}", params().member().getId());
                 transitions.failed();
@@ -551,7 +620,7 @@ public class Producer {
             previousBlock.set(next);
             checkpoint.set(next);
             var validation = view.generateValidation(next);
-            ds.offer(validation);
+            offer(validation);
             final var p = new PendingBlock(next, new HashMap<>(), new AtomicBoolean());
             addPendingBlock(next.hash, p);
             p.witnesses.put(params().member(), validation);
@@ -582,6 +651,8 @@ public class Producer {
         public void startProduction() {
             log.debug("Starting production for: {} on: {}", getViewId(), params().member().getId());
             consensusOracle.start(params().producer().gossipDuration());  // Starts both ethereal and gossip
+            // What came before the restart is now in the queue, and this is behind it
+            serialize.execute(Utils.wrapped(Producer.this::replayed, log));
         }
     }
 }

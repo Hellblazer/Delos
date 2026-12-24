@@ -177,6 +177,10 @@ public class CombinerFSM implements Combine {
 
     /** The lowest pending block that is not one this member has restored from its store */
     private HashedCertifiedBlock nextAnchor() {
+        if (choam.blockChainState().getHead().height() != null) {
+            // A restored member goes on from its own chain. What has come is left for when it does
+            return null;
+        }
         var anchor = choam.blockChainState().pollAnchor();
         while (anchor != null && choam.storedChain().isPast(anchor)) {
             anchor = choam.blockChainState().pollPending();
@@ -187,9 +191,12 @@ public class CombinerFSM implements Combine {
     private void synchronizationFailed() {
         choam.cancelSynchronization();
         if (choam.storedChain().exists()) {
+            if (choam.resume()) {
+                return;
+            }
             if (refusedGenesis.compareAndSet(false, true)) {
                 log.error(
-                "The block store holds a chain, height: {}. Not forming a genesis, waiting for a block of its committee on: {}",
+                "The block store holds a chain, height: {}. Not forming a genesis, waiting for its committee on: {}",
                 choam.currentHeight(), choam.params().member().getId());
             }
             awaitSynchronization();

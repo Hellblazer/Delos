@@ -155,6 +155,11 @@ public class ValidatingCombineTransitions implements Combine.Transitions {
     }
 
     @Override
+    public Combine.Transitions resumed() {
+        return validateTransition("resumed", delegate::resumed);
+    }
+
+    @Override
     public Combine.Transitions synchd() {
         return validateTransition("synchd", delegate::synchd);
     }

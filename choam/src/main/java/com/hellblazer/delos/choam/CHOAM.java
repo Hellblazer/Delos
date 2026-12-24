@@ -96,6 +96,12 @@ public class CHOAM implements ConsensusEngine {
     private final    CommitteeStateHolder                                 committeeState        = new CommitteeStateHolder();
     private final    ControlStateHolder                                    controlState          = new ControlStateHolder();
     private final    ViewStateHolder                                      viewStateHolder;
+    private static final String CATCH_UP        = "CATCH_UP";
+    private static final int    CATCH_UP_BLOCKS = 50; // that a member asks another for at a time
+    private static final int    RESUME_ATTEMPTS = 10; // while members of the committee are still to be heard of
+
+    private final    ConsensusRecords                                      consensusRecords;
+    private final    AtomicInteger                                         resumeAttempts = new AtomicInteger();
     private final    BlockStore                                            store;
     private final    CommonCommunications<TxnSubmission, Submitter>        submissionComm;
     // the last block found to be certified that waits for others below it. Used by the thread that consumes blocks
@@ -140,7 +146,10 @@ public class CHOAM implements ConsensusEngine {
         blockProcessor.setStallListener(this::handleStallDetected);
         blockProcessor.setIdleCheck(this::noBlockIsDue);
 
-        rotateViewKeys();
+        this.consensusRecords = new ConsensusRecords(params.mvBuilder().getFileName());
+        var kept = store.getLastBlock() == null ? Optional.<NextView>empty() : consensusRecords.newest();
+        // The key kept is one that the others may have been given for the next view
+        kept.ifPresentOrElse(viewStateHolder::setNext, this::rotateViewKeys);
         var bContext = new DelegatedContext<>(params.context());
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
@@ -245,12 +254,17 @@ public class CHOAM implements ConsensusEngine {
             new ReconfigurationCallbacks() {
                 @Override
                 public Committee createAssociate(HashedCertifiedBlock viewChange, Map<Member, Verifier> validators, NextView nextView) {
-                    return new Associate(CHOAM.this, viewChange, validators, nextView);
+                    return seated(viewChange, validators, nextView);
                 }
 
                 @Override
                 public Committee createClient(Map<Member, Verifier> validators, Digest viewId) {
                     return new Client(CHOAM.this, validators, viewId);
+                }
+
+                @Override
+                public void entered(Digest viewId) {
+                    consensusRecords.entered(viewId);
                 }
             }
         );
@@ -1055,6 +1069,140 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
+     * Go on with the chain restored from the block store, in the view it ends in: as a member of its committee if this
+     * member has the seat still, else as a client.
+     *
+     * @return false if this member has not restored its chain, or does not know enough of the committee yet
+     */
+    public boolean resume() {
+        var view = blockChainState.getView();
+        if (view.height() == null) {
+            return false;
+        }
+        var joins = (view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
+                                             : view.block.getReconfigure()).getJoinsList();
+        var present = joins.stream()
+                           .filter(j -> context().getMember(Digest.from(j.getMember().getVm().getId())) != null)
+                           .count();
+        // A seat whose member is not known by now stays empty for all of the view
+        if (present < joins.size() && (present < Committee.quorumOf(joins.size())
+                                       || resumeAttempts.incrementAndGet() < RESUME_ATTEMPTS)) {
+            log.info("Not resuming view: {} yet, members: {} of: {} on: {}", view.hash, present, joins.size(),
+                     params.member().getId());
+            return false;
+        }
+        log.info("Resuming view: {} height: {} at block: {} members: {} of: {} on: {}", view.hash, view.height(),
+                 currentHeight(), present, joins.size(), params.member().getId());
+        try {
+            reconfigCoordinator.resume(view);
+            if (getNextView().member().getConsensusKey().equals(ConsensusRecords.keyOf(view, params.member().getId()))) {
+                rotateViewKeys(); // stopped as this view began
+            }
+        } catch (Throwable t) {
+            log.error("Cannot resume view: {} on: {}", view.hash, params.member().getId(), t);
+            transitions.fail();
+            return true;
+        }
+        transitions.resumed();
+        transitions.combine();
+        // The others may not have been given this member's key for the next view
+        for (var next = stored(view.height().add(1)); next != null; next = stored(next.height().add(1))) {
+            if (next.block.hasAssemble()) {
+                committeeState.getCommittee().assemble(next.block.getAssemble());
+                break;
+            }
+        }
+        catchUp();
+        return true;
+    }
+
+    private HashedCertifiedBlock stored(ULong height) {
+        var block = store.getCertifiedBlock(height);
+        return block == null ? null : new HashedCertifiedBlock(params.digestAlgorithm(), block);
+    }
+
+    /** The member's part in the committee of the view */
+    private Committee seated(HashedCertifiedBlock view, Map<Member, Verifier> validators, NextView offered) {
+        var seat = consensusRecords.take(view, params.member().getId(), offered);
+        if (seat.isEmpty()) {
+            log.warn("No consensus key of view: {}, or no record of its use: taking no part in its committee on: {}",
+                     view.hash, params.member().getId());
+            return new Client(this, validators, view.hash);
+        }
+        // This member may be past the block, if it has restarted
+        var next = stored(view.height().add(1));
+        var last = view.block.hasGenesis() ? view : stored(ULong.valueOf(view.block.getHeader().getLastCheckpoint()));
+        try {
+            return new Associate(this, view, validators, seat.get(),
+                                 last == null ? checkpointManager.currentCheckpoint() : last,
+                                 next != null && next.block.hasCheckpoint() ? next : null);
+        } catch (Throwable t) {
+            seat.get().journal().close();
+            throw t;
+        }
+    }
+
+    /**
+     * Get the blocks that others made or accepted and this member did not before it stopped. Members which stopped at
+     * the end of a view can be on either side of it, with too few on each to go on. Goes on until enough of the
+     * committee have no more than this member has.
+     */
+    private void catchUp() {
+        if (!controlState.isStarted()) {
+            return;
+        }
+        var view = blockChainState.getView().block;
+        var others = (view.hasGenesis() ? view.getGenesis().getInitialView() : view.getReconfigure()).getJoinsList()
+                                                                                                     .stream()
+                                                                                                     .map(
+                                                                                                     j -> Digest.from(
+                                                                                                     j.getMember()
+                                                                                                      .getVm()
+                                                                                                      .getId()))
+                                                                                                     .filter(
+                                                                                                     id -> !id.equals(
+                                                                                                     params.member()
+                                                                                                           .getId()))
+                                                                                                     .map(
+                                                                                                     context()::getMember)
+                                                                                                     .filter(
+                                                                                                     Objects::nonNull)
+                                                                                                     .toList();
+        if (others.isEmpty()) {
+            return;
+        }
+        var from = currentHeight().add(1);
+        var request = BlockReplication.newBuilder()
+                                      .setFrom(from.longValue() + CATCH_UP_BLOCKS - 1)
+                                      .setTo(from.longValue())
+                                      .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
+                                      .build();
+        var level = ConcurrentHashMap.<Digest>newKeySet();
+        var needed = Committee.quorumOf(others.size() + 1) - 1;
+        new SliceIterator<>("Catch up[%s]".formatted(params.member().getId()), params.member(), others, comm,
+                            scheduler).iterate(link -> link.fetchBlocks(request), (reply, _, _, member) -> {
+            reply.ifPresent(blocks -> {
+                if (blocks.getBlocksCount() == 0) {
+                    level.add(member.getId());
+                    return;
+                }
+                log.info("Received: {} blocks from height: {} from: {} on: {}", blocks.getBlocksCount(), from,
+                         member.getId(), params.member().getId());
+                blocks.getBlocksList()
+                      .stream()
+                      .map(b -> new HashedCertifiedBlock(params.digestAlgorithm(), b))
+                      .forEach(blockChainState::addPending);
+                transitions.combine();
+            });
+            return true;
+        }, () -> {
+            if (level.size() < needed) {
+                roundScheduler.schedule(CATCH_UP, this::catchUp, params.synchronizationCycles());
+            }
+        }, params.gossipDuration());
+    }
+
+    /**
      * @throws IllegalStateException if this node cannot synchronize from the block
      */
     public void requireRecoverable(HashedCertifiedBlock anchor) {
@@ -1197,11 +1345,23 @@ public class CHOAM implements ConsensusEngine {
                   params.digestAlgorithm().digest(pubKey.getEncoded()),
                   params.digestAlgorithm().digest(signed.toSig().toByteString()),
                   committee == null ? "<no formation>" : committee.getClass().getSimpleName(), params.member().getId());
-        viewStateHolder.setNext(new NextView(ViewMember.newBuilder()
-                                        .setId(params.member().getId().toDigeste())
-                                        .setConsensusKey(pubKey)
-                                        .setSignature(signed.toSig())
-                                        .build(), keyPair));
+        var next = new NextView(ViewMember.newBuilder()
+                                          .setId(params.member().getId().toDigeste())
+                                          .setConsensusKey(pubKey)
+                                          .setSignature(signed.toSig())
+                                          .build(), keyPair);
+        try {
+            consensusRecords.add(next);
+        } catch (RuntimeException e) {
+            // Going on, it would offer a key it has used
+            log.error("Cannot keep the next consensus key on: {}", params.member().getId(), e);
+            if (transitions == null) {
+                throw e;
+            }
+            transitions.fail();
+            return;
+        }
+        viewStateHolder.setNext(next);
     }
 
     private Function<SubmittedTransaction, SubmitResult> service() {

@@ -22,6 +22,7 @@ import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.proto.PubKey;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.MockMember;
+import com.hellblazer.delos.ethereal.ConsensusLog;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -60,6 +61,7 @@ public class ViewAssembly {
     private final        Consumer<Assemblies>          publisher;
     private final        Map<Digest, Join>             slate         = new HashMap<>();
     private final        ViewContext                   view;
+    private final        AssemblyNotes                 notes;
     private final        CompletableFuture<Vue>        onConsensus;
     private final        AtomicInteger                 countdown     = new AtomicInteger();
     private final        List<SignedViewMember>        pendingJoins  = new CopyOnWriteArrayList<>();
@@ -70,7 +72,13 @@ public class ViewAssembly {
 
     public ViewAssembly(Digest nextViewId, ViewContext vc, Consumer<Assemblies> publisher,
                         CompletableFuture<Vue> onConsensus) {
+        this(nextViewId, vc, publisher, onConsensus, new AssemblyNotes(ConsensusLog.NONE));
+    }
+
+    ViewAssembly(Digest nextViewId, ViewContext vc, Consumer<Assemblies> publisher,
+                 CompletableFuture<Vue> onConsensus, AssemblyNotes notes) {
         view = vc;
+        this.notes = notes;
         this.nextViewId = nextViewId;
         this.publisher = publisher;
         this.onConsensus = onConsensus;
@@ -217,7 +225,8 @@ public class ViewAssembly {
                           params().member().getId());
                 continue;
             }
-            if (validate(mid, svm)) {
+            if (notes.wasVerified(svm) || validate(mid, svm)) {
+                notes.verified(svm);
                 proposals.put(mid, svm);
             }
         }
@@ -259,7 +268,8 @@ public class ViewAssembly {
     private void select(View winner) {
         var diadem = Digest.from(winner.getDiadem());
         var held = view.pendingViews().get(diadem);
-        if (held == null) {
+        var noted = notes.viewOf(diadem);
+        if (held == null && noted == null) {
             if (awaited == null) {
                 log.info("Awaiting the selected view: {} on: {}", diadem, params().member().getId());
             }
@@ -268,9 +278,11 @@ public class ViewAssembly {
         }
         awaited = null;
         // The proposal chose the diadem. The committee and majority are those of the view this node holds under it,
-        // which every node holding it computes alike
-        var local = held.getView(nextViewId);
-        selected = new Vue(diadem, assemblyOf(local, held.context()), local.getMajority());
+        // which every node holding it computes alike. A node which has restarted may have held it only before that
+        var local = noted != null ? noted : held.getView(nextViewId);
+        notes.held(local);
+        selected = new Vue(diadem, assemblyOf(local, held == null ? params().context() : held.context()),
+                           local.getMajority());
         if (log.isDebugEnabled()) {
             log.debug("Selected: {} on: {}", selected, params().member().getId());
         }
@@ -320,6 +332,7 @@ public class ViewAssembly {
                         .setMember(params().member().getId().toDigeste())
                         .setVid(nextViewId.toDigeste())
                         .build();
+        views.getViewsList().forEach(notes::held);
         log.debug("Proposing for: {} views: {} on: {}", nextViewId,
                   views.getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
                   params().member().getId());

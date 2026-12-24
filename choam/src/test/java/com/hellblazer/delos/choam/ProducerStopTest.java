@@ -112,7 +112,7 @@ public class ProducerStopTest {
                                                                                                              .setCheckpointTarget(
                                                                                                              1)))
                                                                                    .build());
-        var producer = new Producer(viewId.prefix(3), view, last, last, "producer stop", scheduler);
+        var producer = new Producer(viewId.prefix(3), view, last, last, "producer stop", scheduler, _ -> true);
         var oracle = field(producer, "consensusOracle");
         var ethereal = field(oracle, "ethereal");
         var gossip = field(oracle, "gossip");
