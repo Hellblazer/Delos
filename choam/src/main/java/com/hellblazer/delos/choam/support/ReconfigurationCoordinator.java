@@ -82,13 +82,14 @@ public class ReconfigurationCoordinator {
     }
 
     /**
-     * Execute view reconfiguration with an atomic committee transition. Warns if the heap is nearly full.
+     * Execute view reconfiguration with atomic committee transition.
      *
      * @param hash        view identifier hash
      * @param reconfigure reconfiguration proto
      */
     public void reconfigure(Digest hash, Reconfigure reconfigure) {
-        // Only warns. The block is part of the chain already, and refusing it would leave this member in the old view
+        // Reported only. The members have agreed on this block, and a member that does not execute it can execute no later
+        // one. The heap in use also counts what has yet to be collected.
         isMemoryPressureHigh();
 
         // Phase 1 (locked): Collect callbacks for deterministic computation
@@ -159,7 +160,7 @@ public class ReconfigurationCoordinator {
     }
 
     /**
-     * Check if the heap is nearly full, and warn if so.
+     * Whether little of the heap is free, which is logged.
      * Uses MemoryMXBean to check heap usage against configured threshold.
      *
      * @return true if heap usage exceeds (1.0 - minFreeMemoryRatio), false otherwise

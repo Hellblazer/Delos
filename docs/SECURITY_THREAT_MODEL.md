@@ -350,12 +350,17 @@ Earlier releases shrank some committees which were missing members, and their th
 The genesis block and the latest checkpoint are taken on the word of more members than can be faulty. A node has no
 other source for the genesis block, unless it has stored it. From genesis to the checkpoint, each view block and the
 checkpoint itself must be certified by the committee of the view below, so those are not a matter of the members' word.
-The blocks from the checkpoint up to the gossiped anchor are linked by hash and then certified, each by the committee of
-its view, before the checkpoint is restored. A certification a member left out is asked of the others. A block nobody can
-certify, as when the anchor is a forgery, ends that attempt. The joiner then asks the members which blocks they hold above
-the checkpoint they voted for, and takes the highest that more hold than can be faulty as its next anchor, so gossiped
-forgeries do not use up its attempts. If that is the anchor it has just abandoned, it waits for a later one. After
-`maxSyncAttempts` it completes `onFailure` and stops.
+
+A gossiped block tells a joining node only that there is a chain. The joiner cannot check it yet, so it neither joins
+from it, nor stores it, nor offers it to others. It asks the members for their latest checkpoint and then for the blocks
+they hold above it, and joins from the highest that more members hold than can be faulty. If too few answer to tell
+whether there is a higher one, it asks again, and gives the attempt up rather than join on the word of members that could
+all be faulty. A member that lags, or stays silent, can make the joiner start from a lower block, never from a false one.
+
+The blocks from the checkpoint up to the block joined from are linked by hash and then certified, each by the committee
+of its view, before the checkpoint is restored. A certification a member left out is asked of the others. A block nobody
+can certify ends that attempt, and the joiner makes the next one when it hears of a later block. After `maxSyncAttempts`
+it completes `onFailure` and stops.
 
 A proposal for the next committee is a vote for a view diadem only. The members and majority of the committee are those
 of the view a node holds under that diadem, and a node which does not hold it takes no part.

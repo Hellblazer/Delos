@@ -159,7 +159,7 @@ public class Adder {
     private static final int                        WINDOW          = 3;
 
     /** The most that a filter naming the votes held may take. A response has two of them for each epoch */
-    static final int VOTE_FILTER_BYTES = 128 * 1024;
+    static final int VOTE_FILTER_BYTES = 160 * 1024;
 
     /** The most updates that go by before this process asks again whether it vouches for a unit */
     private static final int                        MAX_UPDATES_UNASKED = 64;
@@ -975,8 +975,7 @@ public class Adder {
      */
     private boolean wellFormed(PreUnit.preUnit unit) {
         var heights = unit.crown().heights();
-        // Heights of more than 16 bits would run into the creator in the id of a parent
-        if (heights.length != conf.nProc() || Arrays.stream(heights).anyMatch(h -> h < -1 || h > PreUnit.MAX_HEIGHT)) {
+        if (heights.length != conf.nProc() || Arrays.stream(heights).anyMatch(height -> height < -1)) {
             return false;
         }
         return verifiers == null || heights[unit.creator()] == unit.height() - 1
@@ -1262,8 +1261,9 @@ public class Adder {
      * VOTE_FILTER_BYTES. Each filter has a seed of its own, so a vote that one hides is sent for a later one.
      */
     static double voteFpr(int n) {
+        var bits = VOTE_FILTER_BYTES / 10 * 64; // a word of 64 bits is sent as a varint, which can take 10 bytes
         var ln2 = Math.log(2);
-        return Math.max(1.0 / (n * 2.0), Math.exp(-ln2 * ln2 * VOTE_FILTER_BYTES * 8 / n));
+        return Math.max(1.0 / (n * 2.0), Math.exp(-ln2 * ln2 * bits / n));
     }
 
     /**

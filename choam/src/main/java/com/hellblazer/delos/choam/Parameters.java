@@ -68,7 +68,7 @@ import java.util.function.Supplier;
  * @param generateGenesis       whether to generate genesis block
  * @param maxPendingBlocks      maximum pending blocks in queue
  * @param maxSyncAttempts       maximum synchronization attempts
- * @param minFreeMemoryRatio       free share of the heap below which a reconfiguration warns
+ * @param minFreeMemoryRatio       free part of the heap below which a reconfiguration logs a warning
  * @param maxCachedCheckpoints     maximum cached checkpoints in memory
  * @param asyncCheckpointCreation  whether to create checkpoints in background thread
  * @author hal.hildebrand

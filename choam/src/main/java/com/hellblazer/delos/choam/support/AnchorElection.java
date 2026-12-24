@@ -14,6 +14,8 @@ import com.hellblazer.delos.choam.comm.Concierge;
 import com.hellblazer.delos.choam.comm.Terminal;
 import com.hellblazer.delos.choam.proto.BlockReplication;
 import com.hellblazer.delos.choam.proto.Blocks;
+import com.hellblazer.delos.choam.proto.Initial;
+import com.hellblazer.delos.choam.proto.Synchronize;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
@@ -26,113 +28,174 @@ import org.slf4j.LoggerFactory;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
- * Finds a block to join from that more members hold than can be faulty.
+ * Finds the block to join a chain from: the highest that more members hold than can be faulty.
  * <p>
- * A joiner cannot check a block it hears of by gossip, as it does not know the committee yet, so anyone can have it start
- * from a forged one. Once an attempt has failed it therefore asks the members which blocks they hold, up from a block
- * their votes have established.
+ * A joining node hears of blocks by gossip. It does not know the committee yet, so it cannot tell a forged one, or a
+ * genuine one that is long past. It therefore takes nothing from them but that there is a chain. The members vote for
+ * their latest checkpoint, and are then asked which blocks they hold above it.
  *
  * @author hal.hildebrand
  */
 public class AnchorElection {
-    private static final Logger log    = LoggerFactory.getLogger(AnchorElection.class);
+    private static final Logger log          = LoggerFactory.getLogger(AnchorElection.class);
+    /* Rounds of asking the members for their latest checkpoint before giving up */
+    private static final int    MAX_ATTEMPTS = 10;
+    /* Rounds of asking for higher blocks while too few members answer to tell that there are none */
+    private static final int    MAX_ROUNDS   = 10;
     /* The heights a member looks through for one request */
-    private static final int    WINDOW = 100;
+    private static final int    WINDOW       = 100;
+    private static final ULong  LATEST       = ULong.MAX;
 
-    private final HashedCertifiedBlock                              base;
-    private final Parameters                                        params;
-    private final CommonCommunications<Terminal, Concierge>         comms;
-    private final ScheduledExecutorService                          scheduler;
-    private final CompletableFuture<Optional<HashedCertifiedBlock>> elected = new CompletableFuture<>();
-    private       HashedCertifiedBlock                              highest;
+    private final HashedCertifiedBlock                      genesis;
+    private final Parameters                                params;
+    private final CommonCommunications<Terminal, Concierge> comms;
+    private final ScheduledExecutorService                  scheduler;
+    private final CompletableFuture<HashedCertifiedBlock>   elected  = new CompletableFuture<>();
+    private       int                                       attempts = 0;
 
     /**
-     * @param base the checkpoint, or genesis block, the members have voted for
+     * @param genesis the genesis block, if this node has it, or null
      */
-    public AnchorElection(HashedCertifiedBlock base, Parameters params, CommonCommunications<Terminal, Concierge> comms,
-                          ScheduledExecutorService scheduler) {
-        this.base = base;
+    public AnchorElection(HashedCertifiedBlock genesis, Parameters params,
+                          CommonCommunications<Terminal, Concierge> comms, ScheduledExecutorService scheduler) {
+        this.genesis = genesis;
         this.params = params;
         this.comms = comms;
         this.scheduler = scheduler;
-        // the genesis block is nothing to join from
-        this.highest = base.height().equals(ULong.valueOf(0)) ? null : base;
     }
 
     /**
-     * @return the highest block found that more members hold than can be faulty. None, if there is none above genesis
+     * @return the block elected, which is the latest checkpoint, or the genesis block, if there is none above it. Fails
+     * with {@link Bootstrapper.Unobtainable} if the members do not agree on one
      */
-    public CompletableFuture<Optional<HashedCertifiedBlock>> elect() {
-        ask(base.height().add(WINDOW));
+    public CompletableFuture<HashedCertifiedBlock> elect() {
+        schedule(this::vote);
         return elected;
     }
 
-    private void ask(ULong from) {
-        var holders = new HashMap<Digest, Set<Digest>>();
-        var offered = new HashMap<Digest, HashedCertifiedBlock>();
-        var sample = params.context().bftSubset(params.digestAlgorithm().random());
-        new SliceIterator<>("Anchor[%s]".formatted(params.member().getId()), params.member(), sample, comms,
-                            scheduler).iterate(link -> request(link, from), (reply, _, _, member) -> {
-            synchronized (this) {
-                reply.ifPresent(blocks -> tally(blocks, member, from, holders, offered));
+    public void cancel() {
+        elected.cancel(true);
+    }
+
+    /** Ask a sample of the members, then act on the answers */
+    private <T> void ask(Function<Terminal, T> request,
+                         Consumer<Map<Member, T>> then) {
+        var answers = new HashMap<Member, T>();
+        new SliceIterator<>("Anchor[%s]".formatted(params.member().getId()), params.member(),
+                            params.context().bftSubset(params.digestAlgorithm().random()), comms, scheduler).iterate(
+        link -> params.member().equals(link.getMember()) ? null : request.apply(link), (reply, _, _, member) -> {
+            synchronized (answers) {
+                reply.ifPresent(answer -> answers.put(member, answer));
             }
-            return true;
-        }, () -> Thread.ofVirtual().start(Utils.wrapped(() -> count(from, holders, offered), log)),
-                                               params.gossipDuration());
+            return !elected.isDone();
+        }, () -> schedule(() -> {
+            Map<Member, T> all;
+            synchronized (answers) {
+                all = Map.copyOf(answers);
+            }
+            then.accept(all);
+        }), params.gossipDuration());
     }
 
-    private void count(ULong from, Map<Digest, Set<Digest>> holders, Map<Digest, HashedCertifiedBlock> offered) {
-        try {
-            decide(from, holders, offered);
-        } catch (Throwable t) {
-            elected.completeExceptionally(t);
-        }
+    private void schedule(Runnable action) {
+        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+            if (elected.isDone()) {
+                return;
+            }
+            try {
+                action.run();
+            } catch (Throwable t) {
+                log.error("Cannot elect an anchor on: {}", params.member().getId(), t);
+                elected.completeExceptionally(new Bootstrapper.Unobtainable(t));
+            }
+        }, log)), params.gossipDuration().toNanos(), TimeUnit.NANOSECONDS);
     }
 
-    private synchronized void decide(ULong from, Map<Digest, Set<Digest>> holders,
-                                     Map<Digest, HashedCertifiedBlock> offered) {
-        var threshold = params.context().toleranceLevel();
-        var found = offered.values()
-                           .stream()
-                           .filter(b -> holders.get(b.hash).size() > threshold)
-                           .max(Comparator.comparing(HashedCertifiedBlock::height));
-        found.ifPresent(b -> highest = b);
-        if (found.isPresent() && found.get().height().equals(from)) {
-            ask(from.add(WINDOW));
+    private void vote() {
+        if (++attempts > MAX_ATTEMPTS) {
+            elected.completeExceptionally(
+            new Bootstrapper.Unobtainable("No agreement on a checkpoint after " + MAX_ATTEMPTS + " attempts"));
             return;
         }
-        log.info("Elected anchor: {} height: {} on: {}", highest == null ? null : highest.hash,
-                 highest == null ? null : highest.height(), params.member().getId());
-        elected.complete(Optional.ofNullable(highest));
+        var latest = Synchronize.newBuilder().setHeight(LATEST.longValue()).build();
+        ask(link -> link.sync(latest), answers -> count(answers.values()));
     }
 
-    private Blocks request(Terminal link, ULong from) {
-        if (params.member().equals(link.getMember())) {
-            return null;
+    private void count(Collection<Initial> answers) {
+        var threshold = params.context().toleranceLevel();
+        var votes = new Votes(params.digestAlgorithm(), params.member().getId());
+        var valid = answers.stream()
+                           .filter(Initial::hasGenesis)
+                           .filter(i -> genesis == null || genesis.hash.equals(
+                           new HashedCertifiedBlock(params.digestAlgorithm(), i.getGenesis()).hash))
+                           .toList();
+        var origin = votes.electGenesis(valid, threshold);
+        var checkpoint = origin == null ? null : votes.electCheckpoint(origin, valid, threshold);
+        if (origin == null || checkpoint == null && valid.stream().anyMatch(Initial::hasCheckpoint)) {
+            log.info("No checkpoint has more than: {} votes of: {} on: {}", threshold, valid.size(),
+                     params.member().getId());
+            schedule(this::vote);
+            return;
         }
+        climb(checkpoint == null ? origin : checkpoint.checkpoint(), new HashMap<>(), 1);
+    }
+
+    /**
+     * Look above a block that is held for a higher one that is. That none is found means that there is none only if
+     * enough members answered: a node that joins below the head may find the blocks between collected. The members are
+     * asked for the held block too, since one that has no chain, as when it is joining as well, also has nothing above.
+     *
+     * @param answers what members with the chain have answered about this block so far
+     */
+    private void climb(HashedCertifiedBlock held, Map<Member, Blocks> answers, int round) {
         var none = new BloomFilter.ULongBloomFilter(Entropy.nextBitsStreamLong(), WINDOW,
                                                     params.combine().falsePositiveRate());
-        return link.fetchBlocks(BlockReplication.newBuilder()
-                                                .setBlocksBff(none.toBff())
-                                                .setFrom(from.longValue())
-                                                .setTo(base.height().add(1).longValue())
-                                                .build());
+        var fromHeld = BlockReplication.newBuilder()
+                                       .setBlocksBff(none.toBff())
+                                       .setFrom(held.height().add(WINDOW - 1).longValue())
+                                       .setTo(held.height().longValue())
+                                       .build();
+        ask(link -> link.fetchBlocks(fromHeld), (Map<Member, Blocks> latest) -> {
+            latest.forEach((member, blocks) -> {
+                if (blocks.getBlocksCount() > 0) {
+                    answers.put(member, blocks);
+                }
+            });
+            var higher = highestHeld(held.height(), answers);
+            var threshold = params.context().toleranceLevel();
+            if (higher.isPresent()) {
+                climb(higher.get(), new HashMap<>(), 1);
+            } else if (answers.size() < 2 * threshold + 1 && round < MAX_ROUNDS) {
+                // Of 2t + 1 members, more than t are correct, and would have shown a block that all of them hold
+                climb(held, answers, round + 1);
+            } else if (answers.size() <= threshold) {
+                elected.completeExceptionally(new Bootstrapper.Unobtainable(
+                "Only %s members say what they hold from: %s".formatted(answers.size(), held.height())));
+            } else {
+                log.info("Elected anchor: {} height: {} on: {}", held.hash, held.height(), params.member().getId());
+                elected.complete(held);
+            }
+        });
     }
 
-    private void tally(Blocks blocks, Member member, ULong from, Map<Digest, Set<Digest>> holders,
-                       Map<Digest, HashedCertifiedBlock> offered) {
-        for (var cb : blocks.getBlocksList()) {
-            try {
-                var block = new HashedCertifiedBlock(params.digestAlgorithm(), cb);
-                if (block.height().compareTo(base.height()) > 0 && block.height().compareTo(from) <= 0) {
-                    offered.putIfAbsent(block.hash, block);
-                    holders.computeIfAbsent(block.hash, _ -> new HashSet<>()).add(member.getId());
-                }
-            } catch (RuntimeException e) {
-                log.debug("Malformed block from: {} on: {}", member.getId(), params.member().getId(), e);
+    private Optional<HashedCertifiedBlock> highestHeld(ULong floor, Map<Member, Blocks> answers) {
+        var offered = new HashMap<Digest, HashedCertifiedBlock>();
+        var holders = new HashMap<Digest, Set<Member>>();
+        answers.forEach((member, blocks) -> blocks.getBlocksList().forEach(cb -> {
+            var block = new HashedCertifiedBlock(params.digestAlgorithm(), cb);
+            if (block.height().compareTo(floor) > 0 && block.height().compareTo(floor.add(WINDOW)) < 0) {
+                offered.put(block.hash, block);
+                holders.computeIfAbsent(block.hash, _ -> new HashSet<>()).add(member);
             }
-        }
+        }));
+        return offered.values()
+                      .stream()
+                      .filter(b -> holders.get(b.hash).size() > params.context().toleranceLevel())
+                      .max(Comparator.comparing(HashedCertifiedBlock::height));
     }
 }

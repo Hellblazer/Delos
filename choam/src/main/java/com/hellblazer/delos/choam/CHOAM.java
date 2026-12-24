@@ -236,8 +236,8 @@ public class CHOAM implements ConsensusEngine {
                                                    transitions, log, this::checkpoint);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute);
-        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> committeeOf(reconfigure));
         this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.context()::toleranceLevel, params.member().getId());
+        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> restoredCommitteeOf(reconfigure));
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
                                             params.context().timeToLive());
         combine.register(_ -> roundScheduler.tick());
@@ -997,7 +997,7 @@ public class CHOAM implements ConsensusEngine {
      */
 
     /**
-     * Check if memory pressure is too high for safe reconfiguration.
+     * Whether little of the heap is free, which is logged.
      * Delegates to ReconfigurationCoordinator.
      *
      * @return true if heap usage exceeds (1.0 - minFreeMemoryRatio), false otherwise
@@ -1020,51 +1020,54 @@ public class CHOAM implements ConsensusEngine {
     /**
      * Synchronize this node, which has no state yet, with the other members.
      *
-     * @param anchor a block of the chain, from which the node works back to the last checkpoint
+     * @param heard a block heard of by gossip. It shows that there is a chain, and no more: the members are asked which
+     *              block to join from
      * @throws IllegalStateException if there is no such block, or this node already has state: synchronizing would
      *                               restore a checkpoint over it. A bootstrap under way is left alone.
      */
     @Override
-    public void recover(HashedCertifiedBlock anchor) {
-        requireRecoverable(anchor);
-        log.info("Recovering from: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
+    public void recover(HashedCertifiedBlock heard) {
+        requireRecoverable(heard);
+        log.info("Recovering, having heard of: {} height: {} on: {}", heard.hash, heard.height(),
+                 params.member().getId());
         cancelSynchronization();
         cancelBootstrap();
-        var certifier = new ChainCertifier(anchor, params, store, comm, scheduler, this::committeeOf);
-        var bootstrapper = new Bootstrapper(anchor, params, store, comm, scheduler);
-        var bootstrap = bootstrapper.synchronize().thenCompose(certifier::certify);
+        var attempt = new JoinAttempt(params, store, comm, scheduler, this::committeeOf);
+        var bootstrap = attempt.join();
         asyncOperationState.getFutureBootstrapRef().set(bootstrap);
         bootstrap.whenComplete((_, t) -> {
             if (t != null) {
-                certifier.cancel();
-                bootstrapper.abandon(currentHeight());
+                attempt.abandon(currentHeight());
             }
         });
         // on a thread of its own: it may be complete already, and the state machine is not yet out of this transition
         bootstrap.whenCompleteAsync((s, t) -> {
             if (!bootstrap.isCancelled()) {
                 if (t != null) {
-                    bootstrapper.abandon(currentHeight()); // before the next attempt, whichever thread is first
+                    attempt.abandon(currentHeight()); // before the next attempt, whichever thread is first
                 }
-                bootstrapped(anchor, bootstrapper.established(), s, t);
+                bootstrapped(heard, attempt.anchor(), s, t);
             }
         }, action -> Thread.ofVirtual().start(action));
     }
 
-    private void bootstrapped(HashedCertifiedBlock anchor, HashedCertifiedBlock established, SynchronizedState state,
+    private void bootstrapped(HashedCertifiedBlock heard, HashedCertifiedBlock anchor, SynchronizedState state,
                               Throwable failure) {
         try {
             if (failure == null) {
+                if (heard.height().compareTo(anchor.height()) > 0) {
+                    blockChainState.addPending(heard); // it may be the next
+                }
                 synchronize(state);
                 asyncOperationState.resetBootstrapRestarts();
             } else if (Bootstrapper.isUnobtainable(failure)) {
-                resynchronize(anchor, established, failure);
+                resynchronize(anchor, failure);
             } else {
                 log.error("Synchronization failed on: {}", params.member().getId(), failure);
                 transitions.fail();
             }
         } catch (Throwable e) {
-            log.error("Cannot synchronize from anchor: {} on: {}", anchor.hash, params.member().getId(), e);
+            log.error("Cannot synchronize having heard of: {} on: {}", heard.hash, params.member().getId(), e);
             transitions.fail();
         }
     }
@@ -1221,64 +1224,45 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * The bootstrap from the anchor could not obtain what it needed: the members have moved on, or the anchor is a
-     * forgery. Discard it and return to RECOVERING, to take another. Nothing fetched for the abandoned anchor has been
-     * applied, and all of it is removed from the store, so the next attempt validates from the beginning.
+     * The attempt could not obtain what it needed. Discard it and return to RECOVERING, to try again when there is a
+     * block later than the anchor. Nothing fetched has been applied, and all of it is removed from the store, so the next
+     * attempt validates from the beginning.
      *
-     * @param established what the members have voted for: a checkpoint, the genesis block, or null if they have not
+     * @param anchor the block elected to join from, or null if the attempt did not get that far
      */
-    private void resynchronize(HashedCertifiedBlock anchor, HashedCertifiedBlock established, Throwable cause) {
+    private void resynchronize(HashedCertifiedBlock anchor, Throwable cause) {
         if (!controlState.isStarted()) {
             return;
         }
+        var from = anchor == null ? "none" : anchor.hash + " height: " + anchor.height();
         if (transitions.fsm().getCurrentState() != Combine.Mercantile.BOOTSTRAPPING) {
             // Not a join (stall recovery bootstraps a running member): the committee it has stays
-            log.warn("Cannot complete anchor: {} height: {} while: {}, discarding it: {} on: {}", anchor.hash,
-                     anchor.height(), transitions.fsm().getCurrentState(), cause.getMessage(), params.member().getId());
+            log.warn("Cannot complete anchor: {} while: {}, discarding it: {} on: {}", from,
+                     transitions.fsm().getCurrentState(), cause.getMessage(), params.member().getId());
             return;
         }
         asyncOperationState.clearBootstrapFuture();
         var attempt = asyncOperationState.incrementBootstrapRestarts();
+
+        // Only the newest block heard of can show that the members have moved on
+        HashedCertifiedBlock newest = null;
+        for (var next = blockChainState.pollPending(); next != null; next = blockChainState.pollPending()) {
+            newest = next;
+        }
+        if (newest != null && (anchor == null || newest.height().compareTo(anchor.height()) > 0)) {
+            blockChainState.addPending(newest);
+        }
+
         if (attempt >= params.maxSyncAttempts()) {
             // As a failed bootstrap: onFailure is completed and the node stops
-            log.error("Cannot join after {} attempts, the last from anchor: {} height: {} because: {} on: {}", attempt,
-                      anchor.hash, anchor.height(), cause.getMessage(), params.member().getId());
+            log.error("Cannot join after {} attempts, the last from anchor: {} because: {} on: {}", attempt, from,
+                      cause.getMessage(), params.member().getId());
             transitions.fail();
             return;
         }
-        log.warn("Cannot complete anchor: {} height: {}, discarding it: attempt: {} of: {} because: {} on: {}",
-                 anchor.hash, anchor.height(), attempt, params.maxSyncAttempts(), cause.getMessage(),
-                 params.member().getId());
-        if (established == null) {
-            tryNextAnchor(anchor, Optional.empty());
-            return;
-        }
-        new AnchorElection(established, params, comm, scheduler).elect().whenComplete((elected, t) -> {
-            if (t != null) {
-                log.warn("Cannot elect an anchor on: {}", params.member().getId(), t);
-            }
-            // the one just abandoned will do no better until the chain has moved on
-            tryNextAnchor(anchor, t == null ? elected.filter(b -> !b.hash.equals(anchor.hash)) : Optional.empty());
-        });
-    }
+        log.warn("Cannot complete anchor: {}, discarding it: attempt: {} of: {} because: {} on: {}", from, attempt,
+                 params.maxSyncAttempts(), cause.getMessage(), params.member().getId());
 
-    /** Join from the block elected, or if there is none from the newest heard of */
-    private void tryNextAnchor(HashedCertifiedBlock abandoned, Optional<HashedCertifiedBlock> elected) {
-        if (!controlState.isStarted() || transitions.fsm().getCurrentState() != Combine.Mercantile.BOOTSTRAPPING) {
-            return;
-        }
-        if (elected.isPresent()) {
-            blockChainState.setElectedAnchor(elected.get()); // those pending may follow it
-        } else {
-            // Only the newest block heard of can be a later anchor than the one abandoned
-            HashedCertifiedBlock newest = null;
-            for (var next = blockChainState.pollPending(); next != null; next = blockChainState.pollPending()) {
-                newest = next;
-            }
-            if (newest != null && newest.height().compareTo(abandoned.height()) > 0) {
-                blockChainState.addPending(newest);
-            }
-        }
         var formation = committeeState.getCommittee();
         committeeState.setCommittee(null);
         if (formation != null) {
@@ -1290,6 +1274,13 @@ public class CHOAM implements ConsensusEngine {
     @Override
     public void restore(HashedCertifiedBlock checkpoint) throws IllegalStateException {
         stateRestorer.restore(checkpoint);
+        viewStateLock.lock();
+        try {
+            // The next view is named by the block of this one, as when the reconfiguration is executed
+            viewStateHolder.setNextViewId(blockChainState.getView().hash);
+        } finally {
+            viewStateLock.unlock();
+        }
     }
 
     /**
@@ -1325,6 +1316,17 @@ public class CHOAM implements ConsensusEngine {
     /** The committee that certifies the blocks of the view, for a node that is catching up */
     private Committee committeeOf(Reconfigure view) {
         return new CommitteeSynchronizer(this, validatorsOf(view, params.context(), params.member().getId(), log), log);
+    }
+
+    /**
+     * The committee of the view this node has restored. Until the next reconfiguration this node is no part of it, but
+     * the next committee may be chosen from all the members, and it cannot be formed without the keys of a quorum.
+     */
+    private Committee restoredCommitteeOf(Reconfigure view) {
+        var validators = validatorsOf(view, params.context(), params.member().getId(), log);
+        return new CommitteeSynchronizer(this, validators, log, assemble -> new Client(this, validators,
+                                                                                       viewStateHolder.getNextViewId()).assemble(
+        assemble));
     }
 
     private void restoreFrom(HashedCertifiedBlock block, CheckpointState checkpoint) {

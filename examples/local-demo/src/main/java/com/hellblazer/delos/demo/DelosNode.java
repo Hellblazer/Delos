@@ -13,6 +13,7 @@ import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.comm.grpc.ClientContextSupplier;
 import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
 import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
@@ -103,6 +104,10 @@ public class DelosNode {
     private View view;
     private CHOAM choam;
     private DynamicContext<Member> choamContext;
+    private volatile boolean foundersChosen = false;
+    /* The last view change CHOAM has not been told of, and whether it can be */
+    private ViewChange pendingChange;
+    private boolean followsViews = false;
     private MemKERL kerl;
     private PrometheusMeterRegistry prometheusRegistry;
     private HttpServer prometheusServer;
@@ -222,6 +227,7 @@ public class DelosNode {
 
         // Initialize CHOAM consensus
         initializeCHOAM();
+        view.register("DelosNode", this::viewChanged);
 
         log.info("Node initialization complete");
     }
@@ -387,7 +393,14 @@ public class DelosNode {
                     activated++;
                 }
             }
-            log.info("Activated {} members in CHOAM context (genesis={})", activated, config.isGenesisNode());
+            log.info("Activated {} members in CHOAM context (genesis={}): {}", activated, config.isGenesisNode(),
+                     choamContext.active().map(Member::getId).sorted().toList());
+        }
+        foundersChosen = true;
+
+        // The genesis nodes form the chain among themselves first
+        if (!config.isGenesisNode()) {
+            followViews();
         }
 
         // Start CHOAM
@@ -403,6 +416,26 @@ public class DelosNode {
             } else {
                 log.warn("CHOAM did not become active within timeout");
             }
+            followViews();
+        }
+    }
+
+    /**
+     * Tell CHOAM of the view changes, so that it sends its blocks to the nodes that join and can seat them.
+     */
+    private synchronized void followViews() {
+        followsViews = true;
+        if (pendingChange != null) {
+            choam.rotateViewKeys(pendingChange);
+            pendingChange = null;
+        }
+    }
+
+    private synchronized void viewChanged(ViewChange change) {
+        if (followsViews) {
+            choam.rotateViewKeys(change);
+        } else {
+            pendingChange = change;
         }
     }
 
@@ -642,10 +675,13 @@ public class DelosNode {
                 return;
             }
 
-            var status = running.get() ? "UP" : "DOWN";
-            var bytes = status.getBytes(StandardCharsets.UTF_8);
+            // Member nodes start when the kernel nodes are healthy. Were they in the view before each genesis node has
+            // chosen the members that form the chain, the genesis nodes would not all choose the same ones. The bootstrap
+            // node cannot wait: the kernel nodes start when it is healthy.
+            var up = running.get() && (config.nodeType() != NodeConfig.NodeType.KERNEL || foundersChosen);
+            var bytes = (up ? "UP" : "DOWN").getBytes(StandardCharsets.UTF_8);
 
-            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.sendResponseHeaders(up ? 200 : 503, bytes.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(bytes);
             }
