@@ -974,13 +974,13 @@ public class CHOAM implements ConsensusEngine {
         }
         if (transitions.fsm().getCurrentState() != Combine.Mercantile.BOOTSTRAPPING) {
             // Not a join (stall recovery bootstraps a running member): the committee it has stays
-            abandoned.abandon();
+            abandoned.abandon(currentHeight());
             log.warn("Cannot complete anchor: {} height: {} while: {}, discarding it: {} on: {}", anchor.hash,
                      anchor.height(), transitions.fsm().getCurrentState(), cause.getMessage(), params.member().getId());
             return;
         }
         var attempt = asyncOperationState.incrementBootstrapRestarts();
-        abandoned.abandon();
+        abandoned.abandon(currentHeight());
 
         // Only the newest block heard of can be a later anchor than the one abandoned
         HashedCertifiedBlock newest = null;

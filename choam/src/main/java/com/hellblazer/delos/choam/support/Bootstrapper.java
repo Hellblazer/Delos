@@ -100,10 +100,12 @@ public class Bootstrapper {
     }
 
     /**
-     * Stop this attempt and discard everything it put into the store. Nothing it fetched has been applied, and the next
-     * attempt starts from the store as this one found it.
+     * Stop this attempt and discard what it put into the store above the block the node has applied: the next attempt
+     * starts from the store as this one found it. Heights the node has applied stay, whatever first put them there.
+     *
+     * @param applied the height of the node's head, or null if it has applied nothing
      */
-    public void abandon() {
+    public void abandon(ULong applied) {
         sync.completeExceptionally(new CancellationException("Bootstrap abandoned"));
         var assembly = assembling;
         if (assembly != null) {
@@ -111,13 +113,19 @@ public class Bootstrapper {
         }
         synchronized (this) {
             abandoned = true;
-            added.forEach(store::remove);
+            added.stream().filter(h -> above(h, applied)).forEach(store::remove);
             added.clear();
             if (addedSegments != null) {
-                addedSegments.clear();
+                if (above(checkpoint.height(), applied)) {
+                    addedSegments.clear();
+                }
                 addedSegments = null;
             }
         }
+    }
+
+    private static boolean above(ULong height, ULong applied) {
+        return applied == null || height.compareTo(applied) > 0;
     }
 
     public CompletableFuture<SynchronizedState> synchronize() {
