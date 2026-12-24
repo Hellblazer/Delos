@@ -115,7 +115,7 @@ public class WaitingPerCreatorTest {
         assertFalse(node.failed.contains(future.hash()));
     }
 
-    /** Nothing checks that a unit is one above its predecessor, so the dag may hold a height without those below it */
+    /** The window follows the first height missing, whatever the highest is */
     @Test
     public void aHeightOutputOutOfSequenceDoesNotSlideTheWindow() throws Exception {
         var node = new Node(4);

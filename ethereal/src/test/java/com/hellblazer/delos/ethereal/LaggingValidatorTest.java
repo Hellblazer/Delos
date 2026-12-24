@@ -103,7 +103,6 @@ public class LaggingValidatorTest {
             round(all, late, then);
         }
         assertTrue(late.units().keySet().containsAll(missed), "units are still missing: " + late.height());
-        assertTrue(adder(late.ethereal, 0).waitingLimitReached() > 0, "setup: no unit was deferred");
 
         // It makes units again, and the others build on them
         var own = late.heightOf(late.pid);

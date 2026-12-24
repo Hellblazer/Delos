@@ -36,6 +36,7 @@ public class Waiting implements Comparable<Waiting> {
     private volatile int                    missingParents = 0;
     private          AtomicReference<State> state          = new AtomicReference<>(State.PROPOSED);
     private volatile int                    waitingParents = 0;
+    private          boolean                prevoteWithheld;
 
     /**
      * CASCADE FAILURE RECOVERY (Delos-7p41): Transient failure tracking to avoid
@@ -118,6 +119,15 @@ public class Waiting implements Comparable<Waiting> {
 
     public synchronized void incWaiting() {
         waitingParents++;
+    }
+
+    /** Whether this member never prevotes the unit, having seen its creator equivocate */
+    boolean prevoteWithheld() {
+        return prevoteWithheld;
+    }
+
+    void withholdPrevote() {
+        prevoteWithheld = true;
     }
 
     public synchronized int missingParents() {

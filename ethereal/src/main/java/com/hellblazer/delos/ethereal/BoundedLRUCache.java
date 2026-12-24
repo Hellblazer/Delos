@@ -9,13 +9,14 @@ package com.hellblazer.delos.ethereal;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * Thread-safe bounded LRU (Least Recently Used) cache.
  *
  * <p>Byzantine DoS Protection: Prevents memory exhaustion attacks by maintaining
- * a fixed maximum size. When capacity is reached, the least recently used entry
- * is automatically evicted.
+ * a maximum size. When capacity is reached, the least recently used entry which
+ * may be evicted is. Only entries which are to be kept can exceed the size.
  *
  * <p>Implementation: Uses LinkedHashMap with access-order iteration. The
  * removeEldestEntry method is overridden to enforce the size bound.
@@ -31,6 +32,7 @@ class BoundedLRUCache<K, V> extends LinkedHashMap<K, V> {
 
     private static final long serialVersionUID = 1L;
     private final int maxSize;
+    private final transient Predicate<V> kept;
 
     /**
      * Create a bounded LRU cache with the specified maximum size.
@@ -39,6 +41,17 @@ class BoundedLRUCache<K, V> extends LinkedHashMap<K, V> {
      * @throws IllegalArgumentException if maxSize <= 0
      */
     public BoundedLRUCache(int maxSize) {
+        this(maxSize, v -> false);
+    }
+
+    /**
+     * Create a bounded LRU cache which never evicts some values.
+     *
+     * @param maxSize Maximum number of entries (must be > 0), exceeded only by values which are kept
+     * @param kept    Whether a value is never to be evicted
+     * @throws IllegalArgumentException if maxSize <= 0
+     */
+    BoundedLRUCache(int maxSize, Predicate<V> kept) {
         // Use access-order (true) for LRU eviction
         // Initial capacity = maxSize, load factor = 0.75, access-order = true
         super(maxSize + 1, 0.75f, true);
@@ -46,12 +59,22 @@ class BoundedLRUCache<K, V> extends LinkedHashMap<K, V> {
             throw new IllegalArgumentException("maxSize must be positive: " + maxSize);
         }
         this.maxSize = maxSize;
+        this.kept = kept;
     }
 
     @Override
     protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
-        // Evict the eldest entry when size exceeds maxSize
-        return size() > maxSize;
+        // Evict the eldest entry which may go when size exceeds maxSize
+        if (size() > maxSize) {
+            var entries = values().iterator();
+            while (entries.hasNext()) {
+                if (!kept.test(entries.next())) {
+                    entries.remove();
+                    break;
+                }
+            }
+        }
+        return false;
     }
 
     /**

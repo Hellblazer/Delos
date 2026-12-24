@@ -40,7 +40,6 @@ import static com.hellblazer.delos.ethereal.TestMembers.have;
 import static com.hellblazer.delos.ethereal.TestMembers.proofOfEndOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.mock;
@@ -156,8 +155,8 @@ public class EpochDealingsTest {
 
         // Once the epoch is open, the fork is caught as any fork is
         node.processor().updateFrom(carrying(node.config, 1, List.of(one)));
-        assertThrows(IllegalStateException.class,
-                     () -> node.processor().updateFrom(carrying(node.config, 1, List.of(fork))));
+        assertFalse(node.blacklist.isBlacklisted((short) 1));
+        node.processor().updateFrom(carrying(node.config, 1, List.of(fork)));
         assertTrue(node.blacklist.isBlacklisted((short) 1));
     }
 

@@ -121,7 +121,7 @@ public class VoteBoundsTest {
 
         adder.propose(oversized.hash(), oversized.toPreUnit_s());
 
-        assertTrue(failed.contains(oversized.hash()), "setup: the unit was not rejected");
+        assertFalse(adder.getWaiting().containsKey(oversized.hash()), "setup: the unit was not rejected");
         assertFalse(adder.getPrevotes().containsKey(oversized.hash()), "the rejected unit's prevotes stay");
         assertFalse(adder.getCommits().containsKey(oversized.hash()), "the rejected unit's commits stay");
         name(1, SHARE, 1);
