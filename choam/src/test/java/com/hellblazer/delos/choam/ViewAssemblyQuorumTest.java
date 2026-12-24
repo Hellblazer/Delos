@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.google.common.collect.Collections2;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.support.ImmutablePendingViews;
@@ -149,6 +150,29 @@ public class ViewAssemblyQuorumTest {
                                     List.of(high, low, mid)));
 
         assertEquals(high, selected);
+    }
+
+    /**
+     * One member contributes at most one vote per view. This one lists a view of its own making as often as a majority
+     * needs. The view has the diadem that every other member proposes, but asks for the keys of one member only.
+     * Repeated with the seats in other orders, since the order in which equal candidates are considered is that of their
+     * hash codes.
+     */
+    @Test
+    public void countsAViewOnceForAMember() {
+        var genuine = view(diadem);
+        for (var seats : Collections2.permutations(genuine.getCommitteeList())) {
+            var forged = genuine.toBuilder().setMajority(1).clearCommittee().addAllCommittee(seats).build();
+            var held = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, context));
+            var proposed = keys.keySet()
+                               .stream()
+                               .map(m -> m.equals(members.getLast()) ? Collections.nCopies(context.majority(), forged)
+                                                                     : List.of(genuine))
+                               .toList();
+            var selected = new CompletableFuture<ViewAssembly.Vue>();
+            assembly(() -> held, selected, proposed);
+            assertEquals(genuine.getMajority(), selected.join().majority(), "selected the view of one member");
+        }
     }
 
     /** However often a member lists a view, it is one vote: a single member does not make a view a majority */
