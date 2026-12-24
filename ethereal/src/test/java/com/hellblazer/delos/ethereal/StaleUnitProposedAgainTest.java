@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -38,6 +39,7 @@ public class StaleUnitProposedAgainTest {
     private Adder adder;
     private Dag   dag;
     private Unit  unit;
+    private Unit  other; // at the same (creator, height) as the unit
 
     @BeforeEach
     public void before() throws Exception {
@@ -63,6 +65,23 @@ public class StaleUnitProposedAgainTest {
                           new BlacklistStore.InMemoryBlacklistStore());
         unit = PreUnit.newFreeUnit((short) 1, 0, new Unit[4], 0, ByteString.copyFromUtf8("data"),
                                    DigestAlgorithm.DEFAULT, members.get(1));
+        other = PreUnit.newFreeUnit((short) 1, 0, new Unit[4], 0, ByteString.copyFromUtf8("other"),
+                                    DigestAlgorithm.DEFAULT, members.get(1));
+    }
+
+    /** The timeout forgets that the unit is waiting, not that its creator made one at that height */
+    @Test
+    public void noSecondUnitAtTheSameHeightIsPrevotedAfterATimeout() throws Exception {
+        propose();
+        timeOut();
+        try {
+            adder.propose(other.hash(), other.toPreUnit_s());
+        } catch (IllegalStateException e) {
+            // the equivocation is reported
+        }
+
+        assertFalse(adder.getPrevotes().getOrDefault(other.hash(), java.util.Set.of()).contains((short) 0),
+                    "member 0 prevoted two units of one creator at one height");
     }
 
     @Test

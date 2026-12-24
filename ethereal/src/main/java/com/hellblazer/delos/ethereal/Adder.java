@@ -135,7 +135,7 @@ public class Adder {
 
     // CRITICAL (Delos-wfz7): Track units by (creator, height) to detect equivocation
     // Byzantine nodes may produce multiple units with same (creator, height) but different content
-    private final        Map<Short, Map<Integer, Waiting>> unitsByCreatorHeight = new HashMap<>();
+    private final        Map<Short, Map<Integer, Digest>>  unitsByCreatorHeight = new HashMap<>();
     // CRITICAL (Delos-d1gy): Blacklist store is shared across epochs and persisted
     // Once equivocation detected, all future units/votes from that creator are rejected
     private final        BlacklistStore             blacklistStore;
@@ -648,11 +648,11 @@ public class Adder {
         }
 
         // CRITICAL (Delos-wfz7): Detect equivocation - same (creator, height) with different content
-        var existingAtHeight = unitsByCreatorHeight.computeIfAbsent(decoded.creator(), k -> new HashMap<>())
-                                                   .get(decoded.height());
+        var heights = unitsByCreatorHeight.computeIfAbsent(decoded.creator(), k -> new HashMap<>());
+        var existingAtHeight = heights.get(decoded.height());
         if (existingAtHeight != null) {
             // Same (creator, height) already seen - check if it's the same unit
-            if (!existingAtHeight.hash().equals(digest)) {
+            if (!existingAtHeight.equals(digest)) {
                 // EQUIVOCATION DETECTED: Different unit at same (creator, height)
                 // This is definitive proof of Byzantine behavior
                 // CRITICAL (Delos-d1gy): Persist blacklist entry immediately (write-through)
@@ -665,13 +665,16 @@ public class Adder {
                 waiting.remove(digest);
 
                 log.error("EQUIVOCATION DETECTED: creator={} height={} existing_hash={} new_hash={} on: {}. "
-                          + "Creator blacklisted.", decoded.creator(), decoded.height(), existingAtHeight.hash(),
+                          + "Creator blacklisted.", decoded.creator(), decoded.height(), existingAtHeight,
                           digest, conf.logLabel());
                 throw new IllegalStateException(
                 String.format("Equivocation detected: creator=%d height=%d produced conflicting units %s and %s",
-                              decoded.creator(), decoded.height(), existingAtHeight.hash(), digest));
+                              decoded.creator(), decoded.height(), existingAtHeight, digest));
             }
-            // Same unit proposed twice - idempotent, just return
+            // The unit seen before, neither waiting nor in the DAG: the timeout check dropped it, take it again
+        } else if (heights.size() >= MAX_COLLECTION_SIZE) {
+            failed.add(digest);
+            log.warn("Too many heights from creator: {} on: {}", decoded.creator(), conf.logLabel());
             return;
         }
 
@@ -685,7 +688,7 @@ public class Adder {
         waiting.put(digest, wpu);
 
         // CRITICAL (Delos-wfz7): Track this unit by (creator, height) for equivocation detection
-        unitsByCreatorHeight.get(decoded.creator()).put(decoded.height(), wpu);
+        heights.put(decoded.height(), digest);
 
         if (preunit.height() - 1 > round) {
             wpu.setState(State.WAITING_ON_ROUND);
@@ -749,11 +752,7 @@ public class Adder {
                     waitingById.remove(staleUnit.id());
                     // Also remove from waitingForRound if present
                     waitingForRound.remove(hash);
-                    // Also remove from unitsByCreatorHeight
-                    var creatorMap = unitsByCreatorHeight.get(staleUnit.creator());
-                    if (creatorMap != null) {
-                        creatorMap.remove(staleUnit.height());
-                    }
+                    // unitsByCreatorHeight keeps it: the unit is dropped, the fact that its creator made it is not
                 }
             }
 
