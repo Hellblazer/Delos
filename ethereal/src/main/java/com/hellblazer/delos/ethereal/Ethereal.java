@@ -388,12 +388,10 @@ public class Ethereal {
         if (ep != null) {
             ep.adder().produce(unit);
             log.debug("Produced: {} {}", unit, config.logLabel());
-            // A dealing says this member has left the epoch before, a share that it is finished with this one
+            // A dealing says this member has left the epoch before. Until then it goes on making units of it, also after
+            // it has published its share of its end
             if (unit.dealing() && unit.epoch() > 0) {
                 noMoreOwnUnitsOf(unit.epoch() - 1);
-            }
-            if (creator.isDoneWith(unit.epoch())) {
-                noMoreOwnUnitsOf(unit.epoch());
             }
         } else {
             log.warn("Unable to retrieve epoch for own unit, dropped. creator: {} epoch: {} height: {} level: {} on: {}",

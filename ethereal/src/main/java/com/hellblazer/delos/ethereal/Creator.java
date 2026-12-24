@@ -160,12 +160,6 @@ public class Creator {
         return epoch.get();
     }
 
-    /** Whether this member will make no more units of the epoch: it has left it, or has published its share of its end */
-    synchronized boolean isDoneWith(int epoch) {
-        var current = this.epoch.get();
-        return current > epoch || (current == epoch && epochDone.get());
-    }
-
     private built buildParents() {
         Unit[] parents = new Unit[conf.nProc()];
         parents = candidates.toArray(parents);
@@ -262,6 +256,11 @@ public class Creator {
             log.trace("No datasource for timing unit: {} on: {}", level, conf.logLabel());
             return ByteString.EMPTY;
         }
+        // One share per epoch. The rounds past the last level, which this member's later units help to decide, each leave
+        // another timing unit here, and a share over one of those would be a second, different one
+        if (epochDone.get()) {
+            return ByteString.EMPTY;
+        }
         Unit timingUnit = lastTiming.poll();
         if (timingUnit == null) {
             log.trace("No timing unit: {} on: {}", level, conf.logLabel());
@@ -346,17 +345,14 @@ public class Creator {
 
     /**
      * ready checks if the creator is ready to produce a new unit. Usually that means: "do we have enough new candidates
-     * to produce a unit with level higher than the previous one?" Besides that, we stop producing units for the current
-     * epoch after creating a unit with signature share.
+     * to produce a unit with level higher than the previous one?" A member goes on after it has published its share of
+     * the end of the epoch, until it leaves the epoch: a member still ordering it needs a quorum of parents to publish its
+     * own share, and may have none without this member's. Those units carry no data.
      */
     private built ready() {
         final var unit = candidates.get(conf.pid());
         if (unit == null) {
             log.trace("Candidate not set on: {}", conf.logLabel());
-            return null;
-        }
-        if (epochDone.get()) {
-            log.trace("Epoch finished : {} on: {}", unit, conf.logLabel());
             return null;
         }
         final int l = unit.level();

@@ -123,13 +123,13 @@ public class EpochKeptLiveTest {
             all.add(new Member(pid));
         }
         var late = all.get(3);
-        var sharedButNotDealt = new AtomicInteger();
-        rounds(all, null, 2, sharedButNotDealt);
+        var publishedAndStillThere = new AtomicInteger();
+        rounds(all, null, 2, publishedAndStillThere);
 
         var round = 0;
         for (; round < 100 && !(late.opened.contains(1)
                                 && adder(late.ethereal, 1).getDag().maxLevel() >= 7); round++) {
-            rounds(all, late, 1, sharedButNotDealt);
+            rounds(all, late, 1, publishedAndStillThere);
         }
         assertTrue(round < 100, "the laggard never got far into epoch 1");
         assertTrue(late.preblocks(1).isEmpty(), "preblocks of epoch 1 before all of epoch 0");
@@ -138,10 +138,14 @@ public class EpochKeptLiveTest {
         // it left epoch 0 by others' dealings, without a share of its own
         assertFalse((Boolean) ((java.util.concurrent.atomic.AtomicBoolean) field(Creator.class, late.creator(),
                                                                                 "epochDone")).get());
-        assertTrue(sharedButNotDealt.get() > 0, "no member was seen between its share and its dealing");
+        assertTrue(publishedAndStillThere.get() > 0, "no member was seen which had published its share and not left");
 
         late.ethereal.completeIt(); // epoch 1 is the last: nothing of epoch 0 may say it is
-        rounds(all, null, 8, sharedButNotDealt);
+        // Not a fixed number of rounds: a candidate for a timing unit which too few saw to be chosen at once is only
+        // rejected a dozen levels on, and the rounds after it wait for that
+        for (var i = 0; i < 60 && late.saidLast.isEmpty(); i++) {
+            rounds(all, null, 1, publishedAndStillThere);
+        }
 
         var whole = all.get(0).out;
         var common = Math.min(whole.size(), late.out.size());
@@ -155,7 +159,7 @@ public class EpochKeptLiveTest {
     }
 
     /** Full mesh exchanges, the one given getting nothing of epoch 0 */
-    private void rounds(List<Member> all, Member late, int count, AtomicInteger sharedButNotDealt) throws Exception {
+    private void rounds(List<Member> all, Member late, int count, AtomicInteger publishedAndStillThere) throws Exception {
         for (var i = 0; i < count; i++) {
             for (var from : all) {
                 for (var to : all) {
@@ -169,7 +173,7 @@ public class EpochKeptLiveTest {
                     to.ethereal.processor().updateFrom(to == late ? withoutFirstEpoch(back) : back);
                     for (var m : all) {
                         m.quiesce();
-                        m.checkToldOfWhatItIsDoneWith(sharedButNotDealt);
+                        m.checkToldOnlyOfWhatItHasLeft(publishedAndStillThere);
                     }
                 }
             }
@@ -211,18 +215,17 @@ public class EpochKeptLiveTest {
             ethereal.start();
         }
 
-        void checkToldOfWhatItIsDoneWith(AtomicInteger sharedButNotDealt) throws Exception {
-            var creator = (Creator) creator();
+        /** A member stops making units of an epoch when it leaves it, not when it publishes its share of its end */
+        void checkToldOnlyOfWhatItHasLeft(AtomicInteger publishedAndStillThere) throws Exception {
             var epochs = (Map<?, ?>) field(Ethereal.class, ethereal, "epochs");
-            if (creatorEpoch() == 0 && creator.isDoneWith(0)) {
-                sharedButNotDealt.incrementAndGet();
+            var done = (java.util.concurrent.atomic.AtomicBoolean) field(Creator.class, creator(), "epochDone");
+            if (creatorEpoch() == 0 && done.get()) {
+                publishedAndStillThere.incrementAndGet();
             }
             for (var e : epochs.values()) {
                 var held = (Ethereal.epoch) e;
-                if (creator.isDoneWith(held.id())) {
-                    assertTrue((Boolean) field(Adder.class, held.adder(), "noMoreOwnUnits"),
-                               "epoch " + held.id() + " of " + config.logLabel());
-                }
+                assertEquals(creatorEpoch() > held.id(), field(Adder.class, held.adder(), "noMoreOwnUnits"),
+                             "epoch " + held.id() + " of " + config.logLabel());
             }
         }
 

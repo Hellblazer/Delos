@@ -1,0 +1,101 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.ethereal;
+
+import com.google.protobuf.ByteString;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.Verifier;
+import com.hellblazer.delos.membership.SigningMember;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * A member which has published its share of the end of an epoch goes on making units of it, since a member still
+ * ordering the epoch may have no quorum of parents without them
+ *
+ * @author hal.hildebrand
+ */
+public class CreatorAfterShareTest {
+
+    private static final int SHARE_LEVEL = 13; // where the timing unit of the last level, 10, is first decided
+    private static final int TOP         = 16;
+
+    private static List<SigningMember> members;
+
+    private final List<Unit>    sent       = new ArrayList<>();
+    private final Queue<Unit>   lastTiming = new ArrayDeque<>();
+    private final AtomicInteger asked      = new AtomicInteger();
+
+    @BeforeAll
+    public static void members() throws Exception {
+        members = TestMembers.four();
+    }
+
+    private static Unit unit(int creator, Unit[] parents, int level) {
+        return PreUnit.newFreeUnit((short) creator, 0, parents.clone(), level, ByteString.EMPTY, DigestAlgorithm.DEFAULT,
+                                   members.get(creator));
+    }
+
+    /** Member 0, with members 1 and 2 making one unit at each level and member 3 silent */
+    private void run() {
+        var config = Config.newBuilder()
+                           .setnProc((short) 4)
+                           .setPid((short) 0)
+                           .setEpochLength(11)
+                           .setNumberOfEpochs(-1)
+                           .setSigner(members.get(0))
+                           .build();
+        var creator = new Creator(config, () -> ByteString.copyFromUtf8("data" + asked.incrementAndGet()), lastTiming,
+                                  sent::add, e -> new EpochProofBuilder.epochProofImpl(config, e,
+                                                                                       new EpochProofBuilder.sharesDB(
+                                                                                       config,
+                                                                                       new ConcurrentHashMap<>())),
+                                  members.toArray(Verifier[]::new));
+        creator.start();
+        var previous = new Unit[4];
+        for (var level = 0; level < TOP; level++) {
+            var mine = sent.getLast();
+            assertEquals(level, mine.level(), "member 0 stopped");
+            var one = unit(1, previous, level);
+            var two = unit(2, previous, level);
+            if (level == SHARE_LEVEL - 1) {
+                // the timing units of the last level and of the round after it
+                lastTiming.add(one);
+                lastTiming.add(two);
+            }
+            creator.consume(one);
+            creator.consume(two);
+            previous = new Unit[] { mine, one, two, null };
+        }
+    }
+
+    @Test
+    public void goesOnMakingUnitsAfterItsShare() {
+        run();
+
+        assertEquals(IntStream.rangeClosed(0, TOP).boxed().toList(), sent.stream().map(Unit::level).toList());
+        assertTrue(sent.stream().allMatch(u -> u.epoch() == 0));
+    }
+
+    @Test
+    public void publishesOneShareAndNothingElseAfterIt() {
+        run();
+
+        var pastTheLast = sent.stream().filter(u -> u.level() > 10 && !u.data().isEmpty()).map(Unit::level).toList();
+        assertEquals(List.of(SHARE_LEVEL), pastTheLast);
+        assertEquals(1, lastTiming.size(), "the timing unit of the later round was taken for a second share");
+        assertEquals(9, asked.get(), "data asked of the source past the last level");
+    }
+}
