@@ -122,7 +122,7 @@ class BoundedEpidemicGossipUnitTest {
                     args[i] = (ServerConnectionCache.CreateClientCommunications<Object>) channel -> {
                         if (channel.getMember().equals(unreachable)) {
                             channel.release();
-                            throw new IllegalStateException("unreachable");
+                            throw new UnsupportedOperationException("unreachable");
                         }
                         return create.create(channel);
                     };
