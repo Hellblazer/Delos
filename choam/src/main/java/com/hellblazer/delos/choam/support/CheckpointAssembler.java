@@ -45,7 +45,7 @@ public class CheckpointAssembler {
     private static final int    MAX_STALLED_ROUNDS = 10;
     private static final Logger log                = LoggerFactory.getLogger(CheckpointAssembler.class);
 
-    private final CompletableFuture<CheckpointState>        assembled = new CompletableFuture<>();
+    final CompletableFuture<CheckpointState>                assembled = new CompletableFuture<>();
     private final Checkpoint                                checkpoint;
     private final CommonCommunications<Terminal, Concierge> comms;
     private final Context<Member>                           context;
@@ -165,13 +165,25 @@ public class CheckpointAssembler {
         return false;
     }
 
-    private boolean process(CheckpointSegments segments) {
-        segments.getSegmentsList().forEach(segment -> {
-            Digest hash = digestAlgorithm.digest(segment.getBlock());
-            if (diadem.contains(hash)) {
-                state.computeIfAbsent(segment.getIndex(), i -> segment.getBlock().toByteArray());
+    /**
+     * Write the segments of a reply into the store, unless the assembly is over. A reply may arrive after the assembly
+     * was abandoned, when the store is no longer this attempt's to write. Held on the future so that whoever cancels it
+     * can wait out a write in progress.
+     *
+     * @return true if the checkpoint is complete
+     */
+    boolean process(CheckpointSegments segments) {
+        synchronized (assembled) {
+            if (assembled.isDone()) {
+                return false;
             }
-        });
-        return state.size() == checkpoint.getCount();
+            segments.getSegmentsList().forEach(segment -> {
+                Digest hash = digestAlgorithm.digest(segment.getBlock());
+                if (diadem.contains(hash)) {
+                    state.computeIfAbsent(segment.getIndex(), i -> segment.getBlock().toByteArray());
+                }
+            });
+            return state.size() == checkpoint.getCount();
+        }
     }
 }

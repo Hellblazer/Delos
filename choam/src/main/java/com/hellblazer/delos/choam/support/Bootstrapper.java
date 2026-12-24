@@ -110,6 +110,9 @@ public class Bootstrapper {
         var assembly = assembling;
         if (assembly != null) {
             assembly.cancel(false);
+            synchronized (assembly) {
+                // A reply being written when the assembly was cancelled has now been written, and no more will be
+            }
         }
         synchronized (this) {
             abandoned = true;
