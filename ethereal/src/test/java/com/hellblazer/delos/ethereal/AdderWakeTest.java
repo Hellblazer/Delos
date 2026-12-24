@@ -116,6 +116,21 @@ public class AdderWakeTest {
                    "u has its parents, its prevotes and its commits, and is not output: " + adder.getWaiting().values());
     }
 
+    /** The others commit between the proposal and this node's prevote quorum, a parent still to come */
+    @Test
+    public void aUnitCommittedBeforeItsPrevoteQuorumIsStillOutput() {
+        adder.produce(unit(0, 1, d0, d2, d3));
+        var u = unit(1, 2, a1, a2, a3);
+        propose(u); // a1 not yet delivered
+        commits(u);
+
+        deliver(a1);
+        prevotes(u);
+
+        assertTrue(dag.contains(u.hash()),
+                   "u has its parents, its prevotes and its commits, and is not output: " + adder.getWaiting().values());
+    }
+
     @Test
     public void aUnitWaitingForItsParentIsOutputWhenTheParentArrivesLate() {
         adder.produce(unit(0, 1, d0, d2, d3));

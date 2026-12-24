@@ -456,7 +456,7 @@ public class Adder {
         case PREVOTED:
             if (committed.size() > threshold) {
                 log.trace("Committing: {} on: {}", wpu, conf.logLabel());
-                commit(wpu);
+                linkThenCommit(wpu);
             }
             break;
         case COMMITTED:
