@@ -228,6 +228,11 @@ public class ViewManagement {
                 throw new StatusRuntimeException(
                 Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView));
             }
+            if (!View.isValidMask(note.getMask(), context)) {
+                log.debug("Ignored enjoin of view: {} from: {} invalid mask: {} on: {}", joinView, from, note.getMask(),
+                          node.getId());
+                throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid mask"));
+            }
             var previousNote = joins.putIfAbsent(note.getId(), note);
             if (previousNote == null) {
                 lastJoinRound.set(view.currentRound());
@@ -621,11 +626,14 @@ public class ViewManagement {
                     Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView)));
                     return;
                 }
-            if (!View.isValidMask(note.getMask(), context)) {
-                log.warn(
-                "Invalid join mask: {} majority: {} from member: {} view: {}  context: {} cardinality: {} on: {}",
-                note.getMask(), context.majority(), from, thisView, context.getId(), cardinality(), node.getId());
-            }
+                if (!View.isValidMask(note.getMask(), context)) {
+                    log.warn(
+                    "Invalid join mask: {} majority: {} from member: {} view: {}  context: {} cardinality: {} on: {}",
+                    note.getMask(), context.majority(), from, thisView, context.getId(), cardinality(), node.getId());
+                    responseObserver.onError(
+                    new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid mask")));
+                    return;
+                }
             if (pendingJoins.size() >= params.maxPending()) {
                 log.warn("ViewManagement.join() QUEUE FULL - pendingJoins: {} max: {} from: {} on: {}",
                          pendingJoins.size(), params.maxPending(), from, node.getId());
