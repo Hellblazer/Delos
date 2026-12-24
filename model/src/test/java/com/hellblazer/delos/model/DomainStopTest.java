@@ -11,6 +11,7 @@ import com.hellblazer.delos.archipelago.EndpointProvider;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
+import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.FoundationSeal;
@@ -22,11 +23,13 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Entropy;
+import org.h2.jdbcx.JdbcConnectionPool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -36,6 +39,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 /**
  * What a domain holds is released when it is stopped, and it answers before it has a block. One domain, no cluster:
@@ -98,5 +103,36 @@ public class DomainStopTest {
             }
         }, "the SQL state is still open");
         domain.stop(); // and stopping again is harmless
+    }
+
+    @Test
+    public void theRestIsStoppedWhenChoamFailsToStop() throws Exception {
+        var connection = domain.sqlStateMachine.newConnection();
+        var choam = mock(CHOAM.class);
+        doThrow(new IllegalStateException("choam will not stop")).when(choam).stop();
+        set(Domain.class, "choam", choam);
+        var pool = (JdbcConnectionPool) get(ProcessDomain.class, "connectionPool");
+
+        assertThrows(IllegalStateException.class, domain::stop);
+
+        assertThrows(IllegalStateException.class, () -> pool.getConnection().close(),
+                     "the DHT connection pool was not disposed");
+        assertThrows(Throwable.class, () -> {
+            try (var statement = connection.createStatement()) {
+                statement.execute("select 1");
+            }
+        }, "the SQL state is still open");
+    }
+
+    private Object get(Class<?> declaring, String name) throws Exception {
+        Field field = declaring.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(domain);
+    }
+
+    private void set(Class<?> declaring, String name, Object value) throws Exception {
+        Field field = declaring.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(domain, value);
     }
 }
