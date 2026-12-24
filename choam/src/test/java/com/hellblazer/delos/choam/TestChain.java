@@ -7,14 +7,24 @@
 package com.hellblazer.delos.choam;
 
 import com.hellblazer.delos.choam.proto.*;
-import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.BlockStore;
+import com.hellblazer.delos.choam.support.HashedBlock;
+import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.membership.Member;
+import org.joou.ULong;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.security.KeyPair;
+import java.security.SecureRandom;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.Function;
+
+import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
 
 /**
  * @author hal.hildebrand
@@ -44,6 +54,39 @@ public class TestChain {
         this.store = store;
         this.view = view;
         this.certify = certify;
+    }
+
+    /**
+     * A chain a joiner can verify down to genesis: every view is the whole of the members, each with a consensus key,
+     * and each block carries the certification of all of them
+     */
+    public static TestChain certifiedBy(BlockStore store, List<Member> members, SecureRandom entropy) {
+        var keys = new LinkedHashMap<Member, KeyPair>();
+        members.forEach(m -> keys.put(m, SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)));
+        var view = Reconfigure.newBuilder()
+                              .addAllJoins(keys.entrySet().stream().map(e -> join(e.getKey(), e.getValue())).toList())
+                              .build();
+        return new TestChain(store, view, header -> keys.entrySet()
+                                                        .stream()
+                                                        .map(e -> certification(header, e.getKey(), e.getValue()))
+                                                        .toList());
+    }
+
+    private static Join join(Member member, KeyPair consensusKey) {
+        return Join.newBuilder()
+                   .setMember(SignedViewMember.newBuilder()
+                                              .setVm(ViewMember.newBuilder()
+                                                               .setId(member.getId().toDigeste())
+                                                               .setConsensusKey(bs(consensusKey.getPublic()))))
+                   .build();
+    }
+
+    private static Certification certification(Header header, Member member, KeyPair consensusKey) {
+        return Certification.newBuilder()
+                            .setId(member.getId().toDigeste())
+                            .setSignature(
+                            new SignerImpl(consensusKey.getPrivate(), ULong.MIN).sign(header.toByteString()).toSig())
+                            .build();
     }
 
     /** A checkpoint of the supplied state, in segments of the supplied size */
@@ -118,7 +161,14 @@ public class TestChain {
         return this;
     }
 
-    private HashedCertifiedBlock certified(Block block) {
+    /** A block is taken only with the body that its header names, so each header here names it */
+    private HashedCertifiedBlock certified(Block content) {
+        var block = content.toBuilder()
+                           .setHeader(content.getHeader()
+                                             .toBuilder()
+                                             .setBodyHash(
+                                             HashedBlock.hashBody(content, DigestAlgorithm.DEFAULT).toDigeste()))
+                           .build();
         return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
                                                                                .setBlock(block)
                                                                                .addAllCertifications(

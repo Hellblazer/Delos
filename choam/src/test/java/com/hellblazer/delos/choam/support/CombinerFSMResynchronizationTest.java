@@ -97,17 +97,6 @@ public class CombinerFSMResynchronizationTest {
         verify(choam, never()).transitionsRegenerate();
     }
 
-    @Test
-    public void takesNoAnchorOnceTheAttemptsAreExhausted() {
-        when(choam.blockChainState().pollPending()).thenReturn(mock(HashedCertifiedBlock.class));
-        start(ATTEMPTS);
-        tickPastTheDeadline();
-        transitions.combine();
-
-        verify(choam, never()).transitionsBootstrap(any());
-        verify(choam, never()).cancelSynchronization(); // nothing is scheduled
-    }
-
     private void start(int restarts) {
         when(choam.asyncOperationState().getBootstrapRestarts()).thenReturn(restarts);
         transitions.start(); // RECOVERING

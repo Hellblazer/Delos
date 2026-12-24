@@ -6,17 +6,6 @@
  */
 package com.hellblazer.delos.choam.support;
 
-import com.hellblazer.delos.choam.proto.Header;
-import com.hellblazer.delos.choam.proto.Certification;
-import com.hellblazer.delos.choam.proto.ViewMember;
-import com.hellblazer.delos.choam.proto.SignedViewMember;
-import com.hellblazer.delos.choam.proto.Join;
-import com.hellblazer.delos.choam.proto.Reconfigure;
-import com.hellblazer.delos.cryptography.Signer.SignerImpl;
-import com.hellblazer.delos.cryptography.SignatureAlgorithm;
-import java.util.Map;
-import java.util.LinkedHashMap;
-import java.security.KeyPair;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.choam.Parameters;
@@ -48,7 +37,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
-import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -115,13 +103,7 @@ public class BootstrapperTest {
                                         .map(e -> (Member) e)
                                         .toList();
         var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2, members, 3);
-        // every view is the whole membership, which certifies each block of the chain
-        var keys = new LinkedHashMap<Member, KeyPair>();
-        members.forEach(m -> keys.put(m, SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)));
-        var view = Reconfigure.newBuilder()
-                              .addAllJoins(keys.entrySet().stream().map(e -> join(e.getKey(), e.getValue())).toList())
-                              .build();
-        TestChain testChain = new TestChain(bootstrapStore, view, header -> certify(header, keys));
+        TestChain testChain = TestChain.certifiedBy(bootstrapStore, members, entropy);
         testChain.genesis()
                  .checkpoint()
                  .userBlocks(10)
@@ -178,26 +160,6 @@ public class BootstrapperTest {
         assertNotNull(state.checkpoint());
         assertNotNull(state.lastCheckpoint());
         assertNotNull(state.lastView());
-    }
-
-    private Join join(Member member, KeyPair consensusKey) {
-        return Join.newBuilder()
-                   .setMember(SignedViewMember.newBuilder()
-                                              .setVm(ViewMember.newBuilder()
-                                                               .setId(member.getId().toDigeste())
-                                                               .setConsensusKey(bs(consensusKey.getPublic()))))
-                   .build();
-    }
-
-    private List<Certification> certify(Header header, Map<Member, KeyPair> keys) {
-        return keys.entrySet()
-                   .stream()
-                   .map(e -> Certification.newBuilder()
-                                          .setId(e.getKey().getId().toDigeste())
-                                          .setSignature(new SignerImpl(e.getValue().getPrivate(), ULong.MIN).sign(
-                                          header.toByteString()).toSig())
-                                          .build())
-                   .toList();
     }
 
     private Terminal mockClient(Member to, BlockStore bootstrapStore, TestChain testChain) {
