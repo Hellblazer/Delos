@@ -30,7 +30,6 @@ import org.h2.mvstore.MVStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
@@ -215,12 +214,9 @@ public class DelegatedDomain extends Domain {
             var successors = params.context().successors(member.getId(), _ -> true, member);
             Collections.shuffle(successors);
             successors.forEach(i -> {
-                try (var link = comms.connect(i.m())) {
-                    if (link != null) {
-                        handle(gossipRound(link), link, i.ring());
-                    }
-                } catch (IOException e) {
-                    log.debug("Error closing link to: {} on: {}", i.m().getId(), member.getId(), e);
+                var link = comms.connect(i.m());
+                if (link != null) {
+                    handle(gossipRound(link), link, i.ring());
                 }
                 try {
                     Thread.sleep(duration.toMillis());

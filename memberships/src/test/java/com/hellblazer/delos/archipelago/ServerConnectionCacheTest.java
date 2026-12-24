@@ -289,6 +289,14 @@ public class ServerConnectionCacheTest {
     }
 
     @Test
+    public void noClientIsCreatedWithoutAConnection() {
+        cache = buildCache(5, Duration.ZERO);
+        var member = testMembers.get(0);
+        when(mockFactory.connectTo(member)).thenReturn(null);
+        assertThat(cache.<Object>borrow(contextDigest, member, channel -> new Object())).isNull();
+    }
+
+    @Test
     public void testConcurrentBorrowAndRelease_sameMember() throws Exception {
         cache = buildCache(5, Duration.ZERO);
         var member = testMembers.get(0);

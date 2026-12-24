@@ -294,6 +294,7 @@ public class StreamTransfer {
                 long precision = readLong(in);
                 return new ValueBlob(new LobDataFetchOnDemand(session.getDataHandler(), tableId, id, hmac), precision);
             }
+            claimed(length, in);
             Value v = session.getDataHandler().getLobStorage().createBlob(in, length);
             int magic = readInt(in);
             if (magic != LOB_MAGIC) {
@@ -313,9 +314,8 @@ public class StreamTransfer {
                 return new ValueClob(new LobDataFetchOnDemand(session.getDataHandler(), tableId, id, hmac), octetLength,
                                      charLength);
             }
-            if (charLength < 0) {
-                throw DbException.get(ErrorCode.CONNECTION_BROKEN_1, "length=" + charLength);
-            }
+            // a character takes one byte or more
+            claimed(charLength, in);
             Value v = session.getDataHandler().getLobStorage().createClob(new DataReader(in), charLength);
             int magic = readInt(in);
             if (magic != LOB_MAGIC) {
@@ -702,6 +702,12 @@ public class StreamTransfer {
             throw new StreamCorruptedException("Invalid length: " + len);
         }
         return len;
+    }
+
+    private static void claimed(long len, DataInputStream in) throws IOException {
+        if (len < 0 || len > in.available()) {
+            throw new StreamCorruptedException("Invalid length: " + len);
+        }
     }
 
     private Value[] readArrayElements(int len, TypeInfo elementType, DataInputStream in, int depth)

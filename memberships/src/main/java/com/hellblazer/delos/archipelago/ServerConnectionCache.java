@@ -245,11 +245,15 @@ public class ServerConnectionCache {
         }
     }
 
+    /**
+     * @return the client, or null if there is no connection to the member
+     */
     public <T> T borrow(Digest context, Member to, CreateClientCommunications<T> createFunction) {
         if (!open.get()) {
             throw new IllegalStateException("not open on: " + member);
         }
-        return createFunction.create(borrow(context, to));
+        var channel = borrow(context, to);
+        return channel == null ? null : createFunction.create(channel);
     }
 
     public void close() {

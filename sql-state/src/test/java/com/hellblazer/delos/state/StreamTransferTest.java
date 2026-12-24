@@ -25,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.*;
 public class StreamTransferTest {
     // the types of values on the wire
     private static final int ARRAY     = 17;
+    private static final int BLOB      = 15;
+    private static final int CLOB      = 16;
     private static final int INTEGER   = 4;
     private static final int ROW       = 27;
     private static final int VARBINARY = 12;
@@ -36,6 +38,12 @@ public class StreamTransferTest {
             refused(ints(length));
             for (int type : new int[] { VARBINARY, VARCHAR, ROW }) {
                 refused(ints(1, type, length));
+            }
+        }
+        for (long length : new long[] { 0xFFFFFFFF7FFFFFFFL, 0x300000007FFFFFFFL, Long.MIN_VALUE, Long.MAX_VALUE,
+                                        Integer.MAX_VALUE, 1, -2 }) {
+            for (int type : new int[] { BLOB, CLOB }) {
+                refused(ints(1, type, (int) (length >> 32), (int) length));
             }
         }
         // a negative length of an array is of an older version, and a string follows

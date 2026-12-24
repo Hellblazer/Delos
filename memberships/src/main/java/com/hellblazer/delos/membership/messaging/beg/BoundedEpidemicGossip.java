@@ -452,8 +452,8 @@ public class BoundedEpidemicGossip {
                     }, executor))
                     .toList();
 
-                // Wait for all gossips to complete
-                CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+                // Wait for all gossips to complete. One that failed must not keep the others from being handled
+                CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).exceptionally(_ -> null).join();
 
                 // Handle all results and track health metrics (Delos-2xfp)
                 int successCount = 0;

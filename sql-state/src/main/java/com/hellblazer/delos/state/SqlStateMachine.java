@@ -820,9 +820,9 @@ public class SqlStateMachine {
         // Seed secure entropy for RANDOM_UUID() and crypto operations
         entropy.set(seededWith(blkHash));
         // The clock of a member that starts at a later block than the genesis has the height of those that did not
-        do {
+        while (clock.getHeight() <= height.longValue()) {
             clock.incrementHeight();
-        } while (clock.getHeight() <= height.longValue());
+        }
     }
 
     private static SecureRandom seededWith(Digest hash) {

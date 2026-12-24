@@ -103,6 +103,36 @@ class BoundedEpidemicGossipUnitTest {
 
     @Test
     void connectionsAreReleased() {
+        connectionsAreReleased(false);
+    }
+
+    @Test
+    void connectionsAreReleasedWhenOneFails() {
+        connectionsAreReleased(true);
+    }
+
+    /**
+     * @return the router, but making a client for the member fails
+     */
+    private static Router failing(Router router, Member unreachable) {
+        return (Router) java.lang.reflect.Proxy.newProxyInstance(Router.class.getClassLoader(),
+                                                                 new Class<?>[] { Router.class }, (_, method, args) -> {
+            for (int i = 0; args != null && i < args.length; i++) {
+                if (args[i] instanceof ServerConnectionCache.CreateClientCommunications<?> create) {
+                    args[i] = (ServerConnectionCache.CreateClientCommunications<Object>) channel -> {
+                        if (channel.getMember().equals(unreachable)) {
+                            channel.release();
+                            throw new IllegalStateException("unreachable");
+                        }
+                        return create.create(channel);
+                    };
+                }
+            }
+            return method.invoke(router, args);
+        });
+    }
+
+    private void connectionsAreReleased(boolean oneFails) {
         var borrowed = new AtomicInteger();
         var released = new AtomicInteger();
         var type = ServerConnectionCache.ServerConnectionCacheMetrics.class;
@@ -123,7 +153,9 @@ class BoundedEpidemicGossipUnitTest {
                 router.start();
             }
             routers.add(router);
-            broadcasters.add(new BoundedEpidemicGossip(context, member, Parameters.newBuilder().build(), router, null,
+            var communications = oneFails ? failing(router, members.getLast()) : router;
+            broadcasters.add(new BoundedEpidemicGossip(context, member, Parameters.newBuilder().build(),
+                                                       communications, null,
                                                        BoundedEpidemicGossip.defaultMessageAdapter(context,
                                                                                                    DigestAlgorithm.DEFAULT)));
         }
