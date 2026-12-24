@@ -31,6 +31,14 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
  * @author hal.hildebrand
  */
 public class StoredChain {
+    /**
+     * The {@link TransactionExecutor.Executed#transaction()} of an executor whose state cannot be gone on with, such as
+     * one that was not closed cleanly. The chain is executed again, from the last checkpoint or the genesis, but only if
+     * the store has every block from there to its last one. Otherwise {@link #restore()} refuses before it has asked
+     * anything of the executor, which keeps the state it has.
+     */
+    public static final int REBUILD = Integer.MIN_VALUE;
+
     private static final Logger log = LoggerFactory.getLogger(StoredChain.class);
 
     private final BlockChainStateHolder blockChainState;
@@ -109,7 +117,8 @@ public class StoredChain {
             return false;
         }
 
-        var head = executed == null ? rebuild(genesis) : resume(executed);
+        var head = executed == null ? rebuild(genesis, false)
+                                    : executed.transaction() == REBUILD ? rebuild(genesis, true) : resume(executed);
         var view = genesis.hash.equals(head.hash) || head.block.hasReconfigure() ? head : required(
         ULong.valueOf(head.block.getHeader().getLastReconfig()), "view");
         for (var next = block(head.height().add(1)); next != null; next = block(head.height().add(1))) {
@@ -167,14 +176,20 @@ public class StoredChain {
         "Cannot restore from the stores of: %s: ".formatted(member) + reason.formatted(arguments));
     }
 
-    /** The executor has no state: start it at the last checkpoint this member has the state of, or at the genesis */
-    private HashedCertifiedBlock rebuild(HashedCertifiedBlock genesis) {
+    /**
+     * The executor has no state, or one to replace: start it at the last checkpoint this member has the state of, or at
+     * the genesis
+     */
+    private HashedCertifiedBlock rebuild(HashedCertifiedBlock genesis, boolean replaces) {
         var last = store.getLastBlock();
         var checkpoint = last.block.hasCheckpoint() ? last : block(
         ULong.valueOf(last.block.getHeader().getLastCheckpoint()));
         while (checkpoint != null && checkpoint.block.hasCheckpoint()) {
             var state = stored(checkpoint);
             if (state != null) {
+                if (replaces) {
+                    requireBlocks(checkpoint, last);
+                }
                 log.info("Executing the chain from checkpoint: {} height: {} on: {}", checkpoint.hash,
                          checkpoint.height(), member);
                 checkpointManager.restoreFromCheckpoint(checkpoint, state);
@@ -183,11 +198,30 @@ public class StoredChain {
             checkpoint = block(ULong.valueOf(checkpoint.block.getHeader().getLastCheckpoint()));
         }
         if (genesis.hash.equals(last.hash) || store.containsBlock(ULong.valueOf(1))) {
+            if (replaces) {
+                requireBlocks(genesis, last);
+            }
             log.info("Executing the chain from genesis: {} on: {}", genesis.hash, member);
             processor.genesis(genesis.hash, genesis.block.getGenesis().getInitializeList());
             return genesis;
         }
-        throw failure("there is no state, and neither the state of a checkpoint nor the blocks from the genesis");
+        throw failure("there is no state to go on with, and neither the state of a checkpoint nor the blocks from the genesis");
+    }
+
+    /**
+     * The view of the start, and every block after it: without them the chain cannot be executed again to where it was
+     */
+    private void requireBlocks(HashedCertifiedBlock start, HashedCertifiedBlock last) {
+        if (!start.block.hasGenesis() && !start.block.hasReconfigure()) {
+            required(ULong.valueOf(start.block.getHeader().getLastReconfig()), "view");
+        }
+        for (var height = start.height().add(1); height.compareTo(last.height()) <= 0; height = height.add(1)) {
+            if (!store.containsBlock(height)) {
+                throw failure(
+                "the state cannot be gone on with, and the chain cannot be executed again: the block at height: %s is missing",
+                height);
+            }
+        }
     }
 
     private HashedCertifiedBlock required(ULong height, String role) {

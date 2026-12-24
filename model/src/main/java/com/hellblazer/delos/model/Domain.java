@@ -251,8 +251,16 @@ abstract public class Domain {
         choam.start();
     }
 
+    /**
+     * Stop the domain and close its database. Stopping is final. A database that is not closed is taken, when it is opened
+     * again, to be that of a member that was killed, and its chain is executed again.
+     */
     public void stop() {
-        choam.stop();
+        try {
+            choam.stop();
+        } finally {
+            sqlStateMachine.close();
+        }
     }
 
     @Override

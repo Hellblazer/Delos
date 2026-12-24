@@ -53,6 +53,12 @@ public class RestartFromStoreTest {
                 assertTrue(after.get(i) >= heights.get(i), "before: " + heights + " after: " + after);
             }
             assertEquals(all(ROWS), committee.ask("query select count(*) from t"));
+            // the members that were killed executed their chain again, those that stopped went on with their state
+            for (int i = 0; i < CommitteeProcess.CARDINALITY; i++) {
+                var files = new File(directory, "member-" + i).list();
+                assertEquals(kill, Arrays.stream(files).anyMatch(f -> f.startsWith("state.unclean-")),
+                             Arrays.toString(files));
+            }
         }
     }
 

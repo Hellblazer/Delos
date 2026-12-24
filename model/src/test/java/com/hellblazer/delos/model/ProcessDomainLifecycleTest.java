@@ -26,7 +26,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -35,7 +37,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Stopping a ProcessDomain is final. One domain, no cluster: nothing here waits on gossip
@@ -46,6 +48,8 @@ public class ProcessDomainLifecycleTest {
     private ExecutorService executor;
     private Router          router;
     private ProcessDomain   domain;
+    @TempDir
+    private Path            directory;
 
     @BeforeEach
     public void before() throws Exception {
@@ -58,7 +62,7 @@ public class ProcessDomainLifecycleTest {
         router = new LocalServer(UUID.randomUUID().toString(), member).router(
         ServerConnectionCache.newBuilder().setTarget(30), executor);
         var pdParams = new ProcessDomain.ProcessDomainParameters(
-        "jdbc:h2:mem:sql-%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID()), Duration.ofSeconds(5),
+        "jdbc:h2:file:" + directory.resolve("sql").toAbsolutePath(), Duration.ofSeconds(5),
         "jdbc:h2:mem:%s-state".formatted(UUID.randomUUID()),
         Path.of("target", "lifecycle-chkpoints-" + Entropy.nextBitsStreamLong()), Duration.ofMillis(10), 0.00125,
         Duration.ofSeconds(5), 3, Duration.ofMillis(100), 10, 0.1);
@@ -91,6 +95,18 @@ public class ProcessDomainLifecycleTest {
         domain.stop();
 
         assertThrows(IllegalStateException.class, domain::start);
+    }
+
+    /** Otherwise the next start takes the state for that of a member that was killed, and builds it again */
+    @Test
+    public void aStoppedDomainHasClosedItsState() {
+        var mark = directory.resolve("sql.clean");
+        domain.start();
+        assertFalse(Files.exists(mark));
+
+        domain.stop();
+
+        assertTrue(Files.exists(mark));
     }
 
     @Test

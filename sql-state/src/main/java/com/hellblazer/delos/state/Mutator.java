@@ -40,6 +40,7 @@ import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
@@ -62,10 +63,15 @@ public class Mutator {
      */
     private static final LocalDateTime ENTRY_TIME = LocalDateTime.of(2000, 1, 1, 0, 0);
 
-    private final deterministic.org.h2.engine.Session h2Session;
-    private final Session                             session;
+    private final Supplier<deterministic.org.h2.engine.Session> h2Session;
+    private final Session                                       session;
 
     public Mutator(Session session, deterministic.org.h2.engine.Session h2Session) {
+        this(session, () -> h2Session);
+    }
+
+    // the session of a state machine changes when the machine replaces its database
+    Mutator(Session session, Supplier<deterministic.org.h2.engine.Session> h2Session) {
         this.session = session;
         this.h2Session = h2Session;
     }
@@ -222,7 +228,7 @@ public class Mutator {
     public BatchUpdate batch(String sql, List<List<Value>> batch) {
         BatchUpdate.Builder builder = BatchUpdate.newBuilder().setSql(sql);
         for (List<Value> arguments : batch) {
-            StreamTransfer tfr = new StreamTransfer(h2Session);
+            StreamTransfer tfr = new StreamTransfer(h2Session.get());
             builder.addBatch(Arguments.newBuilder().setVersion(tfr.getVersion()).setArgs(tfr.write(arguments)));
         }
 
@@ -244,7 +250,7 @@ public class Mutator {
     }
 
     public Call call(EXECUTION execution, String sql, List<SQLType> outParameters, Value... arguments) {
-        StreamTransfer tfr = new StreamTransfer(h2Session);
+        StreamTransfer tfr = new StreamTransfer(h2Session.get());
         return Call.newBuilder()
                    .setExecution(execution)
                    .addAllOutParameters(outParameters.stream().map(SQLType::getVendorTypeNumber).toList())
@@ -269,7 +275,7 @@ public class Mutator {
     }
 
     public Script callScript(String className, String method, String source, Value... args) {
-        StreamTransfer tfr = new StreamTransfer(h2Session);
+        StreamTransfer tfr = new StreamTransfer(h2Session.get());
         return Script.newBuilder()
                      .setClassName(className)
                      .setMethod(method)
@@ -280,7 +286,7 @@ public class Mutator {
     }
 
     public Value convert(Object x) {
-        return ValueToObjectConverter.objectToValue(h2Session, x, Value.UNKNOWN);
+        return ValueToObjectConverter.objectToValue(h2Session.get(), x, Value.UNKNOWN);
     }
 
     /**
@@ -497,7 +503,7 @@ public class Mutator {
     }
 
     public Statement statement(EXECUTION execution, String sql, Value... args) {
-        var tfr = new StreamTransfer(h2Session);
+        var tfr = new StreamTransfer(h2Session.get());
         return Statement.newBuilder()
                         .setSql(sql)
                         .setExecution(execution)

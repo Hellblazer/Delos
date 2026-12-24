@@ -183,6 +183,68 @@ public class StoredChainTest {
         assertNotNull(checkpoints.getCheckpointState(checkpoint.height()));
     }
 
+    /** The executor has a state that it cannot go on with */
+    @Test
+    public void stateToBeBuiltAgainIsExecutedFromGenesis() throws Exception {
+        genesis();
+        var last = executions(1);
+        executor.executed = toBeBuiltAgain(last);
+
+        restored();
+
+        assertEquals(List.of("genesis", "begin 1", "execute 0", "end 1"), executor.log);
+        assertEquals(last.hash, chain.getHead().hash);
+    }
+
+    @Test
+    public void stateToBeBuiltAgainIsExecutedFromTheCheckpoint() throws Exception {
+        genesis();
+        executions(1);
+        checkpoint();
+        var last = executions(1);
+        executor.executed = toBeBuiltAgain(last);
+        store.remove(ULong.valueOf(1));
+
+        restored();
+
+        assertEquals(List.of("restore 2", "begin 3", "execute 0", "end 3"), executor.log);
+    }
+
+    @Test
+    public void stateToBeBuiltAgainWithoutBlocksIsRefused() {
+        executor.executed = new TransactionExecutor.Executed(ULong.valueOf(1), DIGEST.getLast(), StoredChain.REBUILD);
+
+        assertThrows(IllegalStateException.class, chain()::restore);
+        assertEquals(List.of(), executor.log);
+    }
+
+    /** Nothing is executed, so the executor keeps what it has */
+    @Test
+    public void stateToBeBuiltAgainIsRefusedWhenABlockIsMissing() throws Exception {
+        genesis();
+        executions(1);
+        executions(1);
+        var last = executions(1);
+        executor.executed = toBeBuiltAgain(last);
+        store.remove(ULong.valueOf(2));
+
+        assertThrows(IllegalStateException.class, chain()::restore);
+        assertEquals(List.of(), executor.log);
+    }
+
+    @Test
+    public void stateToBeBuiltAgainIsRefusedWhenABlockAfterTheCheckpointIsMissing() throws Exception {
+        genesis();
+        checkpoint();
+        executions(1);
+        var last = executions(1);
+        executor.executed = toBeBuiltAgain(last);
+        store.remove(ULong.valueOf(2));
+
+        assertThrows(IllegalStateException.class, chain()::restore);
+        assertEquals(List.of(), executor.log);
+    }
+
     @BeforeEach
     public void setUp() throws Exception {
         entropy = SecureRandom.getInstance("SHA1PRNG");
@@ -300,6 +362,10 @@ public class StoredChainTest {
         var restored = chain();
         assertTrue(restored.restore());
         return restored;
+    }
+
+    private TransactionExecutor.Executed toBeBuiltAgain(HashedCertifiedBlock block) {
+        return new TransactionExecutor.Executed(block.height(), block.hash, StoredChain.REBUILD);
     }
 
     private Transaction transaction(int content) {
