@@ -840,8 +840,8 @@ public class Gorgoneion implements Closeable {
 
     private void refuseSuperseded(KeyState presented) {
         var known = parameters.kerl().getKeyState(presented.getIdentifier());
-        if (known == null) {
-            return;
+        if (known == null || known.getKeys().isEmpty()) {
+            return; // unknown here: a KERL service answers a state without keys rather than null
         }
         var newer = known.getLastEstablishmentEvent()
                          .getSequenceNumber()
@@ -1190,7 +1190,8 @@ public class Gorgoneion implements Closeable {
                         // has to be by the validator's current keys, and the coordinates have to name those keys
                         var current = parameters.kerl().getKeyState(id);
                         var stated = parameters.kerl().getKeyState(validator);
-                        if (current == null || stated == null || !stated.getLastEstablishmentEvent()
+                        if (current == null || current.getKeys().isEmpty() || stated == null
+                        || !stated.getLastEstablishmentEvent()
                                                                        .equals(current.getLastEstablishmentEvent())) {
                             log.warn("Invalid notarization, validator: {} keys are not current, for: {} from: {} on: {}",
                                      validator, identifier, from, member.getId());

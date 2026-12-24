@@ -23,6 +23,7 @@ import com.hellblazer.delos.gorgoneion.proto.SignedAttestation;
 import com.hellblazer.delos.gorgoneion.proto.SignedNonce;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -35,6 +36,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 import static org.mockito.Mockito.mock;
 
@@ -53,6 +55,13 @@ class GorgoneionHarness implements AutoCloseable {
     private final List<Router>             routers  = new ArrayList<>();
 
     GorgoneionHarness(int size, int seed) throws Exception {
+        this(size, seed, UnaryOperator.identity());
+    }
+
+    /**
+     * @param view how the Gorgoneion under test sees the KERL
+     */
+    GorgoneionHarness(int size, int seed, UnaryOperator<KERL> view) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 4, 2, (byte) seed });
         stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
@@ -64,7 +73,7 @@ class GorgoneionHarness implements AutoCloseable {
             members.add(member);
             context.activate(member);
         }
-        parameters = Parameters.newBuilder().setKerl(kerl).build();
+        parameters = Parameters.newBuilder().setKerl(view.apply(kerl)).build();
         gorgoneion = new Gorgoneion(t -> true, (c, v) -> Any.getDefaultInstance(), parameters, members.getFirst(),
                                     context, observer, router(members.getFirst()), null);
     }

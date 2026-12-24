@@ -221,7 +221,10 @@ public class CredentialValidator {
     // chooses the keys by it, so keys that have been rotated out still verify there
     private boolean verifiedWithCurrentKeys(Member signer, JohnHancock signature, ByteString signedData) {
         var state = parameters.kerl().getKeyState(new SelfAddressingIdentifier(signer.getId()));
-        return state != null && new DefaultVerifier(state.getKeys()).verify(signature, signedData);
+        // A KERL service answers a state without keys for a member it does not know. A verifier of no keys requires no
+        // signatures, so it has to be refused here
+        return state != null && !state.getKeys().isEmpty() && new DefaultVerifier(state.getKeys()).verify(signature,
+                                                                                                         signedData);
     }
 
     // ==================== BFT Helpers ====================

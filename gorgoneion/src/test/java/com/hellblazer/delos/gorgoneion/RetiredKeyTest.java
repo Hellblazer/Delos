@@ -8,6 +8,7 @@
 package com.hellblazer.delos.gorgoneion;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.gorgoneion.comm.endorsement.Endorsement;
@@ -18,19 +19,32 @@ import com.hellblazer.delos.gorgoneion.proto.MemberSignature;
 import com.hellblazer.delos.gorgoneion.proto.Notarization;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
+import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
 import com.hellblazer.delos.stereotomy.event.proto.Validation_;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
+import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 
@@ -105,6 +119,64 @@ public class RetiredKeyTest {
 
             assertThrows(StatusRuntimeException.class, () -> admissions.apply(superseded, TIMEOUT));
             assertNotNull(admissions.apply(client.kerl(), TIMEOUT));
+        }
+    }
+
+    /**
+     * A KERL that is a service answers an empty key state, not null, for an identifier it does not know
+     */
+    @Test
+    public void unknownApplicantIsNotTakenForSuperseded() throws Exception {
+        UnaryOperator<KERL> service = kerl -> {
+            var view = mock(KERL.class, delegatesTo(kerl));
+            doAnswer(invocation -> {
+                var state = kerl.getKeyState((Identifier) invocation.getArgument(0));
+                return state == null ? new KeyStateImpl(KeyState_.getDefaultInstance()) : state;
+            }).when(view).getKeyState(any(Identifier.class));
+            return view;
+        };
+        try (var harness = new GorgoneionHarness(1, 5, service)) {
+            var entropy = SecureRandom.getInstance("SHA1PRNG");
+            entropy.setSeed(new byte[] { 9, 9, 9 });
+            // the applicant has a KERL of its own, so the server has never seen it
+            var applicant = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
+            var client = new ControlledIdentifierMember(applicant.newIdentifier());
+
+            assertNotNull(harness.admissionsFor(client).apply(client.kerl(), TIMEOUT));
+        }
+    }
+
+    /**
+     * The empty key state that a KERL service answers for an unknown identifier has no keys to verify anything with
+     */
+    @Test
+    public void nothingVerifiesAgainstAnUnknownMember() throws Exception {
+        UnaryOperator<KERL> knowsNothing = kerl -> {
+            var view = mock(KERL.class, delegatesTo(kerl));
+            var empty = new KeyStateImpl(KeyState_.getDefaultInstance());
+            doReturn(empty).when(view).getKeyState(any(Identifier.class));
+            doReturn(empty).when(view).getKeyState(any(EventCoordinates.class));
+            return view;
+        };
+        try (var harness = new GorgoneionHarness(4, 6, knowsNothing)) {
+            var member = harness.members.get(1);
+            var validator = new CredentialValidator(harness.context, harness.parameters,
+                                                    harness.members.getFirst().getId());
+            var unrelated = member.getIdentifier().getSigner().sign(ByteString.copyFromUtf8("something else"));
+            assertFalse(validator.verifySignature(member.getId(), unrelated, ByteString.copyFromUtf8("a nonce")));
+
+            var client = new ControlledIdentifierMember(harness.stereotomy.newIdentifier());
+            var clientKerl = client.kerl();
+            var validations = Validations.newBuilder();
+            for (var each : harness.members) {
+                // signed with the applicant's own key, not the validator's
+                validations.addValidations(validation(each.getIdentifier().getCoordinates(),
+                                                      client.getIdentifier().getSigner(), clientKerl));
+            }
+            var notarization = Notarization.newBuilder().setKerl(clientKerl).setValidations(validations).build();
+
+            assertThrows(StatusRuntimeException.class, () -> endorsementLink(harness).enroll(notarization, TIMEOUT));
+            Mockito.verify(harness.observer, never()).publish(Mockito.any(), Mockito.anyList());
         }
     }
 
