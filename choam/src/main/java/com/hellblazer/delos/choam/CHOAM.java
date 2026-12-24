@@ -137,7 +137,7 @@ public class CHOAM implements ConsensusEngine {
         rotateViewKeys();
         var bContext = new DelegatedContext<>(params.context());
         var adapter = new MessageAdapter(this::hasOwnBody, this::gossipHash, _ -> Collections.emptyList(),
-                                         (_, any) -> any, AgedMessageOrBuilder::getContent);
+                                         (_, any) -> any, AgedMessageOrBuilder::getContent, this::formerGossipHash);
 
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
@@ -1049,6 +1049,25 @@ public class CHOAM implements ConsensusEngine {
           .map(Digest::toByteBuffer)
           .forEach(digests::add);
         return params.digestAlgorithm().digest(digests);
+    }
+
+    /**
+     * What gossip knew a block by in earlier builds: the hash of the body and the signatures, and nothing else of the
+     * block. It tells a member of such a build which blocks this node has, and is to go when there are none left.
+     *
+     * @return null if there is no such hash
+     */
+    private Digest formerGossipHash(ByteString any) {
+        try {
+            var cb = CertifiedBlock.parseFrom(any);
+            return cb.getCertificationsList()
+                     .stream()
+                     .map(cert -> JohnHancock.from(cert.getSignature()).toDigest(params.digestAlgorithm()))
+                     .reduce(Digest.from(cb.getBlock().getHeader().getBodyHash()), Digest::xor);
+        } catch (InvalidProtocolBufferException | RuntimeException e) {
+            log.trace("No former hash of block on: {}", params.member().getId(), e);
+            return null;
+        }
     }
 
     /**
