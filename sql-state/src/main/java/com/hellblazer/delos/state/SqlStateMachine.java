@@ -373,6 +373,13 @@ public class SqlStateMachine {
     }
 
     public void close() {
+        try {
+            if (connection.isClosed()) {
+                return;
+            }
+        } catch (SQLException e) {
+            log.debug("Cannot determine whether closed: {} on: {}", url, id, e);
+        }
         log.info("Closing: {} on: {}", url, id);
         closeStatements();
         try {

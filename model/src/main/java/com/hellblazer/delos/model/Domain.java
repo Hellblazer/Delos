@@ -252,7 +252,11 @@ abstract public class Domain {
     }
 
     public void stop() {
-        choam.stop();
+        try {
+            choam.stop();
+        } finally {
+            sqlStateMachine.close();
+        }
     }
 
     @Override
