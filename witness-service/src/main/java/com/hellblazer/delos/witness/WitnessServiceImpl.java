@@ -22,6 +22,7 @@ import com.hellblazer.delos.witness.migration.MigrationStateTracker;
 import com.hellblazer.delos.witness.migration.ReceiptCompatibilityLayer;
 import com.hellblazer.delos.witness.proto.*;
 import com.hellblazer.delos.witness.receipt.AggregateWitnessReceipt;
+import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -110,6 +111,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
         this.migrationStateTracker = migrationStateTracker;
         this.compatibilityLayer = compatibilityLayer;
         this.currentPhase = new AtomicReference<>(migrationStateTracker.getCurrentPhase());
+        receiptManager.addReceiptListener(this::deliver);
 
         // Register listener for phase changes
         migrationStateTracker.addPhaseChangeListener(newPhase -> {
@@ -136,15 +138,12 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             log.debug("SignEvent: event={}, threshold={}/{}", eventCoordinates,
                      request.getSigningThreshold(), request.getCommitteeSize());
 
-            // Generate unique collection ID for this signing operation
-            String collectionId = UUID.randomUUID().toString();
-
             // Select committee for this event using ring iterator (deterministic per event)
             var committee = witnessContext.selectCommittee(eventCoordinates);
             if (committee.isEmpty()) {
                 log.warn("SignEvent: no committee available for event={}", eventCoordinates);
                 responseObserver.onNext(ReceiptFuture.newBuilder()
-                    .setCollectionId(collectionId)
+                    .setCollectionId(UUID.randomUUID().toString())
                     .setStatus(ValidationStatus.INVALID)
                     .setEventCoordinates(protoEventCoords)
                     .build());
@@ -153,11 +152,11 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             }
 
             // Initialize receipt collection in WitnessCHOAM
-            witnessCHOAM.initiateCollection(eventCoordinates, parameters.epoch());
+            var collectionId = witnessCHOAM.initiateCollection(eventCoordinates, parameters.epoch());
 
             // Record collection for polling
             pollingStates.put(collectionId, new CollectionPollingState(
-                collectionId, System.currentTimeMillis(), 0));
+                collectionId, eventCoordinates, System.currentTimeMillis(), 0));
 
             // Increment issued receipts counter
             totalReceiptsIssued++;
@@ -200,15 +199,14 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
 
             log.debug("GetReceipt: event={}, timeout={}ms", eventCoordinates, timeoutMs);
 
-            // Query CHOAM for receipt by event coordinates
-            var receipt = witnessCHOAM.getReceiptByEvent(eventCoordinates);
+            var receipt = findReceipt(eventCoordinates);
 
             if (receipt != null) {
                 // Receipt found, return immediately
                 var response = ReceiptResponse.newBuilder()
                     .setReceipt(receipt)
                     .setStatus(ValidationStatus.THRESHOLD_MET)
-                    .setSignatureCount((int) receipt.getSignaturesCount())
+                    .setSignatureCount(signatureCount(receipt))
                     .setRequiredThreshold(parameters.threshold())
                     .build();
 
@@ -216,7 +214,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
                 responseObserver.onCompleted();
 
                 log.debug("GetReceipt: found receipt for event={}, signatures={}",
-                         eventCoordinates, receipt.getSignaturesCount());
+                         eventCoordinates, signatureCount(receipt));
                 return;
             }
 
@@ -228,7 +226,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             while (System.currentTimeMillis() - startTime < timeoutMs) {
                 Thread.sleep(100);  // Poll interval
 
-                receipt = witnessCHOAM.getReceiptByEvent(eventCoordinates);
+                receipt = findReceipt(eventCoordinates);
                 if (receipt != null) {
                     found = true;
                     break;
@@ -239,7 +237,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
                 var response = ReceiptResponse.newBuilder()
                     .setReceipt(receipt)
                     .setStatus(ValidationStatus.THRESHOLD_MET)
-                    .setSignatureCount((int) receipt.getSignaturesCount())
+                    .setSignatureCount(signatureCount(receipt))
                     .setRequiredThreshold(parameters.threshold())
                     .build();
 
@@ -271,6 +269,22 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             lastErrorMessage = "GetReceipt error: " + e.getMessage();
             responseObserver.onError(e);
         }
+    }
+
+    /**
+     * @return the persisted receipt of the event or, lacking that, the aggregate of the signatures collected for it, if
+     * they reached the threshold. Null if there is neither
+     */
+    private WitnessReceipt findReceipt(EventCoordinates event) {
+        var persisted = witnessCHOAM.getReceiptByEvent(event);
+        if (persisted != null) {
+            return persisted;
+        }
+        return receiptManager.getAggregateReceipt(event).map(AggregateWitnessReceipt::toProto).orElse(null);
+    }
+
+    private static int signatureCount(WitnessReceipt receipt) {
+        return receipt.hasBlsSig() ? receipt.getBlsSig().getSignerIndicesCount() : receipt.getSignaturesCount();
     }
 
     /**
@@ -483,6 +497,8 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
      * - Event ilk (type)
      * - Collection epoch
      *
+     * The stream stays open until the client cancels it or the service shuts down.
+     *
      * @param filter Subscription filter criteria
      * @param responseObserver Stream observer for pushing receipts
      */
@@ -499,6 +515,9 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             // Create subscription record
             String subscriptionId = UUID.randomUUID().toString();
             var subscription = new ReceiptSubscription(filter, responseObserver);
+            if (responseObserver instanceof ServerCallStreamObserver<WitnessReceipt> call) {
+                call.setOnCancelHandler(() -> activeSubscriptions.remove(subscriptionId));
+            }
 
             subscriptionLock.writeLock().lock();
             try {
@@ -506,9 +525,6 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             } finally {
                 subscriptionLock.writeLock().unlock();
             }
-
-            // Register cleanup handler to remove subscription when client disconnects
-            responseObserver.onCompleted();
 
         } catch (Exception e) {
             log.error("Error in subscribeReceipts", e);
@@ -544,6 +560,9 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             // Create subscription record
             String subscriptionId = UUID.randomUUID().toString();
             var subscription = new AggregateReceiptSubscription(filter, responseObserver);
+            if (responseObserver instanceof ServerCallStreamObserver<WitnessReceipt> call) {
+                call.setOnCancelHandler(() -> activeAggregateSubscriptions.remove(subscriptionId));
+            }
 
             // Add to subscription tracking (thread-safe)
             aggregateSubscriptionLock.writeLock().lock();
@@ -579,6 +598,19 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
         try {
             String collectionId = request.getCollectionId();
             log.debug("PollFuture: collectionId={}", collectionId);
+
+            var polled = pollingStates.get(collectionId);
+            var receipt = polled == null ? null : findReceipt(polled.event());
+            if (receipt != null) {
+                responseObserver.onNext(ReceiptResponse.newBuilder()
+                    .setReceipt(receipt)
+                    .setStatus(ValidationStatus.THRESHOLD_MET)
+                    .setSignatureCount(signatureCount(receipt))
+                    .setRequiredThreshold(parameters.threshold())
+                    .build());
+                responseObserver.onCompleted();
+                return;
+            }
 
             // Look up collection in CHOAM state machine
             var sequence = witnessCHOAM.getSequence(collectionId);
@@ -730,6 +762,33 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
     }
 
     /**
+     * Push a receipt that reached its threshold to those who subscribed for it
+     */
+    private void deliver(AggregateWitnessReceipt receipt) {
+        var protoReceipt = receipt.toProto();
+        activeSubscriptions.forEach((subscriptionId, subscription) -> {
+            try {
+                if (matchesAggregateFilter(subscription.filter(), receipt)) {
+                    send(subscription.observer(), protoReceipt);
+                }
+            } catch (RuntimeException e) {
+                log.warn("Error notifying subscription (removing): id={}, error={}", subscriptionId, e.getMessage());
+                activeSubscriptions.remove(subscriptionId);
+            }
+        });
+        notifyAggregateSubscribers(receipt);
+    }
+
+    /**
+     * A StreamObserver may not be called by two threads at once
+     */
+    private static void send(StreamObserver<WitnessReceipt> observer, WitnessReceipt receipt) {
+        synchronized (observer) {
+            observer.onNext(receipt);
+        }
+    }
+
+    /**
      * Notify aggregate receipt subscribers when threshold met.
      * <p>
      * Called when BLS aggregate signature threshold reached.
@@ -757,7 +816,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
                 try {
                     // Apply filter
                     if (matchesAggregateFilter(subscription.filter(), aggregateReceipt)) {
-                        subscription.observer().onNext(protoReceipt);
+                        send(subscription.observer(), protoReceipt);
                         log.trace("Notified subscription: id={}, event={}",
                                  subscriptionId, aggregateReceipt.event());
                     }
@@ -871,6 +930,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
      */
     private record CollectionPollingState(
         String collectionId,
+        EventCoordinates event,
         long createdAt,
         int pollCount
     ) {}
@@ -1308,7 +1368,9 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
         try {
             activeSubscriptions.values().forEach(sub -> {
                 try {
-                    sub.observer().onCompleted();
+                    synchronized (sub.observer()) {
+                        sub.observer().onCompleted();
+                    }
                 } catch (Exception e) {
                     log.debug("Error completing subscription during shutdown", e);
                 }
@@ -1323,7 +1385,9 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
         try {
             activeAggregateSubscriptions.values().forEach(sub -> {
                 try {
-                    sub.observer().onCompleted();
+                    synchronized (sub.observer()) {
+                        sub.observer().onCompleted();
+                    }
                 } catch (Exception e) {
                     log.debug("Error completing aggregate subscription during shutdown", e);
                 }
