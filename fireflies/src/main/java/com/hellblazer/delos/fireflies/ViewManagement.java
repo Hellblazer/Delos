@@ -206,6 +206,10 @@ public class ViewManagement {
             log.debug("Ignored enjoin of view: {} from: {} invalid identifier on: {}", joinView, from, node.getId());
             throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid identifier"));
         }
+        if (!view.verify(note)) {
+            log.debug("Ignored enjoin of view: {} from: {} invalid signature on: {}", joinView, from, node.getId());
+            throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid signature"));
+        }
         view.stable(() -> {
             var thisView = currentView();
             log.debug("Enjoin requested from: {} view: {} context: {} cardinality: {} on: {}", from, thisView,
@@ -549,6 +553,13 @@ public class ViewManagement {
             log.warn("ViewManagement.join() NOT OBSERVER (early check) - redirecting from: {} on: {}", from, node.getId());
             responseObserver.onError(new StatusRuntimeException(
                 Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
+            return;
+        }
+
+        if (!view.verify(note)) {
+            log.warn("ViewManagement.join() INVALID SIGNATURE - rejecting from: {} on: {}", from, node.getId());
+            responseObserver.onError(
+            new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid signature")));
             return;
         }
 
