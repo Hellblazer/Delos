@@ -809,9 +809,12 @@ public class ViewManagement {
             }
             return;
         } else if (!bootstrap) {
-            if (context.size() < context.getRingCount()) {
+            // Finalizing takes this many votes (see View.finalizeViewChange). A view that has shrunk below its ring
+            // count still changes while it holds that many, as any two such sets of its members overlap.
+            final var quorum = context.getRingCount() * 3 / 4;
+            if (context.size() < quorum) {
                 log.trace("Cannot initiate view change: {} with: {} members, required >= {}} on: {}", currentView(),
-                          joins.size() + context.size(), context.getRingCount(), node.getId());
+                          joins.size() + context.size(), quorum, node.getId());
                 if (!view.isViewChangeScheduledOrOngoing()) {
                     view.scheduleViewChange();
                 }
