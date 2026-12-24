@@ -67,6 +67,8 @@ public class Ethereal {
     private volatile     int                             completedAt  = Integer.MAX_VALUE; // the last epoch or before
     private volatile     IntConsumer                     haltedAction = epoch -> {
     };
+    private volatile     IntConsumer                     beginsAction = epoch -> {
+    };
     private              boolean                         closed       = false; // guarded by epochs
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
@@ -103,7 +105,7 @@ public class Ethereal {
         this.verifiers = verifiers;
         this.order = new EpochOrder(conf.lastLevel(), conf.logLabel(),
                                     round -> this.toPreblock.accept(round.getLast().epoch() >= completedAt, round),
-                                    this::halted);
+                                    this::halted, this::begins);
         this.consumer = consumer(label, conf.consumerThreadCount());
 
         creator = new Creator(config, ds, lastTiming, u -> {
@@ -180,6 +182,16 @@ public class Ethereal {
     }
 
     /**
+     * Set what is told that an epoch begins, in the sequence of the preblocks: after the last of the epoch before and
+     * before the first of this one. The constructor's newEpochAction is told when the epoch is opened, which for a
+     * member which lags is sooner. Set before {@link #start}. It is called on a thread of the consensus, as the
+     * preblocks are.
+     */
+    public void whenEpochBegins(IntConsumer action) {
+        beginsAction = Objects.requireNonNull(action);
+    }
+
+    /**
      * Set what is told that this member has stopped producing preblocks, because an epoch was closed before all of it
      * was ordered here. It is given that epoch, once at most. The member goes on taking part in consensus, and has to
      * get the blocks it lacks some other way. It is called on a thread of the consensus, which may hold its locks: it
@@ -194,6 +206,14 @@ public class Ethereal {
             haltedAction.accept(epoch);
         } catch (RuntimeException e) {
             log.error("Error signalling the halt at epoch: {} on: {}", epoch, config.logLabel(), e);
+        }
+    }
+
+    private void begins(int epoch) {
+        try {
+            beginsAction.accept(epoch);
+        } catch (RuntimeException e) {
+            log.error("Error telling that epoch: {} begins on: {}", epoch, config.logLabel(), e);
         }
     }
 
@@ -453,6 +473,8 @@ public class Ethereal {
             prev.close();
             order.closed(prev.id());
         }
+        // the order first: a member which does not lag is told that the epoch begins before it is told that it opened
+        order.opened(epoch);
         if (newEpochAction != null) {
             newEpochAction.accept(epoch);
         }

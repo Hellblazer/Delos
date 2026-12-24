@@ -59,6 +59,7 @@ public class Producer {
     private final        ViewAssembly                 assembly;
     private final        int                          maxEpoch;
     private final        AtomicBoolean                assembled          = new AtomicBoolean(false);
+    private final        AtomicBoolean                ending             = new AtomicBoolean(); // in the last epoch
     private final        AtomicInteger                epoch              = new AtomicInteger(-1);
     private final        AtomicInteger                preblocks          = new AtomicInteger();
     private final        HashedCertifiedBlock         initialBlock;
@@ -134,7 +135,8 @@ public class Producer {
 
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter
         var ethereal = new Ethereal(config.build(), params().producer().maxBatchByteSize() + (8 * 1024), ds, this::serial,
-                                    this::newEpoch, label, view.verifiersByPid());
+                                    this::epochOpened, label, view.verifiersByPid());
+        ethereal.whenEpochBegins(this::newEpoch);
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
                                      ethereal.processor(), params().communications(), producerMetrics, scheduler);
         this.consensusOracle = new com.hellblazer.delos.choam.consensus.EtherealConsensusOracle(ethereal, gossip);
@@ -259,6 +261,19 @@ public class Producer {
         return view.context().getId();
     }
 
+    /** Units of the new epoch are about to be made: they may be given data again */
+    private void epochOpened(Integer e) {
+        serialize.execute(Utils.wrapped(() -> {
+            if (!ending.get()) {
+                ds.reset();
+            }
+        }, log));
+    }
+
+    /**
+     * The preblocks of this epoch follow. Told in their sequence, so that all of the epoch before has been processed,
+     * also at a member which lags and opened this one while still in that one.
+     */
     private void newEpoch(Integer e) {
         serialize.execute(Utils.wrapped(() -> {
             this.epoch.set(e);
@@ -266,10 +281,9 @@ public class Producer {
             assembly.newEpoch();
             var last = e >= maxEpoch && assembled.get();
             if (last) {
+                ending.set(true);
                 consensusOracle.completeIt();
                 Producer.this.transitions.viewComplete();
-            } else {
-                ds.reset();
             }
             transitions.newEpoch(e, last);
         }, log));

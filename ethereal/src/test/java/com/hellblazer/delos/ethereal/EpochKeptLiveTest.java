@@ -146,6 +146,8 @@ public class EpochKeptLiveTest {
         }
         assertTrue(round < 100, "the laggard never got far into epoch 1");
         assertTrue(late.preblocks(1).isEmpty(), "preblocks of epoch 1 before all of epoch 0");
+        assertTrue(late.opened.contains(1), "the epoch is open");
+        assertFalse(late.out.contains("begins|1"), "told epoch 1 begins with preblocks of epoch 0 still to come");
         assertTrue(late.preblocks(0).size() < all.get(0).preblocks(0).size(), "the laggard does not lag");
         assertTrue(adder(late.ethereal, 1).getDag().maxLevel() >= 7);
         // it left epoch 0 by others' dealings, without a share of its own
@@ -165,6 +167,11 @@ public class EpochKeptLiveTest {
         assertEquals(whole.subList(0, common), late.out.subList(0, common));
         assertEquals(all.get(0).preblocks(0), late.preblocks(0));
         assertFalse(late.preblocks(1).isEmpty());
+        // Between the two, at the member which lagged as at the others, whose preblocks and these compare above
+        assertEquals("begins|0", late.out.getFirst());
+        var begins = late.out.indexOf("begins|1");
+        assertEquals(late.out.indexOf(late.preblocks(0).getLast()) + 1, begins, late.out.toString());
+        assertEquals(late.out.indexOf(late.preblocks(1).getFirst()) - 1, begins, late.out.toString());
         var firstOfTheNext = late.out.indexOf(late.preblocks(1).getFirst());
         assertFalse(late.saidLast.isEmpty(), "no preblock said it was the last");
         assertTrue(late.saidLast.stream().allMatch(i -> i > firstOfTheNext),
@@ -224,6 +231,7 @@ public class EpochKeptLiveTest {
                     saidLast.add(out.size() - 1);
                 }
             }, opened::add, "m" + pid, members.toArray(Verifier[]::new));
+            ethereal.whenEpochBegins(epoch -> out.add("begins|" + epoch));
             started.add(this);
             ethereal.start();
         }

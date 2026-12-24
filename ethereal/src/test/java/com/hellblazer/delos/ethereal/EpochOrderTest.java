@@ -103,7 +103,8 @@ public class EpochOrderTest {
     public void signalsTheEpochWhichHaltedItAndNoOther() {
         var signalled = new ArrayList<Integer>();
         var order = new EpochOrder(LAST, "test", r -> {
-        }, signalled::add);
+        }, signalled::add, epoch -> {
+        });
         order.offer(round(0, LAST));
         order.closed(0);
         assertEquals(List.of(), signalled);
@@ -112,5 +113,50 @@ public class EpochOrderTest {
         order.closed(2);
 
         assertEquals(List.of(1), signalled);
+    }
+
+    private EpochOrder told() {
+        return new EpochOrder(LAST, "test", r -> handedOn.add(r.getLast().epoch() + ":" + r.getLast().level()),
+                              epoch -> {
+                              }, epoch -> handedOn.add("begins " + epoch));
+    }
+
+    @Test
+    public void saysThatAnEpochBeginsBetweenTheOneBeforeAndItsOwnRounds() {
+        var order = told();
+        order.opened(0);
+        order.offer(round(0, 0));
+        order.opened(1); // a member which lags: epoch 1 is open, epoch 0 not all ordered
+        order.offer(round(1, 0));
+        assertEquals(List.of("begins 0", "0:0"), handedOn);
+
+        order.offer(round(0, LAST));
+        order.opened(1);
+
+        assertEquals(List.of("begins 0", "0:0", "0:3", "begins 1", "1:0"), handedOn);
+    }
+
+    @Test
+    public void saysThatAnEpochBeginsOnceItOpensAfterTheOneBeforeWasOrdered() {
+        var order = told();
+        order.opened(0);
+        order.offer(round(0, LAST));
+        assertEquals(List.of("begins 0", "0:3"), handedOn);
+
+        order.opened(1);
+
+        assertEquals(List.of("begins 0", "0:3", "begins 1"), handedOn);
+    }
+
+    @Test
+    public void saysNothingBeginsAfterItHasHalted() {
+        var order = told();
+        order.opened(0);
+        order.opened(1);
+        order.closed(0);
+        order.opened(2);
+        order.offer(round(0, LAST));
+
+        assertEquals(List.of("begins 0"), handedOn);
     }
 }
