@@ -45,6 +45,13 @@ public class Creator {
      * hundred units in depth even under heavy load.
      */
     private static final int                                  MAX_UNIT_DEPTH = 10_000;
+    /**
+     * How many levels past the last level of an epoch a member which has published its share goes on making units. The
+     * others need them while they order the epoch, which has been seen to take 13; the common vote is fixed for the first
+     * 10 and alternates after. Without a bound an epoch which never ends is given units until their height, 16 bits of
+     * the unit id, overflows.
+     */
+    static final         int                                  LEVELS_PAST_LAST = 64;
     private final        List<Unit>                           candidates;
     private final        Config                               conf;
     private final        DataSource                           ds;
@@ -347,7 +354,8 @@ public class Creator {
      * ready checks if the creator is ready to produce a new unit. Usually that means: "do we have enough new candidates
      * to produce a unit with level higher than the previous one?" A member goes on after it has published its share of
      * the end of the epoch, until it leaves the epoch: a member still ordering it needs a quorum of parents to publish its
-     * own share, and may have none without this member's. Those units carry no data.
+     * own share, and may have none without this member's. Those units carry no data, and there are no more than
+     * {@link #LEVELS_PAST_LAST} levels of them.
      */
     private built ready() {
         final var unit = candidates.get(conf.pid());
@@ -356,6 +364,9 @@ public class Creator {
             return null;
         }
         final int l = unit.level();
+        if (epochDone.get() && l >= conf.lastLevel() + LEVELS_PAST_LAST) {
+            return null;
+        }
         log.trace("Ready to create epoch: {} candidate level: {} on: {}", epoch.get(), l, conf.logLabel());
         return buildParents();
     }

@@ -31,6 +31,8 @@ public class CreatorAfterShareTest {
 
     private static final int SHARE_LEVEL = 13; // where the timing unit of the last level, 10, is first decided
     private static final int TOP         = 16;
+    private static final int LAST        = 10;
+    private static final int CAP         = LAST + 64; // the last level a member makes once it has published its share
 
     private static List<SigningMember> members;
 
@@ -50,6 +52,11 @@ public class CreatorAfterShareTest {
 
     /** Member 0, with members 1 and 2 making one unit at each level and member 3 silent */
     private void run() {
+        run(TOP, true);
+    }
+
+    /** @param ordered whether member 0 is given the timing unit of the last level, and so publishes its share */
+    private void run(int top, boolean ordered) {
         var config = Config.newBuilder()
                            .setnProc((short) 4)
                            .setPid((short) 0)
@@ -65,12 +72,12 @@ public class CreatorAfterShareTest {
                                   members.toArray(Verifier[]::new));
         creator.start();
         var previous = new Unit[4];
-        for (var level = 0; level < TOP; level++) {
+        for (var level = 0; level < top; level++) {
             var mine = sent.getLast();
-            assertEquals(level, mine.level(), "member 0 stopped");
+            assertEquals(ordered ? Math.min(level, CAP) : level, mine.level(), "member 0 stopped");
             var one = unit(1, previous, level);
             var two = unit(2, previous, level);
-            if (level == SHARE_LEVEL - 1) {
+            if (ordered && level == SHARE_LEVEL - 1) {
                 // the timing units of the last level and of the round after it
                 lastTiming.add(one);
                 lastTiming.add(two);
@@ -87,6 +94,22 @@ public class CreatorAfterShareTest {
 
         assertEquals(IntStream.rangeClosed(0, TOP).boxed().toList(), sent.stream().map(Unit::level).toList());
         assertTrue(sent.stream().allMatch(u -> u.epoch() == 0));
+    }
+
+    /** Were the epoch never to end, its units would go on to the last height a unit id can hold */
+    @Test
+    public void makesNoUnitMoreThanSoFarPastTheLastLevelOnceItHasPublished() {
+        run(CAP + 5, true);
+
+        assertEquals(IntStream.rangeClosed(0, CAP).boxed().toList(), sent.stream().map(Unit::level).toList());
+    }
+
+    /** A member which has not ordered the epoch needs every level it can get to do so */
+    @Test
+    public void isNotCappedBeforeItHasPublished() {
+        run(CAP + 5, false);
+
+        assertEquals(CAP + 5, sent.getLast().level());
     }
 
     @Test
