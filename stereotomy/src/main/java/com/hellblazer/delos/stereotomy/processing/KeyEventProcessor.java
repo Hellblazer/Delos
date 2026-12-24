@@ -126,8 +126,9 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
                           previousState.getCoordinates()));
         }
         // Conflicting events can share coordinates, so the coordinates do not show which of them an interaction follows.
-        // Rotations are exempt: a replica that holds the wrong one of two interactions must still accept the rotation
-        // that retires the key.
+        // Rotations are exempt: a replica that holds the wrong one of two interactions must still accept a rotation that
+        // directly follows them, which retires the key. Where another interaction came between, that is refused here, and
+        // the replica cannot take the rotation either.
         if (event instanceof InteractionEvent && previousState != null && !previousState.getDigest()
                                                                                         .equals(
                                                                                         event.getPriorEventDigest())) {

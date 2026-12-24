@@ -213,6 +213,31 @@ public class KerlForkTest {
         assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
     }
 
+    /** A rotation need not name the event the replica holds: the replica would keep the retired key */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void rotationRetiresTheKeyOnAForkedReplica(String kind) throws Exception {
+        var keyStore = new MemKeyStore();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        var inception = source.getKeyEvent(owner.getCoordinates());
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.rotate();
+        var rotation = source.getKeyEvent(owner.getCoordinates());
+        var fork = interaction(identifier, inception.getCoordinates(), inception.hash(DigestAlgorithm.DEFAULT), key,
+                               EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("fork"), 0));
+
+        var kerl = kerl(kind);
+        kerl.append(inception);
+        kerl.append(fork);
+        kerl.append(rotation);
+
+        assertEquals(rotation.getCoordinates(), kerl.getKeyState(identifier).getCoordinates());
+        assertEquals(source.getKeyState(identifier).getKeys(), kerl.getKeyState(identifier).getKeys());
+    }
+
     private static KeyEvent interaction(Identifier identifier, EventCoordinates previous, Digest prior, KeyPair key,
                                         Seal... seals) {
         return new ProtobufEventFactory().interaction(InteractionSpecification.newBuilder()
