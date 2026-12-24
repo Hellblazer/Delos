@@ -71,25 +71,9 @@ public interface StallRecoveryStrategy {
      * <b>Diagnosis</b>: Gossip heartbeat failures exceed threshold (default: 3 consecutive failures in 30s)
      * </p>
      * <p>
-     * <b>Strategy</b>:
-     * <ol>
-     *   <li>Monitor Fireflies for partition healing (heartbeat resumption)</li>
-     *   <li>Reconnect to majority partition when available</li>
-     *   <li>Trigger resync via CHOAM.recover() to catch up on missed blocks</li>
-     *   <li>Resume block processing once synchronized</li>
-     * </ol>
-     * </p>
-     * <p>
-     * <b>Implementation Requirements</b>:
-     * <ul>
-     *   <li>Fireflies Integration: Register listener for heartbeat success events</li>
-     *   <li>Partition Detection: Monitor Context for majority partition availability</li>
-     *   <li>State Divergence: Compare local head with majority head to detect divergence</li>
-     *   <li>Resync Trigger: Invoke CHOAM.recover() if divergence detected</li>
-     * </ul>
-     * </p>
-     * <p>
-     * <b>SLA</b>: Recovery completes within 30s of partition healing
+     * <b>Not implemented</b>: {@link CHOAM#recover} synchronizes a node that has no state, and refuses one that has. A
+     * member that has processed a block is therefore not recovered by this strategy, which logs the refusal as an error.
+     * Recovery would need to detect that the partition has healed, and to fetch the blocks missed.
      * </p>
      */
     class ReconnectRecovery implements StallRecoveryStrategy {
@@ -97,39 +81,13 @@ public interface StallRecoveryStrategy {
 
         @Override
         public void recover(CHOAM choam, StallDetectedEvent event, StallCause cause) {
-            log.info("Initiating partition recovery: triggering resync on: {}", choam.logState());
-
-            // Step 1: Get current head block as resync anchor
-            var head = choam.blockChainState().getHead();
-            if (head == null) {
-                log.warn("Partition recovery: cannot resync without head block on: {}", choam.logState());
-                return;
-            }
-
-            // Step 2: Trigger resync to catch up on missed blocks during partition
-            // The CHOAM.recover() method will use Bootstrapper to fetch missing blocks
-            // from healthy nodes via Ethereal consensus
-            log.info("Partition recovery: triggering resync from head: {} height: {} on: {}",
-                     head.hash, head.height(), choam.logState());
-
             try {
-                choam.recover(head);
-                log.info("Partition recovery: resync initiated successfully on: {}", choam.logState());
+                choam.recover(choam.blockChainState().getHead());
+                log.info("Partition recovery: synchronizing on: {}", choam.logState());
             } catch (Exception e) {
-                log.error("Partition recovery: resync failed on: {}", choam.logState(), e);
+                log.error("Partition recovery failed, stall at height: {} is unresolved: {} on: {}",
+                          event.lastProcessedHeight(), e.getMessage(), choam.logState());
             }
-
-            // Note: Full partition healing detection requires Fireflies integration
-            // TODO: Monitor partition status before triggering resync
-            // 1. Check Fireflies heartbeat status for majority availability
-            // 2. Only trigger resync when partition is actually healed
-            // 3. Register listener for partition healing events if still partitioned
-            // 4. Retry recovery when partition heals
-            // Implementation requires:
-            // - Access to Fireflies heartbeat event stream
-            // - Callback registration for partition healing notification
-            // - Automatic retry mechanism when partition heals
-            // - Cleanup of listener when recovery succeeds or times out
         }
     }
 
@@ -139,23 +97,13 @@ public interface StallRecoveryStrategy {
      * <b>Diagnosis</b>: Consensus participation rate below threshold (default: <50% in 1 minute)
      * </p>
      * <p>
-     * <b>Strategy</b>:
-     * <ol>
-     *   <li>Fetch missing blocks from healthy nodes via Bootstrapper</li>
-     *   <li>Synchronize blocks via CHOAM's synchronize() method</li>
-     *   <li>Resume consensus participation</li>
-     * </ol>
+     * <b>Not implemented</b>: {@link CHOAM#recover} synchronizes a node that has no state, and refuses one that has. A
+     * member that has processed a block is therefore not recovered by this strategy, which logs the refusal as an error
+     * and counts it as a failure. Recovery would need to fetch the blocks missed.
      * </p>
      * <p>
-     * <b>Circuit Breaker</b>: Protects against infinite recovery loops
-     * <ul>
-     *   <li>Failure threshold: 3 consecutive failures</li>
-     *   <li>Reset timeout: 5 minutes</li>
-     *   <li>Fail-fast when circuit OPEN</li>
-     * </ul>
-     * </p>
-     * <p>
-     * <b>SLA</b>: Resync completes within 30s (circuit breaker at 60s)
+     * <b>Circuit Breaker</b>: opens after 3 consecutive failures of this instance, for 5 minutes. While it is open,
+     * recovery is not attempted.
      * </p>
      */
     class ResyncRecovery implements StallRecoveryStrategy {
@@ -164,37 +112,18 @@ public interface StallRecoveryStrategy {
 
         @Override
         public void recover(CHOAM choam, StallDetectedEvent event, StallCause cause) {
-            log.info("Initiating resync recovery: fetching missing blocks from height {} on: {} (circuit: {})",
-                     event.lastProcessedHeight(), choam.logState(), circuitBreaker.getState());
-
             try {
                 circuitBreaker.execute(() -> {
-                    // Trigger resync via CHOAM's recoverWith() method
-                    // This uses the Bootstrapper pattern to fetch missing blocks from peers
-                    var anchor = choam.blockChainState().getHead();
-                    if (anchor == null) {
-                        log.error("Cannot resync: no head block available on: {}", choam.logState());
-                        throw new IllegalStateException("No head block for resync anchor");
-                    }
-
-                    log.info("Initiating resync from anchor: {} height: {} on: {}",
-                             anchor.hash, anchor.height(), choam.logState());
-
-                    // Trigger recovery - this is async and will call synchronize() when complete
-                    choam.recover(anchor);
-
-                    log.info("Resync initiated successfully on: {}", choam.logState());
+                    choam.recover(choam.blockChainState().getHead());
+                    log.info("Resync recovery: synchronizing on: {}", choam.logState());
                     return null;
                 });
-
             } catch (CircuitBreaker.CircuitBreakerOpenException e) {
-                log.error("Resync recovery aborted: circuit breaker OPEN ({}  consecutive failures) on: {}",
+                log.error("Resync recovery aborted: circuit breaker OPEN ({} consecutive failures) on: {}",
                           circuitBreaker.getConsecutiveFailures(), choam.logState());
-                // Circuit open - fail fast, don't attempt recovery
-
             } catch (Exception e) {
-                log.error("Resync recovery failed on: {}", choam.logState(), e);
-                // Circuit breaker already recorded failure, just log
+                log.error("Resync recovery failed, stall at height: {} is unresolved: {} on: {}",
+                          event.lastProcessedHeight(), e.getMessage(), choam.logState());
             }
         }
 
