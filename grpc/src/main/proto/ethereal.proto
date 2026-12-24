@@ -91,3 +91,21 @@ message Crown_s {
   repeated int32 heights = 1;
   crypto.Digeste controlHash = 2;
 }
+
+/* What a member writes down of its own part in consensus, so that it can go on with it after a restart */
+message LogEntry {
+  int32 epoch = 1;
+  oneof entry {
+    /* a unit this member made, or voted for */
+    PreUnit_s unit = 2;
+    /* this member's votes */
+    SignedPreVote prevote = 3;
+    SignedCommit commit = 4;
+    /* the hash of a unit that was output */
+    crypto.Digeste output = 5;
+    /* a member found to have signed two units for one height */
+    int32 equivocator = 6;
+    /* of the user of consensus */
+    bytes note = 7;
+  }
+}

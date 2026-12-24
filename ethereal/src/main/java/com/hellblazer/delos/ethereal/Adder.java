@@ -140,6 +140,7 @@ public class Adder {
     private final        int                        quorum;
     private final        Verifier[]                 verifiers;
     private final        Predicate<ByteString>      vouches;
+    private final        ConsensusLog               journal;
     // The units held whose data this process does not vouch for, see vouchedLater()
     private final        Map<Digest, Unvouched>     unvouched       = new HashMap<>();
     private final        Map<Digest, Waiting>       waiting         = new TreeMap<>();
@@ -203,6 +204,17 @@ public class Adder {
      */
     public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
                  BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches) {
+        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, vouches, ConsensusLog.NONE);
+    }
+
+    /**
+     * @param journal - what this member's units and votes are written to, before the lock is released and so before a
+     *                peer can be told of them
+     */
+    Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
+          BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches,
+          ConsensusLog journal) {
+        this.journal = journal;
         this.vouches = vouches;
         this.epoch = epoch;
         this.dag = dag;
@@ -357,6 +369,7 @@ public class Adder {
             round = u.height(); // follow() raises it again where this member has left the epoch
             log.trace("Producing unit: {}:{} on: {}", u.hash(), u, conf.logLabel());
             final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
+            write(wpu); // a unit which is held is offered to others
             hold(wpu.hash(), wpu);
             checkIfMissing(wpu);
             prevote(wpu);
@@ -803,6 +816,7 @@ public class Adder {
                 if (blacklistStore != null) {
                     blacklistStore.blacklist(decoded.creator());
                 }
+                journal.append(entry().setEquivocator(decoded.creator()).build());
 
                 log.error("EQUIVOCATION DETECTED: creator={} height={} existing_hash={} new_hash={} on: {}. "
                           + "Creator blacklisted.", decoded.creator(), decoded.height(), existingAtHeight,
@@ -1058,10 +1072,112 @@ public class Adder {
         return maxHeights;
     }
 
+    private LogEntry.Builder entry() {
+        return LogEntry.newBuilder().setEpoch(epoch);
+    }
+
+    /** Write the unit down, ahead of this member's first vote for it */
+    private void write(Waiting wpu) {
+        if (!wpu.isWritten()) {
+            journal.append(entry().setUnit(wpu.serialized()).build());
+            wpu.setWritten();
+        }
+    }
+
+    /**
+     * Take up what this member wrote down of this epoch before it stopped. It then holds the units it had output, those
+     * it had voted for, and its own votes. The votes of others, and the units it had not voted for, come again by
+     * gossip. Nothing is written, except what a last entry shows to have been left unfinished.
+     *
+     * @param entries - of this epoch, in the order they were written
+     */
+    void restore(List<LogEntry> entries) {
+        writeLocked(() -> {
+            entries.forEach(this::restore);
+            waiting.values().stream().sorted(Comparator.comparingInt(Waiting::height)).toList().forEach(wpu -> {
+                if (wpu.creator() == conf.pid()) {
+                    finish(wpu);
+                } else if (wpu.state() == State.PROPOSED) {
+                    // This member stopped before it voted, and is free to vote for another
+                    remove(wpu);
+                    unitsByCreatorHeight.get(wpu.creator()).remove(wpu.height(), wpu.hash());
+                }
+            });
+        });
+    }
+
+    private void restore(LogEntry entry) {
+        switch (entry.getEntryCase()) {
+        case UNIT -> {
+            var unit = PreUnit.from(entry.getUnit(), conf.digestAlgorithm());
+            var wpu = new Waiting(unit, entry.getUnit());
+            wpu.setWritten();
+            var held = unitsByCreatorHeight.computeIfAbsent(wpu.creator(), _ -> new HashMap<>())
+                                           .put(wpu.height(), wpu.hash());
+            if (held != null && waiting.containsKey(held)) {
+                remove(waiting.get(held)); // it gave way to this one
+            }
+            hold(wpu.hash(), wpu);
+            if (wpu.creator() == conf.pid()) {
+                round = Math.max(round, wpu.height());
+            }
+        }
+        case PREVOTE -> {
+            var vote = entry.getPrevote();
+            signedPrevotes.put(JohnHancock.from(vote.getSignature()).toDigest(conf.digestAlgorithm()), vote);
+            var wpu = waiting.get(Digest.from(vote.getVote().getHash()));
+            if (wpu != null) {
+                wpu.setState(State.PREVOTED);
+                prevotes.computeIfAbsent(wpu.hash(), _ -> new HashSet<>()).add(conf.pid());
+            }
+        }
+        case COMMIT -> {
+            var vote = entry.getCommit();
+            signedCommits.put(JohnHancock.from(vote.getSignature()).toDigest(conf.digestAlgorithm()), vote);
+            var wpu = waiting.get(Digest.from(vote.getCommit().getHash()));
+            if (wpu != null) {
+                wpu.setState(State.COMMITTED);
+                waitingById.put(wpu.id(), wpu);
+                commits.computeIfAbsent(wpu.hash(), _ -> new HashSet<>()).add(conf.pid());
+            }
+        }
+        case OUTPUT -> {
+            var wpu = waiting.get(Digest.from(entry.getOutput()));
+            if (wpu == null || !decodeParents(wpu)) {
+                throw new IllegalStateException(
+                "The consensus log has output of a unit it does not have, or not the parents of: %s in epoch: %s on: %s".formatted(
+                Digest.from(entry.getOutput()), epoch, conf.logLabel()));
+            }
+            wpu.setState(State.OUTPUT);
+            dag.insert(wpu.decoded());
+            remove(wpu);
+        }
+        case EQUIVOCATOR -> blacklistStore.blacklist((short) entry.getEquivocator());
+        default -> {
+        }
+        }
+    }
+
+    /** Do what is left to do of {@link #produce} */
+    private void finish(Waiting own) {
+        log.info("Finishing own unit: {} on: {}", own, conf.logLabel());
+        if (own.state() == State.PROPOSED) {
+            prevote(own);
+        }
+        if (own.state() == State.PREVOTED) {
+            commit(own);
+        }
+        if (own.state() == State.COMMITTED) {
+            output(own);
+        }
+    }
+
     private void commit(Waiting wpu) {
         try {
-            wpu.setState(State.COMMITTED);
+            write(wpu);
             Signed<SignedCommit> sc = commit(wpu.id(), wpu.hash(), conf.pid(), conf.signer(), conf.digestAlgorithm());
+            journal.append(entry().setCommit(sc.signed()).build());
+            wpu.setState(State.COMMITTED);
             signedCommits.put(sc.hash(), sc.signed());
             log.trace("Committing unit: {} on: {}", wpu, conf.logLabel());
             if (metrics != null) {
@@ -1303,6 +1419,7 @@ public class Adder {
         if (!decodeParents(wpu)) {
             return;
         }
+        journal.append(entry().setOutput(wpu.hash().toDigeste()).build());
         wpu.setState(State.OUTPUT);
 
         final var decoded = wpu.decoded();
@@ -1329,8 +1446,10 @@ public class Adder {
     }
 
     private void prevote(Waiting wpu) {
-        wpu.setState(State.PREVOTED);
+        write(wpu);
         Signed<SignedPreVote> spv = prevote(wpu.id(), wpu.hash(), conf.pid(), conf.signer(), conf.digestAlgorithm());
+        journal.append(entry().setPrevote(spv.signed()).build());
+        wpu.setState(State.PREVOTED);
         signedPrevotes.put(spv.hash(), spv.signed());
         log.trace("Prevoting unit: {} on: {}", wpu, conf.logLabel());
         if (metrics != null) {

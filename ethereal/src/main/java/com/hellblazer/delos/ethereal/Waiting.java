@@ -37,6 +37,7 @@ public class Waiting implements Comparable<Waiting> {
     private          AtomicReference<State> state          = new AtomicReference<>(State.PROPOSED);
     private volatile int                    waitingParents = 0;
     private          boolean                prevoteWithheld;
+    private          boolean                written; // to the consensus log
 
     /**
      * CASCADE FAILURE RECOVERY (Delos-7p41): Transient failure tracking to avoid
@@ -128,6 +129,15 @@ public class Waiting implements Comparable<Waiting> {
 
     void withholdPrevote() {
         prevoteWithheld = true;
+    }
+
+    /** Whether the unit has been written to the consensus log */
+    boolean isWritten() {
+        return written;
+    }
+
+    void setWritten() {
+        written = true;
     }
 
     void allowPrevote() {

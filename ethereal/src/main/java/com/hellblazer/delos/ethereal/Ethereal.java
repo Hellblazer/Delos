@@ -19,6 +19,7 @@ import com.hellblazer.delos.ethereal.linear.TimingRound;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Have;
+import com.hellblazer.delos.ethereal.proto.LogEntry;
 import com.hellblazer.delos.ethereal.proto.Missing;
 import com.hellblazer.delos.ethereal.proto.PreUnit_s;
 import com.hellblazer.delos.ethereal.proto.Update;
@@ -70,6 +71,7 @@ public class Ethereal {
     private final        BiConsumer<Boolean, List<Unit>> toPreblock;
     private final        Verifier[]                      verifiers;
     private final        Predicate<ByteString>           vouches;
+    private final        ConsensusLog                    journal;
     private volatile     int                             overtaken    = -1; // the epoch a peer was last heard past
     private volatile     int                             completedAt  = Integer.MAX_VALUE; // the last epoch or before
     private volatile     IntConsumer                     haltedAction = epoch -> {
@@ -77,11 +79,13 @@ public class Ethereal {
     private volatile     IntConsumer                     beginsAction = epoch -> {
     };
     private              boolean                         closed       = false; // guarded by epochs
+    private volatile     List<Unit>                      restored; // while restoring, the units output so far
+    private volatile     boolean                         restoring;
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers) {
         this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers,
-             new BlacklistStore.InMemoryBlacklistStore(), null, _ -> true);
+             new BlacklistStore.InMemoryBlacklistStore(), null, _ -> true, ConsensusLog.NONE);
     }
 
     /**
@@ -92,28 +96,40 @@ public class Ethereal {
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers,
                     Predicate<ByteString> vouches) {
+        this(config, maxSerializedSize, ds, blocker, newEpochAction, label, verifiers, vouches, ConsensusLog.NONE);
+    }
+
+    /**
+     * @param journal - what this member writes its part in consensus to. If it has entries, this member goes on where
+     *                they end: {@link #start} produces the preblocks again which it had produced before, from the first,
+     *                and the member makes no unit and casts no vote which contradicts one it had made. It is closed when
+     *                this is stopped.
+     */
+    public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
+                    Consumer<Integer> newEpochAction, String label, Verifier[] verifiers,
+                    Predicate<ByteString> vouches, ConsensusLog journal) {
         this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers,
-             new BlacklistStore.InMemoryBlacklistStore(), null, vouches);
+             new BlacklistStore.InMemoryBlacklistStore(), null, vouches, journal);
     }
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers,
                     BlacklistStore blacklistStore) {
         this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers, blacklistStore, null,
-             _ -> true);
+             _ -> true, ConsensusLog.NONE);
     }
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers,
                     BlacklistStore blacklistStore, EtherealMetrics metrics) {
         this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers, blacklistStore, metrics,
-             _ -> true);
+             _ -> true, ConsensusLog.NONE);
     }
 
     private Ethereal(String label, Config conf, int maxSerializedSize, DataSource ds,
                      BiConsumer<Boolean, List<Unit>> toPreblock, Consumer<Integer> newEpochAction,
                      Verifier[] verifiers, BlacklistStore blacklistStore, EtherealMetrics metrics,
-                     Predicate<ByteString> vouches) {
+                     Predicate<ByteString> vouches, ConsensusLog journal) {
         if (!Dag.validate(conf.nProc(), conf.bias())) {
             throw new IllegalArgumentException("Invalid # of processes, unable to build quorum: " + conf.nProc());
         }
@@ -126,6 +142,8 @@ public class Ethereal {
         this.metrics = metrics;
         this.verifiers = verifiers;
         this.vouches = vouches;
+        this.journal = journal;
+        this.restoring = !journal.entries().isEmpty();
         this.order = new EpochOrder(conf.lastLevel(), conf.logLabel(),
                                     round -> this.toPreblock.accept(round.getLast().epoch() >= completedAt, round),
                                     this::halted, this::begins);
@@ -278,18 +296,25 @@ public class Ethereal {
             @Override
             public Gossip gossip(Digest context) {
                 final var builder = Gossip.newBuilder();
+                if (restoring) {
+                    return builder.build();
+                }
                 final var current = currentEpoch.get();
                 // every epoch still held: a member which is done with one still votes on the units others make of it
                 epochs.values().forEach(e -> builder.addHaves(e.adder().have()));
                 if (isOvertaken(current)) {
                     builder.addHaves(nothingOf(current + 1));
                 }
+                journal.sync();
                 return builder.build();
             }
 
             @Override
             public Update gossip(Gossip gossip) {
                 final var builder = Update.newBuilder();
+                if (restoring) {
+                    return builder.build();
+                }
                 final var haves = new HashSet<Integer>();
                 final var answered = new HashMap<Adder, Have>();
                 gossip.getHavesList().forEach(have -> {
@@ -318,12 +343,16 @@ public class Ethereal {
                       .forEach(far -> builder.addMissings(
                       Missing.newBuilder().setEpoch(far).setHaves(nothingOf(far))));
                 answer(answered, builder);
+                journal.sync();
                 return builder.build();
             }
 
             @Override
             public Update update(Update update) {
                 final var builder = Update.newBuilder();
+                if (restoring) {
+                    return builder.build();
+                }
                 final var haves = new HashMap<Adder, Have>();
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing);
@@ -333,11 +362,15 @@ public class Ethereal {
                     }
                 });
                 answer(haves, builder);
+                journal.sync();
                 return builder.build();
             }
 
             @Override
             public void updateFrom(Update update) {
+                if (restoring) {
+                    return;
+                }
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing);
                     if (epoch != null) {
@@ -366,8 +399,61 @@ public class Ethereal {
         if (!started.compareAndSet(false, true)) {
             return;
         }
+        if (restoring) {
+            restore();
+            return;
+        }
         newEpoch(0);
         creator.start();
+    }
+
+    /**
+     * Take up what this member wrote down before it stopped. The epochs are opened one after the other, each once all
+     * that was written of those before it has been taken up, so the preblocks come as they did then. Until this is done
+     * nothing is taken from a peer, as this member does not know yet what it has voted for.
+     */
+    private void restore() {
+        final var byEpoch = new TreeMap<Integer, List<LogEntry>>();
+        journal.entries()
+               .stream()
+               .filter(e -> e.getEntryCase() != LogEntry.EntryCase.NOTE)
+               .forEach(e -> byEpoch.computeIfAbsent(e.getEpoch(), _ -> new ArrayList<>()).add(e));
+        final var units = new ArrayList<Unit>();
+        restored = units;
+        final var newest = byEpoch.isEmpty() ? 0 : byEpoch.lastKey();
+        for (int e = 0; e <= newest; e++) {
+            newEpoch(e).adder().restore(byEpoch.getOrDefault(e, List.of()));
+        }
+        restored = null;
+        final var own = units.stream().filter(u -> u.creator() == config.pid()).toList();
+        log.info("Restored epoch: {} units: {} own: {} on: {}", newest, units.size(), own.size(), config.logLabel());
+        if (own.isEmpty()) {
+            creator.start();
+        } else {
+            own.stream().filter(u -> u.dealing() && u.epoch() > 0).forEach(u -> noMoreOwnUnitsOf(u.epoch() - 1));
+            creator.restore(own);
+        }
+        final var from = own.isEmpty() ? 0 : own.getLast().epoch();
+        restoring = false;
+        units.stream().filter(u -> u.epoch() >= from).forEach(this::consume);
+    }
+
+    /** Have the creator look at a unit which was output */
+    private void consume(Unit u) {
+        try {
+            consumer.execute(new UnitTask(u, unit -> {
+                if (!started.get()) {
+                    return;
+                }
+
+                // the creator already knows about units created by this node.
+                if (unit.creator() != config.pid()) {
+                    creator.consume(unit);
+                }
+            }));
+        } catch (RejectedExecutionException e) {
+            // ignore
+        }
     }
 
     public void stop() {
@@ -405,6 +491,7 @@ public class Ethereal {
             epochs.clear();
         }
         open.forEach(epoch::close);
+        journal.close();
         failed.clear();
         lastTiming.clear();
         log.trace("Ethereal stopped on: {}", config.logLabel());
@@ -434,24 +521,15 @@ public class Ethereal {
             }
 
             // Keep consumer execution outside synchronized block to maintain async behavior
-            try {
-                consumer.execute(new UnitTask(u, unit -> {
-                    if (!started.get()) {
-                        return;
-                    }
-
-                    // the creator already knows about units created by this node.
-                    if (unit.creator() != config.pid()) {
-                        creator.consume(unit);
-                    }
-                }));
-            } catch (RejectedExecutionException e) {
-                // ignore
+            final var before = restored;
+            if (before != null) {
+                before.add(u);
+            } else {
+                consume(u);
             }
-
         });
         final var adder = new Adder(epoch, dg, maxSerializedSize, config, failed, verifiers, blacklistStore, metrics,
-                                    vouches);
+                                    vouches, journal);
         return new epoch(epoch, dg, adder, new AtomicBoolean(true));
     }
 

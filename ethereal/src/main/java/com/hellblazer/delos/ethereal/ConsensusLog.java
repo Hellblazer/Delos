@@ -1,0 +1,65 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.ethereal;
+
+import com.hellblazer.delos.ethereal.proto.LogEntry;
+
+import java.util.List;
+
+/**
+ * What a member writes down of its own part in consensus. A member which stops and starts again must not contradict what
+ * the others have from it: it may not make a second unit for a height, nor vote for a second unit of another member at
+ * one height. So it writes each unit and vote down before anyone can learn of it, and starts from what it wrote.
+ * <p>
+ * An entry is written where the state it records is changed, under the lock which guards that state. {@link #sync()} is
+ * called without a lock, before a message which may tell of the entries leaves this member.
+ *
+ * @author hal.hildebrand
+ */
+public interface ConsensusLog extends AutoCloseable {
+
+    /** Of a member which does not outlive its process: it writes nothing down */
+    ConsensusLog NONE = new ConsensusLog() {
+        @Override
+        public void append(LogEntry entry) {
+        }
+
+        @Override
+        public void close() {
+        }
+
+        @Override
+        public List<LogEntry> entries() {
+            return List.of();
+        }
+
+        @Override
+        public void sync() {
+        }
+    };
+
+    /**
+     * Write an entry down, after those written before it. It survives the end of this process.
+     *
+     * @throws java.io.UncheckedIOException if it cannot be written. What it records must then not be done
+     */
+    void append(LogEntry entry);
+
+    @Override
+    void close();
+
+    /** The entries that were there when the log was opened, in the order they were written */
+    List<LogEntry> entries();
+
+    /**
+     * Have the entries written so far survive a loss of power
+     *
+     * @throws java.io.UncheckedIOException if that cannot be had. No one must then be told of them
+     */
+    void sync();
+}
