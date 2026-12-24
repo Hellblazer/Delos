@@ -39,6 +39,12 @@ public class BatchVerificationHelper {
     // Minimum batch size for batch verification (below this, individual is faster)
     private static final int MIN_BATCH_SIZE = 3;
 
+    /**
+     * A block can list a witness any number of times. A genuine certification listed later than this for its witness
+     * does not count.
+     */
+    private static final int MAX_ATTEMPTS_PER_WITNESS = 3;
+
     private final BLSProvider provider;
     private final BatchVerificationMetrics metrics;
     private final BatchVerificationConfig config;
@@ -115,12 +121,13 @@ public class BatchVerificationHelper {
      * 2. Batch verify BLS certifications if count >= MIN_BATCH_SIZE
      * 3. Individually verify non-BLS certifications
      * 4. On batch failure, fall back to individual verification
+     * 5. If the certification of a witness is not valid, try the next one listed for it, up to {@value MAX_ATTEMPTS_PER_WITNESS}
      *
      * @param message    The message that was signed (block header bytes)
      * @param certifications List of certifications to verify
      * @param validators Map of member to verifier
      * @param memberId   Member ID for logging
-     * @return Number of valid certifications
+     * @return Number of members with a valid certification
      */
     public int verifyCertifications(
         byte[] message,
@@ -132,42 +139,68 @@ public class BatchVerificationHelper {
             return 0;
         }
 
-        // Separate BLS-capable from non-BLS
-        var blsCerts = new ArrayList<CertificationEntry>();
-        var nonBlsCerts = new ArrayList<CertificationEntry>();
-        // a member counts once, however often it is listed
-        var witnesses = new HashSet<Digest>();
-
+        // A member counts once, however often it is listed. Which of its certifications is genuine shows only when they are
+        // verified: anyone who passes the block on can have put another before it.
+        var listed = new LinkedHashMap<Digest, SequencedSet<Certification>>();
         for (var cert : certifications) {
-            var wid = new Digest(cert.getId());
-            if (!witnesses.add(wid)) {
-                log.debug("Repeated certification of witness: {} on: {}", wid, memberId);
+            Digest wid;
+            try {
+                wid = new Digest(cert.getId());
+            } catch (RuntimeException e) {
+                log.debug("Certification by no one: {} on: {}", e.getMessage(), memberId);
                 continue;
             }
-            var witness = findMember(wid, validators.keySet());
+            var attempts = listed.computeIfAbsent(wid, _ -> new LinkedHashSet<>());
+            if (attempts.size() < MAX_ATTEMPTS_PER_WITNESS) {
+                attempts.add(cert);
+            }
+        }
+
+        var witnesses = new HashMap<Digest, Member>();
+        validators.keySet().forEach(m -> witnesses.put(m.getId(), m));
+        var pending = new ArrayList<Attempts>();
+        listed.forEach((wid, attempts) -> {
+            var witness = witnesses.get(wid);
             if (witness == null) {
                 log.debug("Witness not found: {} on: {}", wid, memberId);
-                continue;
+                return;
             }
             var verifier = validators.get(witness);
             if (verifier == null || verifier == Verifier.NO_VERIFIER) {
                 log.debug("No verifier for witness: {} on: {}", wid, memberId);
-                continue;
+                return;
             }
+            pending.add(new Attempts(witness, verifier, wid, attempts.iterator()));
+        });
 
-            var entry = new CertificationEntry(cert, witness, verifier, wid);
-            if (isBLSCapable(verifier)) {
+        var valid = new HashSet<Digest>();
+        while (!pending.isEmpty()) {
+            verify(message, pending.stream().map(Attempts::next).toList(), memberId, valid);
+            pending.removeIf(a -> valid.contains(a.witnessId) || !a.certifications.hasNext());
+        }
+        return valid.size();
+    }
+
+    /**
+     * Verify one certification of each of a number of witnesses.
+     *
+     * @param valid receives the witnesses whose certification is valid
+     */
+    private void verify(byte[] message, List<CertificationEntry> entries, Digest memberId, Set<Digest> valid) {
+        // Separate BLS-capable from non-BLS
+        var blsCerts = new ArrayList<CertificationEntry>();
+        var nonBlsCerts = new ArrayList<CertificationEntry>();
+        for (var entry : entries) {
+            if (isBLSCapable(entry.verifier)) {
                 blsCerts.add(entry);
             } else {
                 nonBlsCerts.add(entry);
             }
         }
 
-        int validCount = 0;
-
         // Batch verify BLS certifications if enabled and circuit breaker allows
         if (blsCerts.size() >= MIN_BATCH_SIZE && config.shouldUseBatchVerification()) {
-            validCount += batchVerifyBLS(message, blsCerts, memberId);
+            batchVerifyBLS(message, blsCerts, memberId, valid);
         } else {
             // Batch disabled, circuit open, or too few for batch - verify individually
             if (blsCerts.size() >= MIN_BATCH_SIZE && !config.shouldUseBatchVerification()) {
@@ -177,21 +210,14 @@ public class BatchVerificationHelper {
         }
 
         // Individually verify non-BLS (and BLS that didn't batch)
-        for (var entry : nonBlsCerts) {
-            if (verifyIndividual(message, entry, memberId)) {
-                validCount++;
-            }
-        }
-
-        return validCount;
+        verifyIndividually(message, nonBlsCerts, memberId, valid);
     }
 
     /**
      * Batch verify BLS certifications.
-     *
-     * @return Number of valid certifications
      */
-    private int batchVerifyBLS(byte[] message, List<CertificationEntry> entries, Digest memberId) {
+    private void batchVerifyBLS(byte[] message, List<CertificationEntry> entries, Digest memberId,
+                                Set<Digest> valid) {
         var publicKeys = new ArrayList<byte[]>();
         var messages = new ArrayList<byte[]>();
         var signatures = new ArrayList<byte[]>();
@@ -207,9 +233,9 @@ public class BatchVerificationHelper {
                 continue;
             }
 
-            var sig = new JohnHancock(entry.certification.getSignature());
-            var sigBytes = sig.getBytes();
-            if (sigBytes == null || sigBytes.length == 0 || sigBytes[0] == null) {
+            // not parsed here, since that throws on a malformed signature
+            var sig = entry.certification.getSignature();
+            if (sig.getSignaturesCount() == 0) {
                 log.debug("Invalid signature format from witness: {} on: {}", entry.witnessId, memberId);
                 fallbackEntries.add(entry);
                 continue;
@@ -217,15 +243,15 @@ public class BatchVerificationHelper {
 
             publicKeys.add(key.getEncoded());
             messages.add(message);
-            signatures.add(sigBytes[0]);
+            signatures.add(sig.getSignatures(0).toByteArray());
             batchableEntries.add(entry);
         }
 
-        int validFromFallback = verifyIndividually(message, fallbackEntries, memberId);
+        verifyIndividually(message, fallbackEntries, memberId, valid);
 
         // If no batchable entries, we're done
         if (batchableEntries.isEmpty()) {
-            return validFromFallback;
+            return;
         }
 
         long startNanos = System.nanoTime();
@@ -240,13 +266,13 @@ public class BatchVerificationHelper {
 
             if (allValid) {
                 log.trace("Batch verified {} BLS certifications on: {}", batchableEntries.size(), memberId);
-                return batchableEntries.size() + validFromFallback;
+                batchableEntries.forEach(entry -> valid.add(entry.witnessId));
             } else {
                 // Batch failed - identify individual failures
                 log.debug("Batch verification failed, falling back to individual on: {}", memberId);
                 batchFailures.incrementAndGet();
                 metrics.recordBatchFallback(batchableEntries.size(), "batch_failed");
-                return verifyIndividually(message, batchableEntries, memberId) + validFromFallback;
+                verifyIndividually(message, batchableEntries, memberId, valid);
             }
         } catch (Exception e) {
             long latencyNanos = System.nanoTime() - startNanos;
@@ -258,21 +284,20 @@ public class BatchVerificationHelper {
             // Record failure for circuit breaker
             config.recordOperation(false);
 
-            return verifyIndividually(message, batchableEntries, memberId) + validFromFallback;
+            verifyIndividually(message, batchableEntries, memberId, valid);
         }
     }
 
     /**
      * Verify certifications individually (fallback path).
      */
-    private int verifyIndividually(byte[] message, List<CertificationEntry> entries, Digest memberId) {
-        int valid = 0;
+    private void verifyIndividually(byte[] message, List<CertificationEntry> entries, Digest memberId,
+                                    Set<Digest> valid) {
         for (var entry : entries) {
             if (verifyIndividual(message, entry, memberId)) {
-                valid++;
+                valid.add(entry.witnessId);
             }
         }
-        return valid;
     }
 
     /**
@@ -280,10 +305,15 @@ public class BatchVerificationHelper {
      */
     private boolean verifyIndividual(byte[] message, CertificationEntry entry, Digest memberId) {
         individualVerifications.incrementAndGet();
-        var sig = new JohnHancock(entry.certification.getSignature());
 
         long startNanos = System.nanoTime();
-        boolean verified = entry.verifier.verify(sig, message);
+        boolean verified;
+        try {
+            verified = entry.verifier.verify(new JohnHancock(entry.certification.getSignature()), message);
+        } catch (RuntimeException e) {
+            log.debug("Malformed signature of witness: {} on: {}", entry.witnessId, memberId, e);
+            verified = false;
+        }
         long latencyNanos = System.nanoTime() - startNanos;
 
         metrics.recordIndividualVerification(latencyNanos, verified);
@@ -292,18 +322,6 @@ public class BatchVerificationHelper {
             log.debug("Verification failed for witness: {} on: {}", entry.witnessId, memberId);
         }
         return verified;
-    }
-
-    /**
-     * Find a member by digest ID in the set.
-     */
-    private Member findMember(Digest id, Set<Member> members) {
-        for (var m : members) {
-            if (m.getId().equals(id)) {
-                return m;
-            }
-        }
-        return null;
     }
 
     // Metrics accessors
@@ -393,4 +411,11 @@ public class BatchVerificationHelper {
         Verifier verifier,
         Digest witnessId
     ) {}
+
+    /** The certifications of a witness that are still to be verified, until one of them is valid */
+    private record Attempts(Member witness, Verifier verifier, Digest witnessId, Iterator<Certification> certifications) {
+        private CertificationEntry next() {
+            return new CertificationEntry(certifications.next(), witness, verifier, witnessId);
+        }
+    }
 }
