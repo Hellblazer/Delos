@@ -60,10 +60,23 @@ public class HashedBlock implements Comparable<HashedBlock> {
         return algo.digest(header.toByteString());
     }
 
+    /** Whether the body of the block is the one that its header names */
+    public static boolean hasOwnBody(Block block, DigestAlgorithm algo) {
+        // The name is not parsed: it need not be a digest
+        return hashBody(block, algo).toDigeste().equals(block.getHeader().getBodyHash());
+    }
+
+    /**
+     * The hash that the header of the block should name as that of its body. For a genesis block this is the hash of the
+     * initial view only: the header says nothing of the initialization transactions.
+     */
     public static Digest hashBody(Block block, DigestAlgorithm algo) {
         List<ByteBuffer> buffers = new ArrayList<>();
         switch (block.getBodyCase()) {
         case BODY_NOT_SET:
+            break;
+        case ASSEMBLE:
+            buffers.addAll(block.getAssemble().toByteString().asReadOnlyByteBufferList());
             break;
         case CHECKPOINT:
             buffers.addAll(block.getCheckpoint().toByteString().asReadOnlyByteBufferList());
@@ -72,7 +85,7 @@ public class HashedBlock implements Comparable<HashedBlock> {
             buffers.addAll(block.getExecutions().toByteString().asReadOnlyByteBufferList());
             break;
         case GENESIS:
-            buffers.addAll(block.getGenesis().toByteString().asReadOnlyByteBufferList());
+            buffers.addAll(block.getGenesis().getInitialView().toByteString().asReadOnlyByteBufferList());
             break;
         case RECONFIGURE:
             buffers.addAll(block.getReconfigure().toByteString().asReadOnlyByteBufferList());

@@ -134,8 +134,8 @@ public class CHOAM implements ConsensusEngine {
 
         rotateViewKeys();
         var bContext = new DelegatedContext<>(params.context());
-        var adapter = new MessageAdapter(_ -> true, this::signatureHash, _ -> Collections.emptyList(), (_, any) -> any,
-                                         AgedMessageOrBuilder::getContent);
+        var adapter = new MessageAdapter(this::hasOwnBody, this::gossipHash, _ -> Collections.emptyList(),
+                                         (_, any) -> any, AgedMessageOrBuilder::getContent);
 
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
@@ -214,7 +214,7 @@ public class CHOAM implements ConsensusEngine {
                                                    transitions, log, this::checkpoint);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute);
-        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, logger) -> new CommitteeSynchronizer(this, validatorsOf(reconfigure, params.context(), params.member().getId(), logger), logger));
+        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> committeeOf(reconfigure));
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
                                             params.context().timeToLive());
         combine.register(_ -> roundScheduler.tick());
@@ -939,8 +939,11 @@ public class CHOAM implements ConsensusEngine {
         log.info("Recovering from: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
         cancelSynchronization();
         cancelBootstrap();
+        var certifier = new ChainCertifier(anchor, params, store, comm, scheduler, this::committeeOf);
         var bootstrapper = new Bootstrapper(anchor, params, store, comm, scheduler);
-        asyncOperationState.getFutureBootstrapRef().set(bootstrapper.synchronize().whenComplete((s, t) -> {
+        asyncOperationState.getFutureBootstrapRef().set(bootstrapper.synchronize()
+                                                                    .thenCompose(certifier::certify)
+                                                                    .whenComplete((s, t) -> {
             if (t == null) {
                 try {
                     synchronize(s);
@@ -1015,6 +1018,11 @@ public class CHOAM implements ConsensusEngine {
         stateRestorer.restore(checkpoint);
     }
 
+    /** The committee that certifies the blocks of the view, for a node that is catching up */
+    private Committee committeeOf(Reconfigure view) {
+        return new CommitteeSynchronizer(this, validatorsOf(view, params.context(), params.member().getId(), log), log);
+    }
+
     private void restoreFrom(HashedCertifiedBlock block, CheckpointState checkpoint) {
         checkpointManager.restoreFromCheckpoint(block, checkpoint);
         restore(block);
@@ -1061,18 +1069,32 @@ public class CHOAM implements ConsensusEngine {
         };
     }
 
-    private Digest signatureHash(ByteString any) {
+    /** Whether the content is a block with the body that its header names. Gossip drops it if not. */
+    private boolean hasOwnBody(ByteString any) {
+        try {
+            return HashedBlock.hasOwnBody(CertifiedBlock.parseFrom(any).getBlock(), params.digestAlgorithm());
+        } catch (InvalidProtocolBufferException e) {
+            log.debug("Not a block, dropped on: {}", params.member().getId());
+            return false;
+        }
+    }
+
+    /**
+     * What gossip knows a block by, whatever the order of its certifications. It covers all of the block and each
+     * certification: gossip drops a message whose hash it already has, so a forgery with the hash of the genuine block
+     * would keep that from arriving.
+     */
+    private Digest gossipHash(ByteString any) {
         CertifiedBlock cb;
         try {
             cb = CertifiedBlock.parseFrom(any);
         } catch (InvalidProtocolBufferException e) {
-            throw new IllegalStateException(e);
+            return params.digestAlgorithm().digest(any);
         }
         return cb.getCertificationsList()
                  .stream()
-                 .map(cert -> JohnHancock.from(cert.getSignature()))
-                 .map(sig -> sig.toDigest(params.digestAlgorithm()))
-                 .reduce(Digest.from(cb.getBlock().getHeader().getBodyHash()), Digest::xor);
+                 .map(cert -> params.digestAlgorithm().digest(cert.toByteString()))
+                 .reduce(HashedBlock.hash(cb.getBlock(), params.digestAlgorithm()), Digest::xor);
     }
 
     /**

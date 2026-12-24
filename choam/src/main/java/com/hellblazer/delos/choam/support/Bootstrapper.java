@@ -134,6 +134,15 @@ public class Bootstrapper {
     }
 
     public CompletableFuture<SynchronizedState> synchronize() {
+        try {
+            log.debug("Synchronizing from: {} previous: {} on: {}", anchor.hash, anchor.getPrevious(),
+                      params.member().getId());
+        } catch (RuntimeException e) {
+            // Anyone can gossip such a block, and no chain can be followed down from it
+            sync.completeExceptionally(
+            new IllegalStateException("Anchor: %s names no previous block".formatted(anchor.hash), e));
+            return sync;
+        }
         scheduleSample();
         return sync;
     }
@@ -476,20 +485,36 @@ public class Bootstrapper {
         var offers = votes.stream()
                           .filter(Initial::hasCheckpoint)
                           .filter(i -> genesis.hash.equals(hashed(i.getGenesis()).hash))
-                          .map(i -> new Offer(hashed(i.getCheckpoint()), hashed(i.getCheckpointView())))
-                          .filter(o -> o.checkpoint.hash.equals(genesis.hash) || o.hasOwnView())
+                          .map(i -> offer(genesis, i))
+                          .filter(Objects::nonNull)
                           .toList();
         var tally = new HashMap<Digest, Integer>();
         for (var offer : offers) {
             tally.merge(offer.checkpoint.hash, 1, Integer::sum);
             if (!offer.checkpoint.hash.equals(genesis.hash)) {
-                tally.merge(Digest.from(offer.checkpoint.block.getHeader().getLastCheckpointHash()), 1, Integer::sum);
+                tally.merge(offer.preceding, 1, Integer::sum);
             }
         }
         return offers.stream()
                      .filter(o -> tally.get(o.checkpoint.hash) > threshold)
                      .max(Comparator.comparing(o -> o.checkpoint.height()))
                      .orElse(null);
+    }
+
+    /**
+     * What this vote offers, or null if that is not a checkpoint with its view. It is the word of one member, and no
+     * reason to fail.
+     */
+    private Offer offer(HashedCertifiedBlock genesis, Initial vote) {
+        var checkpoint = hashed(vote.getCheckpoint());
+        try {
+            var offer = new Offer(checkpoint, hashed(vote.getCheckpointView()),
+                                  Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()));
+            return checkpoint.hash.equals(genesis.hash) || offer.hasOwnView() ? offer : null;
+        } catch (RuntimeException e) {
+            log.warn("Ignoring offer of malformed checkpoint: {} on: {}", checkpoint.hash, params.member().getId(), e);
+            return null;
+        }
     }
 
     /** The genesis block most voters offer, if more offer it than can be faulty */
@@ -727,8 +752,8 @@ public class Bootstrapper {
         }
     }
 
-    /** The checkpoint and view one member answers with */
-    private record Offer(HashedCertifiedBlock checkpoint, HashedCertifiedBlock view) {
+    /** The checkpoint and view one member answers with, and the hash of the checkpoint before it */
+    private record Offer(HashedCertifiedBlock checkpoint, HashedCertifiedBlock view, Digest preceding) {
         /** Whether this is a checkpoint block, offered with the view its header names */
         private boolean hasOwnView() {
             return checkpoint.block.hasCheckpoint() && view.hash.equals(

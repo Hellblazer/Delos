@@ -244,28 +244,7 @@ public class CHOAMTest {
                                                                .map(SqlStateMachine.Current::height)
                                                                .toList());
         }
-        final ULong target = updaters.values()
-                                     .stream()
-                                     .map(SqlStateMachine::getCurrentBlock)
-                                     .filter(Objects::nonNull)
-                                     .map(SqlStateMachine.Current::height)
-                                     .max(ULong::compareTo)
-                                     .get();
-        assertEquals(members.stream()
-                            .map(updaters::get)
-                            .map(SqlStateMachine::getCurrentBlock)
-                            .filter(Objects::nonNull)
-                            .map(SqlStateMachine.Current::height)
-                            .filter(l -> l.compareTo(target) == 0)
-                            .count(), members.size(), "members did not end at same block: " + updaters.values()
-                                                                                                      .stream()
-                                                                                                      .map(
-                                                                                                      SqlStateMachine::getCurrentBlock)
-                                                                                                      .filter(
-                                                                                                      Objects::nonNull)
-                                                                                                      .map(
-                                                                                                      SqlStateMachine.Current::height)
-                                                                                                      .toList());
+        assertPrefixesOfTheLongestChain();
 
         record row(float price, int quantity) {
         }
@@ -292,6 +271,29 @@ public class CHOAMTest {
                 assertTrue(candidate.containsKey(entry.getKey()));
                 assertEquals(entry.getValue(), candidate.get(entry.getKey()));
             }
+        }
+    }
+
+    /**
+     * The members are stopped one after another, and those still running may add a block meanwhile. So they need not end
+     * at the same height, but what each has must be the beginning of the longest chain.
+     */
+    private void assertPrefixesOfTheLongestChain() {
+        var longest = members.stream()
+                             .max(Comparator.comparing(m -> updaters.get(m).getCurrentBlock().height()))
+                             .orElseThrow();
+        var reference = choams.get(longest.getId()).getBlockStore();
+        for (var member : members) {
+            var last = updaters.get(member).getCurrentBlock();
+            assertEquals(reference.hash(last.height()), last.blkHash(),
+                         "last block: " + last.height() + " of: " + member.getId() + " is not in the longest chain");
+            choams.get(member.getId()).getBlockStore().hashes().forEach((height, hash) -> {
+                var expected = reference.hash(height);
+                // a member keeps only the blocks since its preceding checkpoint, and the view chain
+                if (expected != null) {
+                    assertEquals(expected, hash, "block: " + height + " of: " + member.getId());
+                }
+            });
         }
     }
 

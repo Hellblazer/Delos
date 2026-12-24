@@ -7,9 +7,12 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.Message;
 import com.google.protobuf.StringValue;
+import com.google.protobuf.UnknownFieldSet;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
@@ -29,9 +32,13 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.MessageAdapter;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.messaging.proto.AgedMessageOrBuilder;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
@@ -56,12 +63,14 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 
@@ -91,6 +100,7 @@ public class JoinFromCheckpointTest {
     private static final int             LATEST      = 10;
     private static final int             LAST        = 13;
     private static final DigestAlgorithm ALGO        = DigestAlgorithm.DEFAULT;
+    private static final Digeste         MALFORMED   = Digeste.newBuilder().setType(99).build();
 
     private final List<String>                     ledger   = new ArrayList<>();
     private final List<String>                     replica  = Collections.synchronizedList(new ArrayList<>());
@@ -99,6 +109,8 @@ public class JoinFromCheckpointTest {
     private final Map<Member, KeyPair>             keys     = new HashMap<>();
     private final Map<Member, Voter>               voters   = new HashMap<>();
     private final List<Router>                     routers  = new ArrayList<>();
+    private final List<BoundedEpidemicGossip>      gossips  = new ArrayList<>();
+    private final List<Message>                    gossiped = new CopyOnWriteArrayList<>();
     private       List<SigningMember>              members;
     private       List<SigningMember>              committee;
     private       StaticContext<Member>            context;
@@ -184,6 +196,7 @@ public class JoinFromCheckpointTest {
         if (joiner != null) {
             joiner.stop();
         }
+        gossips.forEach(BoundedEpidemicGossip::stop);
         routers.forEach(r -> r.close(Duration.ofSeconds(0)));
         executor.shutdownNow();
     }
@@ -260,6 +273,29 @@ public class JoinFromCheckpointTest {
         assertTrue(forger.get());
     }
 
+    /** A reply names a checkpoint before the one offered, under a digest algorithm that does not exist */
+    @Test
+    public void ignoresOfferThatDoesNotParse() {
+        voters.values().forEach(v -> v.forgery = i -> {
+            var offered = i.toBuilder();
+            offered.getCheckpointBuilder().getBlockBuilder().getHeaderBuilder().setLastCheckpointHash(MALFORMED);
+            return offered.build();
+        });
+        var forger = forgeFirstReply();
+        joinAt(LATEST + 2);
+        assertReplayedFrom(LATEST);
+        assertTrue(forger.get());
+    }
+
+    /** A block that anyone can gossip, and that is the lowest the joiner has */
+    @Test
+    public void failsWhenAnchorDoesNotParse() {
+        var anchor = block(LATEST + 2).certifiedBlock.toBuilder();
+        anchor.getBlockBuilder().getHeaderBuilder().setPrevious(MALFORMED);
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, anchor.build()), block(LAST)));
+        assertFails(List.of());
+    }
+
     /** The joiner samples some of the members, so the forger is the first it asks */
     private AtomicBoolean forgeFirstReply() {
         var forged = new AtomicBoolean();
@@ -293,6 +329,71 @@ public class JoinFromCheckpointTest {
         uncertify(LATEST + 1);
         joinAt(LATEST + 2);
         assertFails(List.of());
+    }
+
+    /**
+     * The hash of a block does not cover its certifications, so a reply without them has the blocks that the anchor
+     * names. Another member has the certifications.
+     */
+    @Test
+    public void asksAnotherMemberForMissingCertifications() {
+        var first = new AtomicBoolean(true);
+        voters.values().forEach(v -> v.anchorChain = b -> first.compareAndSet(true, false) ? uncertified(b) : b);
+        joinAt(LATEST + 3);
+        assertReplayedFrom(LATEST);
+        assertFalse(first.get());
+    }
+
+    @Test
+    public void asksMembersForCertificationsOfTheAnchor() {
+        joinWith(List.of(uncertified(block(LATEST + 1)), block(LATEST + 2), block(LAST)));
+        assertReplayedFrom(LATEST);
+    }
+
+    @Test
+    public void asksMembersForCertificationsOfGenesis() {
+        certifyGenesis();
+        voters.values().forEach(v -> {
+            v.reached(0);
+            v.initial = i -> i.toBuilder().setGenesis(uncertified(block(0)).certifiedBlock).build();
+        });
+        joinAt(2);
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
+                   joiner.logState());
+        assertFalse(failed());
+        assertEquals(LongStream.rangeClosed(0, LAST).boxed().toList(), List.copyOf(applied));
+        assertEquals(ledger, List.copyOf(replica));
+    }
+
+    /** Linked to the chain, and not certified by anyone */
+    @Test
+    public void failsWhenAnchorIsNotCertified() {
+        var forged = block(LATEST + 1).certifiedBlock.toBuilder().clearCertifications();
+        forged.getBlockBuilder().getHeaderBuilder().setLastCheckpoint(PRECEDING);
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, forged.build())));
+        assertFails(List.of());
+    }
+
+    private void certifyGenesis() {
+        var genesis = block(0).certifiedBlock.toBuilder();
+        committee.forEach(m -> genesis.addCertifications(
+        Certification.newBuilder()
+                     .setId(m.getId().toDigeste())
+                     .setSignature(m.sign(genesis.getBlock().getHeader().toByteString()).toSig())));
+        store.put(new HashedCertifiedBlock(ALGO, genesis.build()));
+    }
+
+    private static HashedCertifiedBlock uncertified(HashedCertifiedBlock block) {
+        return new HashedCertifiedBlock(ALGO, block.certifiedBlock.toBuilder().clearCertifications().build());
+    }
+
+    private static Blocks uncertified(Blocks original) {
+        return Blocks.newBuilder()
+                     .addAllBlocks(original.getBlocksList()
+                                           .stream()
+                                           .map(b -> b.toBuilder().clearCertifications().build())
+                                           .toList())
+                     .build();
     }
 
     /** No view change has happened when this checkpoint is made: its view is the one the genesis block sets up */
@@ -444,6 +545,128 @@ public class JoinFromCheckpointTest {
         }
     }
 
+    /**
+     * The certifications of a block sign its header, so they hold for any body put under that header. A member passes on
+     * such a forgery, and later the genuine block.
+     */
+    @Test
+    public void refusesForgedBodyFromGossip() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        transaction();
+        gossip(withBody("forged", head.certifiedBlock));
+        assertFalse(applied.contains(LAST + 1L), "applied the forged body: " + replica);
+        gossiped.add(head.certifiedBlock);
+        assertAppliesGenuineHead();
+    }
+
+    /**
+     * Forgeries with the body and the signatures of the genuine block get past gossip, and only the committee refuses
+     * them. Gossip must not take the genuine block for another copy of one.
+     */
+    @Test
+    public void acceptsGenuineBlockGossipedWithForgeries() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        transaction();
+        var genuine = head.certifiedBlock;
+        var forgedHeader = genuine.toBuilder();
+        forgedHeader.getBlockBuilder().getHeaderBuilder().setLastCheckpoint(PRECEDING);
+        var forgedWitnesses = genuine.toBuilder();
+        for (int i = 0; i < genuine.getCertificationsCount(); i++) {
+            var next = genuine.getCertifications((i + 1) % genuine.getCertificationsCount());
+            forgedWitnesses.getCertificationsBuilder(i).setId(next.getId());
+        }
+        gossip(forgedHeader.build(), forgedWitnesses.build(), withBody("forged", genuine));
+        gossiped.add(genuine);
+        assertAppliesGenuineHead();
+    }
+
+    @Test
+    public void malformedGossipDoesNotLoseTheRest() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        transaction();
+        // the block it should hold is a varint that does not end
+        var malformed = UnknownFieldSet.Field.newBuilder()
+                                             .addLengthDelimited(ByteString.copyFrom(new byte[] { -1 }))
+                                             .build();
+        gossip(Empty.newBuilder()
+                    .setUnknownFields(UnknownFieldSet.newBuilder().addField(1, malformed).build())
+                    .build());
+        gossiped.add(head.certifiedBlock);
+        assertAppliesGenuineHead();
+    }
+
+    /** A forgery that did not come by gossip, and is the first of its height that the block processor gets to */
+    @Test
+    public void refusesPendingBlockWithForgedBody() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        transaction();
+        assertTrue(joiner.blockChainState().addPending(forgedBody(head)));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> joiner.blockChainState().getPendingSize() == 0));
+        assertTrue(joiner.blockChainState().addPending(head));
+        assertAppliesGenuineHead();
+    }
+
+    @Test
+    public void failsWhenAnchorHasForgedBody() {
+        joinWith(List.of(forgedBody(block(LATEST + 1)), block(LATEST + 2), block(LAST)));
+        assertFails(List.of());
+    }
+
+    /** The first member asked for the blocks below the anchor answers with the genuine headers over other bodies */
+    @Test
+    public void ignoresForgedBodiesInAnchorChain() {
+        var first = new AtomicBoolean(true);
+        voters.values().forEach(v -> v.anchorChain = b -> first.compareAndSet(true, false) ? forgedBodies(b) : b);
+        joinAt(LATEST + 2);
+        assertReplayedFrom(LATEST);
+        assertFalse(first.get());
+    }
+
+    private void assertAppliesGenuineHead() {
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LAST + 1L)), joiner.logState());
+        assertEquals(head.hash, joiner.blockChainState().getHead().hash);
+        assertEquals(ledger, List.copyOf(replica));
+    }
+
+    /**
+     * Have a member gossip these messages for some rounds. It sends them, and those added to {@link #gossiped} later,
+     * anew in every round, and knows each by its whole content.
+     */
+    private void gossip(Message... messages) {
+        var member = committee.getFirst();
+        var gossip = new BoundedEpidemicGossip(context, member, params.build(runtime(member).build()).combine(),
+                                               routers.getFirst(), null,
+                                               new MessageAdapter(_ -> true, any -> ALGO.digest(any), _ -> List.of(),
+                                                                  (_, any) -> any, AgedMessageOrBuilder::getContent));
+        gossips.add(gossip);
+        gossiped.addAll(List.of(messages));
+        gossip.register(_ -> gossiped.forEach(gossip::publish));
+        gossip.start(Duration.ofMillis(5));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> gossip.getRound() > 5));
+    }
+
+    private static Blocks forgedBodies(Blocks original) {
+        return Blocks.newBuilder()
+                     .addAllBlocks(original.getBlocksList().stream().map(b -> withBody("forged", b)).toList())
+                     .build();
+    }
+
+    private static HashedCertifiedBlock forgedBody(HashedCertifiedBlock original) {
+        return new HashedCertifiedBlock(ALGO, withBody("forged", original.certifiedBlock));
+    }
+
+    private static CertifiedBlock withBody(String txn, CertifiedBlock original) {
+        var forged = original.toBuilder();
+        forged.getBlockBuilder()
+              .setExecutions(
+              Executions.newBuilder().addAllExecutions(CHOAM.toGenesisData(List.of(StringValue.of(txn)))));
+        return forged.build();
+    }
+
     /** One member certifies a block of its own making, and lists its certification as often as a quorum needs */
     @Test
     public void refusesOneCertificationRepeated() {
@@ -465,10 +688,26 @@ public class JoinFromCheckpointTest {
         assertAppliesGenuineHead();
     }
 
-    private void assertAppliesGenuineHead() {
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LAST + 1L)), joiner.logState());
-        assertEquals(head.hash, joiner.blockChainState().getHead().hash);
-        assertEquals(ledger, List.copyOf(replica));
+    /** Gossip goes on relaying a block when this check throws */
+    @Test
+    public void headerThatNamesNoDigestNamesNoBody() {
+        var block = block(LAST).block.toBuilder();
+        block.getHeaderBuilder().setBodyHash(MALFORMED);
+        assertFalse(HashedBlock.hasOwnBody(block.build(), ALGO));
+    }
+
+    @Test
+    public void headerNamesTheBodyOfEveryKindOfBlock() {
+        var blocks = new ArrayList<Block>();
+        LongStream.rangeClosed(0, LAST).forEach(h -> blocks.add(block(h).block));
+        blocks.add(BlockBuilders.assembly(null, View.newBuilder().setMajority(3).build(), head, view,
+                                          params.build(runtime(members.getFirst()).build()), block(LATEST)));
+        assertEquals(EnumSet.complementOf(EnumSet.of(Block.BodyCase.BODY_NOT_SET)),
+                     blocks.stream().map(Block::getBodyCase).collect(Collectors.toSet()));
+        for (var block : blocks) {
+            assertEquals(Digest.from(block.getHeader().getBodyHash()), HashedBlock.hashBody(block, ALGO),
+                         block.getBodyCase().name());
+        }
     }
 
     private void assertFails(List<Long> heights) {
@@ -478,9 +717,7 @@ public class JoinFromCheckpointTest {
     }
 
     private void uncertify(int height) {
-        store.put(new HashedCertifiedBlock(ALGO, block(height).certifiedBlock.toBuilder()
-                                                                             .clearCertifications()
-                                                                             .build()));
+        store.put(uncertified(block(height)));
     }
 
     private static CertifiedBlock forged(CertifiedBlock original) {
@@ -497,12 +734,20 @@ public class JoinFromCheckpointTest {
 
     /** Queue the blocks the joiner has from gossip, the lowest of which becomes its anchor, and start it */
     private void joinAt(int anchor) {
+        joinWith(LongStream.rangeClosed(anchor, LAST));
+    }
+
+    private void joinWith(LongStream heights) {
+        joinWith(heights.mapToObj(this::block).toList());
+    }
+
+    private void joinWith(List<HashedCertifiedBlock> blocks) {
         // built here, so that it opens the block store a test has prepared
         joiner = new CHOAM(params.build(runtime(members.getLast()).setCommunications(joinerRouter)
                                                                   .setProcessor(new Replica())
                                                                   .setRestorer(this::restore)
                                                                   .build()));
-        LongStream.rangeClosed(anchor, LAST).forEach(h -> assertTrue(joiner.blockChainState().addPending(block(h))));
+        blocks.forEach(b -> assertTrue(joiner.blockChainState().addPending(b)));
         joiner.start();
     }
 
@@ -587,7 +832,7 @@ public class JoinFromCheckpointTest {
         checkpoints.updateCheckpoint(head);
     }
 
-    private Header header(com.google.protobuf.Message body) {
+    private Header header(Message body) {
         var checkpoint = checkpoints.currentCheckpoint();
         return HashedBlock.buildHeader(ALGO, body, head.hash, head.height().add(1), checkpoint.height(),
                                        checkpoint.hash, view.height(), view.hash);
