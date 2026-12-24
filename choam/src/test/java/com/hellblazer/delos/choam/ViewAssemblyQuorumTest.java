@@ -113,6 +113,20 @@ public class ViewAssemblyQuorumTest {
         assertEquals(4, reconfigure(assembly).getJoinsCount(), "the selected committee keeps its size");
     }
 
+    /** A member's join may not verify, or may arrive when the slate is made: neither disturbs the assembly */
+    @Test
+    public void ignoresAJoinWhichDoesNotVerify() {
+        var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context));
+        members.subList(0, 3).forEach(m -> deliverKey(assembly, m));
+
+        deliverForgery(assembly, members.get(3)); // while waiting for the rest of the committee
+        epochs(assembly, 40);
+        assertTrue(completed.get());
+        deliverForgery(assembly, members.get(3)); // after the slate is made
+
+        assertEquals(4, reconfigure(assembly).getJoinsCount());
+    }
+
     /** Proposals split so that no view is the latest of a majority: every node takes the same one of them */
     @Test
     public void takesTheLowestDiademOfASplitVote() {

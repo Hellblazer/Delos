@@ -127,6 +127,12 @@ public interface Reconfiguration {
                 return null;
             }
 
+            // Already waiting for the rest of the committee: a join which does not complete it changes nothing
+            @Override
+            public Transitions chill() {
+                return null;
+            }
+
             // Entry to CHILLIN state: check assembly status, then proceed with waiting
             @Entry
             public void chillin() {
@@ -138,6 +144,11 @@ public interface Reconfiguration {
         }, PROTOCOL_FAILURE {
             @Override
             public Transitions certified() {
+                return null;
+            }
+
+            @Override
+            public Transitions checkAssembly() {
                 return null;
             }
 
@@ -156,6 +167,12 @@ public interface Reconfiguration {
                 context().failed();
             }
         }, RECONFIGURED {
+            // A join may arrive after the assembly has its slate
+            @Override
+            public Transitions checkAssembly() {
+                return null;
+            }
+
             // Finish and close down the assembly
             @Override
             public Transitions complete() {
