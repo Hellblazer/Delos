@@ -55,6 +55,7 @@ public class Ethereal {
     private final        BiConsumer<Boolean, List<Unit>> toPreblock;
     private final        Verifier[]                      verifiers;
     private volatile     boolean                         completeIt   = false;
+    private              boolean                         closed       = false; // guarded by epochs
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers) {
@@ -296,9 +297,14 @@ public class Ethereal {
         }
 
         creator.stop();
-        // Use snapshot iteration for defensive programming during concurrent close
-        new ArrayList<>(epochs.values()).forEach(epoch::close);
-        epochs.clear();
+        // Closed under the lock: a message still on its way must not open an epoch which nothing would close
+        final List<epoch> open;
+        synchronized (epochs) {
+            closed = true;
+            open = new ArrayList<>(epochs.values());
+            epochs.clear();
+        }
+        open.forEach(epoch::close);
         failed.clear();
         lastTiming.clear();
         log.trace("Ethereal stopped on: {}", config.logLabel());
@@ -416,7 +422,7 @@ public class Ethereal {
         final epoch e;
         final epoch prev;
         synchronized (epochs) {
-            if (epoch != currentEpoch.get() + 1) {
+            if (closed || epoch != currentEpoch.get() + 1) {
                 return epochs.get(epoch);
             }
             e = createEpoch(epoch);

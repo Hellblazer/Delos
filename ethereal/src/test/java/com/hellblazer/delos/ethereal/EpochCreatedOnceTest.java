@@ -102,6 +102,21 @@ public class EpochCreatedOnceTest {
                    "the node's own first unit of epoch 1 is dropped");
     }
 
+    @Test
+    @Timeout(60)
+    public void noEpochIsCreatedAfterStop() throws Exception {
+        var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setSigner(members().get(0)).build();
+        var opened = new CopyOnWriteArrayList<Integer>();
+        var ethereal = new Ethereal(config, 1024 * 1024, mock(DataSource.class), (_, _) -> {
+        }, opened::add, "stopped", new Verifier[4]);
+        ethereal.start();
+        ethereal.stop();
+
+        gossipAndWait(ethereal, 1); // a peer's message which was on its way
+
+        assertEquals(List.of(0), opened);
+    }
+
     private static void gossipAndWait(Ethereal ethereal, int epoch) {
         var gossip = Gossip.newBuilder().addHaves(Have.newBuilder().setEpoch(epoch)).build();
         var thread = Thread.ofPlatform().start(() -> ethereal.processor().gossip(gossip));
