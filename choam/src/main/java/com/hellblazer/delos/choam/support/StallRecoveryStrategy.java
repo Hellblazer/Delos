@@ -26,10 +26,9 @@ import java.time.Duration;
  *
  * <h2>Usage</h2>
  * <pre>{@code
- * // In CHOAM.handleStallDetected()
+ * // In CHOAM.handleStallDetected(). A strategy may count its failures, so there is one for each cause and node.
  * var cause = diagnostics.diagnose(event);
- * var strategy = StallRecoveryStrategy.forCause(cause);
- * strategy.recover(this, event, cause);
+ * recoveries.computeIfAbsent(cause, StallRecoveryStrategy::forCause).recover(this, event, cause);
  * }</pre>
  *
  * @see StallCause
@@ -68,7 +67,7 @@ public interface StallRecoveryStrategy {
     /**
      * Recovery strategy for network partition stalls.
      * <p>
-     * <b>Diagnosis</b>: Gossip heartbeat failures exceed threshold (default: 3 consecutive failures in 30s)
+     * <b>Diagnosis</b>: gossip reaches no more members than can be faulty
      * </p>
      * <p>
      * <b>Not implemented</b>: {@link CHOAM#recover} synchronizes a node that has no state, and refuses one that has. A
@@ -94,7 +93,7 @@ public interface StallRecoveryStrategy {
     /**
      * Recovery strategy for consensus slowdown stalls.
      * <p>
-     * <b>Diagnosis</b>: Consensus participation rate below threshold (default: <50% in 1 minute)
+     * <b>Diagnosis</b>: no other cause was found. The consensus participation rate is not measured yet.
      * </p>
      * <p>
      * <b>Not implemented</b>: {@link CHOAM#recover} synchronizes a node that has no state, and refuses one that has. A
@@ -152,6 +151,10 @@ public interface StallRecoveryStrategy {
      *   <li>Signature failure rate > 5% (5 minute window), OR</li>
      *   <li>Timing anomaly rate > 10% (5 minute window)</li>
      * </ul>
+     * Nothing records these rates yet, so this strategy is never selected.
+     * </p>
+     * <p>
+     * <b>Not implemented</b>: it logs the incident, and that the stall is unresolved. What follows is the design.
      * </p>
      * <p>
      * <b>Strategy</b>:

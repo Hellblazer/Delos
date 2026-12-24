@@ -334,6 +334,53 @@ class BoundedEpidemicGossipUnitTest {
         broadcaster.stop();
     }
 
+    // === Contact Tests ===
+
+    @Test
+    @Timeout(60)
+    void shouldCountDistinctRecentContacts() throws Exception {
+        var gossips = createBroadcasters();
+        var first = gossips.getFirst();
+        var answered = new ConcurrentHashMap<Digest, Boolean>();
+        first.setContactListener((with, yes) -> answered.put(with.getId(), yes));
+        assertThat(first.recentContacts()).isZero();
+
+        gossips.forEach(g -> g.start(GOSSIP_DURATION));
+        await(() -> first.recentContacts() == partners(first, gossips).size());
+        assertThat(answered).containsOnlyKeys(partners(first, gossips)).doesNotContainValue(false);
+
+        // One of them remains
+        var remains = partners(first, gossips).iterator().next();
+        for (int i = 1; i < gossips.size(); i++) {
+            if (!members.get(i).getId().equals(remains)) {
+                gossips.get(i).stop();
+            }
+        }
+        await(() -> first.recentContacts() == 1);
+        await(() -> answered.containsValue(false));
+        assertThat(answered.get(remains)).isTrue();
+    }
+
+    /** The members next to it on some ring, on either side */
+    private Set<Digest> partners(BoundedEpidemicGossip gossip, List<BoundedEpidemicGossip> gossips) {
+        var member = members.get(gossips.indexOf(gossip));
+        var partners = new HashSet<Digest>();
+        for (int ring = 0; ring < context.getRingCount(); ring++) {
+            partners.add(context.successor(ring, member).getId());
+            partners.add(context.predecessor(ring, member).getId());
+        }
+        partners.remove(member.getId());
+        return partners;
+    }
+
+    private void await(Callable<Boolean> condition) throws Exception {
+        var deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (!condition.call()) {
+            assertThat(System.nanoTime()).as("deadline").isLessThan(deadline);
+            Thread.sleep(5);
+        }
+    }
+
     // === Helper Methods ===
 
     private BoundedEpidemicGossip createBroadcaster(SigningMember member) {

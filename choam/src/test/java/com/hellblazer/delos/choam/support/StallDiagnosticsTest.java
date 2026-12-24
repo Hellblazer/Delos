@@ -452,6 +452,26 @@ class StallDiagnosticsTest {
     }
 
     /**
+     * A member that is down is no partition, while more members than can be faulty are in reach.
+     */
+    @Test
+    void oneMemberOutOfReach_IsNoPartition() {
+        when(context.toleranceLevel()).thenReturn(1);
+        for (int i = 0; i < 4; i++) {
+            diagnostics.recordHeartbeatFailure(members.get(0));
+            diagnostics.recordHeartbeatSuccess(members.get(1));
+            diagnostics.recordHeartbeatSuccess(members.get(2));
+        }
+        var event = new StallDetectedEvent(ULong.valueOf(100), Duration.ofMinutes(2), 10, context);
+        assertThat(diagnostics.diagnose(event)).isEqualTo(StallCause.CONSENSUS_SLOW);
+
+        for (int i = 0; i < 4; i++) {
+            diagnostics.recordHeartbeatFailure(members.get(1));
+        }
+        assertThat(diagnostics.diagnose(event)).isEqualTo(StallCause.PARTITION);
+    }
+
+    /**
      * Tests edge case: exactly at threshold should NOT trigger.
      */
     @Test

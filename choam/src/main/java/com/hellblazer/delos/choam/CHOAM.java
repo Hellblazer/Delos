@@ -102,6 +102,7 @@ public class CHOAM implements ConsensusEngine {
     private final    com.chiralbehaviors.tron.Fsm<Combine, Combine.Transitions> fsm;
     private final    ByzantineDetectionMapper                             byzantineMapper;
     private final    StallDiagnostics                                     stallDiagnostics;
+    private final    Map<StallCause, StallRecoveryStrategy>               recoveries            = new ConcurrentHashMap<>();
     private final    BlockConsumer                                        blockConsumer;
     private final    SynchronizedBlockValidator                          syncValidator;
     private final    BlockProducerImpl                                   blockProducer;
@@ -175,6 +176,13 @@ public class CHOAM implements ConsensusEngine {
         // Wrap concrete implementation with interface adapter
         var bftValidator = new DefaultBFTValidator(byzantineMapper);
         this.stallDiagnostics = new StallDiagnostics(params.context(), comm, bftValidator, diagnosticsMetrics);
+        combine.setContactListener((with, answered) -> {
+            if (answered) {
+                stallDiagnostics.recordHeartbeatSuccess(with);
+            } else {
+                stallDiagnostics.recordHeartbeatFailure(with);
+            }
+        });
 
         this.fsm = Fsm.construct(new CombinerFSM(this, log), Combine.Transitions.class, Mercantile.INITIAL, true);
         fsm.setName("CHOAM%s on: %s".formatted(params.context().getId(), params.member().getId()));
@@ -247,10 +255,15 @@ public class CHOAM implements ConsensusEngine {
     /**
      * The committee makes a block only when there is something to put in it. Without one, a node that has joined, is in
      * contact with other members and waits for no transaction of its own has no sign that it is behind: a member that
-     * has a later block would have gossiped it.
+     * has a later block would have gossiped it. A faulty member would not, and members that are cut off together have no
+     * later block to gossip, so it takes contact with more members than can be faulty.
+     * <p>
+     * Any member of the context counts, and not only those on the committee. Every member passes blocks on, and the
+     * neighbors that a node gossips with are picked without regard to the committee.
      */
     private boolean noBlockIsDue() {
-        return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy();
+        return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy()
+        && combine.recentContacts() > params.context().toleranceLevel();
     }
 
     /**
@@ -260,15 +273,11 @@ public class CHOAM implements ConsensusEngine {
      * consecutive empty polls). Diagnoses the root cause using {@link StallDiagnostics}
      * and initiates appropriate recovery via {@link StallRecoveryStrategy}.
      * <p>
-     * Diagnosis analyzes three categories of signals:
-     * <ul>
-     *   <li><b>Partition</b>: Gossip heartbeat failures from Fireflies</li>
-     *   <li><b>Consensus Slow</b>: Consensus participation rate from Ethereal</li>
-     *   <li><b>Byzantine</b>: Signature failures and timing anomalies</li>
-     * </ul>
+     * The diagnosis is PARTITION if gossip reaches too few members, and CONSENSUS_SLOW otherwise. Nothing supplies the
+     * diagnostics with the rates of signature failures and timing anomalies yet, so it is never BYZANTINE.
      * <p>
-     * Recovery strategies, none of which can yet recover a node that has state. They report that and leave the node as
-     * it is:
+     * Each cause has one strategy for the life of this node, so that ResyncRecovery counts its failures from one stall
+     * to the next. None can yet recover a node that has state. They report that and leave the node as it is:
      * <ul>
      *   <li><b>PARTITION</b> → {@link StallRecoveryStrategy.ReconnectRecovery}</li>
      *   <li><b>CONSENSUS_SLOW</b> → {@link StallRecoveryStrategy.ResyncRecovery}</li>
@@ -277,7 +286,7 @@ public class CHOAM implements ConsensusEngine {
      *
      * @param event The stall detection event containing diagnostic information
      */
-    private void handleStallDetected(StallDetectedEvent event) {
+    void handleStallDetected(StallDetectedEvent event) {
         log.warn("Stall detected: {} empty polls, last height: {}, duration: {} on: {}",
                  event.emptyPollCount(), event.lastProcessedHeight(), event.stallDuration(),
                  params.member().getId());
@@ -292,8 +301,7 @@ public class CHOAM implements ConsensusEngine {
         log.info("Stall diagnosed as {} on: {}", cause, params.member().getId());
 
         // Initiate recovery
-        var strategy = StallRecoveryStrategy.forCause(cause);
-        strategy.recover(this, event, cause);
+        recoveries.computeIfAbsent(cause, StallRecoveryStrategy::forCause).recover(this, event, cause);
     }
 
     /**

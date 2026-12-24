@@ -27,6 +27,10 @@ import com.hellblazer.delos.choam.comm.Concierge;
 import com.hellblazer.delos.choam.comm.Terminal;
 import com.hellblazer.delos.choam.comm.TerminalClient;
 import com.hellblazer.delos.choam.comm.TerminalServer;
+import com.hellblazer.delos.choam.comm.Submitter;
+import com.hellblazer.delos.choam.comm.TxnSubmission;
+import com.hellblazer.delos.choam.comm.TxnSubmitClient;
+import com.hellblazer.delos.choam.comm.TxnSubmitServer;
 import com.hellblazer.delos.choam.fsm.Combine.Mercantile;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.support.*;
@@ -502,6 +506,7 @@ public class JoinFromCheckpointTest {
     @Test
     public void idleMemberOfHealthyGroupIsNotStalled() {
         IntStream.range(0, committee.size()).forEach(this::gossipFrom);
+        takeTransactions();
         joinAt(LATEST + 1);
         assertReplayedFrom(LATEST);
         var log = new StallLog();
@@ -509,10 +514,10 @@ public class JoinFromCheckpointTest {
             assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> log.idle.get() > 25 || !log.stalls.isEmpty()));
             assertEquals(List.of(), log.stalls);
 
-            // It waits for a transaction now, and the members do not take any
-            var refused = joiner.getSession().submit(StringValue.of("refused"), Duration.ofMillis(DEADLINE_MS));
+            // It waits for a transaction now, which a member has taken and which is in no block
+            var taken = joiner.getSession().submit(StringValue.of("taken"), Duration.ofMillis(DEADLINE_MS));
             assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> !log.stalls.isEmpty()), "submitted, no stall");
-            refused.cancel(true);
+            taken.cancel(true);
         } catch (InvalidTransaction e) {
             throw new IllegalStateException(e);
         } finally {
@@ -528,6 +533,99 @@ public class JoinFromCheckpointTest {
         try {
             assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> !log.stalls.isEmpty()));
             assertEquals(0, log.idle.get());
+        } finally {
+            log.detach();
+        }
+    }
+
+    /** Whatever becomes of a submission, the member waits for it no longer once that is known */
+    @Test
+    public void idleMemberIsNotStalledAfterFailedSubmission() throws Exception {
+        IntStream.range(0, committee.size()).forEach(this::gossipFrom);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var refused = joiner.getSession().submit(StringValue.of("refused"), Duration.ofMinutes(1));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, refused::isCompletedExceptionally));
+        var log = new StallLog();
+        try {
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> log.idle.get() > 25 || !log.stalls.isEmpty()));
+            assertEquals(List.of(), log.stalls);
+        } finally {
+            log.detach();
+        }
+    }
+
+    /** One member that answers may be faulty, and keep to itself that there are later blocks */
+    @Test
+    public void memberThatHearsFromOneOtherIsStalled() {
+        gossipFrom(partner());
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        assertStalls("PARTITION");
+    }
+
+    /** The joiner and one other are cut off from the rest. They still hear from each other. */
+    @Test
+    public void membersCutOffTogetherAreStalled() {
+        IntStream.range(0, committee.size()).forEach(this::gossipFrom);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var log = new StallLog();
+        try {
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> log.idle.get() > 3));
+            assertEquals(List.of(), log.stalls);
+        } finally {
+            log.detach();
+        }
+        var other = gossips.get(partner());
+        gossips.stream().filter(g -> g != other).forEach(BoundedEpidemicGossip::stop);
+        assertStalls("PARTITION");
+    }
+
+    /** The strategies give up for a while after some failures in a row, whichever stall each of those was for */
+    @Test
+    public void failedRecoveriesOfSuccessiveStallsOpenTheBreaker() {
+        IntStream.range(0, committee.size()).forEach(this::gossipFrom);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var log = new StallLog();
+        try {
+            for (int i = 0; i < 4; i++) {
+                joiner.handleStallDetected(new StallDetectedEvent(joiner.currentHeight(), Duration.ofSeconds(6), 10,
+                                                                  context));
+            }
+            assertEquals(3, log.stalls.stream().filter(m -> m.contains("is unresolved")).count(), log.stalls::toString);
+            assertEquals(1, log.stalls.stream().filter(m -> m.contains("breaker OPEN")).count(), log.stalls::toString);
+        } finally {
+            log.detach();
+        }
+    }
+
+    /** The members say that they have taken a transaction, and do nothing with it */
+    private void takeTransactions() {
+        Submitter submitter = (_, _) -> SubmitResult.newBuilder().setResult(SubmitResult.Result.PUBLISHED).build();
+        for (int i = 0; i < committee.size(); i++) {
+            var router = routers.get(i);
+            router.create(committee.get(i), context.getId(), submitter, TransSubmission.class.getCanonicalName(),
+                          r -> new TxnSubmitServer(router.getClientIdentityProvider(), null, r),
+                          TxnSubmitClient.getCreate(null), TxnSubmission.getLocalLoopback(committee.get(i), submitter));
+        }
+    }
+
+    /** A member the joiner gossips with */
+    private int partner() {
+        return committee.indexOf(context.successors(members.getLast().getId(), _ -> true, members.getLast())
+                                        .getFirst()
+                                        .m());
+    }
+
+    private void assertStalls(String cause) {
+        var log = new StallLog();
+        try {
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> log.stalls.stream()
+                                                                              .anyMatch(m -> m.contains(
+                                                                              "Stall diagnosed as " + cause))),
+                       () -> "idle: " + log.idle.get() + " stalls: " + log.stalls);
         } finally {
             log.detach();
         }
@@ -551,7 +649,8 @@ public class JoinFromCheckpointTest {
             var message = event.getFormattedMessage();
             if (message.startsWith("Idle at height")) {
                 idle.incrementAndGet();
-            } else if (event.getLevel().isGreaterOrEqual(Level.WARN) && message.toLowerCase().contains("stall")) {
+            } else if (event.getLevel().isGreaterOrEqual(Level.WARN) && (message.toLowerCase().contains("stall")
+            || message.contains("recovery aborted"))) {
                 stalls.add(event.getLevel() + " " + message);
             }
         }
