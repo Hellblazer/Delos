@@ -114,7 +114,8 @@ public class LeydenJarTest {
     @Test
     public void unbindGoesToTheMembersThatBindChose() {
         routers.values().forEach(r -> r.start());
-        // not started: there is no reconciliation, so each member has only what it is sent
+        // the first reconciliation is a day away, so each member has only what it is sent
+        dhts.values().forEach(lj -> lj.start(Duration.ofDays(1)));
         var jar = dhts.firstEntry().getValue();
         for (int i = 0; i < 20; i++) {
             var key = Key.newBuilder().setKey(ByteString.copyFromUtf8("key-" + i)).build();

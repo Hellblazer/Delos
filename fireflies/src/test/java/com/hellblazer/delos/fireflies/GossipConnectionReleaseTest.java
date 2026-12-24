@@ -56,7 +56,10 @@ public class GossipConnectionReleaseTest {
         try {
             var views = new ArrayList<View>();
             List<Seed> seeds = List.of();
-            for (int i = 0; i < 2; i++) {
+            // the first member waits for as many others as its context has rings before it admits any of them
+            var joins = new ArrayList<CountDownLatch>();
+            int members = 1;
+            for (int i = 0; i < members; i++) {
                 var member = new ControlledIdentifierMember(stereotomy.newIdentifier());
                 var comms = new LocalServer(prefix, member).router(
                 ServerConnectionCache.newBuilder().setMetrics(counting(borrowed, released)), executor);
@@ -72,6 +75,7 @@ public class GossipConnectionReleaseTest {
                 var view = new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
                                     Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
                 views.add(view);
+                members = context.getRingCount();
                 closing.add(() -> {
                     view.stop();
                     comms.close(Duration.ofSeconds(1));
@@ -79,8 +83,14 @@ public class GossipConnectionReleaseTest {
                 });
                 var joined = new CountDownLatch(1);
                 view.start(joined::countDown, Duration.ofMillis(10), seeds);
-                assertTrue(joined.await(60, TimeUnit.SECONDS), "did not join: " + i);
-                seeds = List.of(new Seed(member.getIdentifier().getIdentifier(), "0"));
+                joins.add(joined);
+                if (i == 0) {
+                    assertTrue(joined.await(60, TimeUnit.SECONDS), "did not start");
+                    seeds = List.of(new Seed(member.getIdentifier().getIdentifier(), "0"));
+                }
+            }
+            for (var joined : joins) {
+                assertTrue(joined.await(60, TimeUnit.SECONDS), "did not join: " + joins.indexOf(joined));
             }
             assertTrue(Utils.waitForCondition(30_000, () -> borrowed.get() > 20),
                        "a connection that is not released is borrowed once: " + borrowed.get());

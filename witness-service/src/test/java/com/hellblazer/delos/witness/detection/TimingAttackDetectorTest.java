@@ -17,6 +17,11 @@ import com.hellblazer.delos.witness.aggregation.ValidationResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
@@ -24,6 +29,8 @@ import static org.mockito.Mockito.mock;
  * Test TimingAttackDetector cohort correlation analysis.
  */
 class TimingAttackDetectorTest {
+
+    private final MutableClock clock = new MutableClock();
 
     private TimingAttackDetector detector;
     private ByzantineDetectorConfig config;
@@ -33,7 +40,7 @@ class TimingAttackDetectorTest {
     @BeforeEach
     void setUp() {
         config = ByzantineDetectorConfig.defaults();
-        detector = new TimingAttackDetector(config, new NoOpByzantineDetectionMetrics());
+        detector = new TimingAttackDetector(config, new NoOpByzantineDetectionMetrics(), clock);
         receiptCoords = mock(EventCoordinates.class);
 
         // Create a dummy BLSAggregate for testing (96-byte signature + 1-byte bitmap)
@@ -88,11 +95,7 @@ class TimingAttackDetectorTest {
         // Use Thread.sleep to ensure timing correlation
         detector.recordValidationResult(member1, receiptCoords, validResult, 500);
 
-        try {
-            Thread.sleep(50);  // 50ms delay (within 100ms cohort window)
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        clock.advance(50);  // 50ms delay (within 100ms cohort window)
 
         detector.recordValidationResult(member2, receiptCoords, validResult, 520);
 
@@ -126,19 +129,11 @@ class TimingAttackDetectorTest {
         // Record late receipts for all three members within 100ms window
         detector.recordValidationResult(member1, receiptCoords, validResult, 600);
 
-        try {
-            Thread.sleep(40);  // 40ms delay
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        clock.advance(40);  // 40ms delay
 
         detector.recordValidationResult(member2, receiptCoords, validResult, 620);
 
-        try {
-            Thread.sleep(40);  // 80ms total delay (within 100ms window)
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        clock.advance(40);  // 80ms total delay (within 100ms window)
 
         detector.recordValidationResult(member3, receiptCoords, validResult, 580);
 
@@ -175,27 +170,15 @@ class TimingAttackDetectorTest {
         // Record late receipts for all four members within 100ms window
         detector.recordValidationResult(member1, receiptCoords, validResult, 700);
 
-        try {
-            Thread.sleep(25);  // 25ms delay
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        clock.advance(25);  // 25ms delay
 
         detector.recordValidationResult(member2, receiptCoords, validResult, 720);
 
-        try {
-            Thread.sleep(25);  // 50ms total delay
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        clock.advance(25);  // 50ms total delay
 
         detector.recordValidationResult(member3, receiptCoords, validResult, 680);
 
-        try {
-            Thread.sleep(25);  // 75ms total delay (within 100ms window)
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        clock.advance(25);  // 75ms total delay (within 100ms window)
 
         detector.recordValidationResult(member4, receiptCoords, validResult, 710);
 
@@ -291,7 +274,7 @@ class TimingAttackDetectorTest {
 
         try {
             // Wait 150ms (outside 100ms cohort window)
-            Thread.sleep(150);
+            clock.advance(150);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -419,7 +402,7 @@ class TimingAttackDetectorTest {
 
         // Simulate TTL expiration by recording new receipt after TTL period
         // (eviction happens on next recordValidationResult call)
-        Thread.sleep(11000);  // Wait 11 seconds (> 10 second TTL)
+        clock.advance(11000);  // Wait 11 seconds (> 10 second TTL)
 
         // Record receipt for different member to trigger eviction
         var member2 = createMemberId("member2");
@@ -444,11 +427,7 @@ class TimingAttackDetectorTest {
         // Record extreme latency for 5 members within cohort window
         detector.recordValidationResult(member1, receiptCoords, validResult, 2000);  // Extreme
 
-        try {
-            Thread.sleep(20);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        clock.advance(20);
 
         detector.recordValidationResult(member2, receiptCoords, validResult, 2000);
         detector.recordValidationResult(member3, receiptCoords, validResult, 2000);
@@ -471,5 +450,29 @@ class TimingAttackDetectorTest {
      */
     private Identifier createMemberId(String name) {
         return new SelfAddressingIdentifier(DigestAlgorithm.DEFAULT.digest(name.getBytes()));
+    }
+
+    /** The detector's time, which only the test moves */
+    private static class MutableClock extends Clock {
+        private Instant now = Instant.parse("2026-01-27T10:00:00Z");
+
+        void advance(long millis) {
+            now = now.plusMillis(millis);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
     }
 }
