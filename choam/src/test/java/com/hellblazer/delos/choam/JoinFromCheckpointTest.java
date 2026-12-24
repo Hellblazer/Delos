@@ -1047,6 +1047,49 @@ public class JoinFromCheckpointTest {
         assertFalse(first.get());
     }
 
+    /**
+     * A block far above the head, under the view of the joiner, that its committee has not certified. No block will
+     * ever come that leads up to it, and it is no sign that the joiner has missed one.
+     */
+    @Test
+    public void idleMemberIsNotStalledByAForgeryItCannotReach() {
+        IntStream.range(0, committee.size()).forEach(this::gossipFrom);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var body = Executions.newBuilder()
+                             .addAllExecutions(CHOAM.toGenesisData(List.of(StringValue.of("forged"))))
+                             .build();
+        var forged = Block.newBuilder().setHeader(header(body)).setExecutions(body);
+        forged.getHeaderBuilder().setHeight(LAST + 100);
+        var log = new StallLog();
+        try {
+            assertTrue(joiner.blockChainState()
+                             .addPending(certify(forged.build(), Map.of(committee.getFirst(),
+                                                                        keys.get(committee.getFirst())))));
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> log.idle.get() > 25 || !log.stalls.isEmpty()));
+            assertEquals(List.of(), log.stalls);
+            assertEquals(0, joiner.blockChainState().getPendingSize());
+        } finally {
+            log.detach();
+        }
+    }
+
+    /** The same block with the certifications of its committee is a sign that the joiner has missed some */
+    @Test
+    public void memberThatHasMissedABlockIsStalled() {
+        IntStream.range(0, committee.size()).forEach(this::gossipFrom);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        transaction();
+        var missed = head;
+        transaction();
+        assertTrue(joiner.blockChainState().addPending(head));
+        assertStalls("CONSENSUS_SLOW");
+        assertTrue(joiner.blockChainState().addPending(missed));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LAST + 2L)), joiner.logState());
+        assertEquals(ledger, List.copyOf(replica));
+    }
+
     private void assertAppliesGenuineHead() {
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LAST + 1L)), joiner.logState());
         assertEquals(head.hash, joiner.blockChainState().getHead().hash);

@@ -96,6 +96,8 @@ public class CHOAM implements ConsensusEngine {
     private final    ViewStateHolder                                      viewStateHolder;
     private final    BlockStore                                            store;
     private final    CommonCommunications<TxnSubmission, Submitter>        submissionComm;
+    // the last block found to be certified that waits for others below it. Used by the thread that consumes blocks
+    private volatile Digest                                                certifiedWaiting;
     private final    Combine.Transitions                                   transitions;
     private final    TransSubmission                                       txnSubmission         = new TransSubmission(this);
     private final    ScheduledExecutorService                              scheduler;
@@ -750,6 +752,11 @@ public class CHOAM implements ConsensusEngine {
                               next.height(), params.member().getId());
                 }
             } else if (h.height() != null && h.height().compareTo(next.height()) < 0) {
+                if (!isCertified(next)) {
+                    log.warn("Dropping block that no committee certifies: {} hash: {} height: {} current: {} on: {}",
+                             next.block.getBodyCase(), next.hash, next.height(), h.height(), params.member().getId());
+                    return null;
+                }
                 // Premature block - add to pending
                 log.trace("Premature block: {} : {} height: {} current: {} on: {}", next.block.getBodyCase(),
                           next.hash, next.height(), h.height(), params.member().getId());
@@ -770,6 +777,24 @@ public class CHOAM implements ConsensusEngine {
         }
 
         return null;
+    }
+
+    /**
+     * Whether the committee of the present view certifies a block that waits for others below it. Anyone can make up a
+     * block for which the ones below will never come. It would stay in the queue, and this node would look as if it had
+     * missed blocks. That cannot be told of a block of a later view, whose committee is not known yet, and such a
+     * forgery stays. The lowest waiting block is looked at again and again, so the answer for it is kept.
+     */
+    private boolean isCertified(HashedCertifiedBlock waiting) {
+        if (waiting.hash.equals(certifiedWaiting)) {
+            return true;
+        }
+        final Committee c = committeeState.getCommittee();
+        if (c != null && !c.validate(waiting)) {
+            return false;
+        }
+        certifiedWaiting = waiting.hash;
+        return true;
     }
 
     /**
