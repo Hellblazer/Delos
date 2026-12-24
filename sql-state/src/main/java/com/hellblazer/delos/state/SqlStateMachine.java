@@ -383,11 +383,11 @@ public class SqlStateMachine {
         log.info("Closing: {} on: {}", url, id);
         closeStatements();
         try {
-            connection().rollback();
+            connection.rollback();
         } catch (SQLException e1) {
         }
         try {
-            connection().close();
+            connection.close();
         } catch (SQLException e) {
         }
     }

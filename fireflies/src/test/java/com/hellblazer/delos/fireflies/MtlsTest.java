@@ -81,7 +81,7 @@ public class MtlsTest {
         identities.entrySet().forEach(e -> {
             certs.put(e.getKey(),
                       e.getValue().provision(Instant.now(), Duration.ofDays(1), SignatureAlgorithm.DEFAULT));
-            endpoints.put(e.getKey(), "localhost:" + EndpointProvider.allocatePort());
+            endpoints.put(e.getKey(), EndpointProvider.allocatePort());
         });
     }
 

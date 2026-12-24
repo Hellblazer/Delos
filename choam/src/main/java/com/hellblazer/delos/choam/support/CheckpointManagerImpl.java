@@ -88,6 +88,7 @@ public class CheckpointManagerImpl implements CheckpointManager {
     @Override
     public void createCheckpoint(ULong height, File state) {
         if (shutdown.get()) {
+            delete(state);
             throw new IllegalStateException("CheckpointManager is shut down on: " + params.member().getId());
         }
 
@@ -105,6 +106,7 @@ public class CheckpointManagerImpl implements CheckpointManager {
     @Override
     public Checkpoint createCheckpointAndGet(ULong height, File state) {
         if (shutdown.get()) {
+            delete(state);
             throw new IllegalStateException("CheckpointManager is shut down on: " + params.member().getId());
         }
 
@@ -298,10 +300,14 @@ public class CheckpointManagerImpl implements CheckpointManager {
             log.info("Created checkpoint at height: {} on: {}", height, params.member().getId());
             return chkpt;
         } finally {
-            if (!state.delete()) {
-                log.warn("Failed to delete checkpoint state file: {} on: {}",
-                         state.getAbsolutePath(), params.member().getId());
-            }
+            delete(state);
+        }
+    }
+
+    private void delete(File state) {
+        if (!state.delete()) {
+            log.warn("Failed to delete checkpoint state file: {} on: {}", state.getAbsolutePath(),
+                     params.member().getId());
         }
     }
 

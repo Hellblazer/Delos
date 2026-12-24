@@ -937,7 +937,9 @@ public class ViewManagement {
                                               .stream()
                                               .filter(id -> !id.equals(newMember.getId()))
                                               .filter(id -> context.getMember(id) != null)  // Filter out null members
-                                              .toList();
+                                              .collect(Collectors.toList());
+            // Not the same few each time: a joiner that asks again is to be introduced to others
+            Entropy.secureShuffle(candidateObservers);
 
             // Tier 1: Most stable - exclude both generations
             var tier1 = candidateObservers.stream()

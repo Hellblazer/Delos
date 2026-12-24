@@ -135,17 +135,7 @@ public class ServerConnectionCache {
             // thread executor. The actual factory.connectTo() runs asynchronously
             // AFTER the lock is released.
             future = connecting.computeIfAbsent(to,
-                                                target_ -> CompletableFuture.supplyAsync(() -> {
-                                                    log.debug("Establishing connection to: {} on: {}", to.getId(),
-                                                              member);
-                                                    try {
-                                                        return factory.connectTo(to);
-                                                    } catch (Throwable t) {
-                                                        log.error("Cannot connect to: {} on: {}", to.getId(), member,
-                                                                  t);
-                                                        return null;
-                                                    }
-                                                }, connectionExecutor));
+                                                target_ -> connect(to));
         } finally {
             lock.unlock();
         }
@@ -253,6 +243,27 @@ public class ServerConnectionCache {
             lock.unlock();
         }
         return borrow(context, to); // Connect afresh, without the lock
+    }
+
+    /**
+     * Start to connect to the member. A channel that arrives after the attempt has timed out, or was cancelled, belongs
+     * to nobody and is shut down.
+     */
+    private CompletableFuture<ManagedChannel> connect(Member to) {
+        var attempt = new CompletableFuture<ManagedChannel>();
+        connectionExecutor.execute(() -> {
+            log.debug("Establishing connection to: {} on: {}", to.getId(), member);
+            ManagedChannel channel = null;
+            try {
+                channel = factory.connectTo(to);
+            } catch (Throwable t) {
+                log.error("Cannot connect to: {} on: {}", to.getId(), member, t);
+            }
+            if (!attempt.complete(channel) && channel != null) {
+                channel.shutdown();
+            }
+        });
+        return attempt;
     }
 
     /**

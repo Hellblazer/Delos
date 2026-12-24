@@ -123,11 +123,20 @@ public class BindingTrustTest {
         assertEquals(List.of(offered), asked.stream().distinct().toList());
     }
 
-    /**
-     * Every introduction has to answer, and one of them has left. The seed knows others by then.
-     */
+    /** The view is too small for a quorum, and one of its members is silent */
     @Test
-    public void aMemberThatIsGoneDoesNotKeepOthersOut() throws Exception {
+    public void oneSilentMemberDoesNotKeepOthersOutOfASmallView() throws Exception {
+        assertEquals(1, joinPastTheOneThatIsGone(true));
+    }
+
+    /** Every introduction has to answer, and one of them has left. The seed knows others by then. */
+    @Test
+    public void aMemberThatIsGoneIsReplacedByTheSeeds() throws Exception {
+        assertEquals(2, joinPastTheOneThatIsGone(false));
+    }
+
+    /** @return how often the seed was asked */
+    private int joinPastTheOneThatIsGone(boolean bootstrap) throws Exception {
         var seed = members.get(1);
         var gone = members.get(2);
         var gateways = members.subList(3, 6);
@@ -141,8 +150,8 @@ public class BindingTrustTest {
             return Redirect.newBuilder()
                            .setView(diadem.compactWrapped().toDigeste())
                            .setCardinality(view.size())
-                           .setRings(10)
-                           .setBootstrap(true)
+                           .setRings(7) // a quorum of 3
+                           .setBootstrap(bootstrap)
                            .addAllIntroductions(introduced.stream().map(m -> note(m, offered)).toList())
                            .build();
         });
@@ -167,6 +176,7 @@ public class BindingTrustTest {
 
         joined.get(20, java.util.concurrent.TimeUnit.SECONDS);
         assertEquals(diadem.compactWrapped(), this.view.getCurrentViewId());
+        return requests.get();
     }
 
     @Test

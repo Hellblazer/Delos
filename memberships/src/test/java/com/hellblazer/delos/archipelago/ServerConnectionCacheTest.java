@@ -830,6 +830,34 @@ public class ServerConnectionCacheTest {
         }
     }
 
+    /** Whoever asked for it has given up, so nobody else can shut it down */
+    @Test
+    public void aChannelThatArrivesTooLateIsShutDown() {
+        var arrive = new CountDownLatch(1);
+        var channel = mock(ManagedChannel.class);
+        var slow = ServerConnectionCache.newBuilder()
+                                        .setMember(memberDigest)
+                                        .setTarget(5)
+                                        .setConnectionTimeout(Duration.ofMillis(50))
+                                        .setFactory(_ -> {
+                                            try {
+                                                arrive.await(30, TimeUnit.SECONDS);
+                                            } catch (InterruptedException e) {
+                                                Thread.currentThread().interrupt();
+                                            }
+                                            return channel;
+                                        })
+                                        .build();
+        try {
+            assertThat(slow.borrow(contextDigest, testMembers.get(0))).isNull();
+            verify(channel, never()).shutdown();
+            arrive.countDown();
+            verify(channel, timeout(10_000)).shutdown();
+        } finally {
+            slow.close();
+        }
+    }
+
     @Test
     public void aClosedChannelIsNotCached() {
         var attempts = new AtomicInteger();

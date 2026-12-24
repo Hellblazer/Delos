@@ -84,6 +84,7 @@ public class ProcessContainerDomain extends ProcessDomain {
     private final        Map<Digest, SubDomainHandleImpl>                          spawnedHandles        = new ConcurrentHashMap<>();
     private final        Thread                                                     shutdownHook;
     private final        ReentrantLock                                              spawnLock             = new ReentrantLock();
+    private              boolean                                                    servicesStopped; // guarded by spawnLock
     private volatile     Server                                                     bridgeServer;
     private final        IdentifierSpecification.Builder<SelfAddressingIdentifier> subDomainSpecification;
 
@@ -141,6 +142,9 @@ public class ProcessContainerDomain extends ProcessDomain {
         // one spawn at a time: a context has one subdomain, and launching an isolate is what must not be repeated
         spawnLock.lock();
         try {
+            if (servicesStopped) {
+                throw new IllegalStateException("Stopped, cannot spawn: " + ctxId + " on: " + member.getId());
+            }
             var existing = spawnedHandles.get(ctxId);
             if (existing != null) {
                 return existing;
@@ -292,8 +296,20 @@ public class ProcessContainerDomain extends ProcessDomain {
         }
 
         portal.close(Duration.ofSeconds(30));
-        hostedDomains.values().forEach(d -> d.stop());
-        spawnedHandles.clear();
+        spawnLock.lock(); // a spawn under way completes first, and none follows
+        try {
+            servicesStopped = true;
+            hostedDomains.forEach((ctxId, d) -> {
+                try {
+                    d.stop();
+                } catch (Throwable t) {
+                    log.error("Error stopping subdomain: {} on: {}", ctxId, member.getId(), t);
+                }
+            });
+            spawnedHandles.clear();
+        } finally {
+            spawnLock.unlock();
+        }
         var portalELG = portalEventLoopGroup.shutdownGracefully();
         var serverELG = contextEventLoopGroup.shutdownGracefully();
         var clientELG = clientEventLoopGroup.shutdownGracefully();

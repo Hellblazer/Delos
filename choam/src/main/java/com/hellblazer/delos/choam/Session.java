@@ -406,8 +406,10 @@ public class Session {
         final var delay = backoff.nextBackoff();
         log.debug("Failed submitting: {} retry: {} delay: {}ms on: {}", stxn.hash(),
                   retryCount, delay.toMillis(), params.member().getId());
-        scheduler.schedule(() -> submitWithRetry(stxn, retryCount, backoff, target, result, hash, startNanos, timeout),
-                          delay.toMillis(), TimeUnit.MILLISECONDS);
+        // the limiter may block, and others depend on the thread of the scheduler
+        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(
+        () -> submitWithRetry(stxn, retryCount, backoff, target, result, hash, startNanos, timeout), log)),
+                           delay.toMillis(), TimeUnit.MILLISECONDS);
     }
 
     /**

@@ -404,9 +404,9 @@ class Binding {
 
         final var redirecting = new SliceIterator<>("Gateways", node, sample, approaches, scheduler);
         int quorum = Context.minimalQuorum(redirect.getRings(), this.context.getBias());
-        // A bootstrap view may have fewer members to introduce than a quorum needs, so ask all of them. The seed says
-        // bootstrap however large its view has since grown, so that flag alone does not lower the quorum.
-        var majority = redirect.getBootstrap() ? Math.max(1, Math.min(quorum, sample.size())) : quorum;
+        // A bootstrap view may have fewer members to introduce than a quorum needs: then more than half of them. The seed
+        // says bootstrap however large its view has since grown, so that flag alone does not lower the quorum.
+        var majority = redirect.getBootstrap() ? Math.min(quorum, sample.size() / 2 + 1) : quorum;
         final var join = join(v);
         var scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         regate.set(() -> {

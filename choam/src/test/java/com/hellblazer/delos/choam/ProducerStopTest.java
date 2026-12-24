@@ -144,6 +144,10 @@ public class ProducerStopTest {
             assertEquals(SubmitResult.Result.NO_COMMITTEE,
                          producer.submit(Transaction.getDefaultInstance()).getResult());
 
+            // slower members may still need this one to finish the view
+            assertTrue(running(gossip), "gossip stopped with the last block");
+            assertTrue(running(ethereal), "consensus stopped with the last block");
+
             producer.stop(); // the committee is retired
 
             assertFalse(running(gossip), "gossip still running");
