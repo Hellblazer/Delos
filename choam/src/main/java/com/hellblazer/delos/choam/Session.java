@@ -457,7 +457,7 @@ public class Session {
             if (params.metrics() != null) {
                 params.metrics().transactionSubmittedFail();
             }
-            stx.onCompletion().completeExceptionally(new TransactionFailed("Transaction rate limited"));
+            // the transaction stays open: the caller schedules another try
             return new Submission(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(),
                                   listener);
         }
