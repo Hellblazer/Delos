@@ -357,7 +357,10 @@ class Binding {
         node.nextNote(v);
 
         final var redirecting = new SliceIterator<>("Gateways", node, sample, approaches, scheduler);
-        var majority = redirect.getBootstrap() ? 1 : Context.minimalQuorum(redirect.getRings(), this.context.getBias());
+        int quorum = Context.minimalQuorum(redirect.getRings(), this.context.getBias());
+        // A bootstrap view may have fewer members to introduce than a quorum needs, so ask all of them. The seed says
+        // bootstrap however large its view has since grown, so that flag alone does not lower the quorum.
+        var majority = redirect.getBootstrap() ? Math.max(1, Math.min(quorum, sample.size())) : quorum;
         final var join = join(v);
         var scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         regate.set(() -> {
@@ -385,52 +388,6 @@ class Binding {
                                           .toList();
                 log.info("Join unsuccessful - expected view: {} abandoned: {} majority: {} trusts.size: {} trusts: {} on: {}",
                          v, abandon.get(), majority, trusts.size(), trustsSummary, node.getId());
-
-                // CRITICAL: Detect view change during join - pivot to new view instead of retrying stale view
-                // If gateways returned a different view than expected, immediately join that view
-                // This prevents wasting time retrying a stale view when cluster has moved forward
-                log.info("View change detection: trusts.isEmpty={} abandon={} majority={} checking for different view on: {}",
-                         trusts.isEmpty(), abandon.get(), majority, node.getId());
-
-                if (!trusts.isEmpty() && abandon.get() < majority) {
-                    log.info("Scanning {} trust entries for view change (expected: {}) on: {}", trusts.size(), v, node.getId());
-                    var differentViewTrust = trusts.entrySet()
-                                                   .stream()
-                                                   .filter(e -> {
-                                                       var matches = e.getElement().diadem.equals(v);
-                                                       log.info("  Trust entry: view={} count={} matches_expected={} on: {}",
-                                                                e.getElement().diadem, e.getCount(), matches, node.getId());
-                                                       return !matches;
-                                                   })
-                                                   .max(Comparator.comparingInt(Multiset.Entry::getCount))
-                                                   .map(Multiset.Entry::getElement)
-                                                   .orElse(null);
-                    if (differentViewTrust != null) {
-                        log.info("VIEW CHANGE DETECTED! Expected: {} received: {} (count: {}/{}) - PIVOTING to new view on: {}",
-                                 v, differentViewTrust.diadem,
-                                 trusts.count(differentViewTrust), majority,
-                                 node.getId());
-                        scheduler.shutdown();
-                        // Create synthetic redirect for the new view discovered via gateways
-                        var newRedirect = Redirect.newBuilder()
-                                                  .setView(differentViewTrust.diadem.toDigeste())
-                                                  .setCardinality(redirect.getCardinality())
-                                                  .setRings(redirect.getRings())
-                                                  .setBootstrap(redirect.getBootstrap())
-                                                  .addAllIntroductions(sample.stream()
-                                                                             .map(p -> p.getNote().getWrapped())
-                                                                             .toList())
-                                                  .build();
-                        // Immediately join the new view without delay
-                        Thread.ofVirtual().start(Utils.wrapped(() -> join(newRedirect, differentViewTrust.diadem, duration), log));
-                        return;
-                    } else {
-                        log.info("No different view found in trusts, will retry same view: {} on: {}", v, node.getId());
-                    }
-                } else {
-                    log.info("Skipping view change detection: trusts.isEmpty={} abandon={} >= majority={} on: {}",
-                             trusts.isEmpty(), abandon.get(), majority, node.getId());
-                }
 
                 // Check if we're stuck with stale observers (no progress)
                 if (trusts.isEmpty() && abandon.get() > 0) {
