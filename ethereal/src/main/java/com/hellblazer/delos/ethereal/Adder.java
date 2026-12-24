@@ -146,6 +146,12 @@ public class Adder {
     private final        int[]                      heldAbove;       // those units, by creator
     private final        BitSet                     atLimit         = new BitSet();
     private              int                        limitReached    = 0;
+    // A vote may name any digest, so a member could fill the vote maps with digests of units which do not exist. A
+    // digest recorded while its unit is not held is charged to the member whose vote first named it, and a member is
+    // charged for at most its share of the room. A digest already recorded, or whose unit is held, takes any vote.
+    // What the maps hold is therefore bounded by the units waiting plus one share of the room for each member.
+    private final        Charges                    prevoteCharges;
+    private final        Charges                    commitCharges;
 
     // CRITICAL (Delos-wfz7): Track units by (creator, height) to detect equivocation
     // Byzantine nodes may produce multiple units with same (creator, height) but different content
@@ -177,6 +183,8 @@ public class Adder {
         this.alwaysTaken = (int) Math.min(2L * conf.epochLength(), share - 1);
         this.limit = share - alwaysTaken;
         this.heldAbove = new int[conf.nProc()];
+        this.prevoteCharges = new Charges(conf.nProc(), share);
+        this.commitCharges = new Charges(conf.nProc(), share);
 
         // CRITICAL (Delos-0s4b): Initialize bounded LRU caches to prevent Byzantine DoS
         // Use configurable cache size (Delos-9piy) - allows tuning for deployment scenarios
@@ -212,6 +220,9 @@ public class Adder {
             signedCommits.clear();
             signedPrevotes.clear();
             prevotes.clear();
+            commits.clear();
+            prevoteCharges.clear();
+            commitCharges.clear();
             missing.clear();
             unitsByCreatorHeight.clear();
             transientFailures.clear();
@@ -385,8 +396,9 @@ public class Adder {
                             return null;
                         }
                     });
-                    if (validated.get()) {
-                        prevote(Digest.from(pv.getVote().getHash()), (short) pv.getVote().getSource());
+                    if (validated.get() && !prevote(hash, (short) pv.getVote().getSource())) {
+                        // not had, so that it is offered again
+                        signedPrevotes.remove(signature.toDigest(conf.digestAlgorithm()));
                     }
                 });
 
@@ -419,8 +431,8 @@ public class Adder {
                             return null;
                         }
                     });
-                    if (validated.get()) {
-                        commit(Digest.from(c.getCommit().getHash()), (short) c.getCommit().getSource());
+                    if (validated.get() && !commit(hash, (short) c.getCommit().getSource())) {
+                        signedCommits.remove(digest); // not had, so that it is offered again
                     }
                 });
         });
@@ -431,44 +443,47 @@ public class Adder {
      *
      * @param digest - the digest of the unit
      * @param member - the index of the member
+     * @return false if the commit was refused for want of room, and so should be taken as not received
      */
-    void commit(Digest digest, short member) {
+    boolean commit(Digest digest, short member) {
         // CRITICAL (Delos-wfz7): Reject commits from blacklisted creators
         if (blacklistStore != null && blacklistStore.isBlacklisted(member)) {
             log.trace("Ignoring commit from blacklisted creator: {} on: {}", member, conf.logLabel());
-            return;
+            return true;
         }
 
         if (failed.contains(digest)) {
-            return;
+            return true;
         }
         if (dag.contains(digest)) {
-            return; // already output
+            return true; // already output
         }
 
-        // CRITICAL: Bound commits collection (Delos-v0k5)
-        if (commits.size() >= MAX_COLLECTION_SIZE) {
-            log.warn("Commits collection exhausted ({} entries) - possible DoS attack on: {}", MAX_COLLECTION_SIZE,
-                     conf.logLabel());
-            return;
+        var committed = commits.get(digest);
+        if (committed == null) {
+            if (!waiting.containsKey(digest) && !commitCharges.charge(digest, member)) {
+                log.trace("Member: {} is at its share of commits, refused: {} on: {}", member, digest, conf.logLabel());
+                return false;
+            }
+            committed = new HashSet<>();
+            commits.put(digest, committed);
         }
-        final Set<Short> committed = commits.computeIfAbsent(digest, h -> new HashSet<>());
         var wpu = waiting.get(digest);
 
         if (!committed.add(member)) {
             log.trace("Already committed: {} count: {} on: {}", wpu, committed.size(), conf.logLabel());
-            return;
+            return true;
         }
         log.trace("Committed: {} count: {} on: {}", wpu == null ? digest : wpu, committed.size(), conf.logLabel());
 
         if (committed.size() <= threshold) {
-            return;
+            return true;
         }
 
         // Check for an existing proposal
         if (wpu == null) {
             log.trace("Committed, but no proposal: {} count: {} on: {}", digest, committed.size(), conf.logLabel());
-            return;
+            return true;
         }
 
         switch (wpu.state()) {
@@ -488,6 +503,7 @@ public class Adder {
             log.trace("No commit action: {} count: {} on: {}", wpu, committed.size(), conf.logLabel());
             break;
         }
+        return true;
     }
 
     /**
@@ -543,42 +559,45 @@ public class Adder {
      *
      * @param digest - the digest of the unit
      * @param member - the index of the member
+     * @return false if the prevote was refused for want of room, and so should be taken as not received
      */
-    void prevote(Digest digest, short member) {
+    boolean prevote(Digest digest, short member) {
         // CRITICAL (Delos-wfz7): Reject prevotes from blacklisted creators
         if (blacklistStore != null && blacklistStore.isBlacklisted(member)) {
             log.trace("Ignoring prevote from blacklisted creator: {} on: {}", member, conf.logLabel());
-            return;
+            return true;
         }
 
         if (failed.contains(digest)) {
-            return;
+            return true;
         }
         if (dag.contains(digest)) {
-            return; // already output
+            return true; // already output
         }
 
-        // CRITICAL: Bound prevotes collection (Delos-v0k5)
-        if (prevotes.size() >= MAX_COLLECTION_SIZE) {
-            log.warn("Prevotes collection exhausted ({} entries) - possible DoS attack on: {}", MAX_COLLECTION_SIZE,
-                     conf.logLabel());
-            return;
+        var prepared = prevotes.get(digest);
+        if (prepared == null) {
+            if (!waiting.containsKey(digest) && !prevoteCharges.charge(digest, member)) {
+                log.trace("Member: {} is at its share of prevotes, refused: {} on: {}", member, digest, conf.logLabel());
+                return false;
+            }
+            prepared = new HashSet<>();
+            prevotes.put(digest, prepared);
         }
-        final Set<Short> prepared = prevotes.computeIfAbsent(digest, h -> new HashSet<>());
         if (!prepared.add(member)) {
-            return;
+            return true;
         }
         var wpu = waiting.get(digest);
 
         // We only care if we've gotten the proposal
         if (wpu == null) {
             log.trace("Prevoted, but no proposal: {} count: {} on: {}", digest, prepared.size(), conf.logLabel());
-            return;
+            return true;
         }
 
         // We only care if the # of prevotes is >= 2*f + 1
         if (prepared.size() <= 2 * threshold) {
-            return;
+            return true;
         }
 
         log.trace("Prevoting: {} wpu: {} count: {} on: {}", digest, wpu, prepared.size(), conf.logLabel());
@@ -596,6 +615,7 @@ public class Adder {
             log.trace("No prevote action: {} prevote count: {} on: {}", wpu, prepared.size(), conf.logLabel());
             break;
         }
+        return true;
     }
 
     /**
@@ -628,7 +648,7 @@ public class Adder {
         }
 
         if (decoded.creator() >= conf.nProc() || decoded.creator() < 0) {
-            failed.add(digest);
+            reject(digest);
             log.debug("Invalid creator: {} on: {}", decoded, conf.nProc() - 1, conf.logLabel());
             return;
         }
@@ -643,14 +663,14 @@ public class Adder {
         // Byzantine nodes may attempt to inject units with forged or missing signatures
         var preunit = PreUnit.from(u, conf.digestAlgorithm());
         if (verifiers != null && !preunit.verify(verifiers)) {
-            failed.add(digest);
+            reject(digest);
             log.error("Signature verification failed for unit: {} from creator: {} on: {}", decoded, decoded.creator(),
                       conf.logLabel());
             return;
         }
 
         if (u.toByteString().size() > maxSize) {
-            failed.add(digest);
+            reject(digest);
             log.trace("Invalid size: {} > {} id: {} on: {}", u.toByteString().size(), maxSize, decoded,
                       conf.logLabel());
             return;
@@ -659,7 +679,7 @@ public class Adder {
         wpu = new Waiting(preunit, u);
 
         if (!validateParents(wpu)) {
-            failed.add(digest);
+            reject(digest);
             log.warn("Invalid parents: {} on: {}", decoded, conf.nProc() - 1, conf.logLabel());
             return;
         }
@@ -676,7 +696,7 @@ public class Adder {
                 if (blacklistStore != null) {
                     blacklistStore.blacklist(decoded.creator());
                 }
-                failed.add(digest);
+                reject(digest);
 
                 // Cleanup: remove from waiting if it was added (defensive - ensures no partial state)
                 waiting.remove(digest);
@@ -720,7 +740,7 @@ public class Adder {
 
             // CRITICAL: Bound waitingForRound collection (Delos-v0k5)
             if (waitingForRound.size() >= MAX_COLLECTION_SIZE) {
-                failed.add(digest);
+                reject(digest);
                 log.warn("WaitingForRound collection exhausted ({} entries) - possible DoS attack on: {}",
                          MAX_COLLECTION_SIZE, conf.logLabel());
                 return;
@@ -1079,7 +1099,10 @@ public class Adder {
     }
 
     private void hold(Digest digest, Waiting wpu) {
-        if (waiting.put(digest, wpu) != null || wpu.height() < alwaysTaken) {
+        var present = waiting.put(digest, wpu) != null;
+        prevoteCharges.release(digest); // the unit is here: what names it is bounded with the units
+        commitCharges.release(digest);
+        if (present || wpu.height() < alwaysTaken) {
             return;
         }
         var creator = wpu.creator();
@@ -1106,9 +1129,21 @@ public class Adder {
         }
     }
 
+    /** The unit is refused for good, and with it whatever its votes made this node hold */
+    private void reject(Digest digest) {
+        failed.add(digest);
+        forgetVotes(digest);
+    }
+
+    private void forgetVotes(Digest digest) {
+        prevotes.remove(digest);
+        commits.remove(digest);
+        prevoteCharges.release(digest);
+        commitCharges.release(digest);
+    }
+
     private void remove(Waiting wpu) {
-        prevotes.remove(wpu.hash());
-        commits.remove(wpu.hash());
+        forgetVotes(wpu.hash());
         if (waiting.remove(wpu.hash()) != null && wpu.height() >= alwaysTaken) {
             heldAbove[wpu.creator()]--;
         }
@@ -1320,5 +1355,38 @@ public class Adder {
     }
 
     public record Signed<T>(Digest hash, T signed) {
+    }
+
+    /** The digests charged to each member, of at most its share */
+    private static final class Charges {
+        private final Map<Digest, Short> charged = new HashMap<>();
+        private final int[]              count;
+        private final int                share;
+
+        private Charges(int members, int share) {
+            this.count = new int[members];
+            this.share = share;
+        }
+
+        private boolean charge(Digest digest, short member) {
+            if (count[member] >= share) {
+                return false;
+            }
+            count[member]++;
+            charged.put(digest, member);
+            return true;
+        }
+
+        private void clear() {
+            charged.clear();
+            Arrays.fill(count, 0);
+        }
+
+        private void release(Digest digest) {
+            var member = charged.remove(digest);
+            if (member != null) {
+                count[member]--;
+            }
+        }
     }
 }
