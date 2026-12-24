@@ -99,8 +99,8 @@ public class EtherealConsensusOracle implements ConsensusOracle {
     }
 
     @Override
-    public void completeIt() {
-        ethereal.completeIt();
+    public void completeIt(int epoch) {
+        ethereal.completeIt(epoch);
     }
 
     @Override

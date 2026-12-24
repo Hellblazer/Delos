@@ -128,15 +128,15 @@ public class EpochKeptLiveTest {
     /**
      * Members 0 to 2 are a quorum and go on into epoch 1; member 3 takes part for a while, then gets nothing of epoch 0
      * until it has decided rounds of epoch 1
+     *
+     * @return the four members, the last of which lags
      */
-    @Test
-    public void aLaggardProducesAllOfAnEpochBeforeAnyOfTheNext() throws Exception {
+    private List<Member> oneLagging(AtomicInteger publishedAndStillThere) throws Exception {
         var all = new ArrayList<Member>();
         for (var pid = 0; pid < 4; pid++) {
             all.add(new Member(pid));
         }
         var late = all.get(3);
-        var publishedAndStillThere = new AtomicInteger();
         rounds(all, null, 2, publishedAndStillThere);
 
         var round = 0;
@@ -155,7 +155,16 @@ public class EpochKeptLiveTest {
                                                                                 "epochDone")).get());
         assertTrue(publishedAndStillThere.get() > 0, "no member was seen which had published its share and not left");
 
-        late.ethereal.completeIt(); // epoch 1 is the last: nothing of epoch 0 may say it is
+        return all;
+    }
+
+    @Test
+    public void aLaggardProducesAllOfAnEpochBeforeAnyOfTheNext() throws Exception {
+        var publishedAndStillThere = new AtomicInteger();
+        var all = oneLagging(publishedAndStillThere);
+        var late = all.get(3);
+
+        late.ethereal.completeIt(1); // epoch 1 is the last: nothing of epoch 0 may say it is
         // Not a fixed number of rounds: a candidate for a timing unit which too few saw to be chosen at once is only
         // rejected a dozen levels on, and the rounds after it wait for that
         for (var i = 0; i < 60 && late.saidLast.isEmpty(); i++) {
@@ -176,6 +185,27 @@ public class EpochKeptLiveTest {
         assertFalse(late.saidLast.isEmpty(), "no preblock said it was the last");
         assertTrue(late.saidLast.stream().allMatch(i -> i > firstOfTheNext),
                    "a preblock of epoch 0 said it was the last: " + late.saidLast);
+    }
+
+    /**
+     * The caller decides that an epoch is the last on a thread of its own, and the next may be open by the time it says
+     * so: the last preblock of the one it names says it is the last all the same
+     */
+    @Test
+    public void theLastPreblockOfAnEpochSaysSoAlsoWhenTheNextIsOpenByThen() throws Exception {
+        var publishedAndStillThere = new AtomicInteger();
+        var all = oneLagging(publishedAndStillThere);
+        var late = all.get(3);
+        assertTrue(late.opened.contains(1), "setup: epoch 1 is not open");
+
+        late.ethereal.completeIt(0);
+        for (var i = 0; i < 60 && late.preblocks(1).isEmpty(); i++) {
+            rounds(all, null, 1, publishedAndStillThere);
+        }
+
+        assertEquals(all.get(0).preblocks(0), late.preblocks(0));
+        var lastOfTheEpoch = late.out.indexOf(late.preblocks(0).getLast());
+        assertTrue(late.saidLast.contains(lastOfTheEpoch), "the last preblock of epoch 0 does not say so: " + late.saidLast);
     }
 
     /** Full mesh exchanges, the one given getting nothing of epoch 0 */

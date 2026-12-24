@@ -174,11 +174,12 @@ public class Ethereal {
     }
 
     /**
-     * The epoch now current, or a later one, is the last: its last preblock says so. An earlier one, whose preblocks a
-     * member which lags may still be producing, is not.
+     * This epoch, and any after it, is the last: its last preblock says so. An earlier one, whose preblocks a member
+     * which lags may still be producing, is not. The caller names the epoch, since the next may be open by the time it
+     * decides. It has no effect on a preblock already produced.
      */
-    public synchronized void completeIt() {
-        completedAt = Math.min(completedAt, currentEpoch.get());
+    public synchronized void completeIt(int epoch) {
+        completedAt = Math.min(completedAt, epoch);
     }
 
     /**
@@ -309,7 +310,7 @@ public class Ethereal {
             return;
         }
         log.trace("Stopping Ethereal on: {}", config.logLabel());
-        completeIt();
+        completeIt(currentEpoch.get());
 
         consumer.shutdown();
 

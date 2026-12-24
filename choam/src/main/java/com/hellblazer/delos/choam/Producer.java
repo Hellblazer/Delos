@@ -282,7 +282,7 @@ public class Producer {
             var last = e >= maxEpoch && assembled.get();
             if (last) {
                 ending.set(true);
-                consensusOracle.completeIt();
+                consensusOracle.completeIt(e);
                 Producer.this.transitions.viewComplete();
             }
             transitions.newEpoch(e, last);

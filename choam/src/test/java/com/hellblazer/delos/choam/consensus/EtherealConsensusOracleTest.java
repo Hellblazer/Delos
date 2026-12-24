@@ -88,9 +88,9 @@ class EtherealConsensusOracleTest {
 
     @Test
     void testCompleteIt() {
-        oracle.completeIt();
+        oracle.completeIt(3);
 
-        verify(ethereal).completeIt();
+        verify(ethereal).completeIt(3);
         verifyNoInteractions(gossip); // completeIt only affects ethereal
     }
 

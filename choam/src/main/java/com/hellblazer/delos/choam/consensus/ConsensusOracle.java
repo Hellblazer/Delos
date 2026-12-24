@@ -56,8 +56,10 @@ public interface ConsensusOracle {
      * <p>
      * This is typically called when the system is shutting down or transitioning to a new view.
      * Implementations should flush any pending consensus state and ensure clean termination.
+     *
+     * @param epoch the epoch which is the last: its last preblock says so
      */
-    void completeIt();
+    void completeIt(int epoch);
 
     /**
      * Get the consensus processor for gossip integration.
