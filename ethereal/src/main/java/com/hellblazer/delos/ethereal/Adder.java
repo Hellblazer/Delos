@@ -673,14 +673,13 @@ public class Adder {
             }
             // The unit seen before, neither waiting nor in the DAG: the timeout check dropped it, take it again
         } else if (heights.size() >= MAX_COLLECTION_SIZE) {
-            failed.add(digest);
             log.warn("Too many heights from creator: {} on: {}", decoded.creator(), conf.logLabel());
             return;
         }
 
         // CRITICAL: Bound waiting collection to prevent DoS (Delos-v0k5)
         if (waiting.size() >= MAX_COLLECTION_SIZE) {
-            failed.add(digest);
+            // not marked failed: failed is for good, and there may be room for it later
             log.warn("Waiting collection exhausted ({} entries) - possible DoS attack on: {}", MAX_COLLECTION_SIZE,
                      conf.logLabel());
             return;
