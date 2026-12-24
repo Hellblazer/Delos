@@ -162,6 +162,13 @@ public interface EpochProofBuilder {
                 log.debug("WTK cannot decode: {} data: {} on: {}", u, u.data(), conf.logLabel());
                 return null;
             }
+            // A share counts for the member which sent it: the key may verify nothing, and one member could otherwise
+            // send as many as the threshold asks for
+            if (share.share() != null && share.share().owner() != u.creator()) {
+                log.warn("WTK share of: {} sent by: {} in: {} on: {}", share.share().owner(), u.creator(), u,
+                         conf.logLabel());
+                return null;
+            }
             if (!conf.WTKey().verifyShare(share)) {
                 log.warn("WTK cannot verify share: {} data: {} on: {}", u, u.data(), conf.logLabel());
                 return null;
