@@ -15,7 +15,6 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.Verifier;
-import com.hellblazer.delos.membership.GroupIterator;
 import com.hellblazer.delos.membership.Member;
 import io.grpc.StatusRuntimeException;
 import io.netty.util.concurrent.ImmediateExecutor;
@@ -51,7 +50,7 @@ abstract class Administration implements Committee {
 
     protected final CHOAM                     choam;
     protected final Digest                    viewId;
-    private final   GroupIterator             servers;
+    private final   SubmissionTargets         servers;
     private final   Map<Member, Verifier>     validators;
 
     /**
@@ -65,7 +64,7 @@ abstract class Administration implements Committee {
         this.choam = choam;
         this.validators = validators;
         this.viewId = viewId;
-        servers = new GroupIterator(validators.keySet());
+        servers = new SubmissionTargets(validators.keySet(), System::nanoTime);
     }
 
     @Override
@@ -132,12 +131,20 @@ abstract class Administration implements Committee {
         try (var link = choam.submissionComm().connect(target)) {
             if (link == null) {
                 log.debug("No link for: {} for submitting txn on: {}", target.getId(), choam.params().member().getId());
+                servers.avoid(target);
                 return SubmitResult.newBuilder().setResult(SubmitResult.Result.UNAVAILABLE).build();
             }
             log.trace("Submitting txn: {} to: {} in view: {} on: {}", hashOf(transaction, choam.params().digestAlgorithm()),
                       link.getMember().getId(), viewId, choam.params().member().getId());
-            return link.submit(transaction);
+            var result = link.submit(transaction);
+            switch (result.getResult()) {
+            case NO_COMMITTEE, INACTIVE -> servers.avoid(target);
+            default -> {
+            }
+            }
+            return result;
         } catch (StatusRuntimeException e) {
+            servers.avoid(target);
             log.trace("Failed submitting txn: {} status:{} to: {} in: {} on: {}",
                       hashOf(transaction, choam.params().digestAlgorithm()), e.getStatus(), target.getId(), viewId,
                       choam.params().member().getId());
@@ -146,6 +153,7 @@ abstract class Administration implements Committee {
                                .setErrorMsg(e.getStatus().toString())
                                .build();
         } catch (Throwable e) {
+            servers.avoid(target);
             log.debug("Failed submitting txn: {} to: {} in: {} on: {}",
                       hashOf(transaction, choam.params().digestAlgorithm()), target.getId(), viewId,
                       choam.params().member().getId(), e);
