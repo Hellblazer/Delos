@@ -9,6 +9,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
@@ -44,6 +49,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
@@ -75,6 +85,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
@@ -106,6 +121,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
@@ -137,6 +157,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'

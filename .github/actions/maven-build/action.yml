@@ -1,0 +1,33 @@
+name: Prepare Maven build
+description: Install this revision without running tests, or reuse its compiled Maven repository.
+inputs:
+  compile:
+    description: Always build from source and populate the cache for downstream jobs.
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Restore Maven repository
+      id: repository
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.m2/repository
+        key: delos-maven-${{ github.sha }}
+        restore-keys: delos-maven-
+
+    # A previous build can supply dependencies, but its Delos artifacts may be stale.
+    # Only an exact hit lets a test job skip building this revision.
+    - name: Install shaded H2 and compile all modules without running tests
+      if: inputs.compile == 'true' || steps.repository.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        ./mvnw -batch-mode install -DskipTests -pl h2-deterministic
+        ./mvnw -batch-mode -T4 clean install -DskipTests --file pom.xml
+
+    - name: Save Maven repository after compile
+      if: inputs.compile == 'true' && steps.repository.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.m2/repository
+        key: delos-maven-${{ github.sha }}
