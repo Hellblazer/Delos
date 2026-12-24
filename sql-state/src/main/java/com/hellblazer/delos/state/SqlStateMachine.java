@@ -564,7 +564,7 @@ public class SqlStateMachine {
 
     /**
      * Answer a connection to this replica for reading. It sees committed data, and nothing it does changes the replica:
-     * writes, DDL, commit and advancing a sequence fail. A change to the replica goes through consensus, see
+     * writes, DDL, commit, locking rows and advancing a sequence fail. A change to the replica goes through consensus, see
      * {@link #getMutator(Session)}
      */
     public Connection newConnection() {

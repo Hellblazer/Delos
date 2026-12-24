@@ -66,6 +66,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.hellblazer.delos.choam.Committee.validatorsOf;
 import static com.hellblazer.delos.choam.support.HashedBlock.buildHeader;
@@ -1256,22 +1257,22 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * The member with this id in the view of the last reconfiguration, in the current membership view or in a view
-     * pending. Members reconfigure to a membership view at different times, so one alone misses members that others have.
+     * The member with this id in the view of the last reconfiguration, in the current membership view, in a view pending or
+     * in one that the last reconfiguration left behind. Members take up membership views at different times, and a unit
+     * stays out for as long as too few committee members know the source of what is in it. So a source that has left is
+     * known until the reconfiguration after the next.
      */
     private Member sourceOf(Digest id) {
         var member = params.context().getMember(id);
         if (member == null) {
             member = combine.getContext().getMember(id);
         }
-        return member != null ? member : viewStateHolder.getPendingViews()
-                                                        .views()
-                                                        .values()
-                                                        .stream()
-                                                        .map(pv -> pv.context().getMember(id))
-                                                        .filter(Objects::nonNull)
-                                                        .findFirst()
-                                                        .orElse(null);
+        return member != null ? member : Stream.of(viewStateHolder.getPendingViews(), viewStateHolder.getFormerViews())
+                                               .flatMap(pending -> pending.views().values().stream())
+                                               .map(pv -> pv.context().getMember(id))
+                                               .filter(Objects::nonNull)
+                                               .findFirst()
+                                               .orElse(null);
     }
 
     /**

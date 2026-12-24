@@ -57,6 +57,15 @@ public class ReadOnlyConnectionTest {
         }
     }
 
+    /** A function that locks a row through the connection H2 hands it */
+    public static int lock(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement();
+             var rows = statement.executeQuery("select id from app.items where id = 1 for update")) {
+            rows.next();
+            return rows.getInt(1);
+        }
+    }
+
     /** A function that advances a sequence through the connection H2 hands it */
     public static long take(Connection connection) throws SQLException {
         try (var statement = connection.createStatement();
@@ -79,6 +88,7 @@ public class ReadOnlyConnectionTest {
               "create view app.taking as select next value for app.seq as n",
               "create alias app.take deterministic for 'com.hellblazer.delos.state.ReadOnlyConnectionTest.take'",
               "create alias app.answer for 'com.hellblazer.delos.state.ReadOnlyConnectionTest.answer'",
+              "create alias app.lock deterministic for 'com.hellblazer.delos.state.ReadOnlyConnectionTest.lock'",
               "create alias app.poke deterministic for 'com.hellblazer.delos.state.ReadOnlyConnectionTest.poke'");
         reader = machine.newConnection();
     }
@@ -100,6 +110,10 @@ public class ReadOnlyConnectionTest {
     "truncate table app.items",
     "select * from final table (insert into app.items values (3, 'three'))",
     "select 1; delete from app.items",
+    "select * from app.items for update",
+    "select * from (select * from app.items for update) t",
+    "select app.lock()",
+    "call app.lock()",
     "create table app.other (id int)",
     "create local temporary table scratch (id int)",
     "create schema other",

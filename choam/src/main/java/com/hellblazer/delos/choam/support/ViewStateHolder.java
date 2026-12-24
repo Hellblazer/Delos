@@ -68,6 +68,11 @@ public class ViewStateHolder {
     private final AtomicReference<ImmutablePendingViews> pendingViews;
 
     /**
+     * The views that were pending when the last reconfiguration took up the newest, with the one in use until then.
+     */
+    private volatile ImmutablePendingViews formerViews = ImmutablePendingViews.EMPTY;
+
+    /**
      * View coordinator: manages two-phase reconfigure pattern.
      */
     private final ViewCoordinator coordinator;
@@ -187,7 +192,17 @@ public class ViewStateHolder {
      * @return the pending views after the update
      */
     public ImmutablePendingViews advancePendingViews() {
-        return pendingViews.updateAndGet(ImmutablePendingViews::advance);
+        var former = pendingViews.getAndUpdate(ImmutablePendingViews::advance);
+        formerViews = former;
+        return former.advance();
+    }
+
+    /**
+     * The views that the last reconfiguration left behind. Members take up views at different times, so another may still
+     * go by one of these.
+     */
+    public ImmutablePendingViews getFormerViews() {
+        return formerViews;
     }
 
     /**

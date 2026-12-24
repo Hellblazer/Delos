@@ -12,9 +12,15 @@ import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.comm.Concierge;
+import com.hellblazer.delos.choam.comm.Terminal;
+import com.hellblazer.delos.choam.comm.TerminalClient;
+import com.hellblazer.delos.choam.comm.TerminalServer;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.FoundationSeal;
+import com.hellblazer.delos.choam.proto.Initial;
 import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.choam.support.ConciergeService;
 import com.hellblazer.delos.choam.support.GenesisFormation;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.context.StaticContext;
@@ -49,6 +55,9 @@ import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Members that form a chain. Each of them makes the transactions of the genesis block for itself, as separate processes
@@ -115,6 +124,28 @@ public class FoundersTest {
         var prefix = UUID.randomUUID().toString();
         add(prefix, outsider, _ -> List.of());
         routers.getFirst().start();
+        // The others answer that they have no chain, or the outsider would wait for one and form no committee
+        var answers = mock(Concierge.class);
+        when(answers.sync(any(), any())).thenReturn(Initial.getDefaultInstance());
+        var others = IntStream.range(0, CARDINALITY).filter(i -> i != outsider).mapToObj(i -> {
+            var router = new LocalServer(prefix, members.get(i)).router(ServerConnectionCache.newBuilder().setTarget(30),
+                                                                        executor);
+            router.create(members.get(i), context.getId(), answers, ConciergeService.class.getCanonicalName(),
+                          r -> new TerminalServer(router.getClientIdentityProvider(), null, r),
+                          TerminalClient.getCreate(null), Terminal.getLocalLoopback(members.get(i), answers));
+            routers.add(router);
+            return router;
+        }).toList();
+        var sender = members.get(outsider == 0 ? 1 : 0);
+        others.stream().skip(1).forEach(Router::start);
+        var router = others.getFirst();
+        var sent = new CopyOnWriteArrayList<CertifiedBlock>();
+        var gossip = new BoundedEpidemicGossip(context, sender, Parameters.newBuilder().getCombine(), router,
+                                               null, new MessageAdapter(_ -> true, any -> ALGO.digest(any),
+                                                                        _ -> List.of(), (_, any) -> any,
+                                                                        AgedMessageOrBuilder::getContent));
+        gossip.register(_ -> sent.forEach(gossip::publish));
+        router.start();
         var member = founders.getFirst();
         member.start();
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5,
@@ -128,16 +159,7 @@ public class FoundersTest {
         foundation.getBlockBuilder()
                   .getGenesisBuilder()
                   .setFoundation(FoundationSeal.newBuilder().setSignature(Sig.newBuilder().setCode(1)));
-        var sender = members.get((outsider + 1) % CARDINALITY);
-        var router = new LocalServer(prefix, sender).router(ServerConnectionCache.newBuilder().setTarget(30), executor);
-        routers.add(router);
-        var sent = new CopyOnWriteArrayList<CertifiedBlock>(List.of(transactions.build(), foundation.build()));
-        var gossip = new BoundedEpidemicGossip(context, sender, Parameters.newBuilder().getCombine(), router,
-                                               null, new MessageAdapter(_ -> true, any -> ALGO.digest(any),
-                                                                        _ -> List.of(), (_, any) -> any,
-                                                                        AgedMessageOrBuilder::getContent));
-        gossip.register(_ -> sent.forEach(gossip::publish));
-        router.start();
+        sent.addAll(List.of(transactions.build(), foundation.build()));
         gossip.start(Duration.ofMillis(5));
         try {
             assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> gossip.recentContacts().size() > 0));
