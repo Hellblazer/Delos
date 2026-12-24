@@ -71,6 +71,10 @@ public class IdempotentRetryClusterTest extends AbstractLifecycleTest {
             var release = executor.hold();
             var result = mutator.execute(mutator.batch("update probe set v = v + 1"), 5, TIMEOUT, key);
             try {
+                // Cancelled before it is in a block, the committee may drop it
+                Utils.waitForCondition(10_000, 10, () -> members.stream()
+                                                                .filter(m -> !m.equals(submitter))
+                                                                .allMatch(m -> !executors.get(m).attempts(key).isEmpty()));
                 var height = updaters.get(submitter).getCurrentBlock().height().longValue() + 1;
                 session.setView(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
                                                                                                 .setBlock(
