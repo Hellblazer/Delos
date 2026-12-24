@@ -375,6 +375,27 @@ public class ViewAssembly {
         return true;
     }
 
+    /**
+     * The choice of a split vote, one where no view is the latest of a majority: of the views which are the latest of
+     * some member, the one which is the latest of the most members, and of those the one with the lowest diadem.
+     * <p>
+     * Every correct node computes the same choice. Views and epochs reach the assembly in the order consensus gives
+     * them, so correct nodes vote over the same proposals, and the choice depends only on what those hold: the counts,
+     * and the order of diadems, never the order in which the proposals are read.
+     * <p>
+     * The view chosen is the latest of fewer than a majority. A majority still proposes it, since only such views are
+     * counted here. What the split leaves open is which of those views is the newest.
+     */
+    private View mostProposed(Multiset<View> latest) {
+        return latest.entrySet()
+                     .stream()
+                     .min(Comparator.<Multiset.Entry<View>>comparingInt(e -> e.getCount())
+                                    .reversed()
+                                    .thenComparing(e -> Digest.from(e.getElement().getDiadem())))
+                     .map(Multiset.Entry::getElement)
+                     .orElseThrow();
+    }
+
     private void vote() {
         Multiset<View> candidates = HashMultiset.create();
         viewProposals.values().forEach(v -> candidates.addAll(v.getViewsList()));
@@ -411,7 +432,7 @@ public class ViewAssembly {
             log.debug("Consensus views: {} on: {}", ratification.stream().map(v -> Digest.from(v.getDiadem())).toList(),
                       params().member().getId());
         }
-        var winner = ratification.getFirst();
+        var winner = ratification.isEmpty() ? mostProposed(consensus) : ratification.getFirst();
         assert Dag.validate(winner.getCommitteeCount()) : "Winner committee: %s is not BFT".formatted(
         winner.getCommitteeList().size());
         select(winner);

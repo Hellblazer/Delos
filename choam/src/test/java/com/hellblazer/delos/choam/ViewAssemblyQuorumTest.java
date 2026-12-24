@@ -113,6 +113,30 @@ public class ViewAssemblyQuorumTest {
         assertEquals(4, reconfigure(assembly).getJoinsCount(), "the selected committee keeps its size");
     }
 
+    /** Proposals split so that no view is the latest of a majority: every node takes the same one of them */
+    @Test
+    public void takesTheLowestDiademOfASplitVote() {
+        var sorted = Stream.of(diadem, diadem.prefix("other")).sorted().toList();
+        var low = sorted.get(0);
+        var high = sorted.get(1);
+        var selected = vote(List.of(List.of(low, high), List.of(low, high), List.of(high, low), List.of(high, low)));
+
+        assertEquals(low, selected);
+    }
+
+    /** The view most members propose wins a split vote, whatever its diadem */
+    @Test
+    public void takesTheMostProposedViewOfASplitVote() {
+        var sorted = Stream.of(diadem, diadem.prefix("other"), diadem.prefix("third")).sorted().toList();
+        var low = sorted.get(0);
+        var mid = sorted.get(1);
+        var high = sorted.get(2);
+        var selected = vote(List.of(List.of(low, mid, high), List.of(low, mid, high), List.of(mid, high, low),
+                                    List.of(high, low, mid)));
+
+        assertEquals(high, selected);
+    }
+
     /**
      * A node which does not hold the selected view does not seat another view's members in its place: it waits for the
      * view.
