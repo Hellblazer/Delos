@@ -352,9 +352,10 @@ other source for the genesis block, unless it has stored it. From genesis to the
 checkpoint itself must be certified by the committee of the view below, so those are not a matter of the members' word.
 The blocks from the checkpoint up to the gossiped anchor are linked by hash and then certified, each by the committee of
 its view, before the checkpoint is restored. A certification a member left out is asked of the others. A block nobody can
-certify, as when the anchor is a forgery, ends that attempt and the joiner tries a later anchor. A forger can use up the
-attempts, `maxSyncAttempts` of them, after which the joiner completes `onFailure` and stops. It cannot make the joiner
-accept a forged block.
+certify, as when the anchor is a forgery, ends that attempt. The joiner then asks the members which blocks they hold above
+the checkpoint they voted for, and takes the highest that more hold than can be faulty as its next anchor, so gossiped
+forgeries do not use up its attempts. If that is the anchor it has just abandoned, it waits for a later one. After
+`maxSyncAttempts` it completes `onFailure` and stops.
 
 A proposal for the next committee is a vote for a view diadem only. The members and majority of the committee are those
 of the view a node holds under that diadem, and a node which does not hold it takes no part.

@@ -1007,18 +1007,22 @@ public class CHOAM implements ConsensusEngine {
         // on a thread of its own: it may be complete already, and the state machine is not yet out of this transition
         bootstrap.whenCompleteAsync((s, t) -> {
             if (!bootstrap.isCancelled()) {
-                bootstrapped(anchor, s, t);
+                if (t != null) {
+                    bootstrapper.abandon(currentHeight()); // before the next attempt, whichever thread is first
+                }
+                bootstrapped(anchor, bootstrapper.established(), s, t);
             }
         }, action -> Thread.ofVirtual().start(action));
     }
 
-    private void bootstrapped(HashedCertifiedBlock anchor, SynchronizedState state, Throwable failure) {
+    private void bootstrapped(HashedCertifiedBlock anchor, HashedCertifiedBlock established, SynchronizedState state,
+                              Throwable failure) {
         try {
             if (failure == null) {
                 synchronize(state);
                 asyncOperationState.resetBootstrapRestarts();
             } else if (Bootstrapper.isUnobtainable(failure)) {
-                resynchronize(anchor, failure);
+                resynchronize(anchor, established, failure);
             } else {
                 log.error("Synchronization failed on: {}", params.member().getId(), failure);
                 transitions.fail();
@@ -1045,11 +1049,13 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * The bootstrap from the anchor could not obtain what it needed: the members have moved on. Discard it and return to
-     * RECOVERING, to take a later block as the anchor. Nothing fetched for the abandoned anchor has been applied, and
-     * all of it is removed from the store, so the next attempt validates from the beginning.
+     * The bootstrap from the anchor could not obtain what it needed: the members have moved on, or the anchor is a
+     * forgery. Discard it and return to RECOVERING, to take another. Nothing fetched for the abandoned anchor has been
+     * applied, and all of it is removed from the store, so the next attempt validates from the beginning.
+     *
+     * @param established what the members have voted for: a checkpoint, the genesis block, or null if they have not
      */
-    private void resynchronize(HashedCertifiedBlock anchor, Throwable cause) {
+    private void resynchronize(HashedCertifiedBlock anchor, HashedCertifiedBlock established, Throwable cause) {
         if (!controlState.isStarted()) {
             return;
         }
@@ -1061,16 +1067,6 @@ public class CHOAM implements ConsensusEngine {
         }
         asyncOperationState.clearBootstrapFuture();
         var attempt = asyncOperationState.incrementBootstrapRestarts();
-
-        // Only the newest block heard of can be a later anchor than the one abandoned
-        HashedCertifiedBlock newest = null;
-        for (var next = blockChainState.pollPending(); next != null; next = blockChainState.pollPending()) {
-            newest = next;
-        }
-        if (newest != null && newest.height().compareTo(anchor.height()) > 0) {
-            blockChainState.addPending(newest);
-        }
-
         if (attempt >= params.maxSyncAttempts()) {
             // As a failed bootstrap: onFailure is completed and the node stops
             log.error("Cannot join after {} attempts, the last from anchor: {} height: {} because: {} on: {}", attempt,
@@ -1081,7 +1077,36 @@ public class CHOAM implements ConsensusEngine {
         log.warn("Cannot complete anchor: {} height: {}, discarding it: attempt: {} of: {} because: {} on: {}",
                  anchor.hash, anchor.height(), attempt, params.maxSyncAttempts(), cause.getMessage(),
                  params.member().getId());
+        if (established == null) {
+            tryNextAnchor(anchor, Optional.empty());
+            return;
+        }
+        new AnchorElection(established, params, comm, scheduler).elect().whenComplete((elected, t) -> {
+            if (t != null) {
+                log.warn("Cannot elect an anchor on: {}", params.member().getId(), t);
+            }
+            // the one just abandoned will do no better until the chain has moved on
+            tryNextAnchor(anchor, t == null ? elected.filter(b -> !b.hash.equals(anchor.hash)) : Optional.empty());
+        });
+    }
 
+    /** Join from the block elected, or if there is none from the newest heard of */
+    private void tryNextAnchor(HashedCertifiedBlock abandoned, Optional<HashedCertifiedBlock> elected) {
+        if (!controlState.isStarted() || transitions.fsm().getCurrentState() != Combine.Mercantile.BOOTSTRAPPING) {
+            return;
+        }
+        if (elected.isPresent()) {
+            blockChainState.setElectedAnchor(elected.get()); // those pending may follow it
+        } else {
+            // Only the newest block heard of can be a later anchor than the one abandoned
+            HashedCertifiedBlock newest = null;
+            for (var next = blockChainState.pollPending(); next != null; next = blockChainState.pollPending()) {
+                newest = next;
+            }
+            if (newest != null && newest.height().compareTo(abandoned.height()) > 0) {
+                blockChainState.addPending(newest);
+            }
+        }
         var formation = committeeState.getCommittee();
         committeeState.setCommittee(null);
         if (formation != null) {

@@ -498,12 +498,10 @@ public class JoinFromCheckpointTest {
         assertEquals(ledger, List.copyOf(replica));
     }
 
-    /** Linked to the chain, and not certified by anyone. The joiner has no other block until later */
+    /** Linked to the chain, and not certified by anyone. The members say which blocks they hold */
     @Test
-    public void waitsForAnotherAnchorWhenOneIsNotCertified() {
+    public void takesABlockTheMembersHoldWhenTheAnchorIsNotCertified() {
         joinWith(List.of(forgedAnchor(block(LATEST + 1).certifiedBlock)));
-        assertRefusesAnchors();
-        assertTrue(joiner.blockChainState().addPending(block(LAST)));
         assertReplayedFrom(LATEST);
     }
 

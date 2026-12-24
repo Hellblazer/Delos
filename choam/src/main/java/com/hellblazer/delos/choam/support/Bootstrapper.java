@@ -9,13 +9,11 @@ package com.hellblazer.delos.choam.support;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.bloomFilters.BloomFilter.ULongBloomFilter;
-import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.comm.Concierge;
 import com.hellblazer.delos.choam.comm.Terminal;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.cryptography.bls.BLSProvider;
 import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
@@ -206,6 +204,7 @@ public class Bootstrapper {
         blocks.getBlocksList()
               .stream()
               .map(this::hashed)
+              .filter(this::hasOwnBody)
               .filter(b -> b.height().compareTo(end) > 0 && b.height().compareTo(anchor.height()) < 0)
               .sorted(Comparator.<HashedCertifiedBlock, ULong>comparing(HashedBlock::height).reversed())
               .forEach(b -> {
@@ -226,6 +225,7 @@ public class Bootstrapper {
         var offered = blocks.getBlocksList()
                             .stream()
                             .map(this::hashed)
+                            .filter(this::hasOwnBody)
                             .collect(Collectors.toMap(b -> b.hash, b -> b, (a, _) -> a));
         var above = checkpointView.block.getHeader();
         while (above.getLastReconfig() != 0) {
@@ -479,6 +479,11 @@ public class Bootstrapper {
         });
     }
 
+    /** The checkpoint the members have voted for, else the genesis block. Null if they have not, or not yet */
+    public HashedCertifiedBlock established() {
+        return checkpoint != null ? checkpoint : genesis;
+    }
+
     /**
      * End the attempt. Nothing has been handed over, so whatever went wrong, the node holds nothing it cannot discard
      * and the caller may try again from a later anchor.
@@ -538,7 +543,9 @@ public class Bootstrapper {
         try {
             var offer = new Offer(checkpoint, hashed(vote.getCheckpointView()),
                                   Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()));
-            return checkpoint.hash.equals(genesis.hash) || offer.hasOwnView() ? offer : null;
+            return hasOwnBody(checkpoint) && (checkpoint.hash.equals(genesis.hash) || (offer.hasOwnView()
+                                                                                      && hasOwnBody(offer.view))) ? offer
+                                                                                                                  : null;
         } catch (RuntimeException e) {
             log.warn("Ignoring offer of malformed checkpoint: {} on: {}", checkpoint.hash, params.member().getId(), e);
             return null;
@@ -547,13 +554,21 @@ public class Bootstrapper {
 
     /** The genesis block most voters offer, if more offer it than can be faulty */
     private HashedCertifiedBlock electGenesis(Collection<Initial> votes, int threshold) {
-        var offers = votes.stream().map(i -> hashed(i.getGenesis())).toList();
+        var offers = votes.stream().map(i -> hashed(i.getGenesis())).filter(this::hasOwnBody).toList();
         var tally = offers.stream().collect(Collectors.groupingBy(g -> g.hash, Collectors.counting()));
         log.info("Tally: {} required: {} on: {}", tally, threshold + 1, params.member().getId());
         return offers.stream()
                      .filter(g -> tally.get(g.hash) > threshold)
                      .max(Comparator.comparing(g -> tally.get(g.hash)))
                      .orElse(null);
+    }
+
+    /**
+     * The hash of a block is that of its header. A copy with another body is no copy of it, and is left for the next
+     * member to answer. One that lacks certifications is kept: the {@link ChainCertifier} asks the others for those.
+     */
+    private boolean hasOwnBody(HashedCertifiedBlock block) {
+        return HashedBlock.hasOwnBody(block.block, params.digestAlgorithm());
     }
 
     private HashedCertifiedBlock hashed(CertifiedBlock block) {
@@ -732,7 +747,6 @@ public class Bootstrapper {
         if (!viewChainSynchronized.isDone()) {
             try {
                 store.validateViewChain(checkpointView.height());
-                validateCertifications();
                 log.info("View chain synchronized on: {}", params.member().getId());
                 viewChainSynchronized.complete(true);
             } catch (Throwable t) {
@@ -741,42 +755,6 @@ public class Bootstrapper {
                 unobtainable(t);
                 viewChainSynchronized.completeExceptionally(t);
             }
-        }
-    }
-
-    /**
-     * Verify that each view below the checkpoint's was installed by the committee of the view below it, and the
-     * checkpoint by the committee of its view. The chain is hash linked down to the genesis block, whose hash the
-     * members' votes established, so this leaves nothing on it to the word of those members.
-     */
-    private void validateCertifications() {
-        var certified = checkpoint;
-        var view = checkpointView;
-        while (true) {
-            validateCertification(certified, view);
-            if (view.height().equals(ULong.valueOf(0))) {
-                return;
-            }
-            certified = view;
-            view = hashed(store.getCertifiedBlock(ULong.valueOf(view.block.getHeader().getLastReconfig())));
-        }
-    }
-
-    /** As a committee member validates a block: more of the committee certified it than can be faulty */
-    private void validateCertification(HashedCertifiedBlock block, HashedCertifiedBlock view) {
-        var reconfigure = view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
-                                                  : view.block.getReconfigure();
-        var validators = Committee.validatorsOf(reconfigure, params.context(), params.member().getId(), log);
-        var metrics = params.metrics() == null ? BatchVerificationMetrics.NOOP
-                                               : params.metrics().batchVerificationMetrics();
-        var valid = new BatchVerificationHelper(BLSProvider.getDefault(), metrics).verifyCertifications(
-        block.block.getHeader().toByteString().toByteArray(), block.certifiedBlock.getCertificationsList(), validators,
-        params.member().getId());
-        if (valid <= params.context().toleranceLevel()) {
-            throw new IllegalStateException(
-            "Block: %s height: %s has: %s certifications of the committee of view: %s".formatted(block.hash,
-                                                                                               block.height(), valid,
-                                                                                               view.height()));
         }
     }
 
