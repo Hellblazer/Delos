@@ -11,10 +11,7 @@ import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.MicrometerServerConnectionCacheMetrics;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
-import java.util.concurrent.Executors;
-import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.choam.proto.Transaction;
-import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.MicrometerChoamMetrics;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -25,68 +22,38 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.test.proto.ByteMessage;
 import com.hellblazer.delos.utils.Utils;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.joou.ULong;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.parallel.Isolated;
 
-import java.io.File;
-import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Deadlock Detection Test Suite
- * <p>
- * Deterministic tests for CHOAM lock ordering and deadlock prevention.
- * <p>
- * <b>Purpose</b>: Validate that headLock and viewStateLock remain disjoint under
- * concurrent load. These tests use CountDownLatches for deterministic synchronization
- * to ensure repeatable results on CI.
- * <p>
- * <b>Test Scenarios</b>:
- * <ul>
- *   <li>Concurrent consume() operations (headLock write lock)</li>
- *   <li>Concurrent reconfigure() operations (viewStateLock exclusive)</li>
- *   <li>Mixed consume() + reconfigure() (validate disjoint locks)</li>
- *   <li>Artificial deadlock injection (negative test - should detect)</li>
- * </ul>
- * <p>
- * <b>Lock Ordering (from LOCK_ORDERING.md)</b>:
- * <ul>
- *   <li>headLock (ReadWriteLock): protects blockchain head, genesis, view blocks</li>
- *   <li>viewStateLock (ReentrantLock): protects view reconfiguration state</li>
- *   <li><b>INVARIANT</b>: headLock ⊥ viewStateLock (never nested, no circular wait)</li>
- * </ul>
- * <p>
- * <b>Deterministic Design</b>:
- * <ul>
- *   <li>Fixed thread counts (no randomness)</li>
- *   <li>CountDownLatches for synchronization (no race conditions)</li>
- *   <li>Explicit thread orchestration (repeatable execution order)</li>
- *   <li>JMX ThreadMXBean for deadlock detection</li>
- * </ul>
- * <p>
- * <b>CI Reliability</b>: Run with {@code ./mvnw test -Drepeat=10} to validate determinism
- * <p>
- * References: Delos-7yk8, choam/LOCK_ORDERING.md
+ * Check lock ownership during real CHOAM dispatch and verify JMX detection with a reversible cycle.
+ * Repeated workloads and elapsed-time checks remain in the stress group.
  *
- * @author hal.hildebrand
+ * See choam/LOCK_ORDERING.md.
  */
-@Tag("stress")
-@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@Isolated("The artificial cycle is visible to JVM-wide deadlock checks")
 public class DeadlockDetectionTest {
     private static final boolean LARGE_TESTS = Boolean.getBoolean("large_tests");
     private static final boolean IS_CI = Boolean.parseBoolean(System.getenv().getOrDefault("CI", "false"));
-    private static final int     CARDINALITY = 4;
+    private static final int     CARDINALITY = 5;
 
     private Map<Digest, CHOAM>              choams;
     private Map<Digest, Router>             routers;
@@ -94,13 +61,14 @@ public class DeadlockDetectionTest {
     private SimpleMeterRegistry             registry;
     private ScheduledExecutorService        scheduler;
     private ExecutorService                 executor;
-    private ThreadMXBean                    threadMXBean;
+    private final ThreadMXBean threadMXBean = ManagementFactory.getThreadMXBean();
+    private final Set<Digest> initialized = ConcurrentHashMap.newKeySet();
+    private final Set<Digest> executed = ConcurrentHashMap.newKeySet();
+    private final Queue<String> lockViolations = new ConcurrentLinkedQueue<>();
 
-    @BeforeEach
-    public void before() throws Exception {
+    private void startCluster() throws Exception {
         scheduler = Executors.newScheduledThreadPool(10, Thread.ofVirtual().factory());
         executor = Executors.newVirtualThreadPerTaskExecutor();
-        threadMXBean = ManagementFactory.getThreadMXBean();
 
         var origin = DigestAlgorithm.DEFAULT.getOrigin();
         registry = new SimpleMeterRegistry();
@@ -140,9 +108,20 @@ public class DeadlockDetectionTest {
                                               .setTarget(CARDINALITY), executor)));
         choams = members.stream().collect(Collectors.toMap(m -> m.getId(), m -> {
             final TransactionExecutor processor = new TransactionExecutor() {
+                @Override
+                public void endBlock(ULong height, Digest hash) {
+                    if (ULong.MIN.equals(height)) {
+                        // Genesis dispatch installs the initial view through reconfigure().
+                        checkDispatchLocks(m.getId(), "initial view");
+                        initialized.add(m.getId());
+                    }
+                }
+
                 @SuppressWarnings({ "unchecked", "rawtypes" })
                 @Override
                 public void execute(int index, Digest hash, Transaction t, CompletableFuture f) {
+                    checkDispatchLocks(m.getId(), "transaction");
+                    executed.add(m.getId());
                     if (f != null) {
                         f.completeAsync(() -> new Object(), executor);
                     }
@@ -150,13 +129,6 @@ public class DeadlockDetectionTest {
             };
             params.getProducer().ethereal().setSigner(m);
             var runtime = Parameters.RuntimeParameters.newBuilder();
-            File fn = null;
-            try {
-                fn = File.createTempFile("deadlock-", ".dat");
-                fn.deleteOnExit();
-            } catch (IOException e) {
-                fail(e);
-            }
             return new CHOAM(params.build(runtime.setMember(m)
                                                  .setMetrics(metrics)
                                                  .setCommunications(routers.get(m.getId()))
@@ -165,6 +137,8 @@ public class DeadlockDetectionTest {
                                                  .setContext(context)
                                                  .build()));
         }));
+        routers.values().forEach(Router::start);
+        choams.values().forEach(CHOAM::start);
     }
 
     @AfterEach
@@ -184,7 +158,90 @@ public class DeadlockDetectionTest {
             executor.shutdown();
         }
         members = null;
-        registry = null;
+        if (registry != null) {
+            registry.close();
+            registry = null;
+        }
+    }
+
+    // The block consumer runs on a virtual thread, outside ThreadMXBean's coverage.
+    // CHOAM catches callback failures, so report ownership violations on the test thread.
+    private void checkDispatchLocks(Digest id, String phase) {
+        var node = choams.get(id);
+        var head = (ReentrantReadWriteLock) node.headLock;
+        if (head.isWriteLockedByCurrentThread() || head.getReadHoldCount() != 0) {
+            lockViolations.add(phase + " dispatched under headLock on " + id);
+        }
+        if (node.viewStateLock.isHeldByCurrentThread()) {
+            lockViolations.add(phase + " dispatched under viewStateLock on " + id);
+        }
+    }
+
+    @Test
+    void dispatchesInitialViewAndTransactionOutsideLocks() throws Exception {
+        startCluster();
+        awaitProgress("initial view", () -> initialized.containsAll(choams.keySet())
+                                           && choams.values().stream().allMatch(CHOAM::active));
+
+        var session = choams.get(members.getFirst().getId()).getSession();
+        // Keep the test thread free to check for cycles even if submission itself blocks.
+        var result = executor.submit(() -> session.submit(ByteMessage.getDefaultInstance(), Duration.ofSeconds(60)).get());
+        awaitProgress("submission", result::isDone);
+        result.get();
+        awaitProgress("replication", () -> executed.containsAll(choams.keySet()));
+    }
+
+    private void awaitProgress(String phase, BooleanSupplier ready) {
+        // The bound only guards a stalled run. Check for lock cycles even while progress is blocked.
+        boolean completed = Utils.waitForCondition(60_000, () -> {
+            boolean done = ready.getAsBoolean();
+            var cycle = threadMXBean.findDeadlockedThreads();
+            if (cycle != null) {
+                fail("Platform thread deadlock during " + phase + ": "
+                     + Arrays.toString(threadMXBean.getThreadInfo(cycle, true, true)));
+            }
+            assertTrue(lockViolations.isEmpty(), lockViolations::toString);
+            return done;
+        });
+        assertTrue(completed, () -> "No progress during " + phase + ", initialized=" + initialized
+                                    + ", executed=" + executed);
+    }
+
+    @Test
+    void testArtificialDeadlockDetection() throws Exception {
+        var a = new ReentrantLock();
+        var b = new ReentrantLock();
+        var ready = new CountDownLatch(2);
+        var first = Thread.ofPlatform().daemon().name("deadlock-a").unstarted(() -> crossLocks(a, b, ready));
+        var second = Thread.ofPlatform().daemon().name("deadlock-b").unstarted(() -> crossLocks(b, a, ready));
+        try {
+            first.start();
+            second.start();
+            assertTrue(Utils.waitForCondition(10_000, () -> {
+                var ids = threadMXBean.findDeadlockedThreads();
+                return ids != null && Arrays.stream(ids).anyMatch(id -> id == first.threadId())
+                                   && Arrays.stream(ids).anyMatch(id -> id == second.threadId());
+            }), "JMX did not detect both threads in the induced lock cycle");
+        } finally {
+            first.interrupt();
+            second.interrupt();
+            assertAll(() -> assertTrue(first.join(Duration.ofSeconds(5)), "First worker did not exit"),
+                      () -> assertTrue(second.join(Duration.ofSeconds(5)), "Second worker did not exit"));
+        }
+    }
+
+    private static void crossLocks(ReentrantLock first, ReentrantLock second, CountDownLatch ready) {
+        first.lock();
+        try {
+            ready.countDown();
+            ready.await();
+            second.lockInterruptibly();
+            second.unlock();
+        } catch (InterruptedException expected) {
+            Thread.currentThread().interrupt();
+        } finally {
+            first.unlock();
+        }
     }
 
     /**
@@ -196,10 +253,9 @@ public class DeadlockDetectionTest {
      * without deadlock. Uses CountDownLatch for deterministic synchronization.
      */
     @Test
-    @Order(1)
+    @Tag("stress")
     public void testConcurrentConsumeOperations() throws Exception {
-        routers.values().forEach(Router::start);
-        choams.values().forEach(CHOAM::start);
+        startCluster();
 
         boolean activated = Utils.waitForCondition(LARGE_TESTS ? 30_000 : 15_000, 1_000,
                                                    () -> choams.values().stream().allMatch(c -> c.active()));
@@ -228,9 +284,6 @@ public class DeadlockDetectionTest {
         // Verify no deadlocks occurred
         long[] deadlockedThreads = threadMXBean.findDeadlockedThreads();
         assertNull(deadlockedThreads, "No deadlocks should be detected");
-
-        routers.values().forEach(e -> e.close(Duration.ofSeconds(0)));
-        choams.values().forEach(CHOAM::stop);
     }
 
     /**
@@ -245,10 +298,9 @@ public class DeadlockDetectionTest {
      * do not deadlock, proving the disjoint lock invariant holds under load.
      */
     @Test
-    @Order(2)
+    @Tag("stress")
     public void testMixedConsumeAndReconfigureOperations() throws Exception {
-        routers.values().forEach(Router::start);
-        choams.values().forEach(CHOAM::start);
+        startCluster();
 
         boolean activated = Utils.waitForCondition(LARGE_TESTS ? 30_000 : 15_000, 1_000,
                                                    () -> choams.values().stream().allMatch(c -> c.active()));
@@ -277,96 +329,6 @@ public class DeadlockDetectionTest {
             long[] deadlockedThreads = threadMXBean.findDeadlockedThreads();
             assertNull(deadlockedThreads, "No deadlocks in round " + round);
         }
-
-        routers.values().forEach(e -> e.close(Duration.ofSeconds(0)));
-        choams.values().forEach(CHOAM::stop);
-    }
-
-    /**
-     * Test: System should detect artificial deadlock
-     * <p>
-     * <b>NEGATIVE TEST</b>: This test validates that JMX can detect deadlocks.
-     * <p>
-     * We create a controlled deadlock scenario and verify detection. Note that
-     * deadlocked threads CANNOT be cleaned up (interrupt doesn't release synchronized
-     * locks), so this test runs LAST to avoid polluting other tests.
-     * <p>
-     * NOTE: Uses platform threads because JMX deadlock detection doesn't work
-     * reliably with virtual threads. Threads are daemon threads to minimize impact.
-     */
-    @Test
-    @Order(999) // Run LAST - leaves deadlocked threads
-    public void testArtificialDeadlockDetection() throws Exception {
-        // Create two locks for artificial deadlock
-        final Object lockA = new Object();
-        final Object lockB = new Object();
-
-        CountDownLatch thread1Ready = new CountDownLatch(1);
-        CountDownLatch thread2Ready = new CountDownLatch(1);
-        CountDownLatch deadlockCreated = new CountDownLatch(2);
-        AtomicInteger successCount = new AtomicInteger(0);
-        AtomicInteger interruptCount = new AtomicInteger(0);
-
-        // Thread 1: Acquire lockA, then lockB (PLATFORM DAEMON THREAD for JMX detection)
-        Thread t1 = Thread.ofPlatform().daemon().start(() -> {
-            try {
-                synchronized (lockA) {
-                    thread1Ready.countDown();
-                    thread2Ready.await(2, TimeUnit.SECONDS); // Wait for thread 2
-                    Thread.sleep(100); // Give thread 2 time to acquire lockB
-                    synchronized (lockB) {
-                        successCount.incrementAndGet();
-                        deadlockCreated.countDown();
-                    }
-                }
-            } catch (InterruptedException e) {
-                interruptCount.incrementAndGet();
-                Thread.currentThread().interrupt();
-            }
-        });
-
-        // Thread 2: Acquire lockB, then lockA (opposite order - creates deadlock)
-        // PLATFORM DAEMON THREAD for JMX detection
-        Thread t2 = Thread.ofPlatform().daemon().start(() -> {
-            try {
-                synchronized (lockB) {
-                    thread2Ready.countDown();
-                    thread1Ready.await(2, TimeUnit.SECONDS); // Wait for thread 1
-                    Thread.sleep(100); // Give thread 1 time to acquire lockA
-                    synchronized (lockA) {
-                        successCount.incrementAndGet();
-                        deadlockCreated.countDown();
-                    }
-                }
-            } catch (InterruptedException e) {
-                interruptCount.incrementAndGet();
-                Thread.currentThread().interrupt();
-            }
-        });
-
-        // Wait for deadlock to form (with timeout)
-        boolean completed = deadlockCreated.await(2, TimeUnit.SECONDS);
-
-        // Deadlock should prevent completion
-        assertFalse(completed, "Artificial deadlock should prevent completion");
-        assertEquals(0, successCount.get(), "No threads should complete due to deadlock");
-
-        // JMX should detect the deadlock (works with platform threads)
-        Thread.sleep(300); // Give JMX time to detect
-        long[] deadlockedThreads = threadMXBean.findDeadlockedThreads();
-
-        // Assert deadlock was detected
-        assertNotNull(deadlockedThreads, "JMX ThreadMXBean should detect artificial deadlock");
-        assertTrue(deadlockedThreads.length >= 2, "At least 2 threads should be deadlocked");
-
-        // Cleanup - interrupt threads and wait for cleanup
-        // Note: Interrupting doesn't immediately break synchronous locks,
-        // but daemon threads will be cleaned up when test ends
-        t1.interrupt();
-        t2.interrupt();
-
-        // Don't wait for join - daemon threads will be cleaned up automatically
-        // This prevents hanging the test if threads are truly deadlocked
     }
 
     /**
@@ -377,10 +339,9 @@ public class DeadlockDetectionTest {
      * waiting for locks.
      */
     @Test
-    @Order(3)
+    @Tag("stress")
     public void testNoLockContentionUnderNormalLoad() throws Exception {
-        routers.values().forEach(Router::start);
-        choams.values().forEach(CHOAM::start);
+        startCluster();
 
         boolean activated = Utils.waitForCondition(LARGE_TESTS ? 30_000 : 15_000, 1_000,
                                                    () -> choams.values().stream().allMatch(c -> c.active()));
@@ -409,9 +370,6 @@ public class DeadlockDetectionTest {
 
         // Log completion time for performance baseline
         System.out.printf("Normal load completed in %d ms (no lock contention)%n", duration);
-
-        routers.values().forEach(e -> e.close(Duration.ofSeconds(0)));
-        choams.values().forEach(CHOAM::stop);
     }
 
     /**
@@ -423,13 +381,12 @@ public class DeadlockDetectionTest {
      * Run with {@code -Drepeat=10} to validate CI reliability.
      */
     @Test
-    @Order(4)
+    @Tag("stress")
     public void testDeterministicExecution() throws Exception {
         int iterations = Integer.parseInt(System.getProperty("repeat", LARGE_TESTS ? "5" : (IS_CI ? "2" : "3")));
 
         for (int iter = 0; iter < iterations; iter++) {
-            routers.values().forEach(Router::start);
-            choams.values().forEach(CHOAM::start);
+            startCluster();
 
             boolean activated = Utils.waitForCondition(LARGE_TESTS ? 30_000 : (IS_CI ? 30_000 : 15_000), 1_000,
                                                        () -> choams.values().stream().allMatch(c -> c.active()));
@@ -451,13 +408,8 @@ public class DeadlockDetectionTest {
             long[] deadlockedThreads = threadMXBean.findDeadlockedThreads();
             assertNull(deadlockedThreads, "No deadlocks in iteration " + iter);
 
-            // Cleanup between iterations
-            routers.values().forEach(e -> e.close(Duration.ofSeconds(0)));
-            choams.values().forEach(CHOAM::stop);
-
-            // Recreate for next iteration
             if (iter < iterations - 1) {
-                before();
+                after();
             }
         }
     }
