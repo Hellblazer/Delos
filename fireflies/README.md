@@ -176,281 +176,135 @@ __Current Functionality__
 
 ## Public API Reference
 
-### Core Classes
+### `View`
 
-#### `View` (Membership Representation)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/View.java`
+`fireflies/src/main/java/com/hellblazer/delos/fireflies/View.java`: one member's part in a Fireflies context. It is the
+class an application builds and starts.
 
-A node's participation in a Fireflies context: gossip, failure detection and the sequence of view changes.
+* `start(CompletableFuture<Void> onJoin, Duration gossip, List<Seed> seeds)` - join through the seeds, or bootstrap a
+  new cluster if the list is empty, and start gossip. Also `start(Runnable, Duration, List<Seed>)`
+* `stop()` - stop gossip and monitoring. A stopped View does not start again
+* `register(String key, Consumer<ViewChange> listener)` / `deregister(Consumer<ViewChange>)` - be told of view changes
+* `getContext()` - the `DynamicContext<View.Participant>` holding the current membership
+* `getNodeId()`, `getNode()` - this member
+* `getCurrentViewId()` - identifier of the current view as last announced to listeners, or the bootstrap identifier
+  before the first view
+* `getAccusedMembers()`, `getShunnedMembers()`, `shun(Digest)` - members under accusation or shunned
 
-**Key Methods**:
-- `start(CompletableFuture<Void> onJoin, Duration gossip, List<Seed> seeds)` - Joins through the seeds, or bootstraps if there are none, and starts gossip. `start(Runnable, Duration, List<Seed>)` is the callback form. A View that has been stopped cannot be started again
-- `stop()` - Stops the View for good. Create a new View to rejoin
-- `getContext(): DynamicContext<Participant>` - Returns the underlying Fireflies context
-- `getNode(): Node`, `getNodeId(): Digest` - This member
-- `getCurrentViewId(): Digest` - Identifier of the current view as last announced to listeners, or the bootstrap identifier before the first view
-- `register(String key, Consumer<ViewChange> listener)` - Notifies the listener of each view change, one at a time and in install order, replacing any listener under that key
-- `deregister(Consumer<ViewChange> listener)` - Removes the listener under every key it is registered with
-- `shun(Digest)`, `getShunnedMembers()`, `getAccusedMembers()` - Shun a member; list shunned and accused members
+`View.Seed` is an identifier and an endpoint. `View.Participant` is a member as the View knows it, and `View.Node` is
+the participant that is this node.
 
-**Properties**:
-- **Self-verifying**: View identity is bound to membership via HexBloom
-- **Cryptographically authenticated**: Rehashed crown prevents tampering
-- **Thread-safe**: Used across gossip, voting, and failure detection concurrently
+### Internal classes
 
-**Integration**:
-- ViewManagement installs each new view on consensus
-- Used by Binding join protocol for bloom filter verification
-- Referenced by failure detection for member status
+`Binding` (package private) is the joining side of the join protocol: it seeds through a `Seed`, is redirected to the
+members that can admit it, and waits for them to agree on the view. `ViewManagement` holds the joins and leaves and
+runs the vote that installs the next view. Applications call neither.
 
-#### `Binding` (Join Protocol)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/Binding.java`
+### Gossip, liveness and failure detection
 
-Two-phase Byzantine-fault-tolerant join protocol for new members.
+There is no separate failure detector. On each gossip round a View gossips with its successor on each ring, through
+the RPC interface `com.hellblazer.delos.fireflies.comm.gossip.Fireflies`. A partner that cannot be reached is accused
+on that ring. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is removed and
+shunned, and the next view change records its departure.
 
-**Key Methods**:
-- `join(seed: Member): CompletableFuture<Gateway>` - Join via seed member
-- `complete(gateway: Gateway): CompletableFuture<View>` - Complete join with gateway
-- `cancel()` - Cancel pending join operation
+### `Context<Member>`
 
-**Phases**:
-1. **Seed Contact**: Joining member contacts any known member
-2. **BFT Redirect**: Seed redirects to BFT members of current view
-3. **Quorum Agreement**: Joining member acquires 2/3+1 agreement on view identity
-4. **State Transfer**: Remaining membership discovered via gossip (not returned by join)
+`memberships/src/main/java/com/hellblazer/delos/context/Context.java`: the members arranged on rings.
 
-**Return Values**:
-- `Gateway`: Contains view identity hash, HexBloom bloom filter, redirect member list
-- Joining member validates bloom filter against subsequently discovered members
-
-**Guarantees**:
-- Byzantine-fault-tolerant: Cannot join without 2/3+1 member agreement
-- Non-blocking: State transfer occurs asynchronously via gossip
-- Scalable: Network load distributed across membership
-
-#### `ViewManagement` (Consensus on Changes)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/ViewManagement.java`
-
-Manages consensus on membership view changes (joins/leaves/failures).
-
-**Key Methods**:
-- `createVote(joins: Set<Member>, leaves: Set<Member>): long` - Create view change proposal
-- `vote(voterIndex: int, joinSize: int, leaveSize: int)` - Record vote from BFT member
-- `allMembers(): Set<Member>` - Get all members in current view
-- `addAccusation(member: Member, accusedId: Digest)` - Record member accusation
-- `rebut(member: Member)` - Record rebuttal from accused member
-
-**Voting Rules**:
-- Only BFT subset (computed via `Context.bftSubset(viewId)`) can vote
-- Requires f < n/3 quorum (Byzantine threshold)
-- Vote only when view is stable (no active rebuttal timers)
-- All members count votes; membership changes deterministically
-
-**State Machine**:
-- **Pending**: Joins/leaves awaiting vote
-- **Voting**: Vote in progress from BFT subset
-- **Complete**: Consensus reached; new view accepted
-
-#### `PhiAccrualFailureDetector` (Liveness Detection)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/PhiAccrualFailureDetector.java`
-
-Adaptive failure detection based on gossip success rate.
-
-**Key Methods**:
-- `isAlive(member: Member): boolean` - Check if member is live
-- `sample(member: Member)` - Record gossip success/failure
-- `phi(member: Member): double` - Get suspicion level (0-1)
-
-**Properties**:
-- **Integrated with gossip**: Uses gossip success/failure for liveness
-- **Adaptive**: Adjusts sensitivity based on historical patterns
-- **No separate ping**: Eliminates redundant monitoring protocol
-
-**Usage**:
-- Internally used by gossip coordinator
-- Suspicion threshold can be tuned via Phi parameter
-- Failed members undergo accusation/rebuttal process
-
-#### `Gossip Protocol` (State Reconciliation)
-**Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/comm/gossip/`
-
-Ring-structured, gossip-optimized state reconciliation.
-
-**Key Classes**:
-- `GossipCoordinator`: Drives periodic gossip rounds
-- `Gossip`: Single gossip exchange between partners
-- `Bloom filters`: Efficient state diffs via probabilistic data structures
-
-**Gossip Rounds**:
-- Members arranged in BFT-ordered ring
-- Gossip partners selected via reservoir sampling
-- Ring structure ensures Byzantine members isolated
-- Bloom filter diffs minimize bandwidth
-
-**Membership Discovery**:
-- Joining members discover full membership via gossip
-- Load distributed across all members
-- Asynchronous and fault-tolerant
-- No bottleneck on particular members
-
-### Supporting Interfaces
-
-#### `Context<Member>` (Membership Ring)
-**Location**: `memberships/src/main/java/com/hellblazer/delos/context/Context.java`
-
-Abstract membership context providing ring structure and BFT subset.
-
-**Key Methods**:
-- `getId(): Digest` - Context identifier
-- `bftSubset(hash: Digest): Set<Member>` - Get BFT-ordered successors
-- `getProbabilityByzantine(): double` - Byzantine failure probability (for f = n/3)
-- `Ring structure**: Provides ordered member access for BFT properties
-- `getMembers(): Set<Member>` - All members in context
-
-**Integration with Fireflies**:
-- Underlying context for all rings
-- BFT subset selection for voting members
-- Member lookup via digest
+* `getId()` - context identifier
+* `allMembers()` - every member, offline and active
+* `bftSubset(Digest)` - the successors of a point on every ring
+* `getRingCount()`, `toleranceLevel()`, `majority()` - the sizes that follow from cardinality, bias and
+  `getProbabilityByzantine()`
 
 ## Usage Examples
 
-### 1. Bootstrap Node and Discover Membership
+A node takes part in a Fireflies context through a `View`
+(`com.hellblazer.delos.fireflies.View`). `com.hellblazer.delos.fireflies.comm.gossip.Fireflies` is the RPC interface
+Views use to gossip with each other; applications do not call it.
+
+The examples run four members in one process over `LocalServer` routers, with an in-memory key store and KERL. A
+deployment supplies its own router, identity and KERL. `ProcessDomain` in the `model` module wires a `View` into a
+running process.
+
+### 1. Build a View for each member
 
 ```java
-// Create local identity via Stereotomy
-ControlledIdentifier id = stereotomy.newIdentifier(params);
+// Shared by the whole cluster
+var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, new SecureRandom());
+var parameters = Parameters.newBuilder().build(); // com.hellblazer.delos.fireflies.Parameters
+var network = UUID.randomUUID().toString();
 
-// Create local context for membership ring
-Context<Member> context = new StaticContext<>(
-    id.getIdentifier(),
-    0.25,  // probability Byzantine (f < n/3)
-    3,     // witness threshold
-    Collections.emptySet(),  // initial empty membership
-    0.1    // epsilon for gossip
-);
-
-// Create Fireflies instance
-Fireflies fireflies = new Fireflies(
-    params,
-    id,
-    context,
-    router,  // GRPC router for communications
-    metrics
-);
-
-// Start membership service
-fireflies.start();
-
-// Discover current membership from context updates
-fireflies.currentView().thenAccept(view -> {
-    System.out.println("Current view ID: " + view.getId());
-    System.out.println("Members: " + view.getMembers().size());
-});
+var identities = new ArrayList<ControlledIdentifier<SelfAddressingIdentifier>>();
+var routers = new ArrayList<Router>();
+var views = new ArrayList<View>();
+for (var i = 0; i < 4; i++) {
+    ControlledIdentifier<SelfAddressingIdentifier> identity = stereotomy.newIdentifier();
+    var member = new ControlledIdentifierMember(identity);
+    var router = new LocalServer(network, member).router(ServerConnectionCache.newBuilder());
+    router.start();
+    DynamicContext<View.Participant> context = DynamicContext.<View.Participant>newBuilder()
+                                                             .setpByz(0.1)        // probability of a Byzantine member
+                                                             .setCardinality(4)   // expected cluster size
+                                                             .build();
+    var view = new View(context, member, "0",        // the endpoint other members reach this one at
+                        EventValidation.NONE, Verifiers.from(kerl), router, parameters,
+                        DigestAlgorithm.DEFAULT, null); // no metrics
+    identities.add(identity);
+    routers.add(router);
+    views.add(view);
+}
 ```
 
-### 2. Join Existing Group
+A second constructor takes a separate `gateway` router for join requests, after `parameters`.
+
+### 2. Listen for view changes
+
+Register before starting to receive the first view. Listeners are called on virtual threads.
 
 ```java
-// Contact seed member (via bootstrap or DNS)
-Member seed = contactSeed("192.168.1.10:8443");
-
-// Bind to existing group
-Binding binding = fireflies.join(seed);
-
-// Get gateway with view ID and bloom filter
-Gateway gateway = binding.join(seed).get();
-
-// Validate bloom filter
-boolean valid = validateMembership(gateway.getCrown(), gateway.getBloomFilter());
-
-// Complete join - membership discovered asynchronously via gossip
-View joinedView = binding.complete(gateway).get();
-System.out.println("Joined view: " + joinedView.getId());
+views.forEach(view -> view.register("app", viewChange -> {
+    System.out.println("View " + viewChange.diadem() + ": " + viewChange.context().size() + " members, joined "
+                       + viewChange.joining() + ", left " + viewChange.leaving());
+}));
 ```
 
-### 3. Monitor Member Failures and View Changes
+### 3. Start: bootstrap the first member, join the others
+
+A View started with no seeds bootstraps a new cluster. The others are given at least one `View.Seed`, the identifier
+and endpoint of a member already in it. The future completes when the View has joined.
 
 ```java
-// Subscribe to membership changes
-fireflies.membership().changes().subscribe(newView -> {
-    System.out.println("View changed to: " + newView.getId());
-    System.out.println("Stable: " + newView.isStable());
-    System.out.println("Member count: " + newView.getMembers().size());
-});
+var gossip = Duration.ofMillis(5);
+var bootstrapped = new CompletableFuture<Void>();
+views.getFirst().start(bootstrapped, gossip, List.of());
+bootstrapped.get(30, TimeUnit.SECONDS);
 
-// Check individual member liveness
-Member member = context.getMember(digest);
-fireflies.isLive(member).thenAccept(alive -> {
-    if (!alive) {
-        System.out.println("Member " + digest + " is dead");
-    }
-});
-
-// Access failed/shunned members
-fireflies.currentView().thenAccept(view -> {
-    Set<Member> failed = view.getFailed();
-    System.out.println("Failed members: " + failed.size());
-});
+var seeds = List.of(new View.Seed(identities.getFirst().getIdentifier(), "0"));
+var joined = views.stream().skip(1).map(view -> {
+    var done = new CompletableFuture<Void>();
+    view.start(done, gossip, seeds);      // start(Runnable, Duration, List<Seed>) takes a callback instead
+    return done;
+}).toArray(CompletableFuture[]::new);
+CompletableFuture.allOf(joined).get(30, TimeUnit.SECONDS);
 ```
 
-### 4. Participate in View Consensus
+### 4. Inspect the membership, then stop
+
+Voting on view changes, accusation and rebuttal happen inside the View. An application sees the results as view
+changes, and can ask who is accused or shunned.
 
 ```java
-// Fireflies automatically participates if member is BFT observer
-// BFT subset is computed: Context.bftSubset(currentViewId)
-// Voting occurs when:
-// 1. New members join (joins pending)
-// 2. Members fail and are accused (leaves pending)
-// 3. View is stable (no active rebuttal timers)
+var view = views.getFirst();
+var context = view.getContext();
+System.out.println("Members: " + context.allMembers().count() + ", active: " + context.activeCount());
+var other = views.get(1).getNodeId();
+System.out.println("Is " + other + " active? " + context.isActive(other));
+System.out.println("Accused: " + view.getAccusedMembers().count() + ", shunned: " + view.getShunnedMembers());
 
-// Monitor voting state
-fireflies.viewManagement().votes().subscribe(vote -> {
-    System.out.println("Participated in vote: height=" + vote.height());
-});
-
-// View changes are atomic across all members
-fireflies.membership().changes()
-    .filter(view -> view.getId().equals(expectedViewId))
-    .findFirst()
-    .thenRun(() -> System.out.println("View change consensus reached"));
-```
-
-### 5. Handle Accusations and Rebuttals
-
-```java
-// Accusations are generated by monitors when liveness fails
-// Monitored members can rebut by demonstrating liveness
-// Fireflies automatically rebuts gossip failures
-
-// Shunning: Failed members that cannot rebut are excluded
-// Must use Join protocol to rejoin after shunning
-
-// Monitor accusation/rebuttal activity
-fireflies.accusations().subscribe(accusation -> {
-    System.out.println("Accused: " + accusation.getAccused() +
-                      " by: " + accusation.getAccuser());
-});
-
-fireflies.rebuttals().subscribe(rebuttal -> {
-    System.out.println("Rebutted: " + rebuttal.getAccused());
-});
-```
-
-### 6. Broadcast Messages (via Ethereal)
-
-```java
-// Fireflies provides secure overlay; Ethereal provides consensus broadcast
-BoundedEpidemicGossip broadcaster = ethereal.getBroadcaster();
-
-Message msg = buildMessage(payload);
-broadcaster.publish(msg).thenAccept(result -> {
-    System.out.println("Message " + result.height() + " globally ordered");
-});
-
-// All nodes process messages in same order
-broadcaster.subscribe(message -> {
-    processMessage(message);
-});
+views.forEach(View::stop);
+routers.forEach(router -> router.close(Duration.ZERO));
 ```
 
 ## Performance Characteristics

@@ -17,7 +17,7 @@ import java.io.File;
  * <p>
  * Implementations:
  * - PersistentNonceStore: Persists nonces to disk (MVStore)
- * - InMemoryNonceStore: In-memory only (legacy, no replay protection across restarts)
+ * - InMemoryNonceStore: In-memory only; the counter restarts at zero
  *
  * @author hal.hildebrand
  */

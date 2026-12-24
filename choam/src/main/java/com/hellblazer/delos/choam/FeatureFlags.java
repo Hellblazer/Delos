@@ -61,7 +61,7 @@ public enum FeatureFlags {
      * Prerequisite: Nonce migration tool (Delos-g4sh) must complete first
      */
     NONCE_PERSISTENCE("feature.nonce.persistence",
-                     "Persistent nonce tracking for replay protection",
+                     "Persistent transaction nonce counter",
                      false),
 
     /**

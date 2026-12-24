@@ -186,6 +186,9 @@ cert.verify(publicKey);
 
 **Threat**: Message tampering, replay attacks, credential reuse
 
+The replay cache below covers Gorgoneion attestation only. For CHOAM transactions, whose nonce nothing checks, see
+Section 2.5.
+
 **Defense - Replay Cache**:
 - Central cache of (noise, issuer, timestamp) tuples
 - TTL: maxDuration + clockSkewTolerance (default: 35 seconds)
@@ -670,7 +673,7 @@ Conditions: Partition 1: 4 nodes (2 Byzantine, 2 correct) | Partition 2: 3 nodes
 | **No Malleability** | ED25519 | ✓ | Unique signature per message |
 | **Signature Aggregation** | BLS-12-381 | ✓ | Pairing-friendly curve property |
 | **Forward Secrecy** | X25519 ephemeral | ✓ | Ephemeral ECDH per session |
-| **Replay Prevention** | (TLS nonce tracking) | ✓ | Nonce validation + timestamp TTL |
+| **Replay Prevention** | (TLS nonce tracking) | ✓ | Nonce validation + timestamp TTL; not CHOAM transactions |
 
 ### A.4 Hash Functions
 
