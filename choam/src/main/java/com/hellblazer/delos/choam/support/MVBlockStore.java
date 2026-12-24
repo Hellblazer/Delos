@@ -390,27 +390,30 @@ public class MVBlockStore implements BlockStore {
 
     @Override
     public void validateViewChain(ULong from) throws IllegalStateException {
-        HashedBlock previous = getBlock(from);
-        if (previous == null) {
+        HashedBlock current = getBlock(from);
+        if (current == null) {
             throw new IllegalStateException(String.format("Invalid view chain (%s, %s) missing: %s", from, 0, from));
         }
-        ULong next = ULong.valueOf(previous.block.getHeader().getLastReconfig());
-        HashedBlock current = getBlock(next);
-        while (current != null) {
-            if (current.height().equals(ULong.valueOf(0))) {
-                break;
-            }
-
-            Digest pointer = new Digest(previous.block.getHeader().getLastReconfigHash());
-            if (pointer.equals(current.hash)) {
-                previous = current;
-                next = ULong.valueOf(current.block.getHeader().getLastReconfig());
-                current = getBlock(next);
-            } else {
+        while (!current.height().equals(ULong.valueOf(0))) {
+            var header = current.block.getHeader();
+            var below = ULong.valueOf(header.getLastReconfig());
+            if (below.compareTo(current.height()) >= 0) {
                 throw new IllegalStateException(
-                String.format("Invalid view chain (%s, %s) invalid: %s expected: %s have: %s", from, 0,
-                              current.height(), pointer, current.hash));
+                String.format("Invalid view chain (%s, %s) block: %s names a view above it: %s", from, 0,
+                              current.height(), below));
             }
+            HashedBlock next = getBlock(below);
+            if (next == null) {
+                throw new IllegalStateException(
+                String.format("Invalid view chain (%s, %s) missing: %s", from, 0, below));
+            }
+            var pointer = new Digest(header.getLastReconfigHash());
+            if (!pointer.equals(next.hash)) {
+                throw new IllegalStateException(
+                String.format("Invalid view chain (%s, %s) invalid: %s expected: %s have: %s", from, 0, below, pointer,
+                              next.hash));
+            }
+            current = next;
         }
     }
 

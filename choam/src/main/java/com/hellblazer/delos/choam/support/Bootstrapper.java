@@ -269,7 +269,7 @@ public class Bootstrapper {
         var lastReconfig = ULong.valueOf(checkpointView.block.getHeader().getLastReconfig());
         var zero = ULong.valueOf(0);
         if (checkpointView.height().equals(zero) || lastReconfig.equals(zero)) {
-            viewChainSynchronized.complete(true);
+            validateViewChain(); // there is nothing to fetch, but the link to genesis is still to be checked
         } else {
             scheduleViewChainCompletion(new AtomicReference<>(lastReconfig), zero);
         }
