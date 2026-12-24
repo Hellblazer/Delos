@@ -6,8 +6,6 @@
  */
 package com.hellblazer.delos.choam.support;
 
-import com.google.common.collect.Multiset;
-import com.google.common.collect.TreeMultiset;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.bloomFilters.BloomFilter.ULongBloomFilter;
@@ -20,10 +18,8 @@ import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
-import com.hellblazer.delos.utils.Pair;
 import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
-import org.joou.Unsigned;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -121,25 +117,73 @@ public class Bootstrapper {
         return link.fetchBlocks(replication);
     }
 
-    private void checkpointCompletion(int threshold, Initial mostRecent) {
-        checkpoint = new HashedCertifiedBlock(params.digestAlgorithm(), mostRecent.getCheckpoint());
-        checkpointView = new HashedCertifiedBlock(params.digestAlgorithm(), mostRecent.getCheckpointView());
-        assert !checkpointView.height()
-                              .equals(Unsigned.ulong(0)) : "Should not attempt when bootstrapping from genesis";
+    /**
+     * Store the blocks of the reply that continue the chain down from the anchor. A reply is the word of one member, so
+     * a block is taken only if the block above it, already held, names it by hash. What it leaves out is asked for
+     * again.
+     */
+    private void adoptAnchorChain(Blocks blocks, ULong end) {
+        blocks.getBlocksList()
+              .stream()
+              .map(this::hashed)
+              .filter(b -> b.height().compareTo(end) > 0 && b.height().compareTo(anchor.height()) < 0)
+              .sorted(Comparator.<HashedCertifiedBlock, ULong>comparing(HashedBlock::height).reversed())
+              .forEach(b -> {
+                  var above = store.getBlock(b.height().add(1));
+                  if (above != null && above.getPrevious().equals(b.hash)) {
+                      store.put(b);
+                  } else {
+                      log.debug("Ignoring block: {} height: {} not in the chain of anchor: {} on: {}", b.hash,
+                                b.height(), anchor.hash, params.member().getId());
+                  }
+              });
+    }
+
+    /**
+     * Store the blocks of the reply that continue the view chain down from the view of the checkpoint, by the same rule
+     */
+    private void adoptViewChain(Blocks blocks) {
+        var offered = blocks.getBlocksList()
+                            .stream()
+                            .map(this::hashed)
+                            .collect(Collectors.toMap(b -> b.hash, b -> b, (a, _) -> a));
+        var above = checkpointView.block.getHeader();
+        while (above.getLastReconfig() != 0) {
+            HashedBlock below = store.getBlock(ULong.valueOf(above.getLastReconfig()));
+            if (below == null) {
+                var offer = offered.get(Digest.from(above.getLastReconfigHash()));
+                if (offer == null) {
+                    return;
+                }
+                store.put(offer);
+                below = offer;
+            }
+            above = below.block.getHeader();
+        }
+    }
+
+    private void checkpointCompletion(int threshold, Offer elected) {
+        checkpoint = elected.checkpoint;
+        checkpointView = elected.view;
+        // Stored before the state is assembled: the chain below the anchor ends on the checkpoint, and the view chain
+        // starts from its view, and either may be complete before the state is. The votes elected the checkpoint, and
+        // it names the view by hash, so neither depends on the state.
+        store.put(checkpoint);
+        store.put(checkpointView);
+        assert !checkpoint.height().equals(ULong.valueOf(0)) : "Should not attempt when bootstrapping from genesis";
         var crown = HexBloom.from(checkpoint.block.getCheckpoint().getCrown());
         assert !crown.crowns().isEmpty() : "Crowns should not be empty";
         log.info("Assembling from checkpoint: {}:{} crown: {} last cp: {} on: {}", checkpoint.height(), checkpoint.hash,
                  crown.compactWrapped(), Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()),
                  params.member().getId());
-        var committee = checkpointView.certifiedBlock.getBlock()
-                                                     .getReconfigure()
-                                                     .getJoinsList()
-                                                     .stream()
-                                                     .map(j -> j.getMember().getVm().getId())
-                                                     .map(Digest::from)
-                                                     .map(d -> params.context().getMember(d))
-                                                     .filter(Objects::nonNull)
-                                                     .toList();
+        var view = checkpointView.block;
+        var joins = (view.hasGenesis() ? view.getGenesis().getInitialView() : view.getReconfigure()).getJoinsList();
+        var committee = joins.stream()
+                             .map(j -> j.getMember().getVm().getId())
+                             .map(Digest::from)
+                             .map(d -> params.context().getMember(d))
+                             .filter(Objects::nonNull)
+                             .toList();
         CheckpointAssembler assembler = new CheckpointAssembler(committee, params.gossipDuration(), checkpoint.height(),
                                                                 checkpoint.block.getCheckpoint(), params.member(),
                                                                 store, comms, params.context(), threshold,
@@ -150,9 +194,6 @@ public class Bootstrapper {
             if (!cps.validate(crown, Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()))) {
                 throw new IllegalStateException("Cannot validate checkpoint: " + checkpoint.height());
             }
-            // Store checkpoint and view AFTER state validation succeeds but BEFORE accepting it
-            store.put(checkpoint);
-            store.put(checkpointView);
             // Validate checkpoint chain integrity to ensure blocks are complete
             store.validateCheckpointChain(checkpoint.height());
             log.info("Restored checkpoint: {} diadem: {} chain validated on: {}", checkpoint.height(),
@@ -160,14 +201,9 @@ public class Bootstrapper {
             checkpointState = cps;
         });
         // reconstruct a chain to genesis
-        mostRecent.getViewChainList()
-                  .stream()
-                  .filter(cb -> cb.getBlock().hasReconfigure())
-                  .map(cb -> new HashedCertifiedBlock(params.digestAlgorithm(), cb))
-                  .forEach(store::put);
         var lastReconfig = ULong.valueOf(checkpointView.block.getHeader().getLastReconfig());
         var zero = ULong.valueOf(0);
-        if (lastReconfig.equals(zero)) {
+        if (checkpointView.height().equals(zero) || lastReconfig.equals(zero)) {
             viewChainSynchronized.complete(true);
         } else {
             scheduleViewChainCompletion(new AtomicReference<>(lastReconfig), zero);
@@ -187,12 +223,7 @@ public class Bootstrapper {
         Blocks blocks = futureSailor.get();
         log.debug("Anchor chain completion reply ({} to {}) blocks: {} from: {} on: {}", start.get(), end,
                   blocks.getBlocksCount(), member.getId(), params.member().getId());
-        blocks.getBlocksList()
-              .stream()
-              .map(cb -> new HashedCertifiedBlock(params.digestAlgorithm(), cb))
-              .peek(cb -> log.trace("Adding anchor completion: {} block[{}] from: {} on: {}", cb.height(), cb.hash,
-                                    member.getId(), params.member().getId()))
-              .forEach(store::put);
+        adoptAnchorChain(blocks, end);
         if (store.firstGap(start.get(), end).equals(end)) {
             validateAnchor();
             return false;
@@ -225,12 +256,7 @@ public class Bootstrapper {
         Blocks blocks = futureSailor.get();
         log.debug("View chain completion reply ({} to {}) from: {} on: {}", start.get(), end, member.getId(),
                   params.member().getId());
-        blocks.getBlocksList()
-              .stream()
-              .map(cb -> new HashedCertifiedBlock(params.digestAlgorithm(), cb))
-              .peek(cb -> log.trace("Adding view completion: {} block[{}] from: {} on: {}", cb.height(), cb.hash,
-                                    member.getId(), params.member().getId()))
-              .forEach(store::put);
+        adoptViewChain(blocks);
         if (store.completeFrom(start.get())) {
             validateViewChain();
             log.debug("View chain complete ({} to {}) from: {} on: {}", start.get(), end, member.getId(),
@@ -262,7 +288,6 @@ public class Bootstrapper {
     private void computeGenesis(Map<Digest, Initial> votes) {
         log.info("Computing genesis with {} votes, required: {} on: {}", votes.size(),
                  params.context().toleranceLevel() + 1, params.member().getId());
-        Multiset<HashedCertifiedBlock> tally = TreeMultiset.create();
         Map<Digest, Initial> valid = votes.entrySet()
                                           .stream()
                                           // Has a genesis
@@ -280,51 +305,33 @@ public class Bootstrapper {
                                                         params.member().getId());
                                               return true;
                                           })
-                                          .peek(e -> tally.add(new HashedCertifiedBlock(params.digestAlgorithm(),
-                                                                                        e.getValue().getGenesis())))
                                           .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
         int threshold = params.context().toleranceLevel();
-        if (genesis == null) {
-            Pair<HashedCertifiedBlock, Integer> winner = null;
-
-            log.info("Tally: {} required: {} on: {}", tally, threshold + 1, params.member().getId());
-            for (HashedCertifiedBlock cb : tally) {
-                int count = tally.count(cb);
-                if (count > threshold) {
-                    if (winner == null || count > winner.b()) {
-                        winner = new Pair<>(cb, count);
-                    }
-                }
-            }
-
-            if (winner == null) {
-                log.debug("No winner on: {}", params.member().getId());
-                scheduleSample();
-                return;
-            }
-
-            genesis = winner.a();
-            log.info("Winner: {} on: {}", genesis.hash, params.member().getId());
+        var winner = genesis != null ? genesis : electGenesis(valid.values(), threshold);
+        if (winner == null) {
+            log.debug("No genesis winner on: {}", params.member().getId());
+            scheduleSample();
+            return;
         }
-
-        // get the most recent checkpoint.
-        Initial mostRecent = valid.values()
-                                  .stream()
-                                  .filter(Initial::hasGenesis)
-                                  .filter(i -> genesis.hash.equals(
-                                  new HashedCertifiedBlock(params.digestAlgorithm(), i.getGenesis()).hash))
-                                  .filter(Initial::hasCheckpoint)
-                                  .max(
-                                  Comparator.comparingLong(a -> a.getCheckpoint().getBlock().getHeader().getHeight()))
-                                  .orElse(null);
+        var elected = electCheckpoint(winner, valid.values(), threshold);
+        if (elected == null && valid.values().stream().anyMatch(Initial::hasCheckpoint)) {
+            log.info("No checkpoint has more than: {} votes of: {} on: {}", threshold, valid.size(),
+                     params.member().getId());
+            scheduleSample();
+            return;
+        }
+        genesis = winner;
+        log.info("Winner: {} checkpoint: {} on: {}", genesis.hash, elected == null ? null : elected.checkpoint.height(),
+                 params.member().getId());
         store.put(genesis);
 
         ULong anchorTo;
-        boolean genesisBootstrap =
-        mostRecent == null || mostRecent.getCheckpointView().getBlock().getHeader().getHeight() == 0;
+        // A checkpoint in the genesis view is restored like any other. The members have collected the blocks below it, so
+        // the state cannot be replayed from genesis.
+        boolean genesisBootstrap = elected == null || elected.checkpoint.height().equals(ULong.valueOf(0));
         if (!genesisBootstrap) {
-            checkpointCompletion(threshold, mostRecent);
+            checkpointCompletion(threshold, elected);
             anchorTo = checkpoint.height();
         } else {
             anchorTo = ULong.valueOf(0);
@@ -363,6 +370,46 @@ public class Bootstrapper {
             sync.completeExceptionally(t);
             return null;
         });
+    }
+
+    /**
+     * The latest checkpoint that more voters vouch for than can be faulty, with its view. A voter vouches for the
+     * checkpoint it offers and, since that block names its predecessor by hash, for the one before it. Voters that have
+     * reached different checkpoints, one apart, therefore still agree on the earlier.
+     */
+    private Offer electCheckpoint(HashedCertifiedBlock genesis, Collection<Initial> votes, int threshold) {
+        var offers = votes.stream()
+                          .filter(Initial::hasCheckpoint)
+                          .filter(i -> genesis.hash.equals(hashed(i.getGenesis()).hash))
+                          .map(i -> new Offer(hashed(i.getCheckpoint()), hashed(i.getCheckpointView())))
+                          .filter(o -> o.checkpoint.hash.equals(genesis.hash) || o.hasOwnView())
+                          .toList();
+        var tally = new HashMap<Digest, Integer>();
+        for (var offer : offers) {
+            tally.merge(offer.checkpoint.hash, 1, Integer::sum);
+            if (!offer.checkpoint.hash.equals(genesis.hash)) {
+                tally.merge(Digest.from(offer.checkpoint.block.getHeader().getLastCheckpointHash()), 1, Integer::sum);
+            }
+        }
+        return offers.stream()
+                     .filter(o -> tally.get(o.checkpoint.hash) > threshold)
+                     .max(Comparator.comparing(o -> o.checkpoint.height()))
+                     .orElse(null);
+    }
+
+    /** The genesis block most voters offer, if more offer it than can be faulty */
+    private HashedCertifiedBlock electGenesis(Collection<Initial> votes, int threshold) {
+        var offers = votes.stream().map(i -> hashed(i.getGenesis())).toList();
+        var tally = offers.stream().collect(Collectors.groupingBy(g -> g.hash, Collectors.counting()));
+        log.info("Tally: {} required: {} on: {}", tally, threshold + 1, params.member().getId());
+        return offers.stream()
+                     .filter(g -> tally.get(g.hash) > threshold)
+                     .max(Comparator.comparing(g -> tally.get(g.hash)))
+                     .orElse(null);
+    }
+
+    private HashedCertifiedBlock hashed(CertifiedBlock block) {
+        return new HashedCertifiedBlock(params.digestAlgorithm(), block);
     }
 
     private void sample() {
@@ -547,6 +594,15 @@ public class Bootstrapper {
                           params.member().getId(), t);
                 viewChainSynchronized.completeExceptionally(t);
             }
+        }
+    }
+
+    /** The checkpoint and view one member answers with */
+    private record Offer(HashedCertifiedBlock checkpoint, HashedCertifiedBlock view) {
+        /** Whether this is a checkpoint block, offered with the view its header names */
+        private boolean hasOwnView() {
+            return checkpoint.block.hasCheckpoint() && view.hash.equals(
+            Digest.from(checkpoint.block.getHeader().getLastReconfigHash()));
         }
     }
 
