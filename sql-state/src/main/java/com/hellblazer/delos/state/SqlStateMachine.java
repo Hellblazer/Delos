@@ -10,6 +10,7 @@ package com.hellblazer.delos.state;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.bloomFilters.Hash.DigestHasher;
 import com.hellblazer.delos.choam.TransactionExecutor;
@@ -135,6 +136,16 @@ import java.util.zip.GZIPOutputStream;
  * </ul>
  * <p>
  * Related: Delos-hvpj (Transaction isolation and sequential execution documentation)
+ * <p>
+ * <strong>Idempotency keys:</strong> a transaction may carry the key of the logical write it is an attempt at (see
+ * {@link IdempotencyKey}). Once an {@link IdempotencyConfig} transaction has been applied, the key of every applied
+ * transaction is recorded with its block height, in the H2 transaction that commits the work, and a later transaction
+ * with a recorded key is not executed: it completes with {@link AlreadyAppliedException}. A key recorded at height h is
+ * recognised up to and including height h + retention, and forgotten after that. Before the configuration transaction,
+ * keys are ignored.
+ * <p>
+ * The key is recorded only for work that was applied, not for work that failed. Work that commits on the way (DDL, a migration, a stored procedure that commits) and then fails stays
+ * partly applied with its key unrecorded, so a retry runs it again.
  *
  * @author hal.hildebrand
  * @see TxnExec Single-threaded transaction executor
@@ -220,6 +231,7 @@ public class SqlStateMachine {
      */
     private final SecureRandom                  secureEntropy;
     private final EventTrampoline               trampoline     = new EventTrampoline();
+    private final IdempotencyLedger             ledger         = new IdempotencyLedger();
     private final String                        url;
     private final Digest                        id;
     private final Map<String, CallService>      services       = new HashMap<>();
@@ -413,6 +425,11 @@ public class SqlStateMachine {
     }
 
     private void closeStatements() {
+        try {
+            ledger.close();
+        } catch (SQLException e) {
+            log.warn("Error closing idempotency statements on: {}", id, e);
+        }
         if (deleteEvents != null) {
             try {
                 deleteEvents.close();
@@ -683,23 +700,14 @@ public class SqlStateMachine {
                     break;
                 default:
                     log.debug("Invalid statement execution enum: {} on: {}", call.getExecution(), id);
-                    return new CallResult(out, results);
+                    return new CallResult(out, results, executingBlock.get().height, ByteString.EMPTY);
                 }
                 for (int j = 1; j <= call.getOutParametersCount(); j++) {
                     out.add(exec.getObject(j));
                 }
 
-                CachedRowSet rowset = factory.createCachedRowSet();
-
-                rowset.populate(exec.getResultSet());
-                results.add(rowset);
-
-                while (exec.getMoreResults()) {
-                    rowset = factory.createCachedRowSet();
-                    rowset.populate(exec.getResultSet());
-                    results.add(rowset);
-                }
-                return new CallResult(out, results);
+                addResultSets(exec, results);
+                return new CallResult(out, results, executingBlock.get().height, ByteString.EMPTY);
             } finally {
                 try {
                     exec.clearBatch();
@@ -710,6 +718,27 @@ public class SqlStateMachine {
                 }
             }
         });
+    }
+
+    // A statement or call may answer no rows at all, as DML and DDL do. A member of an earlier version fails there and
+    // rolls the work back, so this one does too until the keys are enabled: every member is of this version by then
+    private void addResultSets(PreparedStatement exec, List<ResultSet> results) throws SQLException {
+        var rows = exec.getResultSet();
+        if (rows != null || !ledger.enabled()) {
+            var rowset = factory.createCachedRowSet();
+            rowset.populate(rows);
+            results.add(rowset);
+        }
+        while (exec.getMoreResults()) {
+            var rowset = factory.createCachedRowSet();
+            rowset.populate(exec.getResultSet());
+            results.add(rowset);
+        }
+    }
+
+    private Boolean acceptIdempotencyConfig(IdempotencyConfig config) throws SQLException {
+        ledger.configure(connection(), config.getRetentionBlocks());
+        return Boolean.TRUE;
     }
 
     private Boolean acceptMigration(Migration migration) throws SQLException {
@@ -752,7 +781,7 @@ public class SqlStateMachine {
 
         // CRITICAL: Validate SQL against function whitelist (Delos-a5g5)
         // Rejects non-deterministic functions that cause consensus divergence
-        FunctionWhitelist.validate(sql);
+        FunctionWhitelist.validate(sql, ledger.enabled());
 
         return execute(sql, exec -> {
             List<ResultSet> results = new ArrayList<>();
@@ -771,16 +800,7 @@ public class SqlStateMachine {
                     log.debug("Invalid statement execution enum: {} on: {}", statement.getExecution(), id);
                     return Collections.emptyList();
                 }
-                CachedRowSet rowset = factory.createCachedRowSet();
-
-                rowset.populate(exec.getResultSet());
-                results.add(rowset);
-
-                while (exec.getMoreResults()) {
-                    rowset = factory.createCachedRowSet();
-                    rowset.populate(exec.getResultSet());
-                    results.add(rowset);
-                }
+                addResultSets(exec, results);
                 return results;
             } finally {
                 try {
@@ -865,6 +885,11 @@ public class SqlStateMachine {
     private void beginBlock(ULong height, Digest hash) {
         begin(height, hash);
         withContext(() -> {
+            try {
+                ledger.prune(height);
+            } catch (SQLException e) {
+                throw new IllegalStateException("Cannot prune idempotency keys on: " + id, e);
+            }
             updateCurrent(height, hash, -1, Digest.NONE);
             log.debug("Begin block: {} hash: {} on: {}", height, hash, id);
         });
@@ -969,7 +994,7 @@ public class SqlStateMachine {
      * @param tx          Transaction to execute
      * @param onCompletion Future to complete with results or exception
      */
-    private void execute(int index, Digest txnHash, Txn tx,
+    private void execute(int index, Digest txnHash, Txn tx, ByteString content,
                          @SuppressWarnings("rawtypes") CompletableFuture onCompletion) {
         log.debug("executing: {} on: {}", tx.getExecutionCase(), id);
         var executing = executingBlock.get();
@@ -980,18 +1005,37 @@ public class SqlStateMachine {
         // Multi-threaded execution would cause non-deterministic timestamp ordering.
         clock.incrementTxn();
 
-        Object results;
+        Object results = null;
+        Throwable refusal = null;
         try {
-            results = switch (tx.getExecutionCase()) {
-                case BATCH -> SqlStateMachine.this.acceptBatch(tx.getBatch());
-                case CALL -> acceptCall(tx.getCall());
-                case BATCHUPDATE -> SqlStateMachine.this.acceptBatchUpdate(tx.getBatchUpdate());
-                case STATEMENT -> SqlStateMachine.this.acceptPreparedStatement(tx.getStatement());
-                case SCRIPT -> SqlStateMachine.this.acceptScript(tx.getScript());
-                case BATCHED -> acceptBatchTransaction(tx.getBatched());
-                case MIGRATION -> acceptMigration(tx.getMigration());
-                default -> null;
-            };
+            var keyed = false;
+            if (ledger.enabled()) {
+                ledger.validate(tx);
+                keyed = !tx.getIdempotencyKey().isEmpty();
+            }
+            var recorded = keyed ? ledger.find(tx.getIdempotencyKey()) : null;
+            if (recorded != null) {
+                log.debug("key already recorded: {} hash: {} on: {}", tx.getExecutionCase(), txnHash, id);
+                refusal = recorded.refusal(tx, content);
+            } else {
+                results = switch (tx.getExecutionCase()) {
+                    case BATCH -> SqlStateMachine.this.acceptBatch(tx.getBatch());
+                    case CALL -> acceptCall(tx.getCall());
+                    case BATCHUPDATE -> SqlStateMachine.this.acceptBatchUpdate(tx.getBatchUpdate());
+                    case STATEMENT -> SqlStateMachine.this.acceptPreparedStatement(tx.getStatement());
+                    case SCRIPT -> SqlStateMachine.this.acceptScript(tx.getScript());
+                    case BATCHED -> acceptBatchTransaction(tx.getBatched());
+                    case MIGRATION -> acceptMigration(tx.getMigration());
+                    case IDEMPOTENCY -> acceptIdempotencyConfig(tx.getIdempotency());
+                    default -> null;
+                };
+                if (results instanceof CallResult call && !tx.getIdempotencyNote().isEmpty()) {
+                    results = new CallResult(call.outValues, call.results, call.height, tx.getIdempotencyNote());
+                }
+                if (keyed && tx.getExecutionCase() != Txn.ExecutionCase.EXECUTION_NOT_SET) {
+                    ledger.record(tx, IdempotencyLedger.digestOf(tx, content), executing.height, results);
+                }
+            }
         } catch (JdbcSQLNonTransientConnectionException e) {
             commit();
             return;
@@ -1010,7 +1054,11 @@ public class SqlStateMachine {
         try {
             commit();
         } finally {
-            this.complete(onCompletion, results);
+            if (refusal == null) {
+                this.complete(onCompletion, results);
+            } else if (onCompletion != null) {
+                onCompletion.completeExceptionally(refusal);
+            }
         }
     }
 
@@ -1038,6 +1086,8 @@ public class SqlStateMachine {
             case STATEMENT -> acceptPreparedStatement(txn.getStatement());
             case BATCHED -> acceptBatchTransaction(txn.getBatched());
             case MIGRATION -> acceptMigration(txn.getMigration());
+            case IDEMPOTENCY -> throw new IllegalArgumentException(
+            "Idempotency configuration is not an element of a batched transaction");
             default -> null;
         };
     }
@@ -1047,6 +1097,7 @@ public class SqlStateMachine {
         deleteEvents = connection.prepareStatement(DELETE_FROM_DALOS_INTERNAL_TRAMPOLINE);
         getEvents = connection.prepareStatement(SELECT_FROM_DALOS_INTERNAL_TRAMPOLINE);
         updateCurrent = connection.prepareStatement(UPDATE_CURRENT);
+        ledger.load(connection);
         log.info("Engine statements initialized on: {}", id);
     }
 
@@ -1221,10 +1272,20 @@ public class SqlStateMachine {
     public static class CallResult {
         public final List<Object>    outValues;
         public final List<ResultSet> results;
+        /** the height of the block that applied the call */
+        public final ULong           height;
+        /** the note of the transaction that applied it, empty if it had none */
+        public final ByteString      note;
 
         public CallResult(List<Object> out, List<ResultSet> results) {
+            this(out, results, null, ByteString.EMPTY);
+        }
+
+        CallResult(List<Object> out, List<ResultSet> results, ULong height, ByteString note) {
             this.outValues = out;
             this.results = results;
+            this.height = height;
+            this.note = note;
         }
 
         public <ValueType> ValueType get(int index) {
@@ -1369,7 +1430,7 @@ public class SqlStateMachine {
                 return;
             }
             withContext(() -> {
-                SqlStateMachine.this.execute(index, txnHash, txn, onComplete);
+                SqlStateMachine.this.execute(index, txnHash, txn, tx.getContent(), onComplete);
             });
         }
 

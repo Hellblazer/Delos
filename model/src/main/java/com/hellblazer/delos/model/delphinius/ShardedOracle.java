@@ -7,11 +7,19 @@
  */
 package com.hellblazer.delos.model.delphinius;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.delphinius.AbstractOracle;
+import com.hellblazer.delos.state.IdempotencyKey;
+import com.hellblazer.delos.state.IdempotencyKeyConflictException;
 import com.hellblazer.delos.state.Mutator;
+import com.hellblazer.delos.state.SqlStateMachine.CallResult;
+import com.hellblazer.delos.state.proto.Call;
 import org.joou.ULong;
 
+import java.nio.ByteBuffer;
+import java.util.concurrent.CompletionException;
+import java.util.function.Function;
 import javax.sql.DataSource;
 import java.sql.JDBCType;
 import java.sql.SQLException;
@@ -25,10 +33,22 @@ import static com.hellblazer.delos.choam.Session.retryNesting;
 /**
  * Oracle where write ops are JDBC stored procedure calls operating on the shared sql state.
  * Thread-safe: uses connection pool for concurrent read operations.
+ * <p>
+ * Each write operation has one {@link IdempotencyKey}, carried by every attempt at it, so that it is applied at most once
+ * while the replicated state has idempotency keys enabled.
+ * <p>
+ * The methods that take no key generate one for that call: it covers the retries made inside the call, the Mutator's and
+ * those of the <code>(x, retries)</code> methods, and calling again is a new write. The methods that take a key cover
+ * the caller's own repeats as well, for as long as the key is remembered. A repeat is answered as the first application
+ * was, and a different write under the key fails with
+ * {@link com.hellblazer.delos.state.IdempotencyKeyConflictException}. A write returns the height of the block that
+ * applied it, and adding or deleting an assertion the time it wrote, so the clock has to count block heights.
  *
  * @author hal.hildebrand
  */
 public class ShardedOracle extends AbstractOracle {
+
+    private static final ULong NO_TIME = ULong.valueOf(0);
 
     private final Mutator         mutator;
     private final Duration        timeout;
@@ -47,91 +67,88 @@ public class ShardedOracle extends AbstractOracle {
 
     @Override
     public CompletableFuture<Asserted> add(Assertion assertion) {
+        return add(assertion, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<Asserted> add(Assertion assertion, IdempotencyKey key) {
+        return add(assertion, clock.get(), key);
+    }
+
+    public CompletableFuture<Asserted> add(Assertion assertion, int retries) {
+        return add(assertion, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<Asserted> add(Assertion assertion, int retries, IdempotencyKey key) {
         var timestamp = clock.get();
-        var call = mutator.call("? = call delphinius.addAssertion(?, ?, ?, ?, ?, ?, ?, ?, ?) ",
-                                Collections.singletonList(JDBCType.BOOLEAN), assertion.subject().namespace().name(),
-                                assertion.subject().name(), assertion.subject().relation().namespace().name(),
-                                assertion.subject().relation().name(), assertion.object().namespace().name(),
-                                assertion.object().name(), assertion.object().relation().namespace().name(),
-                                assertion.object().relation().name(), timestamp.longValue());
-        try {
-            return mutator.execute(call, timeout)
-                          .thenApply(r -> new Asserted(timestamp, (Boolean) r.outValues.getFirst()));
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<Asserted>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return retrying(() -> add(assertion, timestamp, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> add(Namespace namespace) {
-        var call = mutator.call("call delphinius.addNamespace(?) ", namespace.name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return add(namespace, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Namespace namespace, IdempotencyKey key) {
+        return write(addCall(namespace), key);
+    }
+
+    public CompletableFuture<ULong> add(Namespace namespace, int retries) {
+        return add(namespace, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Namespace namespace, int retries, IdempotencyKey key) {
+        return retrying(() -> add(namespace, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> add(Object object) {
-        var call = mutator.call("call delphinius.addObject(?, ?, ?, ?) ", object.namespace().name(), object.name(),
-                                object.relation().namespace().name(), object.relation().name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return add(object, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Object object, IdempotencyKey key) {
+        return write(addCall(object), key);
+    }
+
+    public CompletableFuture<ULong> add(Object object, int retries) {
+        return add(object, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Object object, int retries, IdempotencyKey key) {
+        return retrying(() -> add(object, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> add(Relation relation) {
-        var call = mutator.call("call delphinius.addRelation(?, ?) ", relation.namespace().name(), relation.name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return add(relation, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Relation relation, IdempotencyKey key) {
+        return write(addCall(relation), key);
+    }
+
+    public CompletableFuture<ULong> add(Relation relation, int retries) {
+        return add(relation, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Relation relation, int retries, IdempotencyKey key) {
+        return retrying(() -> add(relation, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> add(Subject subject) {
-        var call = mutator.call("call delphinius.addSubject(?, ?, ?, ?) ", subject.namespace().name(), subject.name(),
-                                subject.relation().namespace().name(), subject.relation().name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return add(subject, IdempotencyKey.random());
     }
 
-    public CompletableFuture<Asserted> add(Assertion assertion, int retries) {
-        return retryNesting(() -> add(assertion), retries);
-    }
-
-    public CompletableFuture<ULong> add(Namespace namespace, int retries) {
-        return retryNesting(() -> add(namespace), retries);
-    }
-
-    public CompletableFuture<ULong> add(Object object, int retries) {
-        return retryNesting(() -> add(object), retries);
-    }
-
-    public CompletableFuture<ULong> add(Relation relation, int retries) {
-        return retryNesting(() -> add(relation), retries);
+    public CompletableFuture<ULong> add(Subject subject, IdempotencyKey key) {
+        return write(addCall(subject), key);
     }
 
     public CompletableFuture<ULong> add(Subject subject, int retries) {
-        return retryNesting(() -> add(subject), retries);
+        return add(subject, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Subject subject, int retries, IdempotencyKey key) {
+        return retrying(() -> add(subject, key), retries);
     }
 
     @Override
@@ -146,200 +163,339 @@ public class ShardedOracle extends AbstractOracle {
 
     @Override
     public CompletableFuture<ULong> delete(Assertion assertion) {
+        return delete(assertion, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Assertion assertion, IdempotencyKey key) {
+        return delete(assertion, clock.get(), key);
+    }
+
+    public CompletableFuture<ULong> delete(Assertion assertion, int retries) {
+        return delete(assertion, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Assertion assertion, int retries, IdempotencyKey key) {
         var timestamp = clock.get();
-        var call = mutator.call("call delphinius.deleteAssertion(?, ?, ?, ?, ?, ?, ?, ?, ?) ",
-                                assertion.subject().namespace().name(), assertion.subject().name(),
-                                assertion.subject().relation().namespace().name(),
-                                assertion.subject().relation().name(), assertion.object().namespace().name(),
-                                assertion.object().name(), assertion.object().relation().namespace().name(),
-                                assertion.object().relation().name(), timestamp.longValue());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> timestamp);
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return retrying(() -> delete(assertion, timestamp, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> delete(Namespace namespace) {
-        var call = mutator.call("call delphinius.deleteNamespace(?) ", namespace.name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return delete(namespace, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Namespace namespace, IdempotencyKey key) {
+        return write(deleteCall(namespace), key);
+    }
+
+    public CompletableFuture<ULong> delete(Namespace namespace, int retries) {
+        return delete(namespace, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Namespace namespace, int retries, IdempotencyKey key) {
+        return retrying(() -> delete(namespace, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> delete(Object object) {
-        var call = mutator.call("call delphinius.deleteObject(?, ?, ?, ?) ", object.namespace().name(), object.name(),
-                                object.relation().namespace().name(), object.relation().name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return delete(object, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Object object, IdempotencyKey key) {
+        return write(deleteCall(object), key);
+    }
+
+    public CompletableFuture<ULong> delete(Object object, int retries) {
+        return delete(object, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Object object, int retries, IdempotencyKey key) {
+        return retrying(() -> delete(object, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> delete(Relation relation) {
-        var call = mutator.call("call delphinius.deleteRelation(?, ?) ", relation.namespace().name(), relation.name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return delete(relation, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Relation relation, IdempotencyKey key) {
+        return write(deleteCall(relation), key);
+    }
+
+    public CompletableFuture<ULong> delete(Relation relation, int retries) {
+        return delete(relation, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Relation relation, int retries, IdempotencyKey key) {
+        return retrying(() -> delete(relation, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> delete(Subject subject) {
-        var call = mutator.call("call delphinius.deleteSubject(?, ?, ?, ?) ", subject.namespace().name(),
-                                subject.name(), subject.relation().namespace().name(), subject.relation().name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return delete(subject, IdempotencyKey.random());
     }
 
-    public CompletableFuture<ULong> delete(Assertion assertion, int retries) {
-        return retryNesting(() -> delete(assertion), retries);
-    }
-
-    public CompletableFuture<ULong> delete(Namespace namespace, int retries) {
-        return retryNesting(() -> delete(namespace), retries);
-    }
-
-    public CompletableFuture<ULong> delete(Object object, int retries) {
-        return retryNesting(() -> delete(object), retries);
-    }
-
-    public CompletableFuture<ULong> delete(Relation relation, int retries) {
-        return retryNesting(() -> delete(relation), retries);
+    public CompletableFuture<ULong> delete(Subject subject, IdempotencyKey key) {
+        return write(deleteCall(subject), key);
     }
 
     public CompletableFuture<ULong> delete(Subject subject, int retries) {
-        return retryNesting(() -> delete(subject), retries);
+        return delete(subject, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Subject subject, int retries, IdempotencyKey key) {
+        return retrying(() -> delete(subject, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> map(Object parent, Object child) {
-        var call = mutator.call("call delphinius.mapObject(?, ?, ?, ?, ?, ?, ?, ?) ", parent.namespace().name(),
-                                parent.name(), parent.relation().namespace().name(), parent.relation().name(),
-                                child.namespace().name(), child.name(), child.relation().namespace().name(),
-                                child.relation().name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return map(parent, child, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Object parent, Object child, IdempotencyKey key) {
+        return write(mapCall(parent, child), key);
+    }
+
+    public CompletableFuture<ULong> map(Object parent, Object child, int retries) {
+        return map(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Object parent, Object child, int retries, IdempotencyKey key) {
+        return retrying(() -> map(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> map(Relation parent, Relation child) {
-        var call = mutator.call("call delphinius.mapRelation(?, ?, ?, ?)", parent.namespace().name(), parent.name(),
-                                child.namespace().name(), child.name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return map(parent, child, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Relation parent, Relation child, IdempotencyKey key) {
+        return write(mapCall(parent, child), key);
+    }
+
+    public CompletableFuture<ULong> map(Relation parent, Relation child, int retries) {
+        return map(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Relation parent, Relation child, int retries, IdempotencyKey key) {
+        return retrying(() -> map(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> map(Subject parent, Subject child) {
-        var call = mutator.call("call delphinius.mapSubject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
-                                parent.namespace().name(), parent.name(), parent.relation().namespace().name(),
-                                parent.relation().name(), child.namespace().name(), child.name(),
-                                child.relation().namespace().name(), child.relation().name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return map(parent, child, IdempotencyKey.random());
     }
 
-    public CompletableFuture<ULong> map(Object parent, Object child, int retries) {
-        return retryNesting(() -> map(parent, child), retries);
-    }
-
-    public CompletableFuture<ULong> map(Relation parent, Relation child, int retries) {
-        return retryNesting(() -> map(parent, child), retries);
+    public CompletableFuture<ULong> map(Subject parent, Subject child, IdempotencyKey key) {
+        return write(mapCall(parent, child), key);
     }
 
     public CompletableFuture<ULong> map(Subject parent, Subject child, int retries) {
-        return retryNesting(() -> map(parent, child), retries);
+        return map(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Subject parent, Subject child, int retries, IdempotencyKey key) {
+        return retrying(() -> map(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> remove(Object parent, Object child) {
-        var call = mutator.call("call delphinius.removeObject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
-                                parent.namespace().name(), parent.name(), parent.relation().namespace().name(),
-                                parent.relation().name(), child.namespace().name(), child.name(),
-                                child.relation().namespace().name(), child.relation().name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return remove(parent, child, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> remove(Object parent, Object child, IdempotencyKey key) {
+        return write(removeCall(parent, child), key);
+    }
+
+    public CompletableFuture<ULong> remove(Object parent, Object child, int retries) {
+        return remove(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> remove(Object parent, Object child, int retries, IdempotencyKey key) {
+        return retrying(() -> remove(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> remove(Relation parent, Relation child) {
-        var call = mutator.call("call delphinius.removeRelation(?, ?, ?, ?) ", parent.namespace().name(), parent.name(),
-                                child.namespace().name(), child.name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return remove(parent, child, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> remove(Relation parent, Relation child, IdempotencyKey key) {
+        return write(removeCall(parent, child), key);
+    }
+
+    public CompletableFuture<ULong> remove(Relation parent, Relation child, int retries) {
+        return remove(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> remove(Relation parent, Relation child, int retries, IdempotencyKey key) {
+        return retrying(() -> remove(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> remove(Subject parent, Subject child) {
-        var call = mutator.call("call delphinius.removeSubject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
-                                parent.namespace().name(), parent.name(), parent.relation().namespace().name(),
-                                parent.relation().name(), child.namespace().name(), child.name(),
-                                child.relation().namespace().name(), child.relation().name());
-        try {
-            return mutator.execute(call, timeout).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            var f = new CompletableFuture<ULong>();
-            f.completeExceptionally(e);
-            return f;
-        }
+        return remove(parent, child, IdempotencyKey.random());
     }
 
-    public CompletableFuture<ULong> remove(Object parent, Object child, int retries) {
-        return retryNesting(() -> remove(parent, child), retries);
-    }
-
-    public CompletableFuture<ULong> remove(Relation parent, Relation child, int retries) {
-        return retryNesting(() -> remove(parent, child), retries);
+    public CompletableFuture<ULong> remove(Subject parent, Subject child, IdempotencyKey key) {
+        return write(removeCall(parent, child), key);
     }
 
     public CompletableFuture<ULong> remove(Subject parent, Subject child, int retries) {
-        return retryNesting(() -> remove(parent, child), retries);
+        return remove(parent, child, retries, IdempotencyKey.random());
     }
 
+    public CompletableFuture<ULong> remove(Subject parent, Subject child, int retries, IdempotencyKey key) {
+        return retrying(() -> remove(parent, child, key), retries);
+    }
+
+    private CompletableFuture<Asserted> add(Assertion assertion, ULong timestamp, IdempotencyKey key) {
+        try {
+            return mutator.execute(addCall(assertion, timestamp), addCall(assertion, NO_TIME), note(timestamp), timeout,
+                                   key)
+                          .thenApply(r -> new Asserted(noted(r, timestamp), (Boolean) r.outValues.getFirst()));
+        } catch (InvalidTransaction e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    private CompletableFuture<ULong> delete(Assertion assertion, ULong timestamp, IdempotencyKey key) {
+        try {
+            return mutator.execute(deleteCall(assertion, timestamp), deleteCall(assertion, NO_TIME), note(timestamp),
+                                   timeout, key)
+                          .thenApply(r -> noted(r, timestamp));
+        } catch (InvalidTransaction e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    // One logical write, under one key however often it is submitted
+    private CompletableFuture<ULong> write(Call call, IdempotencyKey key) {
+        try {
+            return mutator.execute(call, timeout, key).thenApply(this::appliedAt);
+        } catch (InvalidTransaction e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    // The height that applied the write. There is no result where the state machine swallowed an H2 error
+    private ULong appliedAt(CallResult result) {
+        return result == null ? clock.get() : result.height;
+    }
+
+    // The time written by the attempt that was applied
+    private static ULong noted(CallResult result, ULong mine) {
+        return result == null || result.note.isEmpty() ? mine : ULong.valueOf(
+        result.note.asReadOnlyByteBuffer().getLong());
+    }
+
+    private static ByteString note(ULong timestamp) {
+        return ByteString.copyFrom(ByteBuffer.allocate(Long.BYTES).putLong(timestamp.longValue()).array());
+    }
+
+    // As Session.retryNesting, but a key that names another write will do so at every attempt
+    private static <T> CompletableFuture<T> retrying(Supplier<CompletableFuture<T>> attempt, int retries) {
+        return retryNesting(() -> attempt.get().handle((result, failure) -> {
+            if (failure == null) {
+                return CompletableFuture.completedFuture(result);
+            }
+            var cause = failure instanceof CompletionException ? failure.getCause() : failure;
+            if (cause instanceof IdempotencyKeyConflictException conflict) {
+                return CompletableFuture.<T>failedFuture(conflict);
+            }
+            throw failure instanceof CompletionException completion ? completion : new CompletionException(failure);
+        }), retries).thenCompose(Function.identity());
+    }
+
+    private Call addCall(Assertion assertion, ULong timestamp) {
+        return mutator.call("? = call delphinius.addAssertion(?, ?, ?, ?, ?, ?, ?, ?, ?) ",
+                            Collections.singletonList(JDBCType.BOOLEAN), assertion.subject().namespace().name(),
+                            assertion.subject().name(), assertion.subject().relation().namespace().name(),
+                            assertion.subject().relation().name(), assertion.object().namespace().name(),
+                            assertion.object().name(), assertion.object().relation().namespace().name(),
+                            assertion.object().relation().name(), timestamp.longValue());
+    }
+
+    private Call deleteCall(Assertion assertion, ULong timestamp) {
+        return mutator.call("call delphinius.deleteAssertion(?, ?, ?, ?, ?, ?, ?, ?, ?) ",
+                            assertion.subject().namespace().name(), assertion.subject().name(),
+                            assertion.subject().relation().namespace().name(), assertion.subject().relation().name(),
+                            assertion.object().namespace().name(), assertion.object().name(),
+                            assertion.object().relation().namespace().name(), assertion.object().relation().name(),
+                            timestamp.longValue());
+    }
+
+    private Call addCall(Namespace namespace) {
+        return mutator.call("call delphinius.addNamespace(?) ", namespace.name());
+    }
+
+    private Call addCall(Object object) {
+        return mutator.call("call delphinius.addObject(?, ?, ?, ?) ", object.namespace().name(), object.name(),
+                            object.relation().namespace().name(), object.relation().name());
+    }
+
+    private Call addCall(Relation relation) {
+        return mutator.call("call delphinius.addRelation(?, ?) ", relation.namespace().name(), relation.name());
+    }
+
+    private Call addCall(Subject subject) {
+        return mutator.call("call delphinius.addSubject(?, ?, ?, ?) ", subject.namespace().name(), subject.name(),
+                            subject.relation().namespace().name(), subject.relation().name());
+    }
+
+    private Call deleteCall(Namespace namespace) {
+        return mutator.call("call delphinius.deleteNamespace(?) ", namespace.name());
+    }
+
+    private Call deleteCall(Object object) {
+        return mutator.call("call delphinius.deleteObject(?, ?, ?, ?) ", object.namespace().name(), object.name(),
+                            object.relation().namespace().name(), object.relation().name());
+    }
+
+    private Call deleteCall(Relation relation) {
+        return mutator.call("call delphinius.deleteRelation(?, ?) ", relation.namespace().name(), relation.name());
+    }
+
+    private Call deleteCall(Subject subject) {
+        return mutator.call("call delphinius.deleteSubject(?, ?, ?, ?) ", subject.namespace().name(),
+                            subject.name(), subject.relation().namespace().name(), subject.relation().name());
+    }
+
+    private Call mapCall(Object parent, Object child) {
+        return mutator.call("call delphinius.mapObject(?, ?, ?, ?, ?, ?, ?, ?) ", parent.namespace().name(),
+                            parent.name(), parent.relation().namespace().name(), parent.relation().name(),
+                            child.namespace().name(), child.name(), child.relation().namespace().name(),
+                            child.relation().name());
+    }
+
+    private Call mapCall(Relation parent, Relation child) {
+        return mutator.call("call delphinius.mapRelation(?, ?, ?, ?)", parent.namespace().name(), parent.name(),
+                            child.namespace().name(), child.name());
+    }
+
+    private Call mapCall(Subject parent, Subject child) {
+        return mutator.call("call delphinius.mapSubject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
+                            parent.namespace().name(), parent.name(), parent.relation().namespace().name(),
+                            parent.relation().name(), child.namespace().name(), child.name(),
+                            child.relation().namespace().name(), child.relation().name());
+    }
+
+    private Call removeCall(Object parent, Object child) {
+        return mutator.call("call delphinius.removeObject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
+                            parent.namespace().name(), parent.name(), parent.relation().namespace().name(),
+                            parent.relation().name(), child.namespace().name(), child.name(),
+                            child.relation().namespace().name(), child.relation().name());
+    }
+
+    private Call removeCall(Relation parent, Relation child) {
+        return mutator.call("call delphinius.removeRelation(?, ?, ?, ?) ", parent.namespace().name(), parent.name(),
+                            child.namespace().name(), child.name());
+    }
+
+    private Call removeCall(Subject parent, Subject child) {
+        return mutator.call("call delphinius.removeSubject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
+                            parent.namespace().name(), parent.name(), parent.relation().namespace().name(),
+                            parent.relation().name(), child.namespace().name(), child.name(),
+                            child.relation().namespace().name(), child.relation().name());
+    }
 }

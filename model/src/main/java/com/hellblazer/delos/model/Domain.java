@@ -278,6 +278,8 @@ abstract public class Domain {
         List<Transaction> transactions = new ArrayList<>();
         // Schemas
         transactions.add(transactionOf(boostrapMigration()));
+        // A new group has idempotency keys from the start; an existing one enables them with the same transaction
+        transactions.add(transactionOf(Txn.newBuilder().setIdempotency(Mutator.idempotencyConfig(0)).build()));
         var migrations = migrations();
         if (migrations != null) {
             // additional SQL migrations
@@ -310,6 +312,11 @@ abstract public class Domain {
     }
 
     private Transaction transactionOf(KeyEventWithAttachments ke) {
+        return transactionOf(appendTransaction(ke, mutator, params.digestAlgorithm()));
+    }
+
+    // The transaction that puts one event of a joining member's KERL, and its attachments, into the replicated KERL
+    static Txn appendTransaction(KeyEventWithAttachments ke, Mutator mutator, DigestAlgorithm digestAlgorithm) {
         var event = switch (ke.getEventCase()) {
             case EVENT_NOT_SET -> null;
             case INCEPTION -> ProtobufEventFactory.toKeyEvent(ke.getInception());
@@ -319,17 +326,17 @@ abstract public class Domain {
         var batch = mutator.batch();
         batch.execute(
         mutator.call("{ ? = call stereotomy.append(?, ?, ?) }", Collections.singletonList(JDBCType.BINARY),
-                     event.getBytes(), event.getIlk(), DigestAlgorithm.DEFAULT.digestCode()));
+                     event.getBytes(), event.getIlk(), digestAlgorithm.digestCode()));
         if (!ke.getAttachment().equals(Attachment.getDefaultInstance())) {
             var attach = AttachmentEvent.newBuilder()
                                         .setCoordinates(event.getCoordinates().toEventCoords())
                                         .setAttachment(ke.getAttachment())
                                         .build();
             batch.execute(
-            mutator.call("{ ? = call stereotomy.appendAttachment(?) }", Collections.singletonList(JDBCType.BINARY),
-                         attach.toByteArray()));
+            mutator.call("{ ? = call stereotomy.appendAttachments(?) }", Collections.singletonList(JDBCType.BINARY),
+                         List.of(attach.toByteArray())));
         }
-        return transactionOf(Txn.newBuilder().setBatched(batch.build()).build());
+        return Txn.newBuilder().setBatched(batch.build()).build();
     }
 
     /**

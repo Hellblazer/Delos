@@ -9,6 +9,7 @@ package com.hellblazer.delos.state;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.state.proto.*;
 import com.hellblazer.delos.state.proto.ChangeLog.Builder;
 import com.hellblazer.delos.choam.Session;
@@ -35,8 +36,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.stream.Collectors;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
@@ -200,6 +203,14 @@ public class Mutator {
         return ByteString.copyFrom(baos.toByteArray());
     }
 
+    /**
+     * @param retentionBlocks how many block heights a recorded key is remembered for; 0 for the default
+     * @return the transaction body that turns idempotency keys on, or changes the retention
+     */
+    public static IdempotencyConfig idempotencyConfig(long retentionBlocks) {
+        return IdempotencyConfig.newBuilder().setRetentionBlocks(retentionBlocks).build();
+    }
+
     public static Migration update(ChangeLog changeLog) {
         return Migration.newBuilder().setUpdate(changeLog).build();
     }
@@ -341,8 +352,139 @@ public class Mutator {
         return session.submit(Txn.newBuilder().setStatement(statement).build(), retries, timeout);
     }
 
+    /**
+     * {@link #execute(Batch, Duration)} under an idempotency key: every attempt carries the key, so at most one of them
+     * is applied.
+     */
+    public CompletableFuture<int[]> execute(Batch batch, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(batch, 1, timeout, key);
+    }
+
+    public CompletableFuture<int[]> execute(Batch batch, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setBatch(batch), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(BatchUpdate, Duration)} under an idempotency key: every attempt carries the key, so at most one
+     * of them is applied.
+     */
+    public CompletableFuture<int[]> execute(BatchUpdate batchUpdate, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(batchUpdate, 1, timeout, key);
+    }
+
+    public CompletableFuture<int[]> execute(BatchUpdate batchUpdate, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setBatchUpdate(batchUpdate), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(Call, Duration)} under an idempotency key: every attempt carries the key, so at most one of them
+     * is applied.
+     */
+    public CompletableFuture<CallResult> execute(Call call, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(call, 1, timeout, key);
+    }
+
+    public CompletableFuture<CallResult> execute(Call call, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setCall(call), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(Migration, Duration)} under an idempotency key: every attempt carries the key, so at most one of
+     * them is applied.
+     */
+    public CompletableFuture<Boolean> execute(Migration migration, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(migration, 1, timeout, key);
+    }
+
+    public CompletableFuture<Boolean> execute(Migration migration, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setMigration(migration), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(Script, Duration)} under an idempotency key: every attempt carries the key, so at most one of
+     * them is applied.
+     */
+    public <T> CompletableFuture<T> execute(Script script, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(script, 1, timeout, key);
+    }
+
+    public <T> CompletableFuture<T> execute(Script script, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setScript(script), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(Statement, Duration)} under an idempotency key: every attempt carries the key, so at most one of
+     * them is applied.
+     */
+    public CompletableFuture<List<ResultSet>> execute(Statement statement, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(statement, 1, timeout, key);
+    }
+
+    public CompletableFuture<List<ResultSet>> execute(Statement statement, int retries, Duration timeout,
+                                                      IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setStatement(statement), retries, timeout, key);
+    }
+
+    /**
+     * Turns idempotency keys on for the replicated state, or changes the retention. Every member must already run code
+     * that knows this transaction: one that does not ignores it, and then executes the duplicates the others refuse.
+     */
+    public CompletableFuture<Boolean> execute(IdempotencyConfig config, Duration timeout) throws InvalidTransaction {
+        return session.submit(Txn.newBuilder().setIdempotency(config).build(), 1, timeout);
+    }
+
     public Session getSession() {
         return session;
+    }
+
+    /**
+     * As {@link #execute(Call, Duration, IdempotencyKey)}, for a call that carries a value its sender reads afresh each
+     * time, such as a clock reading
+     *
+     * @param sameWriteAs the call without that value: a repeat under the key has to match it, not the call itself
+     * @param note        kept with the key, at most 64 bytes. The result's note is the one of the attempt that was
+     *                    applied
+     */
+    public CompletableFuture<CallResult> execute(Call call, Call sameWriteAs, ByteString note, Duration timeout,
+                                                 IdempotencyKey key) throws InvalidTransaction {
+        var digest = DigestAlgorithm.DEFAULT.digest(Txn.newBuilder().setCall(sameWriteAs).build().toByteString());
+        return submit(session, Txn.newBuilder()
+                                  .setCall(call)
+                                  .setIdempotencyDigest(ByteString.copyFrom(digest.getBytes()))
+                                  .setIdempotencyNote(note), 1, timeout, key);
+    }
+
+    // One logical write: the key is part of the message, so every resubmission of it carries the key
+    private static <T> CompletableFuture<T> submit(Session session, Txn.Builder txn, int retries, Duration timeout,
+                                                   IdempotencyKey key) throws InvalidTransaction {
+        Objects.requireNonNull(key, "key cannot be null");
+        var transaction = txn.setIdempotencyKey(key.bytes()).build();
+        CompletableFuture<Attempt<T>> attempts = Session.retryNesting(() -> attempt(session, transaction, timeout),
+                                                                      retries);
+        return attempts.thenCompose(Attempt::toFuture);
+    }
+
+    // One submission. "Already applied" is its final answer and must not be retried, so it does not fail the attempt
+    private static <T> CompletableFuture<Attempt<T>> attempt(Session session, Txn transaction, Duration timeout) {
+        CompletableFuture<T> submitted;
+        try {
+            submitted = session.submit(transaction, timeout);
+        } catch (InvalidTransaction e) {
+            throw new IllegalStateException("Invalid txn", e);
+        }
+        return submitted.handle(Attempt::of);
     }
 
     public Statement statement(EXECUTION execution, String sql, Object... args) {
@@ -413,6 +555,42 @@ public class Mutator {
         public CompletableFuture<List<?>> submit(Duration timeout) throws InvalidTransaction {
             CompletableFuture<?> submit = session.submit(Txn.newBuilder().setBatched(build()).build(), timeout);
             return (CompletableFuture<List<?>>) submit;
+        }
+
+        /**
+         * {@link #submit(Duration)} under an idempotency key
+         */
+        public CompletableFuture<List<?>> submit(Duration timeout, IdempotencyKey key) throws InvalidTransaction {
+            return submit(0, timeout, key);
+        }
+
+        public CompletableFuture<List<?>> submit(int retries, Duration timeout, IdempotencyKey key)
+        throws InvalidTransaction {
+            return Mutator.submit(session, Txn.newBuilder().setBatched(build()), retries, timeout, key);
+        }
+    }
+
+    private record Attempt<T>(T result, RuntimeException refused) {
+
+        @SuppressWarnings("unchecked")
+        private static <T> Attempt<T> of(T result, Throwable failure) {
+            if (failure == null) {
+                return new Attempt<>(result, null);
+            }
+            var cause = failure instanceof CompletionException && failure.getCause() != null ? failure.getCause()
+                                                                                            : failure;
+            if (cause instanceof AlreadyAppliedException applied) {
+                return applied.hasResult() ? new Attempt<>((T) applied.result(), null) : new Attempt<>(null, applied);
+            }
+            if (cause instanceof IdempotencyKeyConflictException conflict) {
+                return new Attempt<>(null, conflict);
+            }
+            throw failure instanceof CompletionException completion ? completion : new CompletionException(failure);
+        }
+
+        private CompletableFuture<T> toFuture() {
+            return refused == null ? CompletableFuture.completedFuture(result)
+                                   : CompletableFuture.failedFuture(refused);
         }
     }
 

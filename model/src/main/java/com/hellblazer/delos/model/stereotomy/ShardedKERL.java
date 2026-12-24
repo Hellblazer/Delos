@@ -11,8 +11,10 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.state.IdempotencyKey;
 import com.hellblazer.delos.state.Mutator;
 import com.hellblazer.delos.state.SqlStateMachine.CallResult;
+import com.hellblazer.delos.state.proto.Call;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.db.UniKERL;
@@ -35,6 +37,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
 /**
+ * KERL whose writes are stored procedure calls on the replicated sql state. Each write carries its own
+ * {@link IdempotencyKey}, so a resubmission of it is applied at most once while the state has idempotency keys enabled:
+ * a late retry cannot move an identifier's current key state back.
+ *
  * @author hal.hildebrand
  */
 public class ShardedKERL extends UniKERL {
@@ -50,11 +56,17 @@ public class ShardedKERL extends UniKERL {
 
     @Override
     public KeyState append(KeyEvent event) {
-        var call = mutator.call("{ ? = call stereotomy.append(?, ?, ?) }", Collections.singletonList(JDBCType.BINARY),
-                                event.getBytes(), event.getIlk(), DigestAlgorithm.DEFAULT.digestCode());
+        return append(event, IdempotencyKey.random());
+    }
+
+    /**
+     * As {@link #append(KeyEvent)}, under the caller's key: calling again with the same key and event is answered with
+     * what the first application returned
+     */
+    public KeyState append(KeyEvent event, IdempotencyKey key) {
         CompletableFuture<CallResult> submitted;
         try {
-            submitted = mutator.execute(call, timeout);
+            submitted = mutator.execute(appendCall(event), timeout, key);
         } catch (InvalidTransaction e) {
             throw new IllegalStateException(e);
         }
@@ -75,29 +87,46 @@ public class ShardedKERL extends UniKERL {
 
     @Override
     public Void append(List<AttachmentEvent> events) {
-        var call = mutator.call("{ ? = call stereotomy.appendAttachments(?) }",
-                                Collections.singletonList(JDBCType.BINARY),
-                                events.stream().map(AttachmentEvent::getBytes).toList());
-        CompletableFuture<CallResult> submitted;
+        return append(events, IdempotencyKey.random());
+    }
+
+    /**
+     * As {@link #append(List)}, under the caller's key
+     */
+    public Void append(List<AttachmentEvent> events, IdempotencyKey key) {
         try {
-            submitted = mutator.execute(call, timeout);
+            mutator.execute(attachmentsCall(events), timeout, key).get();
         } catch (InvalidTransaction e) {
             throw new StatusRuntimeException(Status.INVALID_ARGUMENT);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         return null;
     }
 
     @Override
     public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
+        return append(events, attachments, IdempotencyKey.random());
+    }
+
+    /**
+     * As {@link #append(List, List)}, under the caller's key, which names the key events and the attachments together
+     */
+    public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments, IdempotencyKey key) {
         var batch = mutator.batch();
         for (KeyEvent event : events) {
-            batch.execute(
-            mutator.call("{ ? = call stereotomy.append(?, ?, ?) }", Collections.singletonList(JDBCType.BINARY),
-                         event.getBytes(), event.getIlk(), DigestAlgorithm.DEFAULT.digestCode()));
+            batch.execute(appendCall(event));
+        }
+        if (!attachments.isEmpty()) {
+            // after the events they are attached to
+            batch.execute(attachmentsCall(attachments));
         }
         try {
-            return batch.submit(timeout)
+            return batch.submit(timeout, key)
                         .thenApply(results -> results.stream()
+                                                     .limit(events.size())
                                                      .map(result -> (CallResult) result)
                                                      .map(cr -> cr.get(0))
                                                      .map(o -> (byte[]) o)
@@ -147,6 +176,16 @@ public class ShardedKERL extends UniKERL {
             Thread.currentThread().interrupt();
         }
         return null;
+    }
+
+    private Call appendCall(KeyEvent event) {
+        return mutator.call("{ ? = call stereotomy.append(?, ?, ?) }", Collections.singletonList(JDBCType.BINARY),
+                            event.getBytes(), event.getIlk(), getDigestAlgorithm().digestCode());
+    }
+
+    private Call attachmentsCall(List<AttachmentEvent> events) {
+        return mutator.call("{ ? = call stereotomy.appendAttachments(?) }", Collections.singletonList(JDBCType.BINARY),
+                            events.stream().map(AttachmentEvent::getBytes).toList());
     }
 
     private KeyState_ keyStateOf(byte[] b) throws InvalidProtocolBufferException {

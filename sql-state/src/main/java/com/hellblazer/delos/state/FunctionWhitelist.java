@@ -8,6 +8,9 @@
 package com.hellblazer.delos.state;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -39,6 +42,26 @@ public class FunctionWhitelist {
         "\\b([A-Z_][A-Z0-9_]*)\\s*\\(",
         Pattern.CASE_INSENSITIVE
     );
+
+    // Literals and quoted identifiers are one token each, so nothing inside them is read as syntax
+    private static final Pattern TOKEN = Pattern.compile(
+        "'(?:[^']++|'')*+'|\"(?:[^\"]++|\"\")*+\"|[\\p{L}\\p{N}_$]++|\\S"
+    );
+
+    // The words that may stand between CREATE and TABLE, VIEW or INDEX
+    private static final Set<String> CREATE_MODIFIERS = Set.of("OR", "REPLACE", "FORCE", "CACHED", "MEMORY", "TEMPORARY",
+                                                               "TEMP", "LOCAL", "GLOBAL", "MATERIALIZED", "UNIQUE",
+                                                               "HASH", "SPATIAL", "NULLS", "DISTINCT");
+
+    // The words that make up the names of column types
+    private static final Set<String> TYPE_WORDS = Set.of("INTEGER", "INT", "BIGINT", "SMALLINT", "TINYINT", "DECIMAL",
+                                                         "DEC", "NUMERIC", "NUMBER", "DECFLOAT", "FLOAT", "REAL",
+                                                         "DOUBLE", "PRECISION", "CHARACTER", "CHAR", "VARCHAR",
+                                                         "VARCHAR_IGNORECASE", "VARCHAR_CASESENSITIVE", "NCHAR",
+                                                         "NVARCHAR", "NATIONAL", "VARYING", "LARGE", "OBJECT", "CLOB",
+                                                         "NCLOB", "BLOB", "BINARY", "VARBINARY", "DATE", "TIME",
+                                                         "TIMESTAMP", "DATETIME", "BOOLEAN", "BIT", "ARRAY", "UUID",
+                                                         "JSON", "GEOMETRY", "ENUM", "JAVA_OBJECT", "OTHER");
 
     /**
      * FORBIDDEN FUNCTIONS - Non-deterministic operations.
@@ -163,6 +186,18 @@ public class FunctionWhitelist {
      * @throws SQLException if forbidden functions found or if sql is null
      */
     public static void validate(String sql) throws SQLException {
+        validate(sql, false);
+    }
+
+    /**
+     * Validates, reading the parentheses of table, index and view DDL as syntax rather than as calls if asked to. What
+     * an SQL statement may run is replicated behaviour, so members ask for this only once they all can.
+     *
+     * @param sql     SQL statement to validate
+     * @param readDdl whether to recognise the column lists and type lengths of DDL
+     * @throws SQLException if forbidden functions found or if sql is null
+     */
+    static void validate(String sql, boolean readDdl) throws SQLException {
         if (sql == null || sql.isBlank()) {
             throw new SQLException("SQL statement cannot be null or empty");
         }
@@ -198,6 +233,8 @@ public class FunctionWhitelist {
             }
         }
 
+        Set<Integer> syntax = readDdl ? ddlSyntax(sql) : Set.of();
+
         // Extract all function calls (with parentheses) from SQL
         Matcher matcher = FUNCTION_PATTERN.matcher(sql);
         while (matcher.find()) {
@@ -230,6 +267,11 @@ public class FunctionWhitelist {
                 ));
             }
 
+            // Skip a name that DDL syntax puts before a parenthesis
+            if (syntax.contains(position)) {
+                continue;
+            }
+
             // Skip if it's a table name (after FROM, JOIN, or INTO)
             if (before.matches(".*\\b(FROM|JOIN|INTO)\\s*$")) {
                 continue;
@@ -255,6 +297,65 @@ public class FunctionWhitelist {
                 ));
             }
         }
+    }
+
+    /**
+     * Where, in a single CREATE TABLE, INDEX or VIEW or ALTER TABLE statement, a name is followed by a parenthesis that
+     * belongs to the DDL: a column list, a constraint or the length of a column's type. This is not a parser; whatever
+     * it does not recognise is left to be read as a call.
+     *
+     * @return the offsets in the statement of those names
+     */
+    private static Set<Integer> ddlSyntax(String sql) {
+        var ddl = new Ddl(sql);
+        if (ddl.tokens.isEmpty()) {
+            return Set.of();
+        }
+        if (ddl.is(0, "CREATE")) {
+            var i = 1;
+            while (CREATE_MODIFIERS.contains(ddl.at(i))) {
+                i++;
+            }
+            var kind = ddl.at(i);
+            i = ddl.skip(i + 1, "IF", "NOT", "EXISTS");
+            switch (kind) {
+                case "TABLE" -> {
+                    var name = ddl.name(i);
+                    if (ddl.mark(name, name + 1)) {
+                        ddl.columns(name + 1);
+                        ddl.constraints();
+                    }
+                }
+                case "VIEW" -> {
+                    var name = ddl.name(i);
+                    ddl.mark(name, name + 1);
+                }
+                case "INDEX" -> {
+                    var on = ddl.is(i, "ON") ? i : ddl.name(i) + 1;
+                    if (ddl.is(on, "ON")) {
+                        var table = ddl.name(on + 1);
+                        ddl.mark(table, table + 1);
+                    }
+                }
+                default -> {
+                }
+            }
+        } else if (ddl.is(0, "ALTER") && ddl.is(1, "TABLE")) {
+            var action = ddl.name(ddl.skip(2, "IF", "EXISTS")) + 1;
+            if (ddl.is(action, "ADD")) {
+                if (ddl.mark(action, action + 1)) {
+                    ddl.columns(action + 1);
+                } else {
+                    var column = ddl.skip(ddl.skip(action + 1, "COLUMN"), "IF", "NOT", "EXISTS");
+                    ddl.type(column + 1);
+                }
+            } else if (ddl.is(action, "ALTER")) {
+                var column = ddl.skip(ddl.skip(action + 1, "COLUMN"), "IF", "EXISTS");
+                ddl.type(ddl.skip(ddl.skip(column + 1, "SET", "DATA", "TYPE"), "TYPE"));
+            }
+            ddl.constraints();
+        }
+        return ddl.syntax;
     }
 
     /**
@@ -303,5 +404,120 @@ public class FunctionWhitelist {
      */
     public static Set<String> getAllowedFunctions() {
         return Set.copyOf(ALLOWED_FUNCTIONS);
+    }
+
+    /**
+     * The tokens of one DDL statement, and the names found to be syntax
+     */
+    private static class Ddl {
+        private final List<String>  tokens  = new ArrayList<>();
+        private final List<Integer> offsets = new ArrayList<>();
+        private final Set<Integer>  syntax  = new HashSet<>();
+
+        // A statement with a comment, a second statement or quoting that is not read here has no tokens
+        private Ddl(String sql) {
+            var matcher = TOKEN.matcher(sql);
+            var end = -1;
+            while (matcher.find()) {
+                var token = matcher.group().toUpperCase();
+                var comment = matcher.start() == end && (token.equals("-") && last().equals("-") || (
+                token.equals("*") || token.equals("/")) && last().equals("/"));
+                if (comment || last().equals(";") || token.contains("$$") || token.equals("`") || token.equals("'")
+                || token.equals("\"")) {
+                    tokens.clear();
+                    return;
+                }
+                tokens.add(token);
+                offsets.add(matcher.start());
+                end = matcher.end();
+            }
+        }
+
+        private String last() {
+            return tokens.isEmpty() ? "" : tokens.getLast();
+        }
+
+        private String at(int i) {
+            return i >= 0 && i < tokens.size() ? tokens.get(i) : "";
+        }
+
+        // Every item of the column list opened at the parenthesis: a column's name, then perhaps its type
+        private void columns(int open) {
+            var depth = 0;
+            for (var i = open; i < tokens.size(); i++) {
+                var token = at(i);
+                if (token.equals("(")) {
+                    depth++;
+                } else if (token.equals(")")) {
+                    depth--;
+                }
+                if (depth == 0) {
+                    return;
+                }
+                if (i == open || depth == 1 && token.equals(",")) {
+                    type(i + 2);
+                }
+            }
+        }
+
+        private void constraints() {
+            for (var i = 0; i < tokens.size(); i++) {
+                switch (at(i)) {
+                    case "CHECK", "UNIQUE", "DEFAULT" -> mark(i, i + 1);
+                    case "KEY" -> {
+                        if (is(i - 1, "PRIMARY") || is(i - 1, "FOREIGN")) {
+                            mark(i, i + 1);
+                        }
+                    }
+                    case "REFERENCES" -> {
+                        var table = name(i + 1);
+                        mark(table, table + 1);
+                    }
+                    default -> {
+                    }
+                }
+            }
+        }
+
+        private boolean is(int i, String word) {
+            return at(i).equals(word);
+        }
+
+        // Record the name as syntax if a parenthesis follows it
+        private boolean mark(int name, int open) {
+            if (!is(open, "(") || name >= tokens.size()) {
+                return false;
+            }
+            syntax.add(offsets.get(name));
+            return true;
+        }
+
+        // The last token of the, perhaps qualified, name that starts here
+        private int name(int i) {
+            while (is(i + 1, ".")) {
+                i += 2;
+            }
+            return i;
+        }
+
+        private int skip(int i, String... words) {
+            for (var w = 0; w < words.length; w++) {
+                if (!is(i + w, words[w])) {
+                    return i;
+                }
+            }
+            return i + words.length;
+        }
+
+        // The words of a type that starts here: the last of them may take a length in parentheses
+        private void type(int from) {
+            var i = from;
+            while (TYPE_WORDS.contains(at(i))) {
+                i++;
+            }
+            if (i > from) {
+                mark(i - 1, i);
+            }
+        }
     }
 }
