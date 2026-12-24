@@ -277,6 +277,8 @@ public class DelosNode {
                 .setMember((SigningMember) member)
                 .setCommunications(communications)
                 .setProcessor(processor)
+                // the processor keeps no state, so a checkpoint has none to restore
+                .setRestorer(com.hellblazer.delos.choam.Parameters.RuntimeParameters.NOOP_RESTORER)
                 .setContext(choamContext)
                 .build()));
 
