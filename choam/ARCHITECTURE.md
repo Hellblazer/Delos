@@ -96,7 +96,7 @@ choam/
 6. Pending bounded: `pending.size() <= maxPendingBlocks` (DoS prevention)
 
 **CommitteeStateHolder** (2):
-7. Committee state machine: `null → Formation → Administration ↔ Synchronizer`
+7. Committee state machine: `null → Formation → Administration ↔ Synchronizer`, and `Formation → null` when a bootstrap attempt is abandoned
 8. Committee never null after genesis block acceptance
 
 **ControlStateHolder** (1):
