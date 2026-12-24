@@ -974,20 +974,21 @@ public class CHOAM implements ConsensusEngine {
             blockChainState.addPending(newest);
         }
 
+        if (attempt >= params.maxSyncAttempts()) {
+            // As a failed bootstrap: onFailure is completed and the node stops
+            log.error("Cannot join after {} attempts, the last from anchor: {} height: {} because: {} on: {}", attempt,
+                      anchor.hash, anchor.height(), cause.getMessage(), params.member().getId());
+            transitions.fail();
+            return;
+        }
+        log.warn("Cannot complete anchor: {} height: {}, discarding it: attempt: {} of: {} because: {} on: {}",
+                 anchor.hash, anchor.height(), attempt, params.maxSyncAttempts(), cause.getMessage(),
+                 params.member().getId());
+
         var formation = committeeState.getCommittee();
         committeeState.setCommittee(null);
         if (formation != null) {
             formation.complete();
-        }
-
-        if (attempt < params.maxSyncAttempts()) {
-            log.warn("Cannot complete anchor: {} height: {}, discarding it: attempt: {} of: {} because: {} on: {}",
-                     anchor.hash, anchor.height(), attempt, params.maxSyncAttempts(), cause.getMessage(),
-                     params.member().getId());
-        } else {
-            log.error(
-            "Cannot complete anchor: {} height: {} and {} attempts have been made, no longer synchronizing: {} on: {}",
-            anchor.hash, anchor.height(), attempt, cause.getMessage(), params.member().getId());
         }
         transitions.synchronizationFailed();
     }

@@ -30,10 +30,6 @@ public class CombinerFSM implements Combine {
 
     @Override
     public void anchor() {
-        if (bootstrapExhausted()) {
-            choam.blockChainState().getPendingQueue().poll(); // no anchor will be taken, keep the queue from filling
-            return;
-        }
         HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
         if (anchor == null) {
             return;
@@ -75,7 +71,7 @@ public class CombinerFSM implements Combine {
 
     @Override
     public void awaitSynchronization() {
-        if (!choam.controlState().isStarted() || bootstrapExhausted()) {
+        if (!choam.controlState().isStarted()) {
             return;
         }
         HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
@@ -143,12 +139,6 @@ public class CombinerFSM implements Combine {
     @Override
     public void rotateViewKeys() {
         choam.rotateViewKeys();
-    }
-
-    /** As many consecutive bootstraps have been abandoned as synchronization attempts are allowed */
-    private boolean bootstrapExhausted() {
-        return choam.asyncOperationState().getBootstrapRestarts() > 0
-        && choam.asyncOperationState().getBootstrapRestarts() >= choam.params().maxSyncAttempts();
     }
 
     private void synchronizationFailed() {

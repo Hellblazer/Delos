@@ -278,6 +278,17 @@ public class JoinerResynchronizationTest {
         assertSynchronized(stale, current);
     }
 
+    @Test
+    public void failsAndStopsWhenTheBoundIsExhausted() {
+        assertExhausts(3);
+    }
+
+    @Test
+    public void failsAndStopsWhenTheDefaultBoundIsExhausted() {
+        attempts = null;
+        assertExhausts(Parameters.newBuilder().getMaxSyncAttempts());
+    }
+
     /** One member's word is not taken, and an anchor chain which cannot be completed is not the joiner's failure */
     @Test
     public void anAnchorChainThatDoesNotLinkIsTriedAgain() {
