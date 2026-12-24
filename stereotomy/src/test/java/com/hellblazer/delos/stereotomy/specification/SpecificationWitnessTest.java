@@ -10,8 +10,10 @@ package com.hellblazer.delos.stereotomy.specification;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
@@ -70,6 +72,13 @@ public class SpecificationWitnessTest {
         }
         identifier.rotate(RotationSpecification.newBuilder().setWitnessThreshold(3));
         assertEquals(3, identifier.getWitnessThreshold());
+    }
+
+    @Test
+    public void aClonedInteractionHasItsOwnSeals() {
+        var specification = InteractionSpecification.newBuilder();
+        specification.clone().addAllSeals(List.of(Seal.DigestSeal.construct(DigestAlgorithm.DEFAULT.getLast())));
+        assertTrue(specification.getSeals().isEmpty());
     }
 
     @Test

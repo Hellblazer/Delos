@@ -26,6 +26,11 @@ import com.hellblazer.delos.cryptography.SigningThreshold.Weighted.WeightedImpl;
  *
  */
 public interface SigningThreshold {
+    /**
+     * The largest denominator of a weight. The common denominator of a sum grows with each new denominator in it, and
+     * others choose the weights
+     */
+    int MAX_DENOMINATOR = 1000;
 
     interface Unweighted extends SigningThreshold {
 
@@ -145,7 +150,7 @@ public interface SigningThreshold {
     public static boolean thresholdMet(SigningThreshold.Weighted threshold, int[] indexes) {
         requireNonNull(indexes);
 
-        if (indexes.length == 0) {
+        if (indexes.length == 0 || !summable(threshold)) {
             return false;
         }
 
@@ -176,15 +181,20 @@ public interface SigningThreshold {
     }
 
     /**
-     * @return true if every weight is positive and each group of them sums to at least 1, so that all of the keys
-     * together meet the threshold
+     * @return true if every weight is positive with a denominator of at most {@link #MAX_DENOMINATOR}, and each group of
+     * them sums to at least 1, so that all of the keys together meet the threshold
      */
     public static boolean satisfiable(SigningThreshold.Weighted threshold) {
-        return threshold.getWeights().length > 0 && Stream.of(threshold.getWeights())
-                                                          .allMatch(group -> Stream.of(group)
-                                                                                   .allMatch(w -> w.numerator() > 0
-                                                                                   && w.denominator().orElse(1) > 0)
-                                                          && sumGreaterThanOrEqualToOne(group));
+        return threshold.getWeights().length > 0 && summable(threshold) && Stream.of(threshold.getWeights())
+                                                                                 .allMatch(
+                                                                                 g -> sumGreaterThanOrEqualToOne(g));
+    }
+
+    private static boolean summable(SigningThreshold.Weighted threshold) {
+        return Stream.of(threshold.getWeights()).flatMap(Stream::of).allMatch(w -> {
+            int denominator = w.denominator().orElse(1);
+            return w.numerator() > 0 && denominator > 0 && denominator <= MAX_DENOMINATOR;
+        });
     }
 
     public static SigningThreshold.Unweighted unweighted(int threshold) {

@@ -86,20 +86,23 @@ public class WeightedThresholdTest {
     @Test
     public void weightsThatCannotBeMetAreRefused() {
         for (var threshold : List.of(of(1, 4, 1, 4, 1, 4), of(-1, 2, 2, 1, 1, 1), of(1, -2, 2, 1, 1, 1),
-                                     of(0, 1, 1, 1, 1, 1))) {
+                                     of(0, 1, 1, 1, 1, 1), of(1, MAX_DENOMINATOR + 1, 1, 1, 1, 1))) {
             var event = inception(threshold, 3);
             assertThrows(InvalidKeyEventException.class, () -> new MemKERL(DigestAlgorithm.DEFAULT).append(event));
         }
     }
 
     @Test
-    public void weightsOfLargeDenominatorsAreSummed() {
-        var threshold = of(1, 2147483647, 1, 2147483629, 1, 1);
-        assertNotNull(new MemKERL(DigestAlgorithm.DEFAULT).append(inception(threshold, 3)));
+    public void weightsWhoseCommonDenominatorIsLargeAreSummed() {
+        // more than an int holds
+        var threshold = of(1, 997, 1, 991, 1, 983, 976, 977);
+        assertTrue(satisfiable(threshold));
+        assertTrue(thresholdMet(threshold, new int[] { 0, 1, 2, 3 }));
+        assertFalse(thresholdMet(threshold, new int[] { 0, 1, 2 }));
     }
 
     // Weights as another member may send them, which the factory methods refuse
-    private static SigningThreshold of(int... fractions) {
+    private static Weighted of(int... fractions) {
         var weights = new Weight[fractions.length / 2];
         for (int i = 0; i < weights.length; i++) {
             weights[i] = new Weight.WeightImpl(fractions[2 * i], fractions[2 * i + 1]);
