@@ -97,7 +97,7 @@ public class Ethereal {
     private Ethereal(String label, Config conf, int maxSerializedSize, DataSource ds,
                      BiConsumer<Boolean, List<Unit>> toPreblock, Consumer<Integer> newEpochAction,
                      Verifier[] verifiers, BlacklistStore blacklistStore, EtherealMetrics metrics) {
-        if (!Dag.validate(conf.nProc())) {
+        if (!Dag.validate(conf.nProc(), conf.bias())) {
             throw new IllegalArgumentException("Invalid # of processes, unable to build quorum: " + conf.nProc());
         }
         this.config = conf;
@@ -570,7 +570,7 @@ public class Ethereal {
         }
         // signatures are verified outside the lock, and only as many as are still needed
         for (var u : missing.getUnitsList()) {
-            if (counted.cardinality() > Dag.threshold(config.nProc())) {
+            if (counted.cardinality() > config.toleranceLevel()) {
                 break;
             }
             final var creator = dealerOf(u, id, counted);
@@ -584,7 +584,7 @@ public class Ethereal {
                 return epochs.get(id);
             }
             dealers.or(counted);
-            if (dealers.cardinality() <= Dag.threshold(config.nProc())) {
+            if (dealers.cardinality() <= config.toleranceLevel()) {
                 return null;
             }
         }
@@ -610,7 +610,7 @@ public class Ethereal {
             counted.or(farDealers);
         }
         for (var u : missing.getUnitsList()) {
-            if (counted.cardinality() > Dag.threshold(config.nProc())) {
+            if (counted.cardinality() > config.toleranceLevel()) {
                 break;
             }
             final var creator = dealerOf(u, id, counted);
@@ -623,7 +623,7 @@ public class Ethereal {
                 return;
             }
             farDealers.or(counted);
-            if (farDealers.cardinality() <= Dag.threshold(config.nProc())) {
+            if (farDealers.cardinality() <= config.toleranceLevel()) {
                 return;
             }
         }
