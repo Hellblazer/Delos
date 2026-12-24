@@ -152,12 +152,12 @@ public class IdentifierSpecification<D extends Identifier> {
 
     public static class Builder<D extends Identifier> implements Cloneable {
 
-        private final EnumSet<ConfigurationTrait> configurationTraits           = EnumSet.noneOf(
+        private       EnumSet<ConfigurationTrait> configurationTraits           = EnumSet.noneOf(
         ConfigurationTrait.class);
-        private final List<PublicKey>             keys                          = new ArrayList<>();
-        private final List<PublicKey>             nextKeys                      = new ArrayList<>();
+        private       List<PublicKey>             keys                          = new ArrayList<>();
+        private       List<PublicKey>             nextKeys                      = new ArrayList<>();
         private final DigestAlgorithm             nextKeysAlgorithm             = DigestAlgorithm.BLAKE3_256;
-        private final List<BasicIdentifier>       witnesses                     = new ArrayList<>();
+        private       List<BasicIdentifier>       witnesses                     = new ArrayList<>();
         private       Class<? extends Identifier> derivation                    = SelfAddressingIdentifier.class;
         private       DigestAlgorithm             identifierDigestAlgorithm     = DigestAlgorithm.BLAKE3_256;
         private       SigningThreshold            nextSigningThreshold;
@@ -280,6 +280,11 @@ public class IdentifierSpecification<D extends Identifier> {
             } catch (CloneNotSupportedException e) {
                 throw new IllegalStateException(e);
             }
+            // a clone that is given keys or witnesses must not give them to the builder it was made from
+            clone.configurationTraits = EnumSet.copyOf(configurationTraits);
+            clone.keys = new ArrayList<>(keys);
+            clone.nextKeys = new ArrayList<>(nextKeys);
+            clone.witnesses = new ArrayList<>(witnesses);
             return clone;
         }
 
@@ -427,7 +432,7 @@ public class IdentifierSpecification<D extends Identifier> {
         }
 
         public Builder<D> setWitnesses(List<BasicIdentifier> witnesses) {
-            witnesses.addAll(requireNonNull(witnesses));
+            this.witnesses = new ArrayList<>(requireNonNull(witnesses));
             return this;
         }
 

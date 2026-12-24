@@ -15,7 +15,7 @@ import java.util.Optional;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
-import org.apache.commons.math3.fraction.Fraction;
+import org.apache.commons.math3.fraction.BigFraction;
 
 import com.hellblazer.delos.cryptography.SigningThreshold.Weighted.Weight;
 import com.hellblazer.delos.cryptography.SigningThreshold.Weighted.Weight.WeightImpl;
@@ -159,7 +159,7 @@ public interface SigningThreshold {
 
         var index = 0;
         for (var clause : threshold.getWeights()) {
-            var accumulator = Fraction.ZERO;
+            var accumulator = BigFraction.ZERO;
             for (var weight : clause) {
                 if (sats[index]) {
                     accumulator = accumulator.add(fraction(weight));
@@ -167,12 +167,24 @@ public interface SigningThreshold {
                 index++;
             }
 
-            if (accumulator.compareTo(Fraction.ONE) < 0) {
+            if (accumulator.compareTo(BigFraction.ONE) < 0) {
                 return false;
             }
         }
 
         return true;
+    }
+
+    /**
+     * @return true if every weight is positive and each group of them sums to at least 1, so that all of the keys
+     * together meet the threshold
+     */
+    public static boolean satisfiable(SigningThreshold.Weighted threshold) {
+        return threshold.getWeights().length > 0 && Stream.of(threshold.getWeights())
+                                                          .allMatch(group -> Stream.of(group)
+                                                                                   .allMatch(w -> w.numerator() > 0
+                                                                                   && w.denominator().orElse(1) > 0)
+                                                          && sumGreaterThanOrEqualToOne(group));
     }
 
     public static SigningThreshold.Unweighted unweighted(int threshold) {
@@ -234,12 +246,12 @@ public interface SigningThreshold {
         return new WeightedImpl(weightGroups);
     }
 
-    private static Fraction fraction(Weight weight) {
+    private static BigFraction fraction(Weight weight) {
         if (weight.denominator().isEmpty()) {
-            return new Fraction(weight.numerator());
+            return new BigFraction(weight.numerator());
         }
 
-        return new Fraction(weight.numerator(), weight.denominator().get());
+        return new BigFraction(weight.numerator(), weight.denominator().get());
     }
 
     private static boolean[] prefillSats(int count) {
@@ -249,12 +261,12 @@ public interface SigningThreshold {
     }
 
     private static boolean sumGreaterThanOrEqualToOne(Weight[] weights) {
-        var sum = Fraction.ZERO;
+        var sum = BigFraction.ZERO;
         for (var w : weights) {
             // noinspection ObjectAllocationInLoop
             sum = sum.add(fraction(w));
         }
 
-        return sum.compareTo(Fraction.ONE) >= 0;
+        return sum.compareTo(BigFraction.ONE) >= 0;
     }
 }

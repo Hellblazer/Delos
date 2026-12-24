@@ -34,6 +34,7 @@ import org.h2.mvstore.MVStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.TemporalAmount;
@@ -217,8 +218,8 @@ public class LeydenJar {
     }
 
     public void unbind(Key keyAndToken) {
-        var key = keyAndToken.toByteArray();
-        var hash = algorithm.digest(key);
+        // The members that bind() gave the binding to are those of the digest of the key alone
+        var hash = algorithm.digest(keyAndToken.getKey());
         log.info("Unbind: {} on: {}", hash, member.getId());
         Instant timedOut = Instant.now().plus(operationTimeout);
         Supplier<Boolean> isTimedOut = () -> Instant.now().isAfter(timedOut);
@@ -406,9 +407,12 @@ public class LeydenJar {
             var successors = context.successors(member.getId(), m -> true, member);
             Collections.shuffle(successors);
             successors.forEach(i -> {
-                var link = reconComms.connect(i.m());
-                if (link != null) {
-                    reconcile(reconcile(link, i.ring()), link);
+                try (var link = reconComms.connect(i.m())) {
+                    if (link != null) {
+                        reconcile(reconcile(link, i.ring()), link);
+                    }
+                } catch (IOException e) {
+                    log.debug("Error closing link to: {} on: {}", i.m().getId(), member.getId(), e);
                 }
                 try {
                     Thread.sleep(duration.toMillis());

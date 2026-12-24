@@ -28,6 +28,7 @@ import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -414,6 +415,14 @@ public class BoundedEpidemicGossip {
         }
     }
 
+    private void close(Gossip link) {
+        try {
+            link.close();
+        } catch (IOException e) {
+            log.debug("Error closing link to: {} on: {}", link.getMember().getId(), member.getId(), e);
+        }
+    }
+
     private void oneRound(Duration duration, ScheduledExecutorService scheduler) {
         if (!started.get()) {
             return;
@@ -431,7 +440,14 @@ public class BoundedEpidemicGossip {
                     .map(i -> CompletableFuture.supplyAsync(() -> {
                         var link = comm.connect(i.m());
                         if (link == null) return null;
-                        var g = gossipRound(link, i.ring());
+                        Reconcile g = null;
+                        try {
+                            g = gossipRound(link, i.ring());
+                        } finally {
+                            if (g == null) {
+                                close(link);
+                            }
+                        }
                         return g != null ? new GossipResult(g, link, i.ring()) : null;
                     }, executor))
                     .toList();
@@ -446,7 +462,11 @@ public class BoundedEpidemicGossip {
                     try {
                         var result = future.join();
                         if (result != null) {
-                            handle(result.reconcile, result.link, result.ring, startNanos);
+                            try {
+                                handle(result.reconcile, result.link, result.ring, startNanos);
+                            } finally {
+                                close(result.link);
+                            }
                             successCount++;
                         } else {
                             failCount++;

@@ -62,7 +62,6 @@ import java.sql.*;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -170,31 +169,15 @@ public class SqlStateMachine {
     private final ScriptCompiler                compiler       = new ScriptCompiler();
     private final JdbcConnection                connection;
     private final AtomicReference<Current>      currentBlock   = new AtomicReference<>();
-    private final AtomicReference<SecureRandom> entropy        = new AtomicReference<>();
     private final AtomicReference<Current>      executingBlock = new AtomicReference<>();
     private final TxnExec                       executor       = new TxnExec();
     /**
-     * Guard to ensure secureEntropy is not used before seeding.
+     * The secure random of the block that executes, null before the first block.
      * <p>
-     * CRITICAL: This prevents non-deterministic self-seeding. If SecureRandom is accessed
-     * before the first begin() call seeds it, SHA1PRNG will self-seed from /dev/random,
-     * making replicas diverge. This guard fails-fast if code attempts to use unseeded entropy.
-     * <p>
-     * Related: Delos-a0mt (SecureRandom seeding guard and validation)
-     */
-    private final AtomicBoolean                 seeded         = new AtomicBoolean(false);
-    /**
-     * Deterministic secure random for replica synchronization.
-     * <p>
-     * CRITICAL: This instance is seeded with block hashes via begin() to ensure all replicas
-     * produce identical random values. The determinism relies on:
-     * 1. All replicas create SecureRandom.getInstance("SHA1PRNG") identically
-     * 2. setSeed() is called with same block hash sequence across all replicas
-     * 3. All replicas generate same number of random values per block (CHOAM guarantees this)
-     * 4. This instance is NEVER used before the first begin() call (enforced by seeded guard)
-     * <p>
-     * SHA1PRNG.setSeed() supplements internal state deterministically - as long as all replicas
-     * start from getInstance() and follow the same setSeed() sequence, they remain synchronized.
+     * Every block has an instance of its own, seeded with nothing but the hash of the block. SHA1PRNG.setSeed()
+     * supplements the state of an instance that is in use. One instance for all blocks would give a member values that
+     * depend on every block it has executed since it started, and a member that was restarted, or that joined from a
+     * checkpoint, has not executed the same ones.
      * <p>
      * <strong>JVM COMPATIBILITY VALIDATION:</strong>
      * SqlStateMachine validates JVM compatibility at construction via {@link #validateJvmCompatibility()}.
@@ -213,11 +196,11 @@ public class SqlStateMachine {
      *   <li>Runtime validation at startup detects incompatible configurations</li>
      * </ul>
      * <p>
-     * See SecureRandomDeterminismTest and SqlStateMachineEntropyPatternTest for verification.
+     * See SecureRandomDeterminismTest for verification.
      * <p>
-     * Related: Delos-a0mt (SecureRandom seeding guard), Delos-rjtp (JVM validation)
+     * Related: Delos-rjtp (JVM validation)
      */
-    private final SecureRandom                  secureEntropy;
+    private final AtomicReference<SecureRandom> entropy        = new AtomicReference<>();
     private final EventTrampoline               trampoline     = new EventTrampoline();
     private final String                        url;
     private final Digest                        id;
@@ -225,15 +208,6 @@ public class SqlStateMachine {
     private       PreparedStatement             deleteEvents;
     private       PreparedStatement             getEvents;
     private       PreparedStatement             updateCurrent;
-
-    {
-        try {
-            // Create deterministic random instance - MUST NOT be used before first begin() call
-            secureEntropy = SecureRandom.getInstance("SHA1PRNG");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("Unable to get SHA1PRNG secure random instance", e);
-        }
-    }
 
     /**
      * Validate JVM compatibility for Byzantine fault tolerance.
@@ -443,33 +417,33 @@ public class SqlStateMachine {
         trampoline.deregister();
     }
 
+    /**
+     * @return the function that restores the state of a checkpoint. It throws IllegalStateException if the whole of the
+     * state was not restored: this member then has a part of the state, or none, and must not execute the blocks after
+     * the checkpoint
+     */
     public BiConsumer<HashedBlock, CheckpointState> getBootstrapper() {
         return (block, state) -> {
             begin(block.height(), block.hash);
             withContext(() -> {
-                String rndm = UUID.randomUUID().toString();
+                var temp = new File(checkpointDirectory,
+                                    String.format("checkpoint-%s--%s.sql", block.height(), UUID.randomUUID()));
                 try (java.sql.Statement statement = connection().createStatement()) {
-                    File temp = new File(checkpointDirectory,
-                                         String.format("checkpoint-%s--%s.sql", block.height(), rndm));
-                    try {
-                        state.assemble(temp);
-                    } catch (IOException e) {
-                        log.error("unable to assemble checkpoint: {} into: {} on: {}", block.height(), temp, id, e);
-                        return;
-                    }
-                    try {
-                        log.info("Restoring checkpoint: {} on: {}", block.height(), id);
-                        statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath()));
-                        log.info("Restored from checkpoint: {}", block.height());
-                        statement.close();
-                        initializeStatements();
-                        endBlock(block.height(), block.hash);
-                    } catch (SQLException e) {
-                        log.error("unable to restore checkpoint: {} on: {}", block.height(), id, e);
-                    }
-                } catch (SQLException e) {
-                    log.error("unable to restore from checkpoint: {} on: {}", block.height(), id, e);
+                    state.assemble(temp);
+                    log.info("Restoring checkpoint: {} on: {}", block.height(), id);
+                    statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath()));
+                    log.info("Restored from checkpoint: {}", block.height());
+                    initializeStatements();
+                    // the script has the block the checkpoint was made of
+                    updateCurrent(block.height(), block.hash, -1, Digest.NONE);
+                } catch (IOException | SQLException e) {
+                    throw new IllegalStateException(
+                    "Unable to restore checkpoint: %s on: %s".formatted(block.height(), id), e);
+                } finally {
+                    temp.delete();
                 }
+                endBlock(block.height(), block.hash);
+                return null;
             });
         };
     }
@@ -833,11 +807,7 @@ public class SqlStateMachine {
      * This ensures all replicas produce identical random values when SQL code uses
      * RAND(), RANDOM_UUID(), or other random functions.
      * <p>
-     * The seeding pattern relies on SHA1PRNG.setSeed() mixing the seed into internal
-     * state deterministically. All replicas maintain synchronized state by:
-     * 1. Processing blocks in same order (CHOAM consensus guarantee)
-     * 2. Calling setSeed() with identical block hashes
-     * 3. Generating same number of random values per block (deterministic execution)
+     * What a block draws depends on that block only, and not on the blocks this member executed before it.
      */
     private void begin(ULong height, Digest blkHash) {
         final var session = getSession();
@@ -848,11 +818,22 @@ public class SqlStateMachine {
         // Seed H2 session random for RAND() function
         session.getRandom().setSeed(new DigestHasher(blkHash, height.longValue()).identityHash());
         // Seed secure entropy for RANDOM_UUID() and crypto operations
-        secureEntropy.setSeed(blkHash.getBytes());
-        // Mark as seeded to prevent non-deterministic self-seeding (Delos-a0mt)
-        seeded.set(true);
-        entropy.set(secureEntropy);
-        clock.incrementHeight();
+        entropy.set(seededWith(blkHash));
+        // The clock of a member that starts at a later block than the genesis has the height of those that did not
+        do {
+            clock.incrementHeight();
+        } while (clock.getHeight() <= height.longValue());
+    }
+
+    private static SecureRandom seededWith(Digest hash) {
+        try {
+            var random = SecureRandom.getInstance("SHA1PRNG");
+            // the first seed of an instance is its whole state
+            random.setSeed(hash.getBytes());
+            return random;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("Unable to get SHA1PRNG secure random instance", e);
+        }
     }
 
     private void beginBlock(ULong height, Digest hash) {
@@ -1165,19 +1146,8 @@ public class SqlStateMachine {
     }
 
     private <T> T withContext(Callable<T> action) {
-        // Guard against using unseeded SecureRandom (Delos-a0mt)
-        // If entropy is set but not seeded, we risk non-deterministic self-seeding
-        SecureRandom entropyInstance = entropy.get();
-        if (entropyInstance != null && !seeded.get()) {
-            throw new IllegalStateException(
-                "SecureRandom accessed before seeding. Must call begin() first to seed with block hash. " +
-                "This guard prevents non-deterministic self-seeding from /dev/random, which would " +
-                "cause replica state divergence in Byzantine fault tolerance. See Delos-a0mt."
-            );
-        }
-
         SecureRandom prev = MathUtils.SECURE_RANDOM.get();
-        MathUtils.SECURE_RANDOM.set(entropyInstance);
+        MathUtils.SECURE_RANDOM.set(entropy.get());
         BlockClock prevClock = DateTimeUtils.CLOCK.get();
         DateTimeUtils.CLOCK.set(clock);
         try {

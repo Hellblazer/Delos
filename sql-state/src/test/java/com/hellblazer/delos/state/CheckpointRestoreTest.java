@@ -1,0 +1,169 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.state;
+
+import com.hellblazer.delos.choam.proto.Block;
+import com.hellblazer.delos.choam.proto.Checkpoint;
+import com.hellblazer.delos.choam.proto.Header;
+import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.choam.support.CheckpointState;
+import com.hellblazer.delos.choam.support.HashedBlock;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.state.proto.Txn;
+import org.h2.mvstore.MVMap;
+import org.h2.mvstore.MVStore;
+import org.joou.ULong;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Properties;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPOutputStream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * A member that has restored a checkpoint executes the blocks after it as the others do, and one that has not restored
+ * the whole of it does not go on as if it had
+ *
+ * @author hal.hildebrand
+ */
+public class CheckpointRestoreTest {
+
+    @TempDir
+    File                    checkpoints;
+    private SqlStateMachine member;
+
+    private static HashedBlock block(long height) {
+        return new HashedBlock(DigestAlgorithm.DEFAULT,
+                               Block.newBuilder().setHeader(Header.newBuilder().setHeight(height)).build());
+    }
+
+    private static CheckpointState checkpoint(byte[] content) {
+        MVMap<Integer, byte[]> segments = new MVStore.Builder().open().openMap("segments");
+        segments.put(0, content);
+        return new CheckpointState(Checkpoint.newBuilder().setCount(1).build(), segments);
+    }
+
+    private static byte[] zipped(String script) throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        try (var zip = new GZIPOutputStream(bytes)) {
+            zip.write(script.getBytes());
+        }
+        return bytes.toByteArray();
+    }
+
+    @BeforeEach
+    public void before() {
+        member = stateMachine();
+        member.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+    }
+
+    @Test
+    public void aCheckpointThatCannotBeReadIsAFailure() throws Exception {
+        fails(new byte[] { 1, 2, 3 });
+        var script = zipped("create table one(id int);");
+        fails(java.util.Arrays.copyOf(script, script.length / 2));
+    }
+
+    @Test
+    public void aScriptThatFailsIsAFailure() throws Exception {
+        fails(zipped("create table one(id int);\ncreate table two(id nosuchtype);\ncreate table three(id int);\n"));
+    }
+
+    /**
+     * What random_uuid(), rand() and current_timestamp return in a block is the same whatever this member executed before
+     */
+    @Test
+    public void aRestoredMemberExecutesTheNextBlocksAsTheOthers() throws Exception {
+        var insert = "insert into t values (%d, random_uuid(), rand(), current_timestamp)";
+        var full = stateMachine();
+        full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+        execute(full, 1, "create table t(id int primary key, u uuid, r double, t timestamp with time zone)");
+        execute(full, 2, insert.formatted(1));
+        execute(full, 3, insert.formatted(2));
+        var file = full.getCheckpointer().apply(ULong.valueOf(3));
+
+        var joiner = stateMachine();
+        joiner.getBootstrapper().accept(block(3), checkpoint(Files.readAllBytes(file.toPath())));
+        assertEquals(rows(full), rows(joiner));
+        for (int height = 4; height < 7; height++) {
+            for (var state : List.of(full, joiner)) {
+                execute(state, height, insert.formatted(2 * height), insert.formatted(2 * height + 1));
+            }
+            assertEquals(rows(full), rows(joiner), "after block: " + height);
+        }
+        assertEquals(8, rows(full).size());
+    }
+
+    @Test
+    public void aRestoreAfterAFailedOneSucceeds() throws Exception {
+        var source = stateMachine();
+        source.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        var file = source.getCheckpointer().apply(ULong.valueOf(10));
+        assertNotNull(file);
+        fails(new byte[] { 1, 2, 3 });
+
+        member.getBootstrapper().accept(block(10), checkpoint(Files.readAllBytes(file.toPath())));
+        assertEquals(ULong.valueOf(10), member.getCurrentBlock().height());
+        assertTrue(file.delete());
+        assertEquals(0, checkpoints.list().length, "the script is left behind");
+    }
+
+    private static void execute(SqlStateMachine state, long height, String... statements) throws Exception {
+        var executor = state.getExecutor();
+        executor.beginBlock(ULong.valueOf(height), block(height).hash);
+        for (int i = 0; i < statements.length; i++) {
+            var transaction = Transaction.newBuilder()
+                                         .setContent(Txn.newBuilder()
+                                                        .setBatch(Mutator.batch(statements[i]))
+                                                        .build()
+                                                        .toByteString())
+                                         .build();
+            var done = new CompletableFuture<Object>();
+            executor.execute(i, block(1000 * height + i).hash, transaction, done);
+            done.get(10, TimeUnit.SECONDS);
+        }
+        executor.endBlock(ULong.valueOf(height), block(height).hash);
+    }
+
+    private static List<String> rows(SqlStateMachine state) throws Exception {
+        var rows = new ArrayList<String>();
+        try (var connection = state.newConnection(); var statement = connection.createStatement();
+             var results = statement.executeQuery("select id, u, r, t from t order by id")) {
+            while (results.next()) {
+                rows.add("%s %s %s %s".formatted(results.getInt(1), results.getString(2), results.getDouble(3),
+                                                 results.getString(4)));
+            }
+        }
+        return rows;
+    }
+
+    private void fails(byte[] content) {
+        var before = member.getCurrentBlock();
+        assertThrows(IllegalStateException.class,
+                     () -> member.getBootstrapper().accept(block(10), checkpoint(content)));
+        assertEquals(before, member.getCurrentBlock());
+        assertEquals(0, java.util.stream.Stream.of(checkpoints.list()).filter(f -> f.endsWith(".sql")).count(),
+                     "the script is left behind");
+    }
+
+    private SqlStateMachine stateMachine() {
+        return new SqlStateMachine("jdbc:h2:mem:%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID()), new Properties(),
+                                   checkpoints);
+    }
+}

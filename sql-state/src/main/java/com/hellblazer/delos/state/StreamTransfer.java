@@ -12,6 +12,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.Reader;
+import java.io.StreamCorruptedException;
 import java.math.BigDecimal;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -21,7 +22,6 @@ import java.util.Map.Entry;
 import java.util.Set;
 
 import com.google.protobuf.ByteString;
-import com.hellblazer.delos.utils.BbBackedInputStream;
 import com.hellblazer.delos.utils.Entropy;
 
 import deterministic.org.h2.api.ErrorCode;
@@ -103,6 +103,8 @@ public class StreamTransfer {
     private static final int JAVA_OBJECT = 19;
     // 1.4.200
     private static final int   JSON                = 28;
+    /** How deep arrays and rows may be nested. Reading one is a call, and the values come from a transaction */
+    private static final int   MAX_DEPTH           = 64;
     private static final int   LOB_MAC_SALT_LENGTH = 16;
     private static final int   LOB_MAGIC           = 0x1234;
     private static final int   NULL                = 0;
@@ -195,11 +197,11 @@ public class StreamTransfer {
     }
 
     public Value[] read(ByteString bs) {
-        try (var in = new DataInputStream(BbBackedInputStream.aggregate(bs.asReadOnlyByteBufferList()))) {
+        try (var in = new DataInputStream(bs.newInput())) {
             int len = readInt(in);
-            return readArrayElements(len, null, in);
+            return readArrayElements(len, null, in, 0);
         } catch (IOException e) {
-            throw new IllegalStateException("Should never happen", e);
+            throw new IllegalStateException("Invalid values", e);
         }
     }
 
@@ -211,6 +213,16 @@ public class StreamTransfer {
      * @throws IOException on failure
      */
     public Value readValue(TypeInfo columnType, DataInputStream in) throws IOException {
+        return readValue(columnType, in, 0);
+    }
+
+    /**
+     * @param depth the number of arrays and rows the value is in
+     */
+    private Value readValue(TypeInfo columnType, DataInputStream in, int depth) throws IOException {
+        if (depth > MAX_DEPTH) {
+            throw new StreamCorruptedException("Values nested deeper than: " + MAX_DEPTH);
+        }
         int type = readInt(in);
         switch (type) {
         case NULL:
@@ -320,23 +332,23 @@ public class StreamTransfer {
             }
             if (columnType != null) {
                 TypeInfo elementType = (TypeInfo) columnType.getExtTypeInfo();
-                return ValueArray.get(elementType, readArrayElements(len, elementType, in), session);
+                return ValueArray.get(elementType, readArrayElements(len, elementType, in, depth + 1), session);
             }
-            return ValueArray.get(readArrayElements(len, null, in), session);
+            return ValueArray.get(readArrayElements(len, null, in, depth + 1), session);
         }
         case ROW: {
             int len = readInt(in);
-            Value[] list = new Value[len];
+            Value[] list = new Value[claimed(len, Integer.BYTES, in)];
             if (columnType != null) {
                 ExtTypeInfoRow extTypeInfoRow = (ExtTypeInfoRow) columnType.getExtTypeInfo();
                 Iterator<Entry<String, TypeInfo>> fields = extTypeInfoRow.getFields().iterator();
                 for (int i = 0; i < len; i++) {
-                    list[i] = readValue(fields.next().getValue(), in);
+                    list[i] = readValue(fields.next().getValue(), in, depth + 1);
                 }
                 return ValueRow.get(columnType, list);
             }
             for (int i = 0; i < len; i++) {
-                list[i] = readValue(null, in);
+                list[i] = readValue(null, in, depth + 1);
             }
             return ValueRow.get(list);
         }
@@ -678,10 +690,26 @@ public class StreamTransfer {
         return SHA256.getHashWithSalt(data, lobMacSalt);
     }
 
-    private Value[] readArrayElements(int len, TypeInfo elementType, DataInputStream in) throws IOException {
-        Value[] list = new Value[len];
+    /**
+     * The sender chooses the length that precedes the elements, so it is checked against the bytes there are before
+     * anything of that length is allocated.
+     *
+     * @param elementSize the fewest bytes that an element takes
+     * @return the length
+     */
+    private static int claimed(int len, int elementSize, DataInputStream in) throws IOException {
+        if (len < 0 || len > in.available() / elementSize) {
+            throw new StreamCorruptedException("Invalid length: " + len);
+        }
+        return len;
+    }
+
+    private Value[] readArrayElements(int len, TypeInfo elementType, DataInputStream in, int depth)
+    throws IOException {
+        // each value starts with its type
+        Value[] list = new Value[claimed(len, Integer.BYTES, in)];
         for (int i = 0; i < len; i++) {
-            list[i] = readValue(elementType, in);
+            list[i] = readValue(elementType, in, depth);
         }
         return list;
     }
@@ -717,7 +745,7 @@ public class StreamTransfer {
         if (len == -1) {
             return null;
         }
-        byte[] b = Utils.newBytes(len);
+        byte[] b = Utils.newBytes(claimed(len, 1, in));
         in.readFully(b);
         return b;
     }
@@ -783,7 +811,7 @@ public class StreamTransfer {
         if (len == -1) {
             return null;
         }
-        StringBuilder buff = new StringBuilder(len);
+        StringBuilder buff = new StringBuilder(claimed(len, Character.BYTES, in));
         for (int i = 0; i < len; i++) {
             buff.append(in.readChar());
         }
