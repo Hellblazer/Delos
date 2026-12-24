@@ -13,6 +13,7 @@ import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.comm.grpc.ClientContextSupplier;
 import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
 import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
@@ -104,6 +105,9 @@ public class DelosNode {
     private CHOAM choam;
     private DynamicContext<Member> choamContext;
     private volatile boolean foundersChosen = false;
+    /* The last view change CHOAM has not been told of, and whether it can be */
+    private ViewChange pendingChange;
+    private boolean followsViews = false;
     private MemKERL kerl;
     private PrometheusMeterRegistry prometheusRegistry;
     private HttpServer prometheusServer;
@@ -223,6 +227,7 @@ public class DelosNode {
 
         // Initialize CHOAM consensus
         initializeCHOAM();
+        view.register("DelosNode", this::viewChanged);
 
         log.info("Node initialization complete");
     }
@@ -393,6 +398,11 @@ public class DelosNode {
         }
         foundersChosen = true;
 
+        // The genesis nodes form the chain among themselves first
+        if (!config.isGenesisNode()) {
+            followViews();
+        }
+
         // Start CHOAM
         choam.start();
         log.info("CHOAM started");
@@ -406,6 +416,26 @@ public class DelosNode {
             } else {
                 log.warn("CHOAM did not become active within timeout");
             }
+            followViews();
+        }
+    }
+
+    /**
+     * Tell CHOAM of the view changes, so that it sends its blocks to the nodes that join and can seat them.
+     */
+    private synchronized void followViews() {
+        followsViews = true;
+        if (pendingChange != null) {
+            choam.rotateViewKeys(pendingChange);
+            pendingChange = null;
+        }
+    }
+
+    private synchronized void viewChanged(ViewChange change) {
+        if (followsViews) {
+            choam.rotateViewKeys(change);
+        } else {
+            pendingChange = change;
         }
     }
 
