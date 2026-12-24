@@ -98,4 +98,19 @@ public class EpochOrderTest {
 
         assertEquals(List.of("0:3", "1:0"), handedOn);
     }
+
+    @Test
+    public void signalsTheEpochWhichHaltedItAndNoOther() {
+        var signalled = new ArrayList<Integer>();
+        var order = new EpochOrder(LAST, "test", r -> {
+        }, signalled::add);
+        order.offer(round(0, LAST));
+        order.closed(0);
+        assertEquals(List.of(), signalled);
+
+        order.closed(1);
+        order.closed(2);
+
+        assertEquals(List.of(1), signalled);
+    }
 }

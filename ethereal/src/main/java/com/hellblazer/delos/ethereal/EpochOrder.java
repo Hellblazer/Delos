@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 /**
  * Hands on the ordered rounds of all epochs as one sequence: all of epoch e, up to the round at the last level, then
@@ -32,24 +33,42 @@ final class EpochOrder {
     private final int                            lastLevel;
     private final String                         logLabel;
     private final Queue<List<Unit>>              ready    = new ArrayDeque<>();
+    private final IntConsumer                    signal;                      // told of the epoch which halted this
     private       boolean                        draining = false;
     private       int                            epoch    = 0;                // whose rounds are handed on
     private       boolean                        halted   = false;
 
     EpochOrder(int lastLevel, String logLabel, Consumer<List<Unit>> deliver) {
+        this(lastLevel, logLabel, deliver, epoch -> {
+        });
+    }
+
+    EpochOrder(int lastLevel, String logLabel, Consumer<List<Unit>> deliver, IntConsumer signal) {
+        this.signal = signal;
         this.lastLevel = lastLevel;
         this.logLabel = logLabel;
         this.deliver = deliver;
     }
 
     /** The epoch is closed: its dag takes no further unit, so no further round of it will come */
-    synchronized void closed(int closed) {
-        if (!halted && epoch <= closed) {
-            halted = true;
-            held.clear();
-            log.error("Epoch: {} closed before all of it was ordered here, no further preblock is produced on: {}", closed,
-                      logLabel);
+    void closed(int closed) {
+        if (!halt(closed)) {
+            return;
         }
+        log.error("Epoch: {} closed before all of it was ordered here, no further preblock is produced on: {}", closed,
+                  logLabel);
+        // outside the lock
+        signal.accept(closed);
+    }
+
+    /** Whether the closing of this epoch is what halts this */
+    private synchronized boolean halt(int closed) {
+        if (halted || epoch > closed) {
+            return false;
+        }
+        halted = true;
+        held.clear();
+        return true;
     }
 
     /** The next ordered round of an epoch, its timing unit last. Those of one epoch are offered in order */

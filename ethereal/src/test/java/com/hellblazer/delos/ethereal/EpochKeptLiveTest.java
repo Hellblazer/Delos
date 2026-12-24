@@ -74,6 +74,19 @@ public class EpochKeptLiveTest {
     }
 
     @Test
+    public void tellsItsCallerWhenAnEpochIsDroppedUnfinished() throws Exception {
+        var member = inEpochOne();
+        var halted = new ArrayList<Integer>();
+        member.ethereal.whenHalted(halted::add);
+        assertEquals(List.of(), halted);
+
+        member.ethereal.processor().updateFrom(carrying(member.config, 2, List.copyOf(dealings(members, 2, 1, 2, 3))));
+
+        assertEquals(List.of(0, 1, 2), member.opened);
+        assertEquals(List.of(0), halted);
+    }
+
+    @Test
     public void saysWhatItHoldsOfTheEpochBefore() throws Exception {
         var member = inEpochOne();
 
