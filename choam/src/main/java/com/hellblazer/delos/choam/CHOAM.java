@@ -1159,7 +1159,49 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * Submit a transaction from a client
+     * Whether the transaction is signed by its source, and the source is a member.
+     * <p>
+     * A committee member asks this before it lets a transaction into a block: of what is submitted to it, and of what the
+     * other committee members put in their units. It is not asked when a block is executed. A member that restores or
+     * catches up executes a block long after its production, when the source may no longer be a member, and would then
+     * decide differently from those who executed it at the time.
+     */
+    boolean isValid(Transaction transaction) {
+        try {
+            var source = sourceOf(Digest.from(transaction.getSource()));
+            return source != null && Session.verify(transaction, source);
+        } catch (RuntimeException e) {
+            // a source or signature that does not decode
+            log.debug("Malformed transaction on: {}", params.member().getId(), e);
+            return false;
+        }
+    }
+
+    /**
+     * The member with this id in the view of the last reconfiguration, in the current membership view or in a view
+     * pending. Members reconfigure to a membership view at different times, so one alone misses members that others have.
+     */
+    private Member sourceOf(Digest id) {
+        var member = params.context().getMember(id);
+        if (member == null) {
+            member = combine.getContext().getMember(id);
+        }
+        return member != null ? member : viewStateHolder.getPendingViews()
+                                                        .views()
+                                                        .values()
+                                                        .stream()
+                                                        .map(pv -> pv.context().getMember(id))
+                                                        .filter(Objects::nonNull)
+                                                        .findFirst()
+                                                        .orElse(null);
+    }
+
+    /**
+     * Submit a transaction from a client. The transaction must have the submitter as its source, and its signature.
+     * <p>
+     * A member can therefore not replay the transaction of another member. The source itself can, and so can a Byzantine
+     * committee member through its own units: a committed transaction that is submitted again is executed again, on every
+     * member.
      *
      * @return the SubmitResult describing the outcome
      */
@@ -1170,6 +1212,21 @@ public class CHOAM implements ConsensusEngine {
         if (params.context().getMember(from) == null) {
             log.debug("Invalid transaction submission from non member: {} on: {}", from, params.member().getId());
             return SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build();
+        }
+        if (!from.toDigeste().equals(request.getSource())) {
+            log.debug("Invalid transaction submission, the source is not the submitter: {} on: {}", from,
+                      params.member().getId());
+            return SubmitResult.newBuilder()
+                               .setResult(Result.INVALID_SUBMIT)
+                               .setErrorMsg("Transaction source is not the submitter")
+                               .build();
+        }
+        if (!isValid(request)) {
+            log.debug("Invalid transaction signature from: {} on: {}", from, params.member().getId());
+            return SubmitResult.newBuilder()
+                               .setResult(Result.INVALID_SUBMIT)
+                               .setErrorMsg("Invalid transaction signature")
+                               .build();
         }
         final var c = committeeState.getCommittee();
         if (c == null) {

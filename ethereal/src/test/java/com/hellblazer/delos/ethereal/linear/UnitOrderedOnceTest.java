@@ -62,24 +62,23 @@ public class UnitOrderedOnceTest {
     }
 
     /**
-     * The processes fall into two halves for four to nine levels, and hear only their own half. In the other levels a
-     * unit has from f+2 to all units of the level below as parents. f+2 is what the Creator requires. Two sets of f+2
-     * parents need not have a unit in common from eight processes on.
+     * For four to nine levels a process hears all of its own half and only as many of the other as a quorum needs. In the
+     * other levels a unit has from a quorum to all units of the level below as parents.
      */
     private static List<Unit> splitUnits(short nProc, long seed) {
         var random = new Random(seed);
-        var fewest = Dag.threshold(nProc) + 2;
+        var quorum = Config.quorum(nProc, 3);
         var from = 1 + random.nextInt(5);
         var to = from + 4 + random.nextInt(6);
         return units(nProc, LEVELS, seed, (level, pid) -> {
             var split = level >= from && level < to;
-            var others = IntStream.range(0, nProc)
-                                  .filter(p -> p != pid && (!split || p < nProc / 2 == pid < nProc / 2))
-                                  .boxed()
-                                  .collect(Collectors.toList());
+            var others = IntStream.range(0, nProc).filter(p -> p != pid).boxed().collect(Collectors.toList());
             Collections.shuffle(others, random);
-            var parents = new HashSet<>(others.subList(0, split ? fewest - 1 : fewest - 1 + random.nextInt(
-            nProc - fewest + 1)));
+            if (split) {
+                others.sort(Comparator.comparing(p -> p < nProc / 2 != pid < nProc / 2)); // its own half first
+            }
+            var parents = new HashSet<>(others.subList(0, split ? quorum - 1 : quorum - 1 + random.nextInt(
+            nProc - quorum + 1)));
             parents.add(pid);
             return parents;
         });

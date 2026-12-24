@@ -58,7 +58,7 @@ This threat model covers:
 
 **Mitigations**:
 - Message authentication codes prevent tampering
-- Nonce tracking prevents replay attacks
+- Nonce tracking prevents replay of Gorgoneion credentials (CHOAM transactions: see Section 2.5)
 - Cryptographic signature verification validates source
 - See Section 2.2: Message Authentication & Replay Prevention
 
@@ -290,6 +290,16 @@ assertTrue(validator.hasMajority(validSignatures),
 ```
 
 ### 2.5 Replication: CHOAM Deterministic Execution
+
+**Transaction authentication**: a committee member takes a transaction only from the member that is its source, and only
+with that member's valid signature. It withholds its Ethereal prevote from a unit of another committee member that holds
+a transaction without a valid signature of its source, so with fewer than n/3 Byzantine members no such transaction
+reaches a block. The genesis transactions are not signed by a member and are not checked.
+
+**Not covered - transaction replay**: a member cannot replay the transaction of another member. The source itself can, and
+so can a Byzantine committee member through its own units: nothing rejects a committed transaction that enters consensus
+again, and every member executes it again. The transaction nonce makes the signatures of a member's submissions differ; no
+member checks it. The `knownLimit` tests of `TransactionVerificationTest` record this.
 
 **Threat**: State divergence, non-deterministic execution, transaction ordering violations
 
@@ -578,7 +588,8 @@ Conditions: Partition 1: 4 nodes (2 Byzantine, 2 correct) | Partition 2: 3 nodes
 ### Attack Vector: Replay Attacks
 - **Threat**: Old credentials reused
 - **Mitigation**: Nonce tracking, TTL enforcement, timestamp validation
-- **Residual Risk**: Clock skew exploitation (mitigated via tolerance)
+- **Residual Risk**: Clock skew exploitation (mitigated via tolerance); a committed CHOAM transaction can be replayed by
+  its source or by a Byzantine committee member (Section 2.5)
 
 ### Attack Vector: Byzantine Consensus Attacks
 - **Threat**: Incorrect state, forked history
@@ -647,7 +658,7 @@ Conditions: Partition 1: 4 nodes (2 Byzantine, 2 correct) | Partition 2: 3 nodes
 | **KERI Identity** | ED25519 | X25519 | SHA-256 | All identity events signed with ED25519 |
 | **Fireflies Gossip** | ED25519 | TLS 1.3 | SHA-256 | Ring messages signed by members |
 | **Ethereal Consensus** | ED25519 | TLS 1.3 | SHA-256 | Block signatures from committee |
-| **CHOAM Replication** | ED25519 | TLS 1.3 | SHA-256 | Transaction signatures |
+| **CHOAM Replication** | ED25519 | TLS 1.3 | SHA-256 | Transaction signatures, checked before a transaction enters a block (see 2.5) |
 | **Witness Service** | ED25519 + BLS-12-381 | TLS 1.3 | SHA-256 | Dual signatures: ED25519 (Phase 1A), BLS aggregates (Phase 1B+) |
 | **Gorgoneion Bootstrap** | ED25519 | TLS 1.3 | SHA-256 | Credential attestation |
 

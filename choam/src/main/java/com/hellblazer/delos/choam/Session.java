@@ -34,6 +34,12 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
+ * Submits the transactions of a member.
+ * <p>
+ * CHOAM does not reject a replayed transaction. A member cannot replay the transaction of another member, but the source
+ * itself can, and so can a Byzantine committee member through its own units. A committed transaction that is submitted
+ * again is executed again, on every member. The nonce makes the transactions of a member differ; no member checks it.
+ *
  * @author hal.hildebrand
  */
 public class Session {
@@ -59,7 +65,7 @@ public class Session {
                                     params.context().getId().shortString() + ".txnLimiter"));
         this.scheduler = scheduler;
 
-        // Initialize nonce tracker with persistent storage for replay protection
+        // Initialize nonce tracker for the nonces of this member's transactions
         var nonceStoreFile = new File(System.getProperty("user.home"),
                                       ".delos/nonces/" + params.member().getId().shortString() + ".mv.db");
         nonceStoreFile.getParentFile().mkdirs();

@@ -63,7 +63,8 @@ class Associate extends Administration {
         var pv = choam.pendingViews();
         producer = new Producer(choam.viewStateHolder().getNextViewId(),
                                 new ViewContext(context, choam.params(), pv, signer, validators, choam.constructBlock()),
-                                choam.blockChainState().getHead(), choam.getCheckpointManager().currentCheckpoint(), choam.getLabel(), choam.getScheduler());
+                                choam.blockChainState().getHead(), choam.getCheckpointManager().currentCheckpoint(), choam.getLabel(), choam.getScheduler(),
+                                choam::isValid);
         producer.start();
     }
 
