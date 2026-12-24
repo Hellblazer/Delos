@@ -160,6 +160,12 @@ public class Creator {
         return epoch.get();
     }
 
+    /** Whether this member will make no more units of the epoch: it has left it, or has published its share of its end */
+    synchronized boolean isDoneWith(int epoch) {
+        var current = this.epoch.get();
+        return current > epoch || (current == epoch && epochDone.get());
+    }
+
     private built buildParents() {
         Unit[] parents = new Unit[conf.nProc()];
         parents = candidates.toArray(parents);

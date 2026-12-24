@@ -36,8 +36,8 @@ import java.util.function.Consumer;
 
 /**
  * A member opens epoch e+1 when it reaches the end of e itself and deals its first unit of e+1, or when f+1 members
- * have dealt theirs: no f members, lying or not, can move it on. It matters because a member stops taking the units of e
- * once it is in e+1. The proof that e has ended, which a dealing carries, is checked but protects nothing with the
+ * have dealt theirs: no f members, lying or not, can move it on. It goes on taking, gossiping and voting on the units of
+ * e while it holds e, that is until it opens e+2, so that members still in e do not lose its vote. The proof that e has ended, which a dealing carries, is checked but protects nothing with the
  * default {@link WeakThresholdKey}, which accepts any.
  *
  * @author hal.hildebrand
@@ -190,10 +190,8 @@ public class Ethereal {
             public Gossip gossip(Digest context) {
                 final var builder = Gossip.newBuilder();
                 final var current = currentEpoch.get();
-                epochs.entrySet()
-                      .stream()
-                      .filter(e -> e.getKey() >= current)
-                      .forEach(e -> builder.addHaves(e.getValue().adder().have()));
+                // every epoch still held: a member which is done with one still votes on the units others make of it
+                epochs.values().forEach(e -> builder.addHaves(e.adder().have()));
                 if (isOvertaken(current)) {
                     builder.addHaves(nothingOf(current + 1));
                 }
@@ -214,7 +212,6 @@ public class Ethereal {
                 final var current = currentEpoch.get();
                 epochs.entrySet()
                       .stream()
-                      .filter(e -> e.getKey() >= current)
                       .filter(e -> !haves.contains(e.getKey()))
                       .forEach(e -> builder.addMissings(
                       Missing.newBuilder().setEpoch(e.getKey()).setHaves(e.getValue().adder().have())));
@@ -227,14 +224,11 @@ public class Ethereal {
             @Override
             public Update update(Update update) {
                 final var builder = Update.newBuilder();
-                final var current = currentEpoch.get();
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing);
                     if (epoch != null) {
                         final var adder = epoch.adder();
-                        if (epoch.id() >= current) {
-                            adder.updateFrom(missing);
-                        }
+                        adder.updateFrom(missing);
                         builder.addMissings(adder.updateFor(missing.getHaves()));
                     }
                 });
@@ -243,13 +237,10 @@ public class Ethereal {
 
             @Override
             public void updateFrom(Update update) {
-                final var current = currentEpoch.get();
                 update.getMissingsList().forEach(missing -> {
-                    if (missing.getEpoch() >= current) {
-                        var epoch = epochFor(missing);
-                        if (epoch != null) {
-                            epoch.adder().updateFrom(missing);
-                        }
+                    var epoch = epochFor(missing);
+                    if (epoch != null) {
+                        epoch.adder().updateFrom(missing);
                     }
                 });
             }
@@ -399,9 +390,23 @@ public class Ethereal {
         if (ep != null) {
             ep.adder().produce(unit);
             log.debug("Produced: {} {}", unit, config.logLabel());
+            // A dealing says this member has left the epoch before, a share that it is finished with this one
+            if (unit.dealing() && unit.epoch() > 0) {
+                noMoreOwnUnitsOf(unit.epoch() - 1);
+            }
+            if (creator.isDoneWith(unit.epoch())) {
+                noMoreOwnUnitsOf(unit.epoch());
+            }
         } else {
             log.warn("Unable to retrieve epoch for own unit, dropped. creator: {} epoch: {} height: {} level: {} on: {}",
                       unit.creator(), unit.epoch(), unit.height(), unit.level(), config.logLabel());
+        }
+    }
+
+    private void noMoreOwnUnitsOf(int epoch) {
+        var e = epochs.get(epoch);
+        if (e != null) {
+            e.adder().noMoreOwnUnits();
         }
     }
 

@@ -132,6 +132,10 @@ public class Adder {
     private final        Map<Long, Waiting>         waitingById     = new TreeMap<>();
     private final        Map<Digest, Waiting>       waitingForRound = new TreeMap<>();
     private volatile     int                        round           = 0;
+    // Set once this member makes no more units of this epoch. The round, which its own units advanced, then follows the
+    // height that f+1 members have reached in the dag, so an honest one among them has: a member alone moves it no
+    // further than one past that
+    private              boolean                         noMoreOwnUnits;
     // One member's share of the room for waiting units. A unit whose parents have not arrived is kept until they do or
     // the epoch closes, so a member could otherwise take the room every other member's units need. All members' shares
     // together are no more than the room.
@@ -319,7 +323,7 @@ public class Adder {
         }
         writeLocked(() -> {
             assert u.creator() == conf.pid();
-            round = u.height();
+            round = noMoreOwnUnits ? Math.max(round, u.height()) : u.height();
             log.trace("Producing unit: {}:{} on: {}", u.hash(), u, conf.logLabel());
             final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
             hold(wpu.hash(), wpu);
@@ -328,7 +332,34 @@ public class Adder {
             commit(wpu);
             output(wpu);
             advance();
+            follow();
         });
+    }
+
+    /** This member makes no more units of this epoch, but takes and votes on the units of others as before */
+    void noMoreOwnUnits() {
+        writeLocked(() -> {
+            noMoreOwnUnits = true;
+            follow();
+        });
+    }
+
+    int round() {
+        return round;
+    }
+
+    // Loops, as the units which a higher round admits may be output and so raise it again
+    private void follow() {
+        while (noMoreOwnUnits) {
+            var heights = dag.maxView().heights().clone();
+            Arrays.sort(heights);
+            var reached = heights[heights.length - 1 - threshold];
+            if (reached <= round) {
+                return;
+            }
+            round = reached;
+            advance();
+        }
     }
 
     /**
@@ -435,6 +466,7 @@ public class Adder {
                         signedCommits.remove(digest); // not had, so that it is offered again
                     }
                 });
+            follow();
         });
     }
 
@@ -767,7 +799,9 @@ public class Adder {
         }
         ready.forEach(w -> {
             // Once only: advanced again, it would look for its parents again and forget the children waiting for it
-            waitingForRound.remove(w.hash());
+            if (waitingForRound.remove(w.hash()) == null) {
+                return;
+            }
             log.trace("Advanced: {} clearing round: {} on: {}", w, round, conf.logLabel());
             prevote(w);
         });
