@@ -272,12 +272,7 @@ class TimingAttackDetectorTest {
         // Record first member with high late receipt to ensure anomaly detection
         detector.recordValidationResult(member1, receiptCoords, validResult, 800);
 
-        try {
-            // Wait 150ms (outside 100ms cohort window)
-            clock.advance(150);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        clock.advance(150);  // outside the 100ms cohort window
 
         // Record second member with high late receipt (outside cohort window)
         detector.recordValidationResult(member2, receiptCoords, validResult, 820);
@@ -390,7 +385,7 @@ class TimingAttackDetectorTest {
     }
 
     @Test
-    void shouldEvictStaleEntries() throws InterruptedException {
+    void shouldEvictStaleEntries() {
         // Entries older than 10 seconds (TTL) should be evicted
         var memberId = createMemberId("member1");
 
@@ -402,7 +397,7 @@ class TimingAttackDetectorTest {
 
         // Simulate TTL expiration by recording new receipt after TTL period
         // (eviction happens on next recordValidationResult call)
-        clock.advance(11000);  // Wait 11 seconds (> 10 second TTL)
+        clock.advance(11000);  // 11 seconds (> 10 second TTL)
 
         // Record receipt for different member to trigger eviction
         var member2 = createMemberId("member2");
