@@ -13,10 +13,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -46,6 +48,7 @@ public class BlockProcessorImpl implements BlockProcessor {
     private final Parameters params;
     private volatile Thread linear;
     private volatile Consumer<StallDetectedEvent> stallListener;
+    private volatile BooleanSupplier idle = () -> false;
 
     public BlockProcessorImpl(BoundedPriorityBlockingQueue<HashedCertifiedBlock> pending,
                              AtomicBoolean started, Parameters params,
@@ -69,6 +72,11 @@ public class BlockProcessorImpl implements BlockProcessor {
      */
     public void setStallListener(Consumer<StallDetectedEvent> listener) {
         this.stallListener = listener;
+    }
+
+    @Override
+    public void setIdleCheck(BooleanSupplier idle) {
+        this.idle = Objects.requireNonNull(idle);
     }
 
     @Override
@@ -188,8 +196,17 @@ public class BlockProcessorImpl implements BlockProcessor {
         }
     }
 
-    /** Count one empty poll, and tell the listener when there have been enough of them to call it a stall */
+    /**
+     * Count one empty poll, and tell the listener when there have been enough of them to call it a stall. A poll does not
+     * count while no block is due. Once reported, a stall lasts until a block advances the head: a node that was cut off
+     * may have missed blocks, and being in contact again does not show that it has not.
+     */
     private void noProgress() {
+        if (emptyPolls.get() < MAX_EMPTY_POLLS && pending.size() == 0 && idle.getAsBoolean()) {
+            log.trace("Idle at height: {} on: {}", head.get().height(), params.member().getId());
+            emptyPolls.set(0);
+            return;
+        }
         int count = emptyPolls.incrementAndGet();
         if (count == MAX_EMPTY_POLLS) {
             log.warn("Consumer stall detected: {} empty polls (~5 seconds) pending: {} on: {}", count, pending.size(),

@@ -68,6 +68,8 @@ public class BoundedEpidemicGossip {
     private static final Logger log = LoggerFactory.getLogger(BoundedEpidemicGossip.class);
 
     private static final int CIRCUIT_BREAKER_THRESHOLD = 10;
+    /** An exchange in one of this many rounds past counts as recent */
+    private static final int RECENT_ROUNDS             = 3;
 
     private final MessageAdapter                                   adapter;
     private final MessageBuffer                                    buffer;
@@ -87,6 +89,10 @@ public class BoundedEpidemicGossip {
     private volatile int                                           lastSuccessfulRound = -1;
     private final AtomicInteger                                    successfulGossips = new AtomicInteger();
     private final AtomicInteger                                    failedGossips = new AtomicInteger();
+    /** The round of the last exchange with each member */
+    private final Map<Digest, Integer>                             contacts      = new ConcurrentHashMap<>();
+    private volatile ContactListener                               contactListener = (_, _) -> {
+    };
 
     public BoundedEpidemicGossip(Context<Member> context, SigningMember member, Parameters parameters,
                                  Router communications, BegMetrics metrics, MessageAdapter adapter) {
@@ -275,9 +281,39 @@ public class BoundedEpidemicGossip {
         }
         // Healthy if: running, buffer not overflowing, and recent successful gossip
         int currentRound = buffer.round();
-        boolean recentSuccess = lastSuccessfulRound >= currentRound - 3; // Within last 3 rounds
+        boolean recentSuccess = lastSuccessfulRound >= currentRound - RECENT_ROUNDS;
         boolean bufferOk = buffer.size() < params.bufferSize;
         return recentSuccess && bufferOk;
+    }
+
+    /**
+     * The members that this one has exchanged digests with in the last {@value RECENT_ROUNDS} rounds,
+     * whichever of the two began it. Each of them has sent what it had that this member lacked, unless it is faulty.
+     */
+    public List<Digest> recentContacts() {
+        var since = buffer.round() - RECENT_ROUNDS;
+        return contacts.entrySet().stream().filter(e -> e.getValue() >= since).map(Map.Entry::getKey).toList();
+    }
+
+    /** @param listener told of every exchange, and of every member that did not answer */
+    public void setContactListener(ContactListener listener) {
+        contactListener = Objects.requireNonNull(listener);
+    }
+
+    private void exchanged(Member with, boolean answered) {
+        if (answered) {
+            contacts.put(with.getId(), buffer.round());
+        }
+        try {
+            contactListener.contact(with, answered);
+        } catch (Throwable t) {
+            log.error("Error in contact listener on: {}", member.getId(), t);
+        }
+    }
+
+    @FunctionalInterface
+    public interface ContactListener {
+        void contact(Member with, boolean answered);
     }
 
     /**
@@ -442,9 +478,13 @@ public class BoundedEpidemicGossip {
                 // Handle all results and track health metrics (Delos-2xfp)
                 int successCount = 0;
                 int failCount = 0;
-                for (var future : futures) {
+                for (int i = 0; i < futures.size(); i++) {
                     try {
-                        var result = future.join();
+                        var result = futures.get(i).join();
+                        if (successors.get(i).m() != null) {
+                            // one that refuses the exchange answers without its digests
+                            exchanged(successors.get(i).m(), result != null && result.reconcile.hasDigests());
+                        }
                         if (result != null) {
                             handle(result.reconcile, result.link, result.ring, startNanos);
                             successCount++;
@@ -461,6 +501,7 @@ public class BoundedEpidemicGossip {
                 if (successCount > 0) {
                     lastSuccessfulRound = buffer.round();
                 }
+                contacts.values().removeIf(round -> round < buffer.round() - RECENT_ROUNDS);
             }
 
             // Single delay after parallel gossips
@@ -509,10 +550,22 @@ public class BoundedEpidemicGossip {
         void message(Digest context, List<Msg> messages);
     }
 
+    /**
+     * @param formerHasher how builds before the present one hash a message, or null if they do it as {@code hasher} does.
+     *                     Members of either build then know which messages the other has, and do not send them again. It
+     *                     returns null for a message that such a build cannot hash
+     */
     public record MessageAdapter(Predicate<ByteString> verifier, Function<ByteString, Digest> hasher,
                                  Function<ByteString, List<Digest>> source,
                                  BiFunction<SigningMember, ByteString, ByteString> wrapper,
-                                 Function<AgedMessageOrBuilder, ByteString> extractor) {
+                                 Function<AgedMessageOrBuilder, ByteString> extractor,
+                                 Function<ByteString, Digest> formerHasher) {
+        public MessageAdapter(Predicate<ByteString> verifier, Function<ByteString, Digest> hasher,
+                              Function<ByteString, List<Digest>> source,
+                              BiFunction<SigningMember, ByteString, ByteString> wrapper,
+                              Function<AgedMessageOrBuilder, ByteString> extractor) {
+            this(verifier, hasher, source, wrapper, extractor, null);
+        }
     }
 
     public record Msg(List<Digest> source, ByteString content, Digest hash) {
@@ -658,6 +711,10 @@ public class BoundedEpidemicGossip {
         public Reconcile gossip(MessageBff request, Digest from) {
             if (!validatePredecessor(request.getRing(), from, "gossip")) {
                 return Reconcile.getDefaultInstance();
+            }
+            var predecessor = context.getMember(from);
+            if (predecessor != null) {
+                exchanged(predecessor, true);
             }
             return Reconcile.newBuilder()
                             .addAllUpdates(buffer.reconcile(BloomFilter.from(request.getDigests()), from))

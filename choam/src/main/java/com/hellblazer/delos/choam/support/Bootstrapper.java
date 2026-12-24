@@ -43,7 +43,7 @@ public class Bootstrapper {
     private final    HashedCertifiedBlock                      anchor;
     private final    CompletableFuture<Boolean>                anchorSynchronized    = new CompletableFuture<>();
     private final    CommonCommunications<Terminal, Concierge> comms;
-    private final    ULong                                     lastCheckpoint;
+    private final    HashedCertifiedBlock                      knownGenesis;
     private final    Parameters                                params;
     private final    BlockStore                                store;
     private final    CompletableFuture<SynchronizedState>      sync                  = new CompletableFuture<>();
@@ -53,7 +53,10 @@ public class Bootstrapper {
     private final    AtomicInteger                             anchorAttempts        = new AtomicInteger(0);
     private final    AtomicInteger                             viewChainAttempts     = new AtomicInteger(0);
     private final    AtomicInteger                             sampleAttempts        = new AtomicInteger(0);
+    // the blocks stored on the word of the anchor, and what the store had in their place
+    private final    Map<HashedCertifiedBlock, Optional<HashedCertifiedBlock>> adopted = new LinkedHashMap<>();
     private volatile HashedCertifiedBlock                      checkpoint;
+    private volatile CompletableFuture<CheckpointState>        assembling;
     private volatile CompletableFuture<CheckpointState>        checkpointAssembled;
     private volatile CheckpointState                           checkpointState;
     private volatile HashedCertifiedBlock                      checkpointView;
@@ -67,18 +70,46 @@ public class Bootstrapper {
         this.comms = bootstrapComm;
         this.scheduler = scheduler;
         CertifiedBlock g = store.getCertifiedBlock(ULong.valueOf(0));
-        store.put(anchor);
+        adopt(anchor);
         if (g != null) {
-            genesis = new HashedCertifiedBlock(params.digestAlgorithm(), g);
-            log.info("Restore using genesis: {} on: {}", genesis.hash, params.member().getId());
-            lastCheckpoint = ULong.valueOf(store.getLastBlock().block.getHeader().getLastCheckpoint());
+            knownGenesis = new HashedCertifiedBlock(params.digestAlgorithm(), g);
+            log.info("Restore using genesis: {} on: {}", knownGenesis.hash, params.member().getId());
         } else {
             log.info("Restore using no prior state on: {}", params.member().getId());
-            lastCheckpoint = null;
+            knownGenesis = null;
+        }
+    }
+
+    /**
+     * End this bootstrap, and forget the blocks that were stored since the anchor names them. A later bootstrap from
+     * another anchor would take them for its own chain. The genesis block and the checkpoint stay: they were elected by
+     * the members and do not depend on the anchor.
+     */
+    public void discard() {
+        sync.cancel(true);
+        var assembly = assembling;
+        if (assembly != null) {
+            assembly.cancel(true);
+        }
+        synchronized (adopted) {
+            adopted.forEach((block, replaced) -> {
+                store.remove(block);
+                replaced.ifPresent(store::put);
+            });
+            adopted.clear();
         }
     }
 
     public CompletableFuture<SynchronizedState> synchronize() {
+        try {
+            log.debug("Synchronizing from: {} previous: {} on: {}", anchor.hash, anchor.getPrevious(),
+                      params.member().getId());
+        } catch (RuntimeException e) {
+            // Anyone can gossip such a block, and no chain can be followed down from it
+            sync.completeExceptionally(
+            new UnusableAnchor("Anchor: %s names no previous block".formatted(anchor.hash), e));
+            return sync;
+        }
         scheduleSample();
         return sync;
     }
@@ -123,6 +154,14 @@ public class Bootstrapper {
      * again.
      */
     private void adoptAnchorChain(Blocks blocks, ULong end) {
+        synchronized (adopted) {
+            if (!sync.isDone()) {
+                linked(blocks, end);
+            }
+        }
+    }
+
+    private void linked(Blocks blocks, ULong end) {
         blocks.getBlocksList()
               .stream()
               .map(this::hashed)
@@ -131,7 +170,7 @@ public class Bootstrapper {
               .forEach(b -> {
                   var above = store.getBlock(b.height().add(1));
                   if (above != null && above.getPrevious().equals(b.hash)) {
-                      store.put(b);
+                      adopt(b);
                   } else {
                       log.debug("Ignoring block: {} height: {} not in the chain of anchor: {} on: {}", b.hash,
                                 b.height(), anchor.hash, params.member().getId());
@@ -190,7 +229,11 @@ public class Bootstrapper {
                                                                 params.digestAlgorithm());
 
         // assemble the checkpoint
-        checkpointAssembled = assembler.assemble(scheduler, params.gossipDuration()).whenComplete((cps, t) -> {
+        assembling = assembler.assemble(scheduler, params.gossipDuration());
+        checkpointAssembled = assembling.whenComplete((cps, t) -> {
+            if (t != null) {
+                return;
+            }
             if (!cps.validate(crown, Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()))) {
                 throw new IllegalStateException("Cannot validate checkpoint: " + checkpoint.height());
             }
@@ -223,7 +266,14 @@ public class Bootstrapper {
         Blocks blocks = futureSailor.get();
         log.debug("Anchor chain completion reply ({} to {}) blocks: {} from: {} on: {}", start.get(), end,
                   blocks.getBlocksCount(), member.getId(), params.member().getId());
-        adoptAnchorChain(blocks, end);
+        try {
+            adoptAnchorChain(blocks, end);
+        } catch (RuntimeException e) {
+            // the blocks held are those the anchor names, and one of them cannot be read
+            sync.completeExceptionally(
+            new UnusableAnchor("The chain below anchor: %s cannot be read".formatted(anchor.hash), e));
+            return false;
+        }
         if (store.firstGap(start.get(), end).equals(end)) {
             validateAnchor();
             return false;
@@ -293,22 +343,12 @@ public class Bootstrapper {
                                           // Has a genesis
                                           .filter(e -> e.getValue().hasGenesis())
                                           // If restoring from known genesis...
-                                          .filter(e -> genesis == null || genesis.hash.equals(e.getKey()))
-                                          .filter(e -> {
-                                              if (lastCheckpoint != null
-                                              && lastCheckpoint.compareTo(ULong.valueOf(0)) > 0) {
-                                                  log.trace("Rejecting genesis from: {} last checkpoint: {} > 0 on: {}",
-                                                            e.getKey(), lastCheckpoint, params.member().getId());
-                                                  return false;
-                                              }
-                                              log.trace("Accepting genesis from: {} on: {}", e.getKey(),
-                                                        params.member().getId());
-                                              return true;
-                                          })
+                                          .filter(e -> knownGenesis == null || knownGenesis.hash.equals(
+                                          hashed(e.getValue().getGenesis()).hash))
                                           .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
         int threshold = params.context().toleranceLevel();
-        var winner = genesis != null ? genesis : electGenesis(valid.values(), threshold);
+        var winner = electGenesis(valid.values(), threshold);
         if (winner == null) {
             log.debug("No genesis winner on: {}", params.member().getId());
             scheduleSample();
@@ -321,7 +361,7 @@ public class Bootstrapper {
             scheduleSample();
             return;
         }
-        genesis = winner;
+        genesis = knownGenesis == null ? winner : knownGenesis;
         log.info("Winner: {} checkpoint: {} on: {}", genesis.hash, elected == null ? null : elected.checkpoint.height(),
                  params.member().getId());
         store.put(genesis);
@@ -357,7 +397,7 @@ public class Bootstrapper {
                          checkpoint == null ? genesis.hash : checkpoint.hash,
                          checkpointView == null ? genesis.hash : checkpoint.hash, params.member().getId());
                 sync.complete(new SynchronizedState(genesis, checkpointView, checkpoint, checkpointState));
-            } else {
+            } else if (!sync.isDone()) {
                 log.error("Failed synchronizing to: {} from: {} last view: {} on: {}", genesis.hash,
                           checkpoint == null ? genesis.hash : checkpoint.hash,
                           checkpointView == null ? genesis.hash : checkpoint.hash, params.member().getId(), t);
@@ -381,20 +421,36 @@ public class Bootstrapper {
         var offers = votes.stream()
                           .filter(Initial::hasCheckpoint)
                           .filter(i -> genesis.hash.equals(hashed(i.getGenesis()).hash))
-                          .map(i -> new Offer(hashed(i.getCheckpoint()), hashed(i.getCheckpointView())))
-                          .filter(o -> o.checkpoint.hash.equals(genesis.hash) || o.hasOwnView())
+                          .map(i -> offer(genesis, i))
+                          .filter(Objects::nonNull)
                           .toList();
         var tally = new HashMap<Digest, Integer>();
         for (var offer : offers) {
             tally.merge(offer.checkpoint.hash, 1, Integer::sum);
             if (!offer.checkpoint.hash.equals(genesis.hash)) {
-                tally.merge(Digest.from(offer.checkpoint.block.getHeader().getLastCheckpointHash()), 1, Integer::sum);
+                tally.merge(offer.preceding, 1, Integer::sum);
             }
         }
         return offers.stream()
                      .filter(o -> tally.get(o.checkpoint.hash) > threshold)
                      .max(Comparator.comparing(o -> o.checkpoint.height()))
                      .orElse(null);
+    }
+
+    /**
+     * What this vote offers, or null if that is not a checkpoint with its view. It is the word of one member, and no
+     * reason to fail.
+     */
+    private Offer offer(HashedCertifiedBlock genesis, Initial vote) {
+        var checkpoint = hashed(vote.getCheckpoint());
+        try {
+            var offer = new Offer(checkpoint, hashed(vote.getCheckpointView()),
+                                  Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()));
+            return checkpoint.hash.equals(genesis.hash) || offer.hasOwnView() ? offer : null;
+        } catch (RuntimeException e) {
+            log.warn("Ignoring offer of malformed checkpoint: {} on: {}", checkpoint.hash, params.member().getId(), e);
+            return null;
+        }
     }
 
     /** The genesis block most voters offer, if more offer it than can be faulty */
@@ -406,6 +462,13 @@ public class Bootstrapper {
                      .filter(g -> tally.get(g.hash) > threshold)
                      .max(Comparator.comparing(g -> tally.get(g.hash)))
                      .orElse(null);
+    }
+
+    private void adopt(HashedCertifiedBlock block) {
+        synchronized (adopted) {
+            adopted.put(block, Optional.ofNullable(store.getCertifiedBlock(block.height())).map(this::hashed));
+            store.put(block);
+        }
     }
 
     private HashedCertifiedBlock hashed(CertifiedBlock block) {
@@ -448,8 +511,9 @@ public class Bootstrapper {
         int attempts = anchorAttempts.incrementAndGet();
         if (attempts > MAX_ANCHOR_ATTEMPTS) {
             log.error("Anchor completion exceeded max attempts: {} on: {}", attempts, params.member().getId());
-            sync.completeExceptionally(new IllegalStateException("Anchor completion failed after " + attempts + " attempts"));
-            anchorSynchronized.completeExceptionally(new IllegalStateException("Anchor completion failed after " + attempts + " attempts"));
+            var failure = new UnusableAnchor("Anchor completion failed after " + attempts + " attempts", null);
+            sync.completeExceptionally(failure);
+            anchorSynchronized.completeExceptionally(failure);
             return;
         }
         if (attempts == MAX_ANCHOR_ATTEMPTS) {
@@ -579,7 +643,9 @@ public class Bootstrapper {
         } catch (Throwable e) {
             log.error("Anchor chain from: {} to: {} does not validate on: {}", anchor.height(), to,
                       params.member().getId(), e);
-            anchorSynchronized.completeExceptionally(e);
+            var failure = new UnusableAnchor("Anchor chain does not validate", e);
+            sync.completeExceptionally(failure);
+            anchorSynchronized.completeExceptionally(failure);
         }
     }
 
@@ -597,8 +663,8 @@ public class Bootstrapper {
         }
     }
 
-    /** The checkpoint and view one member answers with */
-    private record Offer(HashedCertifiedBlock checkpoint, HashedCertifiedBlock view) {
+    /** The checkpoint and view one member answers with, and the hash of the checkpoint before it */
+    private record Offer(HashedCertifiedBlock checkpoint, HashedCertifiedBlock view, Digest preceding) {
         /** Whether this is a checkpoint block, offered with the view its header names */
         private boolean hasOwnView() {
             return checkpoint.block.hasCheckpoint() && view.hash.equals(

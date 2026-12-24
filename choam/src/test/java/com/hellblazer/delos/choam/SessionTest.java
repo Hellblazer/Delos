@@ -109,6 +109,65 @@ public class SessionTest {
     }
 
     @Test
+    public void invalidSubmissionIsNotKept() throws Exception {
+        var session = session(_ -> SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build());
+        assertNotKept(session, session.submit(TXN, null));
+    }
+
+    @Test
+    public void submissionOutOfRetriesIsNotKept() throws Exception {
+        var session = session(_ -> SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build());
+        assertNotKept(session, session.submit(TXN, Duration.ofMillis(50)));
+    }
+
+    @Test
+    public void cancelledSubmissionIsNotKept() throws Exception {
+        var session = session(_ -> SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build());
+        var result = session.submit(TXN, Duration.ofMinutes(1));
+        assertEquals(1, session.submitted());
+        result.cancel(true);
+        assertNotKept(session, result);
+    }
+
+    /** The service may complete the transaction before it answers */
+    @Test
+    public void submissionCompletedAtOnceIsNotKept() throws Exception {
+        var session = session(stx -> {
+            stx.onCompletion().complete(null);
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+        });
+        session.submit(TXN, null).get(10, TimeUnit.SECONDS);
+        assertEquals(0, session.submitted());
+    }
+
+    private static final Message TXN = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("txn")).build();
+
+    private static void assertNotKept(Session session, CompletableFuture<?> result) {
+        assertTrue(Utils.waitForCondition(10_000, 5, result::isCompletedExceptionally));
+        assertTrue(Utils.waitForCondition(1_000, 5, () -> session.submitted() == 0), "still kept");
+    }
+
+    private static Session session(java.util.function.Function<SubmittedTransaction, SubmitResult> service)
+    throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
+        var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, Collections.emptyList(), 3);
+        var runtime = RuntimeParameters.newBuilder()
+                                       .setContext(context)
+                                       .setMember(new ControlledIdentifierMember(stereotomy.newIdentifier()))
+                                       .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                       .setRestorer(RuntimeParameters.NOOP_RESTORER)
+                                       .build();
+        var session = new Session(Parameters.newBuilder().build(runtime), service,
+                                  Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
+        var view = Block.newBuilder().setHeader(Header.newBuilder().setHeight(100));
+        session.setView(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT,
+                                                 CertifiedBlock.newBuilder().setBlock(view).build()));
+        return session;
+    }
+
+    @Test
     public void scalingTest() throws Exception {
         var exec = Executors.newVirtualThreadPerTaskExecutor();
         ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());

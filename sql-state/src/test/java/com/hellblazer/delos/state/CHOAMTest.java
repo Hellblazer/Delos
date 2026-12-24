@@ -244,6 +244,12 @@ public class CHOAMTest {
                                                                .map(SqlStateMachine.Current::height)
                                                                .toList());
         }
+        ChainPrefix.assertPrefixesOfTheLongest(members.stream().map(m -> {
+            var last = updaters.get(m).getCurrentBlock();
+            return new ChainPrefix.Chain(m.getId(), last.height(), last.blkHash(),
+                                         choams.get(m.getId()).getBlockStore().hashes());
+        }).toList());
+
         record row(float price, int quantity) {
         }
 

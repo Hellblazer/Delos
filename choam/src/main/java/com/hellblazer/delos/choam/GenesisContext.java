@@ -10,6 +10,7 @@ import com.hellblazer.delos.choam.BlockProducer;
 import com.hellblazer.delos.choam.PendingViews;
 import com.hellblazer.delos.choam.proto.Validate;
 import com.hellblazer.delos.context.Context;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.membership.Member;
@@ -29,6 +30,7 @@ public class GenesisContext extends ViewContext {
 
     @Override
     protected Verifier verifierOf(Validate validate) {
-        return new Verifier.MockVerifier();
+        // Members sign the genesis block with their identity, since they have not exchanged consensus keys yet
+        return context().getMember(Digest.from(validate.getWitness().getId()));
     }
 }

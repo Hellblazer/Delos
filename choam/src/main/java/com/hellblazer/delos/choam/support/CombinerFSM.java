@@ -28,6 +28,12 @@ public class CombinerFSM implements Combine {
         this.log = log;
     }
 
+    /**
+     * Synchronize from the lowest block that has come by gossip, once there are as many as a majority has members. The
+     * number is of blocks: gossip does not say which members they came from, and one can send any number. It shows no
+     * more than that the group is making blocks. Without it, {@link #awaitSynchronization()} takes the first block there
+     * is some rounds later. Whether the block is genuine is found out in the course of synchronizing.
+     */
     @Override
     public void anchor() {
         HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
@@ -124,6 +130,7 @@ public class CombinerFSM implements Combine {
 
     @Override
     public void recover(HashedCertifiedBlock anchor) {
+        choam.requireRecoverable(anchor); // before the committee is replaced
         choam.committeeState().setCommittee(new GenesisFormation(choam, log));
         choam.asyncOperationState().resetSyncAttempts();  // Reset attempts on successful recovery
         log.info("Anchor discovered: {} hash: {} height: {} committee: {} on: {}", anchor.block.getBodyCase(),

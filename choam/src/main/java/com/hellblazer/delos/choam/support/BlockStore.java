@@ -225,6 +225,13 @@ public interface BlockStore {
     void put(HashedCertifiedBlock cb);
 
     /**
+     * Remove a block that turned out not to belong to the chain. Does nothing if another block is at its height.
+     *
+     * @param block the block to remove
+     */
+    void remove(HashedBlock block);
+
+    /**
      * Stores a checkpoint state file as segments in the checkpoint map.
      *
      * @param blockHeight the checkpoint block height

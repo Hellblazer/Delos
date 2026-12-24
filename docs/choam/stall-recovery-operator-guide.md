@@ -2,11 +2,13 @@
 
 ## Overview
 
-CHOAM consensus can stall when the block processor experiences consecutive empty polls, indicating blocks are not being produced or consumed. This guide explains how to detect, diagnose, and recover from stalls using the automated recovery infrastructure.
+CHOAM consensus can stall when the block processor experiences consecutive empty polls, indicating blocks are not being produced or consumed. This guide explains how a node detects and diagnoses a stall, and what an operator does with a stalled node.
+
+**No stall is recovered automatically today.** A node detects a stall, names a likely cause and logs that the stall is unresolved. The recovery strategies call `CHOAM.recover`, which synchronizes only a node that has no state and refuses one that has processed a block. A stalled node catches up by itself only if the blocks it lacks reach it by gossip, which the other members stop sending once those blocks have aged out of their gossip buffers. Otherwise it needs [a restart](#a-stalled-node).
 
 **Target Audience**: DevOps, SREs, System Administrators
-**Version**: 1.0.0
-**Last Updated**: 2026-02-07
+**Version**: 1.1.0
+**Last Updated**: 2026-12-24
 
 ---
 
@@ -28,29 +30,39 @@ CHOAM consensus can stall when the block processor experiences consecutive empty
 A **stall** occurs when the CHOAM block processor polls for new blocks but receives empty results consecutively, indicating consensus has stopped making progress.
 
 **Stall Criteria**:
-- **Empty Poll Count**: 10 consecutive empty polls (configurable via `BlockProcessor.MAX_EMPTY_POLLS`)
-- **Duration**: Typically 10-30 seconds depending on poll interval
-- **Impact**: No blocks processed, transactions not committed, consensus halted
+- **Empty Poll Count**: 10 consecutive empty polls (the constant `BlockProcessorImpl.MAX_EMPTY_POLLS`)
+- **Duration**: about 6 seconds, at 600 ms a poll
+- **Blocks that wait**: a node that holds later blocks and lacks the one below them is stalled as well
+- **Impact**: this node processes no blocks. The other members may be making progress
+
+Once reported, a stall lasts until a block advances the head, and is reported once.
+
+**An idle group is not stalled.** The committee makes a block only when there is something to put in it. Empty polls do not count while all of these hold:
+- the node has processed a block, and holds none that waits for another
+- no transaction submitted through this node is outstanding
+- in the last 3 gossip rounds the node has exchanged gossip with more distinct members than can be faulty (more than f)
+
+A larger group of members that is cut off together, with more than f + 1 members but too few to make blocks, is therefore not reported until one of them has a transaction outstanding.
 
 **Detection Log Example**:
 ```
-WARN  StallDiagnostics - Stall detected: 10 empty polls, last height: 1523, duration: PT25S on: [Member-A]
+WARN  Consumer stall detected: 10 empty polls (~5 seconds) pending: 0 on: <member>
+WARN  Stall detected: 10 empty polls, last height: 1523, duration: PT6S on: <member>
 ```
 
 ---
 
 ## Stall Causes
 
-CHOAM stalls are classified into three root causes, each requiring different recovery strategies:
+A stall is given one of three causes:
 
 ### 1. PARTITION (Network Partition)
 
-**Diagnosis**: Gossip heartbeat failures exceed threshold (default: >3 consecutive failures in 30s window)
+**Diagnosis**: some member has not answered gossip more than 3 times in a row, and in its last 3 gossip rounds the node has exchanged gossip with no more members than can be faulty. One member that is down is not a partition.
 
 **Symptoms**:
-- Fireflies reports unreachable members
-- Network connectivity lost to majority of cluster
-- Logs show: `Stall diagnosed as PARTITION: 4 members with heartbeat failures`
+- Network connectivity lost to most of the members
+- Logs show: `Stall diagnosed as PARTITION: out of reach: [...] reached: [...]`
 
 **Root Causes**:
 - Network outage or partition
@@ -58,42 +70,38 @@ CHOAM stalls are classified into three root causes, each requiring different rec
 - Firewall misconfiguration
 - DNS resolution failure
 
-**Recovery**: ReconnectRecovery
-- Monitors for partition healing (heartbeat resumption)
-- Triggers resync when majority partition available
-- Catches up on missed blocks
+**Recovery**: none for a node that has processed a block. `ReconnectRecovery` logs `Partition recovery failed, stall at height: ... is unresolved`. It does not watch for the partition to heal, and does not fetch the blocks missed.
 
 **Manual Intervention**:
 1. Verify network connectivity: `ping <peer-ip>`
 2. Check firewall rules: `iptables -L` or `firewall-cmd --list-all`
 3. Verify DNS: `nslookup <peer-hostname>`
 4. Restart networking if needed: `systemctl restart network`
+5. When the network is back, check whether the node advances. If not, see [A Stalled Node](#a-stalled-node)
 
 ---
 
-### 2. CONSENSUS_SLOW (Consensus Slowdown)
+### 2. CONSENSUS_SLOW (No Other Cause Found)
 
-**Diagnosis**: Consensus participation rate below threshold (default: <50% in 1 minute window)
+**Diagnosis**: neither of the others. The node reaches enough members, and a block is due that does not arrive. Consensus is slow or has stopped, or this node has missed a block. The participation rate is not measured yet, and is logged as `unknown`.
 
 **Symptoms**:
-- Block production velocity decreased significantly
-- Ethereal participation rate low
-- Logs show: `Stall diagnosed as CONSENSUS_SLOW: participationRate=35%`
+- Transactions submitted through this node do not complete, or it holds blocks that wait for an earlier one (`pending:` in the log is not 0)
+- Logs show: `Stall diagnosed as CONSENSUS_SLOW, no other cause found: participationRate=unknown`
 
 **Root Causes**:
+- This node missed a block while it was cut off or overloaded
 - High CPU/memory pressure on validators
 - Database I/O bottleneck
 - Slow network latency
 - Insufficient validator resources
 - Transaction backlog
 
-**Recovery**: ResyncRecovery (with Circuit Breaker)
-- Fetches missing blocks from healthy nodes
-- Validates chain continuity
-- Resumes consensus participation
-- Circuit breaker protects against infinite loops (3 failures → OPEN for 5min)
+**Recovery**: none for a node that has processed a block. `ResyncRecovery` logs `Resync recovery failed, stall at height: ... is unresolved`. It does not fetch the blocks missed. After 3 such failures in a row its circuit breaker opens, and for 5 minutes it logs `Resync recovery aborted: circuit breaker OPEN` instead.
 
 **Manual Intervention**:
+
+First compare the height of this node with that of the others. If they are ahead, see [A Stalled Node](#a-stalled-node). If all have stopped at one height:
 1. Check resource utilization: `top`, `free -h`, `iostat`
 2. Verify database health: Check H2 lock contention, disk space
 3. Monitor network latency: `ping -c 100 <peer>` (check avg/max)
@@ -104,6 +112,8 @@ CHOAM stalls are classified into three root causes, each requiring different rec
 
 ### 3. BYZANTINE (Byzantine Behavior)
 
+**Not diagnosed today.** Nothing supplies the diagnostics with signature failures or timing anomalies yet, so no stall is given this cause. What follows applies once something does.
+
 **Diagnosis**: Byzantine indicators exceed thresholds:
 - Signature failure rate >5% (5 minute window), OR
 - Timing anomaly rate >10% (5 minute window)
@@ -112,7 +122,7 @@ CHOAM stalls are classified into three root causes, each requiring different rec
 - Invalid signatures detected
 - Timing anomalies in state transitions
 - Equivocation or fork detection
-- Logs show: `Stall diagnosed as BYZANTINE: signatureFailureRate=8.5%, timingAnomalyRate=2.1%`
+- Logs show: `Stall diagnosed as BYZANTINE: signatureFailureRate=8%, timingAnomalyRate=2%`
 
 **Root Causes**:
 - Malicious node in committee
@@ -120,10 +130,7 @@ CHOAM stalls are classified into three root causes, each requiring different rec
 - Software bug causing invalid behavior
 - Clock skew >500ms (causes timing violations)
 
-**Recovery**: ViewChangeRecovery
-- Logs Byzantine incident with forensic evidence
-- Proposes view change to exclude Byzantine member (TODO: requires Ethereal integration)
-- Reconfigures committee without malicious node
+**Recovery**: none. `ViewChangeRecovery` logs the incident, and that the stall is unresolved. It does not propose a view change.
 
 **Manual Intervention**:
 1. **Immediate**: Isolate suspected Byzantine node from network
@@ -143,8 +150,8 @@ CHOAM stalls are classified into three root causes, each requiring different rec
 Stall detection runs continuously in the block processor:
 
 ```java
-// Automatic stall detection in BlockProcessor
-if (emptyPollCount >= MAX_EMPTY_POLLS) {
+// Automatic stall detection in BlockProcessorImpl
+if (emptyPollCount == MAX_EMPTY_POLLS) {
     var event = new StallDetectedEvent(lastHeight, stallDuration, emptyPollCount, context);
     stallListener.accept(event);  // Triggers CHOAM.handleStallDetected()
 }
@@ -153,9 +160,9 @@ if (emptyPollCount >= MAX_EMPTY_POLLS) {
 **Detection Flow**:
 ```
 BlockProcessor polls for blocks
-  ↓ (empty poll)
+  ↓ (empty poll, and a block may be due)
 emptyPollCount++
-  ↓ (count >= 10)
+  ↓ (count == 10)
 StallDetectedEvent emitted
   ↓
 StallDiagnostics.diagnose()
@@ -165,7 +172,7 @@ StallDiagnostics.diagnose()
   ↓
 StallRecoveryStrategy selected
   ↓
-Recovery invoked
+Strategy logs that the stall is unresolved
 ```
 
 ### Manual Detection
@@ -173,17 +180,11 @@ Recovery invoked
 Check for stalls manually:
 
 ```bash
-# 1. Check last processed height (should be increasing)
-tail -f choam.log | grep "Processed block.*height"
+# 1. Check for stalls
+grep "Consumer stall detected\|Consumer still stalled" choam.log
 
-# 2. Check for empty polls
-grep "empty poll" choam.log | tail -20
-
-# 3. Check for stall warnings
-grep "Stall detected" choam.log
-
-# 4. Monitor metrics (if enabled)
-curl http://localhost:9090/metrics | grep choam_stall
+# 2. Check the cause given, and that it is unresolved
+grep "Stall diagnosed as\|is unresolved" choam.log
 ```
 
 ---
@@ -192,11 +193,11 @@ curl http://localhost:9090/metrics | grep choam_stall
 
 ### Circuit Breaker Protection
 
-**ResyncRecovery** uses a circuit breaker to prevent infinite recovery loops:
+**ResyncRecovery** uses a circuit breaker so that it does not go on attempting a recovery that fails. Each node has one breaker, which counts failures from one stall to the next. Since every recovery of a node with state is refused today, the third stall opens it. The breaker opening adds nothing to the diagnosis: the stalls before it were unresolved as well.
 
 **States**:
 - **CLOSED**: Normal operation, recovery attempts proceed
-- **OPEN**: Circuit tripped (3 consecutive failures), fail-fast for 5 minutes
+- **OPEN**: Circuit tripped (3 consecutive failures), no recovery is attempted for 5 minutes
 - **HALF_OPEN**: Testing recovery after timeout, single attempt allowed
 
 **Configuration**:
@@ -216,7 +217,7 @@ INFO  CircuitBreaker - Circuit breaker test request succeeded, transitioning HAL
 
 **Manual Circuit Breaker Reset**:
 
-Circuit breakers are per-recovery-instance and auto-reset after 5 minutes. If immediate reset is needed, restart the CHOAM node (circuit breaker state is not persisted).
+There is no need for one: the breaker allows a test request after 5 minutes, and its state is not kept over a restart.
 
 ---
 
@@ -224,34 +225,12 @@ Circuit breakers are per-recovery-instance and auto-reset after 5 minutes. If im
 
 ### Metrics
 
-If Micrometer metrics enabled, monitor these counters:
+CHOAM counts the diagnoses in a registry of its own that is not exported. No stall metric can be scraped today, and alerts have to come from the logs. The counters are:
 
-```prometheus
-# Stall diagnosis counts by cause
-choam_stall_diagnosis_partition_total
-choam_stall_diagnosis_consensus_slow_total
-choam_stall_diagnosis_byzantine_total
-
-# Recovery attempts (TODO: M5.4 - add recovery metrics)
-choam_stall_recovery_success_total
-choam_stall_recovery_failure_total
-choam_stall_recovery_duration_seconds
 ```
-
-**Grafana Dashboard Query Examples**:
-```promql
-# Stall rate (stalls per hour)
-rate(choam_stall_diagnosis_partition_total[1h]) * 3600
-
-# Partition stall percentage
-choam_stall_diagnosis_partition_total /
-  (choam_stall_diagnosis_partition_total +
-   choam_stall_diagnosis_consensus_slow_total +
-   choam_stall_diagnosis_byzantine_total) * 100
-
-# Recovery success rate (when metrics added)
-choam_stall_recovery_success_total /
-  (choam_stall_recovery_success_total + choam_stall_recovery_failure_total) * 100
+choam.stall.diagnosis.partition
+choam.stall.diagnosis.consensus_slow
+choam.stall.diagnosis.byzantine
 ```
 
 ### Log Monitoring
@@ -265,53 +244,39 @@ grep "Stall detected:" choam.log
 # Diagnosis results
 grep "Stall diagnosed as" choam.log
 
-# Recovery initiation
-grep "Initiating.*recovery" choam.log
-
-# Recovery success/failure
-grep "recovery.*successfully\|recovery.*failed" choam.log
+# Stalls that need an operator
+grep "is unresolved\|recovery aborted\|Byzantine stall unresolved" choam.log
 
 # Circuit breaker events
 grep "Circuit breaker" choam.log
-
-# Byzantine incidents
-grep "BYZANTINE INCIDENT DETECTED" choam.log
 ```
 
-**Alerting Rules**:
-
-```yaml
-# Prometheus alerting rules
-groups:
-  - name: choam_stall_alerts
-    rules:
-      - alert: ChoamHighStallRate
-        expr: rate(choam_stall_diagnosis_total[5m]) > 0.1
-        for: 5m
-        annotations:
-          summary: "High CHOAM stall rate detected"
-          description: "Node {{ $labels.instance }} experiencing {{ $value }} stalls/sec"
-
-      - alert: ChoamByzantineStall
-        expr: increase(choam_stall_diagnosis_byzantine_total[5m]) > 0
-        for: 0m
-        annotations:
-          summary: "CRITICAL: Byzantine behavior detected"
-          description: "Node {{ $labels.instance }} detected Byzantine stall - INVESTIGATE IMMEDIATELY"
-```
+**Alerting**: alert on `is unresolved` and on `recovery aborted`. A stall is reported once, so one line is enough to raise the alert. `Consumer still stalled` repeats every 3 seconds for as long as the stall lasts.
 
 ---
 
 ## Troubleshooting
 
+### A Stalled Node
+
+**Symptom**: `Stall detected` on one node, while others make progress
+
+1. Restore its connectivity, if the cause is PARTITION.
+2. Compare its height with that of the other members. The blocks it lacks may still arrive by gossip; if its height advances, there is nothing more to do.
+3. If it does not, restart the process. `CHOAM.recover` serves a node that starts: it takes a block that another member gossips as its anchor, and fetches the chain below it, from the latest checkpoint if there is one and from genesis if not. Look for `Synchronized, resuming view` in its log.
+
+A node that cannot use the block it took as its anchor says `Cannot synchronize from anchor`, and takes the next that it is sent. Anyone can gossip a made-up block, so one such line is no reason to act. If the line comes back for every block, the members cannot supply the chain below them: look for `No member has the certifications of` in the same entry, which names the heights. The node waits, and does not stop itself.
+
+**Known gap**: a node that starts with the block store of an earlier run takes the checkpoint that the others offer, provided their genesis block is the one it has stored. What its state machine still holds from the earlier run is for the state machine to deal with when it restores the checkpoint. Do not remove a store without a copy of it, and never from more than one member at a time.
+
 ### Repeated Stalls
 
-**Symptom**: Stalls recur every few minutes
+**Symptom**: Stalls recur every few minutes. A stall is reported again only if a block has advanced the head since
 
 **Diagnosis**:
 1. Check stall cause pattern: `grep "Stall diagnosed as" choam.log | tail -50`
 2. If all PARTITION: Network instability
-3. If all CONSENSUS_SLOW: Resource exhaustion or configuration issue
+3. If all CONSENSUS_SLOW: Resource exhaustion, a configuration issue, or a group that makes no blocks for its transactions
 4. If mixed: Multiple root causes (investigate each)
 
 **Resolution**:
@@ -372,21 +337,17 @@ jstat -gc <java-pid> 1000
 
 ### Circuit Breaker Stuck OPEN
 
-**Symptom**: Recovery not attempted, logs show "Circuit breaker is OPEN"
+**Symptom**: logs show `Resync recovery aborted: circuit breaker OPEN`
 
 **Diagnosis**:
 ```bash
-# Check circuit breaker state
-grep "Circuit breaker is OPEN" choam.log | tail -5
-
 # Check when it opened
 grep "transitioning CLOSED → OPEN" choam.log | tail -1
 ```
 
 **Resolution**:
-- **Wait 5 minutes**: Circuit auto-resets to HALF_OPEN
-- **OR restart node**: Circuit breaker state is not persisted
-- **Root cause**: Fix underlying recovery failure before circuit closes
+- This node has stalled at least 4 times, and none of the stalls was recovered. Find out why it stalls (see Repeated Stalls)
+- Do not wait for the breaker to close. No recovery works on a node with state, open or closed
 
 ---
 
@@ -394,23 +355,23 @@ grep "transitioning CLOSED → OPEN" choam.log | tail -1
 
 ### Stall Detection Thresholds
 
-Configure via `Parameters` (requires code change, no runtime config yet):
+The thresholds are constructor arguments of `StallDiagnostics`. `CHOAM` uses the defaults, and no parameter changes them:
 
 ```java
 // StallDiagnostics.Thresholds (defaults)
 var thresholds = new StallDiagnostics.Thresholds(
     3,      // PARTITION: heartbeat failures (default: 3)
-    0.5,    // CONSENSUS_SLOW: participation threshold (default: 50%)
+    0.5,    // not in use
     0.05,   // BYZANTINE: signature failure rate (default: 5%)
     0.1,    // BYZANTINE: timing anomaly rate (default: 10%)
     Duration.ofSeconds(30),  // PARTITION window (default: 30s)
-    Duration.ofMinutes(1),   // CONSENSUS_SLOW window (default: 1min)
+    Duration.ofMinutes(1),   // not in use
     Duration.ofMinutes(5)    // BYZANTINE window (default: 5min)
 );
 
 // Pass to StallDiagnostics
 var diagnostics = new StallDiagnostics(
-    context, communications, byzantineMapper, thresholds, metrics);
+    context, communications, bftValidator, thresholds, metrics);
 ```
 
 ### Circuit Breaker Tuning
@@ -425,18 +386,13 @@ Reset timeout: 5 minutes
 // To change: Modify ResyncRecovery constructor (requires code change)
 ```
 
-**Tuning Recommendations**:
-- **Conservative** (high availability): Threshold=5, Timeout=10min
-- **Aggressive** (fail-fast): Threshold=2, Timeout=2min
-- **Default** (balanced): Threshold=3, Timeout=5min
-
 ---
 
 ## Emergency Procedures
 
 ### Byzantine Node Isolation
 
-**Trigger**: BYZANTINE stall detected
+**Trigger**: evidence that a member is Byzantine. A BYZANTINE stall is not diagnosed today
 
 **Immediate Actions**:
 
@@ -497,17 +453,16 @@ done
    - Shared infrastructure failure (DB, storage)
 
 2. **If majority partition available** (≥2f+1 nodes):
-   - Nodes should auto-recover via ResyncRecovery
-   - Wait 30s for automatic recovery
-   - If no recovery, check logs for circuit breaker state
+   - The majority goes on making blocks, or starts to once its members reach each other
+   - No node resynchronizes itself. Compare heights, and handle each node that stays behind as [A Stalled Node](#a-stalled-node)
 
 3. **If NO majority partition** (Byzantine fault tolerance lost):
    - **CRITICAL**: Manual intervention required
    - Restore network connectivity FIRST
-   - Once majority available, nodes auto-recover
-   - If auto-recovery fails, consider manual restart (last resort)
+   - Once a majority is available, check that the height advances when a transaction is submitted
+   - Handle each node that stays behind as [A Stalled Node](#a-stalled-node)
 
-4. **Manual restart procedure** (LAST RESORT):
+4. **Manual restart procedure**, for nodes that stay behind. Never restart all of them at once: a node that starts needs a block from one that is running.
 ```bash
 # Restart nodes in sequence (one at a time, wait for sync)
 systemctl restart choam-node
@@ -529,6 +484,8 @@ tail -f /var/log/choam.log | grep "Synchronized, resuming"
 | Recovery Success Rate | >90% | <80% |
 | False Positive Rate | <1% | >5% |
 
+These are goals, and nothing measures them. A stall is reported after about 6 seconds, which misses the first target. There is no automatic recovery, so the two recovery rows are not met.
+
 **Monitoring**:
 - Track actual vs target in monitoring dashboard
 - Alert if SLAs breached consistently
@@ -538,8 +495,8 @@ tail -f /var/log/choam.log | grep "Synchronized, resuming"
 
 ## Best Practices
 
-1. **Proactive Monitoring**: Set up alerts for stall rate, recovery failures
-2. **Regular Health Checks**: Monitor Fireflies heartbeats, Ethereal participation
+1. **Proactive Monitoring**: Set up log alerts for unresolved stalls
+2. **Regular Health Checks**: Compare the heights of the members
 3. **Resource Headroom**: Maintain 30% CPU/memory/disk headroom
 4. **Clock Synchronization**: Use NTP, ensure <100ms offset across cluster
 5. **Network Stability**: Monitor packet loss, latency spikes
@@ -582,6 +539,8 @@ Recommended log levels for stall recovery:
 com.hellblazer.delos.choam.support.StallDiagnostics=INFO
 com.hellblazer.delos.choam.support.CircuitBreaker=INFO
 com.hellblazer.delos.choam.support.StallRecoveryStrategy=INFO
+com.hellblazer.delos.choam.support.BlockProcessorImpl=INFO
+com.hellblazer.delos.choam.CHOAM=INFO
 
 # For troubleshooting, set to DEBUG
 com.hellblazer.delos.choam.support.StallDiagnostics=DEBUG
@@ -597,6 +556,6 @@ com.hellblazer.delos.choam.support.StallDiagnostics=DEBUG
 
 ---
 
-**Document Version**: 1.0.0
-**Last Updated**: 2026-02-07
+**Document Version**: 1.1.0
+**Last Updated**: 2026-12-24
 **Maintained By**: CHOAM Team

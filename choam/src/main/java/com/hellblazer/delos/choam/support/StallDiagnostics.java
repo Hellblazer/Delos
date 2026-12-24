@@ -10,6 +10,7 @@ package com.hellblazer.delos.choam.support;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.choam.validation.BFTValidator;
 import com.hellblazer.delos.context.Context;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -18,9 +19,11 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /**
  * Diagnoses the root cause of CHOAM consensus stalls.
@@ -33,16 +36,17 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <h2>Diagnostic Signals</h2>
  * <ul>
- *   <li><b>Gossip Heartbeats</b>: From Fireflies membership (partition detection)</li>
- *   <li><b>Consensus Participation</b>: From Ethereal consensus (slowdown detection)</li>
- *   <li><b>Signature Failures</b>: From Byzantine detection (malicious behavior)</li>
- *   <li><b>Timing Anomalies</b>: From Byzantine detection (timing attacks)</li>
+ *   <li><b>Gossip Heartbeats</b>: {@link com.hellblazer.delos.choam.CHOAM} records every gossip exchange, and every
+ *   member that did not answer (partition detection)</li>
+ *   <li><b>Consensus Participation</b>, <b>Signature Failures</b> and <b>Timing Anomalies</b>: nothing records these
+ *   yet. A stall is therefore never diagnosed as BYZANTINE, and CONSENSUS_SLOW means that no other cause was found</li>
  * </ul>
  *
  * <h2>Thresholds (Configurable)</h2>
  * <ul>
- *   <li><b>PARTITION</b>: {@code gossipHeartbeatFailures > 3} consecutive (30s window)</li>
- *   <li><b>CONSENSUS_SLOW</b>: {@code consensusParticipationRate < 0.5} (1 minute window)</li>
+ *   <li><b>PARTITION</b>: some member has {@code > 3} consecutive failures, and no more members than can be faulty have
+ *   been reached during the stall, or in the last 30s of it</li>
+ *   <li><b>CONSENSUS_SLOW</b>: neither of the others. The participation rate is only logged</li>
  *   <li><b>BYZANTINE</b>: {@code signatureFailureRate > 0.05 OR timingAnomalyRate > 0.1} (5 minute window)</li>
  * </ul>
  *
@@ -59,18 +63,16 @@ import java.util.concurrent.atomic.AtomicLong;
  * var diagnostics = new StallDiagnostics(
  *     context,
  *     communications,
- *     byzantineMapper,
+ *     bftValidator,
+ *     gossip::recentContacts,
  *     metrics
  * );
  *
- * // Register callbacks for signal tracking
- * gossip.onHeartbeatFailure(diagnostics::recordHeartbeatFailure);
- * consensus.onParticipationUpdate(diagnostics::recordConsensusParticipation);
+ * // Record what the node observes
+ * diagnostics.recordHeartbeatFailure(member);
  *
  * // Diagnose stall when detected
  * var cause = diagnostics.diagnose(stallEvent);
- * var recovery = StallRecoveryStrategy.forCause(cause);
- * recovery.recover(choam, stallEvent, cause);
  * }</pre>
  *
  * @see StallCause
@@ -86,15 +88,15 @@ public class StallDiagnostics {
      * Configurable thresholds for stall diagnosis.
      */
     public static class Thresholds {
-        /** Consecutive heartbeat failures to trigger PARTITION (default: 3, window: 30s) */
+        /** Consecutive heartbeat failures after which a member counts as out of reach (default: 3) */
         public final int     partitionHeartbeatFailureThreshold;
-        /** Consensus participation rate below which triggers CONSENSUS_SLOW (default: 0.5, window: 1min) */
+        /** Not in use: CONSENSUS_SLOW is the diagnosis when no other cause is found (default: 0.5, window: 1min) */
         public final double  consensusSlowParticipationThreshold;
         /** Signature failure rate above which triggers BYZANTINE (default: 0.05, window: 5min) */
         public final double  byzantineSignatureFailureThreshold;
         /** Timing anomaly rate above which triggers BYZANTINE (default: 0.1, window: 5min) */
         public final double  byzantineTimingAnomalyThreshold;
-        /** Time window for counting partition heartbeat failures (default: 30s) */
+        /** Not in use: gossip says which members it has reached of late, and counts rounds (default: 30s) */
         public final Duration partitionWindow;
         /** Time window for measuring consensus participation (default: 1min) */
         public final Duration consensusWindow;
@@ -137,7 +139,7 @@ public class StallDiagnostics {
 
     // Partition detection state
     private final Map<Member, AtomicLong>          consecutiveHeartbeatFailures = new ConcurrentHashMap<>();
-    private final Map<Member, Instant>             lastHeartbeatSuccess         = new ConcurrentHashMap<>();
+    private final Supplier<List<Digest>>           recentContacts;
 
     // Consensus participation tracking
     private final AtomicLong                       consensusProposals           = new AtomicLong(0);
@@ -162,11 +164,12 @@ public class StallDiagnostics {
      * @param context         The CHOAM context for membership information
      * @param communications  The communications layer for heartbeat tracking
      * @param bftValidator    The BFT validator for violation tracking
+     * @param recentContacts  The members that gossip has exchanged digests with of late
      * @param metrics         The metrics registry for diagnostic counters
      */
     public StallDiagnostics(Context<?> context, CommonCommunications<?, ?> communications,
-                            BFTValidator bftValidator, MeterRegistry metrics) {
-        this(context, communications, bftValidator, Thresholds.defaults(), metrics);
+                            BFTValidator bftValidator, Supplier<List<Digest>> recentContacts, MeterRegistry metrics) {
+        this(context, communications, bftValidator, recentContacts, Thresholds.defaults(), metrics);
     }
 
     /**
@@ -175,15 +178,17 @@ public class StallDiagnostics {
      * @param context         The CHOAM context for membership information
      * @param communications  The communications layer for heartbeat tracking
      * @param bftValidator    The BFT validator for violation tracking
+     * @param recentContacts  The members that gossip has exchanged digests with of late
      * @param thresholds      Custom diagnostic thresholds
      * @param metrics         The metrics registry for diagnostic counters
      */
     public StallDiagnostics(Context<?> context, CommonCommunications<?, ?> communications,
-                            BFTValidator bftValidator, Thresholds thresholds,
+                            BFTValidator bftValidator, Supplier<List<Digest>> recentContacts, Thresholds thresholds,
                             MeterRegistry metrics) {
         this.context = context;
         this.communications = communications;
         this.bftValidator = bftValidator;
+        this.recentContacts = recentContacts;
         this.thresholds = thresholds;
         this.metrics = metrics;
 
@@ -216,8 +221,9 @@ public class StallDiagnostics {
 
         // Check Byzantine indicators first (highest severity)
         if (isByzantine()) {
-            log.warn("Stall diagnosed as BYZANTINE: signatureFailureRate={:.2f}%, timingAnomalyRate={:.2f}% on: {}",
-                     getSignatureFailureRate() * 100, getTimingAnomalyRate() * 100, context.getId());
+            log.warn("Stall diagnosed as BYZANTINE: signatureFailureRate={}%, timingAnomalyRate={}% on: {}",
+                     Math.round(getSignatureFailureRate() * 100), Math.round(getTimingAnomalyRate() * 100),
+                     context.getId());
             if (byzantineDiagnoses != null) {
                 byzantineDiagnoses.increment();
             }
@@ -226,9 +232,8 @@ public class StallDiagnostics {
 
         // Check partition indicators (network-level)
         if (isPartitioned()) {
-            var failedMembers = getConsecutiveHeartbeatFailures();
-            log.warn("Stall diagnosed as PARTITION: {} members with heartbeat failures on: {}",
-                     failedMembers, context.getId());
+            log.warn("Stall diagnosed as PARTITION: out of reach: {} reached: {} on: {}", outOfReach(), reached(),
+                     context.getId());
             if (partitionDiagnoses != null) {
                 partitionDiagnoses.increment();
             }
@@ -236,9 +241,9 @@ public class StallDiagnostics {
         }
 
         // Default to consensus slowdown
-        var participationRate = getConsensusParticipationRate();
-        log.warn("Stall diagnosed as CONSENSUS_SLOW: participationRate={:.2f}% on: {}",
-                 participationRate * 100, context.getId());
+        log.warn("Stall diagnosed as CONSENSUS_SLOW, no other cause found: participationRate={} on: {}",
+                 consensusProposals.get() == 0 ? "unknown" : Math.round(getConsensusParticipationRate() * 100) + "%",
+                 context.getId());
         if (consensusSlowDiagnoses != null) {
             consensusSlowDiagnoses.increment();
         }
@@ -274,7 +279,6 @@ public class StallDiagnostics {
      */
     public void recordHeartbeatSuccess(Member member) {
         consecutiveHeartbeatFailures.remove(member);
-        lastHeartbeatSuccess.put(member, Instant.now());
 
         log.trace("Heartbeat success to {} on: {}", member.getId(), context.getId());
     }
@@ -346,12 +350,31 @@ public class StallDiagnostics {
     }
 
     /**
-     * Checks if partition indicators exceed threshold.
+     * Checks if partition indicators exceed threshold. One member out of reach is no partition while this node still
+     * reaches more members than can be faulty.
      *
      * @return true if partitioned
      */
     private boolean isPartitioned() {
-        return getConsecutiveHeartbeatFailures() > thresholds.partitionHeartbeatFailureThreshold;
+        return !outOfReach().isEmpty() && reached().size() <= context.toleranceLevel();
+    }
+
+    private List<Digest> outOfReach() {
+        return consecutiveHeartbeatFailures.entrySet()
+                                           .stream()
+                                           .filter(e -> e.getValue().get()
+                                           > thresholds.partitionHeartbeatFailureThreshold)
+                                           .map(e -> e.getKey().getId())
+                                           .toList();
+    }
+
+    /**
+     * The members in reach now. That one was reached since the stall began does not show it, and nor does the lack of
+     * failures: a member that this node does not gossip to itself never fails to answer.
+     */
+    private List<Digest> reached() {
+        var outOfReach = outOfReach();
+        return recentContacts.get().stream().filter(id -> !outOfReach.contains(id)).toList();
     }
 
     /**
@@ -365,19 +388,6 @@ public class StallDiagnostics {
 
         return signatureRate > thresholds.byzantineSignatureFailureThreshold ||
                timingRate > thresholds.byzantineTimingAnomalyThreshold;
-    }
-
-    /**
-     * Gets the maximum consecutive heartbeat failures across all members.
-     *
-     * @return Maximum consecutive failures
-     */
-    private long getConsecutiveHeartbeatFailures() {
-        return consecutiveHeartbeatFailures.values()
-                                           .stream()
-                                           .mapToLong(AtomicLong::get)
-                                           .max()
-                                           .orElse(0);
     }
 
     /**

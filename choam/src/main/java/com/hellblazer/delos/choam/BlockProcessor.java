@@ -10,6 +10,7 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.StallDetectedEvent;
 import org.joou.ULong;
 
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -105,4 +106,12 @@ public interface BlockProcessor {
      * @param listener Consumer to handle stall events, or null to unregister
      */
     void setStallListener(Consumer<StallDetectedEvent> listener);
+
+    /**
+     * Say how to tell that no block is due. An empty queue is then a stall only while the check says otherwise, and a
+     * queue that holds a block always is one, since that block waits for the one below it.
+     *
+     * @param idle true while an empty queue is what this node should expect
+     */
+    void setIdleCheck(BooleanSupplier idle);
 }

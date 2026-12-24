@@ -10,6 +10,7 @@ import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.proto.SubmitResult.Result;
 import com.hellblazer.delos.choam.support.BatchVerificationHelper;
 import com.hellblazer.delos.choam.support.BatchVerificationMetrics;
+import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.cryptography.bls.BLSProvider;
 import com.hellblazer.delos.context.Context;
@@ -164,6 +165,13 @@ public interface Committee {
                     hb.height(),
                     certifications.stream().map(c -> new Digest(c.getId())).toList(),
                     params.member().getId());
+
+        // The certifications sign the header, so they vouch for the body only through the hash of it the header names
+        if (!HashedBlock.hasOwnBody(hb.block, params.digestAlgorithm())) {
+            log().warn("Body of block: {} hash: {} height: {} is not the one its header names on: {}",
+                       hb.block.getBodyCase(), hb.hash, hb.height(), params.member().getId());
+            return false;
+        }
 
         // Use batch verification for BLS signatures where possible
         // Get metrics from params if available for proper metrics accumulation

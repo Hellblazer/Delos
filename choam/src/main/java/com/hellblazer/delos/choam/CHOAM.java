@@ -52,6 +52,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.nio.ByteBuffer;
 import java.security.KeyPair;
 import java.util.*;
 import java.util.concurrent.*;
@@ -95,12 +96,15 @@ public class CHOAM implements ConsensusEngine {
     private final    ViewStateHolder                                      viewStateHolder;
     private final    BlockStore                                            store;
     private final    CommonCommunications<TxnSubmission, Submitter>        submissionComm;
+    // the last block found to be certified that waits for others below it. Used by the thread that consumes blocks
+    private volatile Digest                                                certifiedWaiting;
     private final    Combine.Transitions                                   transitions;
     private final    TransSubmission                                       txnSubmission         = new TransSubmission(this);
     private final    ScheduledExecutorService                              scheduler;
     private final    com.chiralbehaviors.tron.Fsm<Combine, Combine.Transitions> fsm;
     private final    ByzantineDetectionMapper                             byzantineMapper;
     private final    StallDiagnostics                                     stallDiagnostics;
+    private final    Map<StallCause, StallRecoveryStrategy>               recoveries            = new ConcurrentHashMap<>();
     private final    BlockConsumer                                        blockConsumer;
     private final    SynchronizedBlockValidator                          syncValidator;
     private final    BlockProducerImpl                                   blockProducer;
@@ -131,15 +135,13 @@ public class CHOAM implements ConsensusEngine {
         this.blockProcessor = new BlockProcessorImpl(blockChainState.getPendingQueue(), controlState.getStartedRef(), params, blockChainState.getHeadRef(), this::consume);
         // Register for stall detection events
         blockProcessor.setStallListener(this::handleStallDetected);
+        blockProcessor.setIdleCheck(this::noBlockIsDue);
 
         rotateViewKeys();
         var bContext = new DelegatedContext<>(params.context());
-        var adapter = new MessageAdapter(_ -> true, this::signatureHash, _ -> Collections.emptyList(), (_, any) -> any,
-                                         AgedMessageOrBuilder::getContent);
-
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
-                                            adapter);
+                                            gossipAdapter(params.digestAlgorithm()));
         combine.registerHandler((_, messages) -> Thread.ofVirtual().start(() -> {
             if (!controlState.isStarted()) {
                 return;
@@ -172,7 +174,15 @@ public class CHOAM implements ConsensusEngine {
 
         // Wrap concrete implementation with interface adapter
         var bftValidator = new DefaultBFTValidator(byzantineMapper);
-        this.stallDiagnostics = new StallDiagnostics(params.context(), comm, bftValidator, diagnosticsMetrics);
+        this.stallDiagnostics = new StallDiagnostics(params.context(), comm, bftValidator, combine::recentContacts,
+                                                     diagnosticsMetrics);
+        combine.setContactListener((with, answered) -> {
+            if (answered) {
+                stallDiagnostics.recordHeartbeatSuccess(with);
+            } else {
+                stallDiagnostics.recordHeartbeatFailure(with);
+            }
+        });
 
         this.fsm = Fsm.construct(new CombinerFSM(this, log), Combine.Transitions.class, Mercantile.INITIAL, true);
         fsm.setName("CHOAM%s on: %s".formatted(params.context().getId(), params.member().getId()));
@@ -214,7 +224,7 @@ public class CHOAM implements ConsensusEngine {
                                                    transitions, log, this::checkpoint);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute);
-        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, logger) -> new CommitteeSynchronizer(this, validatorsOf(reconfigure, params.context(), params.member().getId(), logger), logger));
+        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> committeeOf(reconfigure));
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
                                             params.context().timeToLive());
         combine.register(_ -> roundScheduler.tick());
@@ -243,20 +253,31 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
+     * The committee makes a block only when there is something to put in it. Without one, a node that has joined, is in
+     * contact with other members and waits for no transaction of its own has no sign that it is behind: a member that
+     * has a later block would have gossiped it. A faulty member would not, and members that are cut off together have no
+     * later block to gossip, so it takes contact with more members than can be faulty.
+     * <p>
+     * Any member of the context counts, and not only those on the committee. Every member passes blocks on, and the
+     * neighbors that a node gossips with are picked without regard to the committee.
+     */
+    private boolean noBlockIsDue() {
+        return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy()
+        && combine.recentContacts().size() > params.context().toleranceLevel();
+    }
+
+    /**
      * Handle stall detection events from the block processor.
      * <p>
      * Invoked when the block processor detects a stall condition (MAX_EMPTY_POLLS
      * consecutive empty polls). Diagnoses the root cause using {@link StallDiagnostics}
      * and initiates appropriate recovery via {@link StallRecoveryStrategy}.
      * <p>
-     * Diagnosis analyzes three categories of signals:
-     * <ul>
-     *   <li><b>Partition</b>: Gossip heartbeat failures from Fireflies</li>
-     *   <li><b>Consensus Slow</b>: Consensus participation rate from Ethereal</li>
-     *   <li><b>Byzantine</b>: Signature failures and timing anomalies</li>
-     * </ul>
+     * The diagnosis is PARTITION if gossip reaches too few members, and CONSENSUS_SLOW otherwise. Nothing supplies the
+     * diagnostics with the rates of signature failures and timing anomalies yet, so it is never BYZANTINE.
      * <p>
-     * Recovery strategies:
+     * Each cause has one strategy for the life of this node, so that ResyncRecovery counts its failures from one stall
+     * to the next. None can yet recover a node that has state. They report that and leave the node as it is:
      * <ul>
      *   <li><b>PARTITION</b> → {@link StallRecoveryStrategy.ReconnectRecovery}</li>
      *   <li><b>CONSENSUS_SLOW</b> → {@link StallRecoveryStrategy.ResyncRecovery}</li>
@@ -265,7 +286,7 @@ public class CHOAM implements ConsensusEngine {
      *
      * @param event The stall detection event containing diagnostic information
      */
-    private void handleStallDetected(StallDetectedEvent event) {
+    void handleStallDetected(StallDetectedEvent event) {
         log.warn("Stall detected: {} empty polls, last height: {}, duration: {} on: {}",
                  event.emptyPollCount(), event.lastProcessedHeight(), event.stallDuration(),
                  params.member().getId());
@@ -280,8 +301,7 @@ public class CHOAM implements ConsensusEngine {
         log.info("Stall diagnosed as {} on: {}", cause, params.member().getId());
 
         // Initiate recovery
-        var strategy = StallRecoveryStrategy.forCause(cause);
-        strategy.recover(this, event, cause);
+        recoveries.computeIfAbsent(cause, StallRecoveryStrategy::forCause).recover(this, event, cause);
     }
 
     /**
@@ -595,6 +615,7 @@ public class CHOAM implements ConsensusEngine {
             return;
         }
         blockProcessor.stop();
+        cancelBootstrap();
         try {
             scheduler.shutdownNow();
         } catch (Throwable e) {
@@ -741,6 +762,11 @@ public class CHOAM implements ConsensusEngine {
                               next.height(), params.member().getId());
                 }
             } else if (h.height() != null && h.height().compareTo(next.height()) < 0) {
+                if (!isCertified(next)) {
+                    log.warn("Dropping block that no committee certifies: {} hash: {} height: {} current: {} on: {}",
+                             next.block.getBodyCase(), next.hash, next.height(), h.height(), params.member().getId());
+                    return null;
+                }
                 // Premature block - add to pending
                 log.trace("Premature block: {} : {} height: {} current: {} on: {}", next.block.getBodyCase(),
                           next.hash, next.height(), h.height(), params.member().getId());
@@ -761,6 +787,24 @@ public class CHOAM implements ConsensusEngine {
         }
 
         return null;
+    }
+
+    /**
+     * Whether the committee of the present view certifies a block that waits for others below it. Anyone can make up a
+     * block for which the ones below will never come. It would stay in the queue, and this node would look as if it had
+     * missed blocks. That cannot be told of a block of a later view, whose committee is not known yet, and such a
+     * forgery stays. The lowest waiting block is looked at again and again, so the answer for it is kept.
+     */
+    private boolean isCertified(HashedCertifiedBlock waiting) {
+        if (waiting.hash.equals(certifiedWaiting)) {
+            return true;
+        }
+        final Committee c = committeeState.getCommittee();
+        if (c != null && !c.validate(waiting)) {
+            return false;
+        }
+        certifiedWaiting = waiting.hash;
+        return true;
     }
 
     /**
@@ -927,31 +971,84 @@ public class CHOAM implements ConsensusEngine {
         reconfigCoordinator.reconfigure(hash, reconfigure);
     }
 
+    /**
+     * Synchronize this node, which has no state yet, with the other members.
+     *
+     * @param anchor a block of the chain, from which the node works back to the last checkpoint
+     * @throws IllegalStateException if there is no such block, or this node already has state: synchronizing would
+     *                               restore a checkpoint over it. A bootstrap under way is left alone.
+     */
     @Override
     public void recover(HashedCertifiedBlock anchor) {
-        cancelBootstrap();
+        requireRecoverable(anchor);
         log.info("Recovering from: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
         cancelSynchronization();
         cancelBootstrap();
-        asyncOperationState.getFutureBootstrapRef().set(
-        new Bootstrapper(anchor, params, store, comm, scheduler).synchronize().whenComplete((s, t) -> {
-            if (t == null) {
-                try {
-                    synchronize(s);
-                } catch (Throwable e) {
-                    log.error("Cannot synchronize on: {}", params.member().getId(), e);
-                    transitions.fail();
-                }
-            } else {
-                log.error("Synchronization failed on: {}", params.member().getId(), t);
+        var certifier = new ChainCertifier(anchor, params, store, comm, scheduler, this::committeeOf);
+        var bootstrapper = new Bootstrapper(anchor, params, store, comm, scheduler);
+        var bootstrap = bootstrapper.synchronize().thenCompose(certifier::certify);
+        asyncOperationState.getFutureBootstrapRef().set(bootstrap);
+        bootstrap.whenComplete((_, t) -> {
+            if (t != null) {
+                certifier.cancel();
+                bootstrapper.discard();
+            }
+        });
+        // on a thread of its own: it may be complete already, and the state machine is not yet out of this transition
+        bootstrap.whenCompleteAsync((s, t) -> {
+            if (!bootstrap.isCancelled()) {
+                bootstrapped(anchor, s, t);
+            }
+        }, action -> Thread.ofVirtual().start(action));
+    }
+
+    private void bootstrapped(HashedCertifiedBlock anchor, SynchronizedState state, Throwable failure) {
+        if (failure == null) {
+            try {
+                synchronize(state);
+            } catch (Throwable e) {
+                log.error("Cannot synchronize on: {}", params.member().getId(), e);
                 transitions.fail();
             }
-        }));
+        } else if (UnusableAnchor.isCauseOf(failure)) {
+            log.warn("Cannot synchronize from anchor: {} height: {}, pending: {}, trying another on: {}", anchor.hash,
+                     anchor.height(), blockChainState.getPendingSize(), params.member().getId(), failure);
+            asyncOperationState.clearBootstrapFuture();
+            var formation = committeeState.getCommittee();
+            if (formation != null) {
+                formation.complete();
+                committeeState.setCommittee(null);
+            }
+            transitions.synchronizationFailed();
+        } else {
+            log.error("Synchronization failed on: {}", params.member().getId(), failure);
+            transitions.fail();
+        }
+    }
+
+    /**
+     * @throws IllegalStateException if this node cannot synchronize from the block
+     */
+    public void requireRecoverable(HashedCertifiedBlock anchor) {
+        if (anchor.height() == null) {
+            throw new IllegalStateException("No block to synchronize from");
+        }
+        var current = blockChainState.getHead();
+        if (current.height() != null) {
+            throw new IllegalStateException(
+            "Already at block: %s height: %s, cannot synchronize a node that has state, blocks pending: %s".formatted(
+            current.hash, current.height(), blockChainState.getPendingSize()));
+        }
     }
 
     @Override
     public void restore(HashedCertifiedBlock checkpoint) throws IllegalStateException {
         stateRestorer.restore(checkpoint);
+    }
+
+    /** The committee that certifies the blocks of the view, for a node that is catching up */
+    private Committee committeeOf(Reconfigure view) {
+        return new CommitteeSynchronizer(this, validatorsOf(view, params.context(), params.member().getId(), log), log);
     }
 
     private void restoreFrom(HashedCertifiedBlock block, CheckpointState checkpoint) {
@@ -1000,18 +1097,65 @@ public class CHOAM implements ConsensusEngine {
         };
     }
 
-    private Digest signatureHash(ByteString any) {
+    /** How gossip handles blocks */
+    static MessageAdapter gossipAdapter(DigestAlgorithm digestAlgorithm) {
+        return new MessageAdapter(any -> hasOwnBody(any, digestAlgorithm), any -> gossipHash(any, digestAlgorithm),
+                                  _ -> Collections.emptyList(), (_, any) -> any, AgedMessageOrBuilder::getContent,
+                                  any -> formerGossipHash(any, digestAlgorithm));
+    }
+
+    /** Whether the content is a block with the body that its header names. Gossip drops it if not. */
+    private static boolean hasOwnBody(ByteString any, DigestAlgorithm digestAlgorithm) {
+        try {
+            return HashedBlock.hasOwnBody(CertifiedBlock.parseFrom(any).getBlock(), digestAlgorithm);
+        } catch (InvalidProtocolBufferException e) {
+            log.debug("Not a block, dropped");
+            return false;
+        }
+    }
+
+    /**
+     * What gossip knows a block by, whatever the order of its certifications. It covers all of the block and each
+     * certification: gossip drops a message whose hash it already has, so a forgery with the hash of the genuine block
+     * would keep that from arriving. The digests of the certifications are digested once more and not combined with an
+     * exclusive or, since certifications can be made up that give any value that way.
+     */
+    private static Digest gossipHash(ByteString any, DigestAlgorithm digestAlgorithm) {
         CertifiedBlock cb;
         try {
             cb = CertifiedBlock.parseFrom(any);
         } catch (InvalidProtocolBufferException e) {
-            throw new IllegalStateException(e);
+            return digestAlgorithm.digest(any);
         }
-        return cb.getCertificationsList()
-                 .stream()
-                 .map(cert -> JohnHancock.from(cert.getSignature()))
-                 .map(sig -> sig.toDigest(params.digestAlgorithm()))
-                 .reduce(Digest.from(cb.getBlock().getHeader().getBodyHash()), Digest::xor);
+        var digests = new ArrayList<ByteBuffer>();
+        digests.add(HashedBlock.hash(cb.getBlock(), digestAlgorithm).toByteBuffer());
+        cb.getCertificationsList()
+          .stream()
+          .map(cert -> digestAlgorithm.digest(cert.toByteString()))
+          .sorted()
+          .map(Digest::toByteBuffer)
+          .forEach(digests::add);
+        return digestAlgorithm.digest(digests);
+    }
+
+    /**
+     * What gossip knew a block by in earlier builds: the hash of the body and the signatures, and nothing else of the
+     * block. It tells a member of such a build which blocks this node has. When there are none left it is to return
+     * null always, and not go: gossip looks up the present hash in another way when there is a former one.
+     *
+     * @return null if there is no such hash
+     */
+    private static Digest formerGossipHash(ByteString any, DigestAlgorithm digestAlgorithm) {
+        try {
+            var cb = CertifiedBlock.parseFrom(any);
+            return cb.getCertificationsList()
+                     .stream()
+                     .map(cert -> JohnHancock.from(cert.getSignature()).toDigest(digestAlgorithm))
+                     .reduce(Digest.from(cb.getBlock().getHeader().getBodyHash()), Digest::xor);
+        } catch (InvalidProtocolBufferException | RuntimeException e) {
+            log.trace("No former hash of block", e);
+            return null;
+        }
     }
 
     /**
