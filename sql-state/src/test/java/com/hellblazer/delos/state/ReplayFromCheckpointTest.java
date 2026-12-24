@@ -18,6 +18,7 @@ import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.File;
 import java.sql.SQLException;
@@ -34,15 +35,17 @@ import static com.hellblazer.delos.state.Mutator.batch;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * A committed transaction is executed once on every member, in blocks before and after a checkpoint, and a state machine
- * restored from a member's checkpoint has the same effects. The statement under test adds 1 to a row, so an execution too
- * many or too few shows in the value.
+ * The checkpoint of a member and the blocks after it, replayed into an empty state machine in this process, give the
+ * state the member has. The statement under test adds 1 to a row, so an execution too many or too few shows in the value.
+ * No member joins over the network here.
  * <p>
- * The restore runs in this process, from the member's own checkpoint and blocks. No member joins over the network here.
+ * The test also checks that no transaction is in two blocks. That part is a smoke test: with the Ethereal defect that
+ * ordered units twice, it failed in one of ten runs. UnitOrderedOnceTest in the ethereal module is the regression test.
  *
  * @author hal.hildebrand
  */
-public class TransactionExecutedOnceTest extends AbstractLifecycleTest {
+@Timeout(value = 5, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+public class ReplayFromCheckpointTest extends AbstractLifecycleTest {
     private static final int    MAX_CHECKPOINTS = 10;
     private static final int    MAX_SUBMISSIONS = 100;
     private static final String ADD_ONE         = "update books set price = price + 1 where id = 1005";
@@ -55,7 +58,7 @@ public class TransactionExecutedOnceTest extends AbstractLifecycleTest {
     private final Set<Digest>                           additions = ConcurrentHashMap.newKeySet();
 
     @Test
-    public void everyTransactionIsExecutedOnce() throws Exception {
+    public void theReplayedStateIsTheStateOfTheMember() throws Exception {
         pre();
         var mutator = updaters.get(members.getLast()).getMutator(choams.get(members.getLast().getId()).getSession());
         var confirmed = 0;
@@ -66,7 +69,6 @@ public class TransactionExecutedOnceTest extends AbstractLifecycleTest {
             recovered = recover();
         }
         assertNotNull(recovered, "no member had a checkpoint and the blocks after it");
-        assertTrue(confirmed > 0, "no submission was confirmed");
         assertEquals(recovered.expected(), recovered.effects(), "a member restored from a checkpoint differs");
 
         assertTrue(Utils.waitForCondition(60_000, 100, this::settled), "members did not settle: " + counts());
@@ -197,7 +199,7 @@ public class TransactionExecutedOnceTest extends AbstractLifecycleTest {
                      .count();
     }
 
-    private int submitToNextCheckpoint(Mutator mutator) throws Exception {
+    private int submitToNextCheckpoint(Mutator mutator) {
         var last = checkpointOf(members.getLast());
         int confirmed = 0;
         for (int i = 0; i < MAX_SUBMISSIONS && checkpointOf(members.getLast()).equals(last); i++) {
@@ -230,18 +232,27 @@ public class TransactionExecutedOnceTest extends AbstractLifecycleTest {
         return members.stream().map(m -> choams.get(m.getId())).map(CHOAM::currentHeight).distinct().count() == 1;
     }
 
-    /** submit the same statement again and again, one transaction each. Answers how many were confirmed. */
-    private int submit(Mutator mutator, int submissions) throws Exception {
-        int confirmed = 0;
-        for (int i = 0; i < submissions; i++) {
-            try {
-                mutator.execute(batch(ADD_ONE), 0, Duration.ofSeconds(30)).get(60, TimeUnit.SECONDS);
-                confirmed++;
-            } catch (ExecutionException | CancellationException e) {
-                // the view changed: the outcome is unknown, the transaction may have been executed
-            }
+    /**
+     * Submit the statement, one transaction each time, until this many are confirmed. The outcome of a failed submission
+     * is unknown, it may have been executed.
+     */
+    private int submit(Mutator mutator, int count) {
+        for (int i = 0; i < count; i++) {
+            assertTrue(Utils.waitForCondition(60_000, 50, () -> isConfirmed(mutator)),
+                       "no submission is confirmed, effects: " + counts());
         }
-        return confirmed;
+        return count;
+    }
+
+    private boolean isConfirmed(Mutator mutator) {
+        try {
+            mutator.execute(batch(ADD_ONE), 0, Duration.ofSeconds(30)).get(60, TimeUnit.SECONDS);
+            return true;
+        } catch (ExecutionException | CancellationException e) {
+            return false;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** the additions that a restored state machine should show, and those that it does show */
