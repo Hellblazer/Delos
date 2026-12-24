@@ -60,7 +60,8 @@ abstract public class BloomFilter<T> {
     }
 
     /**
-     * @throws IllegalArgumentException if this is not a filter another member could have made
+     * @throws IllegalArgumentException if the type, the number of hashes or entries, or the number of bit words is out of
+     *                                  range
      */
     public static <Q> BloomFilter<Q> from(Biff bff) {
         if (bff.getBitsCount() > (bff.getM() + 63L) / 64) {

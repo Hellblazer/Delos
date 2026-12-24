@@ -29,8 +29,8 @@ public abstract class Hash<M> {
 
     public Hash(long seed, int n, double p) {
         m = optimalM(n, p);
-        k = optimalK(n, m);
-        assert m > 0 && k <= MAX_K;
+        k = Math.min(optimalK(n, m), MAX_K);
+        assert m > 0;
         this.seed = seed;
         hasher = newHasher();
     }
@@ -39,7 +39,7 @@ public abstract class Hash<M> {
      * These may come from another member, and each look-up allocates and computes k hashes, so they are checked whether
      * assertions are enabled or not
      *
-     * @throws IllegalArgumentException if no filter has this many hashes, or entries
+     * @throws IllegalArgumentException unless 1 <= k <= {@link #MAX_K} and k <= m
      */
     public Hash(long seed, int k, int m) {
         if (m < 1 || k < 1 || k > MAX_K || k > m) {

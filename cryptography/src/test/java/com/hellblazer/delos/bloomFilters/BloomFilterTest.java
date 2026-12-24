@@ -89,7 +89,7 @@ public class BloomFilterTest {
     @Test
     public void everyFilterMadeHereIsTaken() {
         for (int n : new int[] { 1, 2, 10, 100, 10_000 }) {
-            for (double p : new double[] { 1.0, 0.5, 0.01, 1.0 / (2.0 * n), 0.000_000_01 }) {
+            for (double p : new double[] { 1.0, 0.5, 0.01, 1.0 / (2.0 * n), 0.000_000_01, 0.000_000_001, 0 }) {
                 var filter = new BloomFilter.DigestBloomFilter(0x666, n, p);
                 var digests = IntStream.range(0, n).mapToObj(i -> DigestAlgorithm.DEFAULT.digest("n: " + i)).toList();
                 digests.forEach(filter::add);
