@@ -29,6 +29,8 @@ public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, Str
 
     private static final Logger log = LoggerFactory.getLogger(UnanimousVoter.class);
     private static final int DETERMINISTIC_VOTE_PREFIX = 10;
+    /** The first round, counted from the level of the candidate, whose common vote is UNPOPULAR */
+    private static final int ZERO_VOTE_ROUND           = 3;
     private static final int MAX_VOTE_MEMO_SIZE = 10_000;
 
     private record R(Vote vote, boolean finished) {}
@@ -245,7 +247,7 @@ public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, Str
             log.trace("Common vote is asked on too low unit level: {} on: {}", level, logLabel);
             return Vote.UNDECIDED;
         }
-        if (roundDiff == 3) {
+        if (roundDiff == ZERO_VOTE_ROUND) {
             log.trace("Common vote level: {} is asked on the zero vote round diff: {} on: {}", level, level, logLabel);
             return Vote.UNPOPULAR;
         }

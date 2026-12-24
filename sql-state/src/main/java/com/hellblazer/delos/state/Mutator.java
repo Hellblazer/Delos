@@ -40,6 +40,11 @@ import java.util.zip.ZipOutputStream;
 
 /**
  * The mutation API for the materialized view
+ * <p>
+ * The execute methods without a retries argument submit again once if the first attempt fails for any reason: a view
+ * change, a timeout, or a failure of the statement. The retry is a new transaction, and the first attempt can still
+ * commit, so both can be applied. Pass 0 retries to submit one transaction; if its future is then cancelled or times
+ * out, the outcome is unknown. See {@link Session#submit(com.google.protobuf.Message, int, java.time.Duration)}.
  *
  * @author hal.hildebrand
  */
@@ -240,26 +245,44 @@ public class Mutator {
         return ValueToObjectConverter.objectToValue(h2Session, x, Value.UNKNOWN);
     }
 
+    /**
+     * {@link #execute(Batch, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<int[]> execute(Batch batch, Duration timeout) throws InvalidTransaction {
         return execute(batch, 1, timeout);
     }
 
+    /**
+     * {@link #execute(BatchUpdate, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<int[]> execute(BatchUpdate batchUpdate, Duration timeout) throws InvalidTransaction {
         return execute(batchUpdate, 1, timeout);
     }
 
+    /**
+     * {@link #execute(Call, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<CallResult> execute(Call call, Duration timeout) throws InvalidTransaction {
         return execute(call, 1, timeout);
     }
 
+    /**
+     * {@link #execute(Migration, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<Boolean> execute(Migration migration, Duration timeout) throws InvalidTransaction {
         return execute(migration, 1, timeout);
     }
 
+    /**
+     * {@link #execute(Script, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public <T> CompletableFuture<T> execute(Script script, Duration timeout) throws InvalidTransaction {
         return execute(script, 1, timeout);
     }
 
+    /**
+     * {@link #execute(Statement, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<List<ResultSet>> execute(Statement statement, Duration timeout) throws InvalidTransaction {
         return execute(statement, 1, timeout);
     }

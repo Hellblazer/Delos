@@ -289,6 +289,11 @@ abstract public class AbstractLifecycleTest {
         }
     }
 
+    /** the executor that the member's CHOAM drives */
+    protected TransactionExecutor processor(SigningMember member, SqlStateMachine stateMachine) {
+        return stateMachine.getExecutor();
+    }
+
     protected void pre() throws Exception {
 
         transactioneers = new ArrayList<>();
@@ -372,7 +377,7 @@ abstract public class AbstractLifecycleTest {
                                                        .setCommunications(routers.get(m.getId()))
                                                        .setCheckpointer(wrap(up))
                                                        .setRestorer(testSubject ? recordRestore(up) : up.getBootstrapper())
-                                                       .setProcessor(testSubject ? recordApplied(up) : up.getExecutor())
+                                                       .setProcessor(testSubject ? recordApplied(processor(m, up)) : processor(m, up))
                                                        .build()));
     }
 
@@ -410,8 +415,7 @@ abstract public class AbstractLifecycleTest {
         };
     }
 
-    private TransactionExecutor recordApplied(SqlStateMachine up) {
-        final var delegate = up.getExecutor();
+    private TransactionExecutor recordApplied(TransactionExecutor delegate) {
         return new TransactionExecutor() {
             @Override
             public void beginBlock(ULong height, Digest hash) {

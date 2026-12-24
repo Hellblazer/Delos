@@ -34,6 +34,11 @@ public class Extender {
     private final Dag                                   dag;
     private final Map<Digest, SuperMajorityDecider> deciders = new ConcurrentHashMap<>();
     private final String                                logLabel;
+    /**
+     * The units ordered so far, with the level of the round that ordered them. One entry for each ordered unit of the
+     * epoch: the DAG of the epoch holds these units too, and both go when the epoch is closed.
+     */
+    private final Map<Digest, Integer>                  ordered  = new ConcurrentHashMap<>();
 
     public Extender(Dag dag, Config conf) {
         this.dag = dag;
@@ -156,7 +161,7 @@ public class Extender {
             return lastTU;
         }
 
-        final var current = new TimingRound(currentTU, level, lastTU == null ? null : lastTU.currentTU());
+        final var current = new TimingRound(currentTU, level, ordered);
         log.trace("{} dag mxLvl: {} on: {}", current, dagMaxLevel, logLabel);
         final long totalTime = System.nanoTime() - startTotal;
         log.debug("Timing - nextRound DECIDED: maxLevel: {}μs unitsOnLevel: {}μs permutation: {}μs voting({} units): {}μs total: {}μs on: {}",
