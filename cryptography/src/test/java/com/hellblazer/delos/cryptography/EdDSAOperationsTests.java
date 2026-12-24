@@ -45,6 +45,10 @@ public class EdDSAOperationsTests {
             assertEquals(3, signature.signatureCount());
             assertTrue(verifier.verify(SigningThreshold.unweighted(3), signature, message));
             assertFalse(verifier.verify(SigningThreshold.unweighted(1), signature, new byte[0]));
+
+            var received = JohnHancock.from(signature.toSig());
+            assertEquals(signature, received);
+            assertTrue(verifier.verify(SigningThreshold.unweighted(3), received, message));
         }
     }
 
