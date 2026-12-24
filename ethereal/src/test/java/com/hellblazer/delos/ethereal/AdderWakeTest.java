@@ -20,12 +20,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
-import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -35,10 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author hal.hildebrand
  */
 public class AdderWakeTest {
-    private static final int TIMEOUT_MILLIS = 4000;
-
-    /** Time passes only when a test says so */
-    private final AtomicLong now = new AtomicLong();
 
     private List<SigningMember> members;
     private Dag                 dag;
@@ -61,12 +56,11 @@ public class AdderWakeTest {
                            .setPid((short) 0)
                            .setSigner(members.get(0))
                            .setEpochLength(11)
-                           .setUnitTimeoutMillis(TIMEOUT_MILLIS)
                            .setDigestAlgorithm(DigestAlgorithm.DEFAULT)
                            .build();
         dag = new DagImpl(config, 0);
         adder = new Adder(0, dag, 1024 * 1024, config, new HashSet<Digest>(), null,
-                          new BlacklistStore.InMemoryBlacklistStore(), null, () -> Instant.ofEpochMilli(now.get()));
+                          new BlacklistStore.InMemoryBlacklistStore());
 
         // level 0 complete, and level 1 without member 1's unit
         d0 = unit(0, 0);
@@ -107,31 +101,6 @@ public class AdderWakeTest {
         assertBothOutput(u, c);
     }
 
-    @Test
-    public void aChildOfADroppedAndReofferedParentIsWoken() {
-        var own1 = unit(0, 1, d0, d2, d3);
-        adder.produce(own1);
-        var u = unit(1, 2, a1, a2, a3);
-        propose(u);
-        prevotes(u); // waits for a1
-        var b2 = unit(2, 2, own1, a2, a3);
-        var b3 = unit(3, 2, own1, a2, a3);
-        deliver(b2);
-        deliver(b3);
-        adder.produce(unit(0, 2, own1, a2, a3));
-        now.addAndGet(TIMEOUT_MILLIS * 3 / 4);
-        var c = unit(2, 3, u, b2, b3);
-        propose(c);
-        prevotes(c); // a child of u
-        now.addAndGet(TIMEOUT_MILLIS * 3 / 8);
-        adder.runTimeoutCheck(); // u is stale, c is not
-        assertTrue(!adder.getWaiting().containsKey(u.hash()) && adder.getWaiting().containsKey(c.hash()),
-                   "setup: u dropped and c kept: " + adder.getWaiting().values());
-        propose(u);
-
-        assertBothOutput(u, c);
-    }
-
     /** The others commit before this node has the unit, and it arrives before one of its parents */
     @Test
     public void aUnitCommittedBeforeItsParentIsHereIsStillOutput() {
@@ -145,6 +114,67 @@ public class AdderWakeTest {
 
         assertTrue(dag.contains(u.hash()),
                    "u has its parents, its prevotes and its commits, and is not output: " + adder.getWaiting().values());
+    }
+
+    @Test
+    public void aUnitWaitingForItsParentIsOutputWhenTheParentArrivesLate() {
+        adder.produce(unit(0, 1, d0, d2, d3));
+        var u = unit(1, 2, a1, a2, a3);
+        propose(u);
+        prevotes(u);
+        commits(u);
+        assertFalse(dag.contains(u.hash()), "setup: output without its parent");
+
+        deliver(a1);
+
+        assertTrue(dag.contains(u.hash()), "not output once its parent is here: " + adder.getWaiting().values());
+    }
+
+    @Test
+    public void aWithheldParentStopsOnlyWhatNeedsIt() {
+        var own1 = unit(0, 1, d0, d2, d3);
+        adder.produce(own1);
+        var u = unit(1, 2, a1, a2, a3); // a1 is never sent
+        propose(u);
+        prevotes(u);
+        commits(u);
+
+        var b2 = unit(2, 2, own1, a2, a3);
+        var b3 = unit(3, 2, own1, a2, a3);
+        deliver(b2);
+        deliver(b3);
+        var own2 = unit(0, 2, own1, a2, a3);
+        adder.produce(own2);
+        deliver(unit(2, 3, own2, b2, b3));
+        deliver(unit(3, 3, own2, b2, b3)); // two levels on, the others are output without it
+
+        assertTrue(adder.getWaiting().containsKey(u.hash()), "the waiting unit is gone");
+        assertFalse(dag.contains(u.hash()), "output without its parent");
+    }
+
+    @Test
+    public void everythingWaitingOnAWithheldParentIsOutputWhenItArrives() {
+        var own1 = unit(0, 1, d0, d2, d3);
+        adder.produce(own1);
+        var u = unit(1, 2, a1, a2, a3);
+        propose(u);
+        prevotes(u);
+        commits(u);
+        var b2 = unit(2, 2, own1, a2, a3);
+        var b3 = unit(3, 2, own1, a2, a3);
+        deliver(b2);
+        deliver(b3);
+        adder.produce(unit(0, 2, own1, a2, a3));
+        var c = unit(2, 3, u, b2, b3);
+        propose(c);
+        prevotes(c);
+        commits(c);
+        assertFalse(dag.contains(c.hash()), "setup: output without its parent");
+
+        deliver(a1);
+
+        assertTrue(dag.contains(u.hash()) && dag.contains(c.hash()),
+                   "not all output: " + adder.getWaiting().values());
     }
 
     /** Deliver the missing a1 and the commits of both */

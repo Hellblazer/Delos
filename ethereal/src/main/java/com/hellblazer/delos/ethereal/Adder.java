@@ -21,7 +21,6 @@ import com.hellblazer.delos.utils.Entropy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.InstantSource;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -114,7 +113,6 @@ public class Adder {
     private static final int                        MAX_COLLECTION_SIZE = 100_000; // Prevent DoS via collection exhaustion
     private static final int                        DEFAULT_CACHE_SIZE = 10_000;  // CRITICAL (Delos-0s4b): Bound signature caches
 
-    private final        InstantSource              clock; // ages the waiting units
     private final        Map<Digest, Set<Short>>    commits         = new TreeMap<>();
     private final        Config                     conf;
     private final        Dag                        dag;
@@ -152,12 +150,6 @@ public class Adder {
 
     public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
                  BlacklistStore blacklistStore, EtherealMetrics metrics) {
-        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, InstantSource.system());
-    }
-
-    Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
-          BlacklistStore blacklistStore, EtherealMetrics metrics, InstantSource clock) {
-        this.clock = clock;
         this.epoch = epoch;
         this.dag = dag;
         this.conf = conf;
@@ -299,7 +291,7 @@ public class Adder {
             assert u.creator() == conf.pid();
             round = u.height();
             log.trace("Producing unit: {}:{} on: {}", u.hash(), u, conf.logLabel());
-            final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s(), clock);
+            final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
             waiting.put(wpu.hash(), wpu);
             checkIfMissing(wpu);
             prevote(wpu);
@@ -444,8 +436,7 @@ public class Adder {
         final Set<Short> committed = commits.computeIfAbsent(digest, h -> new HashSet<>());
         var wpu = waiting.get(digest);
 
-        // This member's vote is counted again when its unit is proposed again after the timeout check dropped it
-        if (!committed.add(member) && member != conf.pid()) {
+        if (!committed.add(member)) {
             log.trace("Already committed: {} count: {} on: {}", wpu, committed.size(), conf.logLabel());
             return;
         }
@@ -547,8 +538,7 @@ public class Adder {
             return;
         }
         final Set<Short> prepared = prevotes.computeIfAbsent(digest, h -> new HashSet<>());
-        // This member's vote is counted again when its unit is proposed again after the timeout check dropped it
-        if (!prepared.add(member) && member != conf.pid()) {
+        if (!prepared.add(member)) {
             return;
         }
         var wpu = waiting.get(digest);
@@ -639,7 +629,7 @@ public class Adder {
             return;
         }
 
-        wpu = new Waiting(preunit, u, clock);
+        wpu = new Waiting(preunit, u);
 
         if (!validateParents(wpu)) {
             failed.add(digest);
@@ -671,7 +661,8 @@ public class Adder {
                 String.format("Equivocation detected: creator=%d height=%d produced conflicting units %s and %s",
                               decoded.creator(), decoded.height(), existingAtHeight, digest));
             }
-            // The unit seen before, neither waiting nor in the DAG: the timeout check dropped it, take it again
+            // Same unit proposed twice - idempotent, just return
+            return;
         } else if (heights.size() >= MAX_COLLECTION_SIZE) {
             log.warn("Too many heights from creator: {} on: {}", decoded.creator(), conf.logLabel());
             return;
@@ -706,72 +697,6 @@ public class Adder {
 
         log.trace("Proposed: {} on: {}", wpu, conf.logLabel());
         prevote(wpu);
-    }
-
-    /**
-     * LIVENESS (Delos-vyai): Check for and cleanup stale waiting units.
-     *
-     * Byzantine nodes may withhold critical parent units to cause liveness failures.
-     * This method detects units that have been waiting beyond timeout threshold and
-     * removes them from the waiting queue.
-     *
-     * Liveness Guarantee:
-     * - Detects Byzantine withholding: units waiting > configured timeout
-     * - Removes stale units to prevent memory exhaustion
-     * - Logs timeout events for diagnosis
-     *
-     * Byzantine Safety:
-     * - Timeout NEVER compromises safety (signature verification still required)
-     * - Only removes from waiting queue (doesn't mark as valid/committed)
-     * - Conservative timeout (5s) prevents false positives from slow networks
-     *
-     * Should be called periodically (e.g., every 1 second) by consensus loop.
-     */
-    public void runTimeoutCheck() {
-        writeLocked(() -> {
-            var now = System.currentTimeMillis();
-            var staleUnits = new ArrayList<Digest>();
-
-            // Find stale units
-            for (var entry : waiting.entrySet()) {
-                var waitingUnit = entry.getValue();
-                if (waitingUnit.isStaleAfterMillis(conf.unitTimeoutMillis())) {
-                    staleUnits.add(entry.getKey());
-                    log.warn(
-                    "LIVENESS TIMEOUT: Removing stale waiting unit {} after {}ms - possible Byzantine parent withholding on: {}",
-                    waitingUnit, conf.unitTimeoutMillis(), conf.logLabel());
-                }
-            }
-
-            // Remove stale units
-            var dropped = new ArrayList<Waiting>();
-            for (var hash : staleUnits) {
-                var staleUnit = waiting.remove(hash);
-                if (staleUnit != null) {
-                    // Also remove from waitingById if present
-                    waitingById.remove(staleUnit.id());
-                    // Also remove from waitingForRound if present
-                    waitingForRound.remove(hash);
-                    // unitsByCreatorHeight keeps it: the unit is dropped, the fact that its creator made it is not
-                    dropped.add(staleUnit);
-                }
-            }
-
-            // A child still held was waiting for a dropped unit to be output. It misses that unit now, and is linked to
-            // it again when it is offered and prevoted again, as the child of any parent not yet seen is
-            for (var parent : dropped) {
-                for (var child : parent.children()) {
-                    if (waiting.get(child.hash()) == child) {
-                        child.decWaiting();
-                        child.incMissing();
-                        registerMissing(parent.id(), child);
-                    }
-                }
-                parent.clearChildren();
-            }
-
-            return null;
-        });
     }
 
     // Advance the state of the RBC by one round
@@ -1093,11 +1018,6 @@ public class Adder {
             metrics.incrementUnitsProposed();
         }
         prevote(wpu.hash(), conf.pid());
-        // Commits recorded before this proposal are not delivered again, so they are counted here
-        var committed = commits.get(wpu.hash());
-        if (wpu.state() == State.PREVOTED && committed != null && committed.size() > threshold) {
-            linkThenCommit(wpu);
-        }
     }
 
     /**
@@ -1193,7 +1113,7 @@ public class Adder {
      * CASCADE FAILURE RECOVERY (Delos-7p41): Process transient failures and promote
      * timed-out failures to permanent with cascade to children.
      *
-     * Should be called periodically (e.g., by the same mechanism as runTimeoutCheck).
+     * Nothing schedules this.
      *
      * Package-private for testing.
      */

@@ -30,8 +30,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-import static java.util.concurrent.Executors.newSingleThreadScheduledExecutor;
-
 /**
  * @author hal.hildebrand
  */
@@ -51,7 +49,6 @@ public class Ethereal {
     private final        EtherealMetrics                 metrics;
     private final        Consumer<Integer>               newEpochAction;
     private final        AtomicBoolean                   started      = new AtomicBoolean();
-    private final        ScheduledExecutorService        timeoutChecker;
     private final        BiConsumer<Boolean, List<Unit>> toPreblock;
     private final        Verifier[]                      verifiers;
     private volatile     boolean                         completeIt   = false;
@@ -96,10 +93,6 @@ public class Ethereal {
             log.trace("Sending: {} on: {}", u, config.logLabel());
             insert(u);
         }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers);
-
-        // Create scheduler for periodic timeout checks (Byzantine withholding detection)
-        this.timeoutChecker = newSingleThreadScheduledExecutor(
-            Thread.ofVirtual().name("Ethereal Timeout Checker[" + label + "]").factory());
 
         log.trace("Configured {} processes, {} consumer threads {}", config.nProc(), conf.consumerThreadCount(),
                   config.logLabel());
@@ -252,11 +245,6 @@ public class Ethereal {
         }
         newEpoch(0);
         creator.start();
-
-        // Schedule periodic timeout checks for Byzantine withholding detection
-        var interval = config.timeoutCheckIntervalMillis();
-        timeoutChecker.scheduleAtFixedRate(this::runTimeoutChecks, interval, interval, TimeUnit.MILLISECONDS);
-        log.trace("Started timeout checker with {}ms interval on: {}", interval, config.logLabel());
     }
 
     public void stop() {
@@ -265,17 +253,6 @@ public class Ethereal {
         }
         log.trace("Stopping Ethereal on: {}", config.logLabel());
         completeIt();
-
-        // Stop timeout checker first
-        timeoutChecker.shutdown();
-        try {
-            if (!timeoutChecker.awaitTermination(1000, TimeUnit.MILLISECONDS)) {
-                timeoutChecker.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            timeoutChecker.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
 
         consumer.shutdown();
 
@@ -472,27 +449,6 @@ public class Ethereal {
             }
         }
         return epoch;
-    }
-
-    /**
-     * Run timeout checks on all active epochs to detect Byzantine parent withholding.
-     * Called periodically by the timeout checker scheduler.
-     */
-    private void runTimeoutChecks() {
-        if (!started.get()) {
-            return;
-        }
-        final var current = currentEpoch.get();
-        epochs.entrySet()
-              .stream()
-              .filter(e -> e.getKey() >= current)
-              .forEach(e -> {
-                  try {
-                      e.getValue().adder().runTimeoutCheck();
-                  } catch (Exception ex) {
-                      log.warn("Error running timeout check for epoch {} on: {}", e.getKey(), config.logLabel(), ex);
-                  }
-              });
     }
 
     record epoch(int id, Dag dag, Adder adder, AtomicBoolean more) {

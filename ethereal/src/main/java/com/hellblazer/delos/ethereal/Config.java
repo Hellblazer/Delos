@@ -56,8 +56,8 @@ import java.util.Objects;
  * @param WTKey             Weak threshold key for aggregation
  * @param bias              BFT bias parameter (typically 3 for n=3f+1)
  * @param fpr               False positive rate for Bloom filters
- * @param unitTimeoutMillis Timeout threshold for stale waiting units (1000-60000ms, default 5000ms)
- * @param timeoutCheckIntervalMillis Interval for running timeout check (100-10000ms, default 1000ms)
+ * @param unitTimeoutMillis Deprecated, has no effect (still validated: 1000-60000ms, default 5000ms)
+ * @param timeoutCheckIntervalMillis Deprecated, has no effect (still validated: 100-10000ms, default 1000ms)
  * @param shutdownDrainTimeoutMillis Timeout for draining pending units during shutdown (1000-60000ms, default 5000ms)
  * @param parentFailureRetryTimeoutMillis Timeout for retrying transient parent failures before cascading (1000-120000ms, default 30000ms)
  * @param consumerErrorHandler Error handler for consumer failures (null for default behavior)
@@ -74,6 +74,20 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      long shutdownDrainTimeoutMillis, long parentFailureRetryTimeoutMillis,
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
                      long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize) {
+
+    /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
+    @Deprecated
+    @Override
+    public long unitTimeoutMillis() {
+        return unitTimeoutMillis;
+    }
+
+    /** @deprecated has no effect: there is no timeout check */
+    @Deprecated
+    @Override
+    public long timeoutCheckIntervalMillis() {
+        return timeoutCheckIntervalMillis;
+    }
 
     public static Builder newBuilder() {
         return new Builder();
@@ -287,19 +301,27 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
             return this;
         }
 
+        /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
+        @Deprecated
         public long getUnitTimeoutMillis() {
             return unitTimeoutMillis;
         }
 
+        /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
+        @Deprecated
         public Builder setUnitTimeoutMillis(long unitTimeoutMillis) {
             this.unitTimeoutMillis = unitTimeoutMillis;
             return this;
         }
 
+        /** @deprecated has no effect: there is no timeout check */
+        @Deprecated
         public long getTimeoutCheckIntervalMillis() {
             return timeoutCheckIntervalMillis;
         }
 
+        /** @deprecated has no effect: there is no timeout check */
+        @Deprecated
         public Builder setTimeoutCheckIntervalMillis(long timeoutCheckIntervalMillis) {
             this.timeoutCheckIntervalMillis = timeoutCheckIntervalMillis;
             return this;

@@ -7,7 +7,6 @@
  */
 package com.hellblazer.delos.ethereal;
 
-import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,14 +38,6 @@ public class Waiting implements Comparable<Waiting> {
     private volatile int                    waitingParents = 0;
 
     /**
-     * LIVENESS (Delos-vyai): Timestamp when unit arrived and entered waiting state.
-     * Used to detect Byzantine withholding - if unit waits too long for parents,
-     * timeout triggers recovery mechanism (broadcast request to peers).
-     */
-    private final    InstantSource          clock;
-    private final    long                   arrivedAt;
-
-    /**
      * CASCADE FAILURE RECOVERY (Delos-7p41): Transient failure tracking to avoid
      * aggressive cascade on temporary network issues.
      */
@@ -58,12 +49,6 @@ public class Waiting implements Comparable<Waiting> {
     }
 
     public Waiting(PreUnit pu, PreUnit_s serialized) {
-        this(pu, serialized, InstantSource.system());
-    }
-
-    Waiting(PreUnit pu, PreUnit_s serialized, InstantSource clock) {
-        this.clock = clock;
-        this.arrivedAt = clock.millis();
         this.pu = pu;
         this.serialized = serialized;
     }
@@ -188,28 +173,6 @@ public class Waiting implements Comparable<Waiting> {
 
     public synchronized int waitingParents() {
         return waitingParents;
-    }
-
-    /**
-     * LIVENESS (Delos-vyai): Get arrival timestamp of this waiting unit.
-     *
-     * @return milliseconds since epoch when unit entered waiting state
-     */
-    public long getArrivalTime() {
-        return arrivedAt;
-    }
-
-    /**
-     * LIVENESS (Delos-vyai): Check if unit is stale (waiting beyond timeout threshold).
-     *
-     * Stale units indicate Byzantine withholding - parent units needed for RBC progression
-     * are not being delivered. This is used to trigger recovery mechanisms.
-     *
-     * @param timeoutMs timeout threshold in milliseconds
-     * @return true if unit has been waiting longer than timeoutMs
-     */
-    public boolean isStaleAfterMillis(long timeoutMs) {
-        return clock.millis() - arrivedAt > timeoutMs;
     }
 
     /**

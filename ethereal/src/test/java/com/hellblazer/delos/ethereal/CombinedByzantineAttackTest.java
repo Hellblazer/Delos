@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * Attack Vectors Tested:
  * 1. Equivocation - Byzantine node produces multiple units at same (creator, height)
- * 2. Parent Withholding - Byzantine node withholds parent units causing liveness timeout
+ * 2. Parent Withholding - Byzantine node withholds parent units; the child waits
  * 3. Epoch Transition Race - Byzantine exploits epoch transition window
  * 4. Vote Computation - Byzantine sends conflicting votes during voting phase
  *
@@ -49,7 +49,6 @@ public class CombinedByzantineAttackTest {
 
     private static final int N_PROC = 4;
     private static final int EPOCH_LENGTH = 20;
-    private static final long UNIT_TIMEOUT_MILLIS = 5000;
     private static final DigestAlgorithm DIGEST_ALGO = DigestAlgorithm.DEFAULT;
 
     private Config config;
@@ -176,19 +175,10 @@ public class CombinedByzantineAttackTest {
     }
 
     /**
-     * Test combining parent withholding with liveness timeout detection.
-     *
-     * Scenario:
-     * 1. Byzantine node (creator 1) creates child unit referencing withheld parent
-     * 2. Child unit waits for parent but parent is never delivered (Byzantine withholding)
-     * 3. After timeout expires, liveness mechanism should detect stale unit
-     * 4. Cleanup removes stale unit
-     * 5. Consensus continues with honest nodes
-     *
-     * Expected: Timeout detects withholding, cleanup proceeds, consensus recovers
+     * A child of a withheld parent is kept waiting, and units which do not need that parent are processed.
      */
     @Test
-    void testParentWithholdingThenLivenessTimeout() throws InterruptedException {
+    void testParentWithholdingLeavesTheChildWaiting() {
         var byzantineCreator = (short) 1;
         var adder0 = adders.get(0);
 
@@ -206,17 +196,7 @@ public class CombinedByzantineAttackTest {
         var waiting = adder0.getWaiting().get(childUnit.hash());
         assertNotNull(waiting, "Child unit should be waiting for parent");
 
-        // Phase 2: Simulate Byzantine withholding - timeout expires
-        Thread.sleep(UNIT_TIMEOUT_MILLIS + 200);
-
-        // Phase 3: Liveness timeout triggers cleanup
-        adder0.runTimeoutCheck();
-
-        // Verify stale child unit removed (Byzantine withholding detected)
-        assertFalse(adder0.getWaiting().containsKey(childUnit.hash()),
-            "Stale child unit should be removed after timeout");
-
-        // Phase 4: Consensus recovers - honest nodes proceed
+        // Phase 2: the child is kept, waiting, and honest nodes proceed
         var honestUnit1 = createTestPreUnit((short) 2, 1, currentEpoch, "honest-2");
         var honestUnit2 = createTestPreUnit((short) 3, 1, currentEpoch, "honest-3");
 
@@ -224,9 +204,9 @@ public class CombinedByzantineAttackTest {
         adder0.propose(honestUnit2.hash(), honestUnit2.toPreUnit_s());
 
         assertTrue(adder0.getWaiting().containsKey(honestUnit1.hash()),
-            "Honest unit 1 should be processed after timeout recovery");
+            "Honest unit 1 should be processed while the child waits");
         assertTrue(adder0.getWaiting().containsKey(honestUnit2.hash()),
-            "Honest unit 2 should be processed after timeout recovery");
+            "Honest unit 2 should be processed while the child waits");
     }
 
     /**
@@ -326,20 +306,12 @@ public class CombinedByzantineAttackTest {
         assertTrue(adder0.getWaiting().containsKey(childWaiting.hash()),
             "Child should be waiting for withheld parent");
 
-        // Wait for timeout
-        Thread.sleep(UNIT_TIMEOUT_MILLIS + 200);
-        adder0.runTimeoutCheck();
-
-        // Verify stale unit removed
-        assertFalse(adder0.getWaiting().containsKey(childWaiting.hash()),
-            "Stale unit from withholding attack should be removed");
-
         // Verify equivocator and withholding attacks were both detected
         assertTrue(adder0.getBlacklistStore().getBlacklisted().contains(equivocator),
             "Equivocation attack was detected and creator blacklisted");
 
-        assertFalse(adder0.getWaiting().containsKey(childWaiting.hash()),
-            "Withholding attack was detected and stale unit removed");
+        assertTrue(adder0.getWaiting().containsKey(childWaiting.hash()),
+            "The unit whose parent is withheld is kept");
 
         // Demonstrate consensus can recover: create honest units from non-Byzantine nodes
         var honestUnit0 = createTestPreUnit((short) 0, 1, currentEpoch, "honest-0");
@@ -417,14 +389,14 @@ public class CombinedByzantineAttackTest {
      * Test liveness recovery after combined attacks.
      *
      * Scenario:
-     * 1. Multiple Byzantine attacks create stale state
-     * 2. Timeout cleanup runs
+     * 1. Multiple Byzantine attacks leave a unit waiting
+     * 2. Its unit stays waiting
      * 3. System should fully recover and process new units normally
      *
      * Expected: System recovers to clean state, liveness restored
      */
     @Test
-    void testLivenessRecoveryAfterCombinedAttacks() throws InterruptedException {
+    void testLivenessRecoveryAfterCombinedAttacks() {
         var adder0 = adders.get(0);
 
         // Phase 1: Multiple attacks create problematic state
@@ -437,24 +409,16 @@ public class CombinedByzantineAttackTest {
             adder0.propose(equivUnit2.hash(), equivUnit2.toPreUnit_s());
         });
 
-        // Attack 2: Withholding creates stale units
-        var staleChild = createTestPreUnitWithParents((short) 2, 5, currentEpoch,
-            Map.of((short) 2, 4), "stale-recovery");
-        adder0.propose(staleChild.hash(), staleChild.toPreUnit_s());
+        // Attack 2: Withholding leaves the child waiting
+        var waitingChild = createTestPreUnitWithParents((short) 2, 5, currentEpoch,
+            Map.of((short) 2, 4), "withheld-recovery");
+        adder0.propose(waitingChild.hash(), waitingChild.toPreUnit_s());
 
         // Verify problematic state exists
         assertTrue(adder0.getBlacklistStore().getBlacklisted().contains((short) 1),
             "Equivocator should be blacklisted");
-        assertTrue(adder0.getWaiting().containsKey(staleChild.hash()),
-            "Stale child should be waiting");
-
-        // Phase 2: Wait for timeout and cleanup
-        Thread.sleep(UNIT_TIMEOUT_MILLIS + 200);
-        adder0.runTimeoutCheck();
-
-        // Verify cleanup removed stale units
-        assertFalse(adder0.getWaiting().containsKey(staleChild.hash()),
-            "Cleanup should remove stale units");
+        assertTrue(adder0.getWaiting().containsKey(waitingChild.hash()),
+            "Child of a withheld parent should be waiting");
 
         // Phase 3: System should fully recover - demonstrate voting still works
         var freshUnit1 = createTestPreUnit((short) 0, 10, currentEpoch, "fresh-1");
