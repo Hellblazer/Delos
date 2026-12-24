@@ -199,6 +199,52 @@ public class IdempotencyTest {
      * Answering no rows used to fail, rolling DML back. A member of an earlier version still does that, so the change
      * comes with the keys, which are enabled once every member is of this version
      */
+    // DDL with column lists and type lengths, which the function whitelist read as calls of unknown functions
+    private static final List<String> DDL = List.of("create table s.a(i int)",
+                                                    "create table s.b(id int primary key, name varchar(20), amount decimal(10, 2) default (0) check (amount >= 0))",
+                                                    "create table if not exists s.c(id int, b_id int, label character varying(10) not null, constraint c_fk foreign key (b_id) references s.b(id), unique (label), check (length(label) > 0))",
+                                                    "create index c_label on s.c(label)",
+                                                    "create unique index if not exists c_id on s.c(id, b_id)",
+                                                    "create view s.v(i) as select i from s.a",
+                                                    "alter table s.a add column note varchar(5)",
+                                                    "alter table s.a add constraint a_u unique (i)",
+                                                    "alter table s.a alter column note set data type varchar(9)",
+                                                    "create table plain(i int)");
+
+    @Test
+    public void aCallInTheExpressionsOfDdlIsStillRefusedOnceKeysAreEnabled() throws Exception {
+        enable(0);
+        succeed(txn(mutator.statement("create table s.a(i int)")));
+        for (var ddl : List.of("create table s.b(i int default evil(1))", "create table s.c(i int check (evil(i) > 0))",
+                               "create table s.d(i int, check (evil(i) > 0))", "alter table s.a add check (evil(i) > 0)",
+                               "alter table s.a add column j int default decimal(1)")) {
+            var failure = fail(txn(mutator.statement(ddl)));
+            assertTrue(failure.getMessage().contains("Unknown function"), ddl + ": " + failure.getMessage());
+        }
+        assertEquals(0, tables("B") + tables("C") + tables("D"));
+    }
+
+    @Test
+    public void ddlWithParenthesesIsStillRefusedUntilKeysAreEnabled() throws Exception {
+        for (var ddl : DDL) {
+            var failure = fail(txn(mutator.statement(ddl)));
+            assertTrue(failure.getMessage().contains("Unknown function"), ddl + ": " + failure.getMessage());
+        }
+        assertEquals(0, tables("A") + tables("B") + tables("C"));
+    }
+
+    @Test
+    public void ddlWithParenthesesRunsOnceKeysAreEnabled() throws Exception {
+        enable(0);
+        for (var ddl : DDL) {
+            assertDoesNotThrow(() -> succeed(txn(mutator.statement(ddl))), ddl);
+        }
+        succeed(txn(Mutator.batch("insert into s.a(i, note) values (1, 'nine char')",
+                                  "insert into s.b(id, name) values (1, 'one')",
+                                  "insert into s.c values (1, 1, 'x')")));
+        assertEquals(1, count("select count(*) from s.v"));
+    }
+
     @Test
     public void aStatementThatAnswersNoRowsStillFailsUntilKeysAreEnabled() throws Exception {
         assertInstanceOf(SQLException.class,

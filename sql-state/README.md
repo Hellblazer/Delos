@@ -151,6 +151,12 @@ that form a new group must run the same version: genesis blocks built with and w
 A `Statement` or `Call` that answers no rows, as DML does, used to fail and be rolled back. It succeeds once keys are
 enabled and not before, since members of the earlier version still roll it back.
 
+The function whitelist, which checks a `Statement`, used to read the parentheses of DDL as calls, so that
+`create table s.t(i int)` was refused as an unknown function `T()`. Once keys are enabled, and not before, the column
+list, constraint and type length parentheses of a single `CREATE TABLE`, `VIEW` or `INDEX` or `ALTER TABLE` statement
+are read as DDL. A function in a default, a check or a query is checked as before, and a statement with a comment in it
+is read as before.
+
 **Send the configuration transaction only after every member runs a version that knows it.** An older member ignores
 both the transaction and the key, so it executes a duplicate that the others skip, and the replicas diverge. After it,
 no member may be downgraded and no older member may join. There is no way to turn keys off again.

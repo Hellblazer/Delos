@@ -777,7 +777,7 @@ public class SqlStateMachine {
 
         // CRITICAL: Validate SQL against function whitelist (Delos-a5g5)
         // Rejects non-deterministic functions that cause consensus divergence
-        FunctionWhitelist.validate(sql);
+        FunctionWhitelist.validate(sql, ledger.enabled());
 
         return execute(sql, exec -> {
             List<ResultSet> results = new ArrayList<>();
