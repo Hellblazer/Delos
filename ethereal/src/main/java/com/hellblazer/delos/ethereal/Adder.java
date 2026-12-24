@@ -132,6 +132,20 @@ public class Adder {
     private final        Map<Long, Waiting>         waitingById     = new TreeMap<>();
     private final        Map<Digest, Waiting>       waitingForRound = new TreeMap<>();
     private volatile     int                        round           = 0;
+    // One member's share of the room for waiting units. A unit whose parents have not arrived is kept until they do or
+    // the epoch closes, so a member could otherwise take the room every other member's units need. All members' shares
+    // together are no more than the room.
+    // An honest member makes one unit at each height of an epoch: levels 0 to Config.lastLevel(), then as many more as it
+    // takes to decide the last timing unit, which nothing bounds. The heights below alwaysTaken (twice the epoch length,
+    // or the whole share if that is less) are taken whatever else is held: there is one unit per (creator, height), see
+    // unitsByCreatorHeight, so no member can have more than alwaysTaken of them, and whether such a unit is taken does
+    // not depend on what else its creator has sent, or in what order. A unit others have built on is therefore not
+    // refused because its creator flooded this node. From alwaysTaken up, a creator may hold the rest of its share.
+    private final        int                        alwaysTaken;
+    private final        int                        limit;           // of units held at alwaysTaken and above
+    private final        int[]                      heldAbove;       // those units, by creator
+    private final        BitSet                     atLimit         = new BitSet();
+    private              int                        limitReached    = 0;
 
     // CRITICAL (Delos-wfz7): Track units by (creator, height) to detect equivocation
     // Byzantine nodes may produce multiple units with same (creator, height) but different content
@@ -159,6 +173,10 @@ public class Adder {
         this.maxSize = maxSize;
         this.blacklistStore = blacklistStore;
         this.metrics = metrics;
+        var share = MAX_COLLECTION_SIZE / conf.nProc();
+        this.alwaysTaken = (int) Math.min(2L * conf.epochLength(), share - 1);
+        this.limit = share - alwaysTaken;
+        this.heldAbove = new int[conf.nProc()];
 
         // CRITICAL (Delos-0s4b): Initialize bounded LRU caches to prevent Byzantine DoS
         // Use configurable cache size (Delos-9piy) - allows tuning for deployment scenarios
@@ -188,6 +206,7 @@ public class Adder {
         log.trace("Closing adder epoch: {} on: {}", dag.epoch(), conf.logLabel());
         writeLocked(() -> {
             waiting.clear();
+            Arrays.fill(heldAbove, 0);
             waitingById.clear();
             waitingForRound.clear();
             signedCommits.clear();
@@ -292,7 +311,7 @@ public class Adder {
             round = u.height();
             log.trace("Producing unit: {}:{} on: {}", u.hash(), u, conf.logLabel());
             final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
-            waiting.put(wpu.hash(), wpu);
+            hold(wpu.hash(), wpu);
             checkIfMissing(wpu);
             prevote(wpu);
             commit(wpu);
@@ -469,6 +488,14 @@ public class Adder {
             log.trace("No commit action: {} count: {} on: {}", wpu, committed.size(), conf.logLabel());
             break;
         }
+    }
+
+    /**
+     * The number of creators which have reached their limit of waiting units in this epoch. Such a creator is sending
+     * units faster than their parents arrive, which is what withholding parents looks like.
+     */
+    int waitingLimitReached() {
+        return limitReached;
     }
 
     Map<Digest, Set<Short>> getCommits() {
@@ -668,6 +695,13 @@ public class Adder {
             return;
         }
 
+        if (decoded.height() >= alwaysTaken && heldAbove[decoded.creator()] >= limit) {
+            // not marked failed: it is taken if offered again when one of the creator's units has left
+            log.trace("Creator: {} is at its limit of waiting units, refused: {} on: {}", decoded.creator(), decoded,
+                      conf.logLabel());
+            return;
+        }
+
         // CRITICAL: Bound waiting collection to prevent DoS (Delos-v0k5)
         if (waiting.size() >= MAX_COLLECTION_SIZE) {
             // not marked failed: failed is for good, and there may be room for it later
@@ -675,7 +709,7 @@ public class Adder {
                      conf.logLabel());
             return;
         }
-        waiting.put(digest, wpu);
+        hold(digest, wpu);
 
         // CRITICAL (Delos-wfz7): Track this unit by (creator, height) for equivocation detection
         heights.put(decoded.height(), digest);
@@ -1044,10 +1078,40 @@ public class Adder {
         log.trace("missing parent: {} for: {} on: {}", PreUnit.decode(id), wp, conf.logLabel());
     }
 
+    private void hold(Digest digest, Waiting wpu) {
+        if (waiting.put(digest, wpu) != null || wpu.height() < alwaysTaken) {
+            return;
+        }
+        var creator = wpu.creator();
+        if (++heldAbove[creator] >= limit && !atLimit.get(creator)) {
+            atLimit.set(creator);
+            limitReached++;
+            log.warn("Creator: {} has reached its limit of waiting units: {} at height: {} and above, in epoch: {} on: {}",
+                     creator, limit, alwaysTaken, epoch, conf.logLabel());
+        }
+    }
+
+    /** Forget the parents a unit which is gone was missing, so that no record of it outlives it */
+    private void forgetMissing(Waiting wp) {
+        if (wp.missingParents() == 0) {
+            return;
+        }
+        var heights = wp.pu().view().heights();
+        for (short creator = 0; creator < heights.length; creator++) {
+            var parentID = id(heights[creator], creator, wp.epoch());
+            var neededBy = missing.get(parentID);
+            if (neededBy != null && neededBy.remove(wp) && neededBy.isEmpty()) {
+                missing.remove(parentID);
+            }
+        }
+    }
+
     private void remove(Waiting wpu) {
         prevotes.remove(wpu.hash());
         commits.remove(wpu.hash());
-        waiting.remove(wpu.hash());
+        if (waiting.remove(wpu.hash()) != null && wpu.height() >= alwaysTaken) {
+            heldAbove[wpu.creator()]--;
+        }
         waitingForRound.remove(wpu.hash());
         waitingById.remove(wpu.id());
     }
@@ -1057,6 +1121,7 @@ public class Adder {
         log.warn("Failed: {} on: {}", wp, conf.logLabel());
         failed.add(wp.hash());
         remove(wp);
+        forgetMissing(wp);
         for (var ch : wp.children()) {
             removeFailed(ch);
         }
@@ -1067,6 +1132,7 @@ public class Adder {
         log.warn("Failed: {} reason: {} on: {}", wp, failure, conf.logLabel());
         failed.add(wp.hash());
         remove(wp);
+        forgetMissing(wp);
         for (var ch : wp.children()) {
             removeFailed(ch);
         }

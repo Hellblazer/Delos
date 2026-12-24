@@ -29,10 +29,14 @@ import java.util.stream.IntStream;
 final class TestMembers {
 
     static List<SigningMember> four() throws NoSuchAlgorithmException {
+        return of(4);
+    }
+
+    static List<SigningMember> of(int size) throws NoSuchAlgorithmException {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 7, 8, 9 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-        return IntStream.range(0, 4)
+        return IntStream.range(0, size)
                         .mapToObj(_ -> stereotomy.newIdentifier())
                         .map(ControlledIdentifierMember::new)
                         .map(e -> (SigningMember) e)
