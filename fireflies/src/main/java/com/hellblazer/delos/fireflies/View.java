@@ -48,6 +48,7 @@ import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
 import java.util.*;
@@ -1305,14 +1306,17 @@ public class View {
                                                             .toList());
             Collections.shuffle(validSuccessors);
             validSuccessors.forEach(i -> {
-                var link = comm.connect(i.m());
-                if (link != null) {
-                    gossip(gossip(link, i.ring()), i.m(), link, i.ring());
-                } else {
-                    // Connection failed (router closed, network unavailable, etc.)
-                    // Accuse the member so failure detection proceeds
-                    log.debug("Connection failed to: {} on ring: {} on: {}", i.m().getId(), i.ring(), node.getId());
-                    accuse(i.m(), i.ring(), new IllegalStateException("Connection failed"));
+                try (var link = comm.connect(i.m())) {
+                    if (link != null) {
+                        gossip(gossip(link, i.ring()), i.m(), link, i.ring());
+                    } else {
+                        // Connection failed (router closed, network unavailable, etc.)
+                        // Accuse the member so failure detection proceeds
+                        log.debug("Connection failed to: {} on ring: {} on: {}", i.m().getId(), i.ring(), node.getId());
+                        accuse(i.m(), i.ring(), new IllegalStateException("Connection failed"));
+                    }
+                } catch (IOException e) {
+                    log.debug("Error closing link to: {} on: {}", i.m().getId(), node.getId(), e);
                 }
                 try {
                     Thread.sleep(duration.toMillis());

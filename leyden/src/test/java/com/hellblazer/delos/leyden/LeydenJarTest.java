@@ -54,6 +54,10 @@ public class LeydenJarTest {
     private              String                            prefix;
     private              LeydenJar.OpValidator             validator;
     private              DynamicContext<Member>            context;
+    private final        AtomicInteger                     borrowed = new AtomicInteger();
+    private final        AtomicInteger                     released = new AtomicInteger();
+    /** The members that were asked to remove a binding */
+    private final        Set<Member>                       unbound  = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     @AfterEach
     public void after() {
@@ -102,6 +106,39 @@ public class LeydenJarTest {
         System.out.printf("Cardinality: %s, Prob Byz: %s, Rings: %s Majority: %s%n", cardinality, PBYZ,
                           context.getRingCount(), context.majority());
         System.out.println();
+    }
+
+    /**
+     * The members that hold a binding are chosen by the digest of its key, and unbinding goes to the same ones
+     */
+    @Test
+    public void unbindGoesToTheMembersThatBindChose() {
+        routers.values().forEach(r -> r.start());
+        // the first reconciliation is a day away, so each member has only what it is sent
+        dhts.values().forEach(lj -> lj.start(Duration.ofDays(1)));
+        var jar = dhts.firstEntry().getValue();
+        for (int i = 0; i < 20; i++) {
+            var key = Key.newBuilder().setKey(ByteString.copyFromUtf8("key-" + i)).build();
+            jar.bind(Binding.newBuilder()
+                            .setBound(Bound.newBuilder().setKey(key.getKey()).setValue(ByteString.copyFromUtf8("v")))
+                            .build());
+            unbound.clear();
+            jar.unbind(key);
+            assertFalse(unbound.isEmpty());
+            var holders = context.bftSubset(DigestAlgorithm.DEFAULT.digest(key.getKey()));
+            assertTrue(holders.containsAll(unbound), "key: " + i + " asked a member that does not hold it");
+        }
+    }
+
+    @Test
+    public void connectionsOfReconciliationAreReleased() {
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofMillis(10)));
+        assertTrue(Utils.waitForCondition(30_000, () -> borrowed.get() > 100),
+                   "a connection that is not released is borrowed once: " + borrowed.get());
+        dhts.values().forEach(LeydenJar::stop);
+        assertTrue(Utils.waitForCondition(10_000, () -> borrowed.get() == released.get()),
+                   "borrowed: " + borrowed + " released: " + released);
     }
 
     @Test
@@ -376,10 +413,45 @@ public class LeydenJarTest {
         JdbcConnectionPool connectionPool = JdbcConnectionPool.create(url, "", "");
         connectionPool.setMaxConnections(10);
         var exec = Executors.newVirtualThreadPerTaskExecutor();
-        var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(2));
+        var router = new LocalServer(prefix, member).router(
+        ServerConnectionCache.newBuilder().setTarget(2).setMetrics(counting(borrowed, released)));
         routers.put(member, router);
         dhts.put(member,
-                 new LeydenJar(validator, Duration.ofSeconds(5), member, context, Duration.ofMillis(10), router, 0.0125,
+                 new LeydenJar(recording(member), Duration.ofSeconds(5), member, context, Duration.ofMillis(10), router, 0.0125,
                                DigestAlgorithm.DEFAULT, new MVStore.Builder().open(), null, null));
+    }
+
+    private LeydenJar.OpValidator recording(Member member) {
+        return new LeydenJar.OpValidator() {
+            @Override
+            public boolean validateBind(Bound bound) {
+                return validator.validateBind(bound);
+            }
+
+            @Override
+            public boolean validateGet(byte[] key) {
+                return validator.validateGet(key);
+            }
+
+            @Override
+            public boolean validateUnbind(byte[] key) {
+                unbound.add(member);
+                return validator.validateUnbind(key);
+            }
+        };
+    }
+
+    /** Counts the connections that were taken into use, and those that nobody uses any longer */
+    private static ServerConnectionCache.ServerConnectionCacheMetrics counting(AtomicInteger borrowed,
+                                                                               AtomicInteger released) {
+        var type = ServerConnectionCache.ServerConnectionCacheMetrics.class;
+        return (ServerConnectionCache.ServerConnectionCacheMetrics) java.lang.reflect.Proxy.newProxyInstance(
+        type.getClassLoader(), new Class<?>[] { type }, (proxy, method, args) -> {
+            switch (method.getName()) {
+            case "recordBorrow" -> borrowed.incrementAndGet();
+            case "recordRelease" -> released.incrementAndGet();
+            }
+            return null;
+        });
     }
 }

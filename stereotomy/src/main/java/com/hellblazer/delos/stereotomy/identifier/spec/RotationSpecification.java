@@ -124,12 +124,12 @@ public class RotationSpecification {
     }
 
     public static class Builder implements Cloneable {
-        private final List<BasicIdentifier> currentWitnesses   = new ArrayList<>();
-        private final List<PublicKey>       keys               = new ArrayList<>();
-        private final List<PublicKey>       nextKeys           = new ArrayList<>();
+        private       List<BasicIdentifier> currentWitnesses   = new ArrayList<>();
+        private       List<PublicKey>       keys               = new ArrayList<>();
+        private       List<PublicKey>       nextKeys           = new ArrayList<>();
         private final DigestAlgorithm       nextKeysAlgorithm  = DigestAlgorithm.BLAKE3_256;
-        private final List<Seal>            seals              = new ArrayList<>();
-        private final List<BasicIdentifier> witnesses          = new ArrayList<>();
+        private       List<Seal>            seals              = new ArrayList<>();
+        private       List<BasicIdentifier> witnesses          = new ArrayList<>();
         private       EventCoordinates      currentCoords;
         private       Digest                currentDigest;
         private       DigestAlgorithm       digestAlgorithm    = DigestAlgorithm.DEFAULT;
@@ -256,6 +256,12 @@ public class RotationSpecification {
             } catch (CloneNotSupportedException e) {
                 throw new IllegalStateException(e);
             }
+            // what the clone is given must not reach the builder it was made from
+            clone.currentWitnesses = new ArrayList<>(currentWitnesses);
+            clone.keys = new ArrayList<>(keys);
+            clone.nextKeys = new ArrayList<>(nextKeys);
+            clone.seals = new ArrayList<>(seals);
+            clone.witnesses = new ArrayList<>(witnesses);
             return clone;
         }
 
