@@ -197,6 +197,49 @@ public class ViewAssemblyQuorumTest {
                    "the join of a member of the selected view verifies");
     }
 
+    /** A member which left and came back is seated: the view announced last is the one taken */
+    @Test
+    public void takesTheViewAMemberRejoined() {
+        var without = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
+                                                new ArrayList<Member>(members.subList(0, 3)), 3);
+        for (var i = 0; i < 8; i++) {
+            var whole = diadem.prefix("whole " + i);
+            var pending = new PendingViews(ImmutablePendingViews.EMPTY.add(whole, context)
+                                                                      .add(diadem.prefix("less " + i), without)
+                                                                      .add(whole, context));
+            var proposed = pending.getViews(nextViewId).getViewsList();
+            var consensus = new CompletableFuture<ViewAssembly.Vue>();
+            assembly(() -> pending, consensus, everyMemberProposes(proposed));
+
+            assertEquals(whole, consensus.join().diadem());
+        }
+    }
+
+    /** With or without the validation of verifiers, a seat without a key has a verifier which accepts nothing */
+    @Test
+    public void aSeatWithoutAKeyAcceptsNothing() {
+        var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context));
+        members.subList(0, 3).forEach(m -> deliverKey(assembly, m));
+        epochs(assembly, 40);
+        var absent = members.get(3);
+        var message = nextViewId.toDigeste().toByteString();
+
+        for (var validating : List.of("true", "false")) {
+            System.setProperty(FeatureFlags.VERIFIER_VALIDATION.getSystemProperty(), validating);
+            try {
+                var verifier = Committee.validatorsOf(reconfigure(assembly), context, members.getFirst().getId(),
+                                                      LoggerFactory.getLogger(ViewAssemblyQuorumTest.class))
+                                        .get(absent);
+                if (verifier != null) {
+                    assertFalse(verifier.verify(signer(absent).sign(message), message), validating);
+                    assertFalse(verifier.verify(absent.sign(message), message), validating);
+                }
+            } finally {
+                System.clearProperty(FeatureFlags.VERIFIER_VALIDATION.getSystemProperty());
+            }
+        }
+    }
+
     /** The diadem selected when member i proposes the views of the i-th list, the last of each being its latest */
     private Digest vote(List<List<Digest>> proposals) {
         var pending = ImmutablePendingViews.EMPTY;
