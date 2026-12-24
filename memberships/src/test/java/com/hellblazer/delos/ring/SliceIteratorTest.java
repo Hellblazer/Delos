@@ -512,6 +512,44 @@ public class SliceIteratorTest {
         }
     }
 
+    /** One answer that differs, or is empty, must not win over the answer the others agree on */
+    @Test
+    public void voteAsyncNeedsAgreement() throws Exception {
+        assertEquals("right", vote("wrong", "right", "right"));
+        assertEquals("right", vote("right", "wrong", "right"));
+        var exception = assertThrows(java.util.concurrent.ExecutionException.class,
+                                     () -> vote("one", "two", "three"));
+        var quorum = assertInstanceOf(QuorumException.class, exception.getCause());
+        assertEquals(1, quorum.getAchieved());
+    }
+
+    /** the outcome when two of the members have to agree, given the answers in the order they arrive */
+    private String vote(String... answers) throws Exception {
+        var members = java.util.stream.IntStream.range(0, answers.length)
+                                                .mapToObj(i -> (Member) new SigningMemberImpl(Utils.getMember(i),
+                                                                                              ULong.MIN))
+                                                .toList();
+        var self = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
+        var name = UUID.randomUUID().toString();
+        DynamicContext<Member> context = DynamicContext.newBuilder().build();
+        members.forEach(context::activate);
+        var cacheBuilder = ServerConnectionCache.newBuilder()
+                                                .setFactory(to -> InProcessChannelBuilder.forName(name).build());
+        Router router = new RouterImpl(self, InProcessServerBuilder.forName(name), cacheBuilder, null);
+        try {
+            var local = createTestService(self, "vote");
+            var comms = router.create(self, context.getId(), new ServiceImpl(local, "Test"), "Test", ServerImpl::new,
+                                      TestItClient::new, local);
+            router.start();
+            var next = new java.util.concurrent.atomic.AtomicInteger();
+            return new SliceIterator<TestItService>("agreement", self, members, comms)
+                .voteAsync(link -> answers[next.getAndIncrement()], 2, Duration.ofMillis(1), Duration.ofSeconds(5))
+                .get(10, TimeUnit.SECONDS);
+        } finally {
+            router.close(Duration.ofSeconds(0));
+        }
+    }
+
     @Test
     public void voteAsyncQuorumNotReached() throws Exception {
         var serverMember1 = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);

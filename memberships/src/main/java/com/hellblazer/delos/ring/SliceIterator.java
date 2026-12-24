@@ -200,10 +200,10 @@ public class SliceIterator<Comm extends Link> {
     }
 
     /**
-     * Asynchronously collect votes from slice members and return the winner by plurality.
+     * Asynchronously collect votes from slice members and return the first answer that enough of them agree on.
      *
      * @param round         function to invoke on each member's communication link
-     * @param requiredCount minimum number of votes needed before determining winner
+     * @param requiredCount number of members that must give the same answer
      * @param frequency     delay between iteration attempts
      * @param timeout       maximum time to wait for votes
      * @param <T>           the vote type (must have proper equals/hashCode)
@@ -246,32 +246,21 @@ public class SliceIterator<Comm extends Link> {
                 log.warn("All members exhausted retry limits for vote: <{}> on: {}", label, member.getId());
                 synchronized (lock) {
                     future.completeExceptionally(
-                    new QuorumException("Retry limits exhausted", requiredCount, votes.size()));
+                    new QuorumException("Retry limits exhausted", requiredCount, agreement(votes)));
                 }
                 return false; // Stop iteration
             }
 
             result.ifPresent(vote -> {
-                int totalVotes;
+                int agreed;
                 synchronized (lock) {
                     votes.add(vote);
-                    totalVotes = votes.size();
+                    agreed = votes.count(vote);
                 }
                 tally.incrementAndGet();
 
-                if (totalVotes >= requiredCount) {
-                    // Find the winner by plurality
-                    T winner;
-                    synchronized (lock) {
-                        winner = votes.entrySet()
-                                      .stream()
-                                      .max(Comparator.comparingInt(Multiset.Entry::getCount))
-                                      .map(Multiset.Entry::getElement)
-                                      .orElse(null);
-                    }
-                    if (winner != null) {
-                        future.complete(winner);
-                    }
+                if (agreed >= requiredCount) {
+                    future.complete(vote);
                 }
             });
 
@@ -282,7 +271,7 @@ public class SliceIterator<Comm extends Link> {
             if (!future.isDone()) {
                 synchronized (lock) {
                     // Quorum not reached - fail consistently with collectAsync behavior
-                    future.completeExceptionally(new QuorumException(requiredCount, votes.size()));
+                    future.completeExceptionally(new QuorumException(requiredCount, agreement(votes)));
                 }
             }
         };
@@ -290,6 +279,13 @@ public class SliceIterator<Comm extends Link> {
         iterate(round, handler, onComplete, frequency);
 
         return future;
+    }
+
+    /**
+     * @return the number of votes for the most frequent answer
+     */
+    private static <T> int agreement(Multiset<T> votes) {
+        return votes.entrySet().stream().mapToInt(Multiset.Entry::getCount).max().orElse(0);
     }
 
     private <T> void internalIterate(Function<Comm, T> round, Runnable onMajority,
