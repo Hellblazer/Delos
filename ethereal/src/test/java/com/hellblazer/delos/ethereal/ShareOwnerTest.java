@@ -52,11 +52,15 @@ public class ShareOwnerTest {
     }
 
     private static ByteString share(int owner) {
+        return share(owner, PreUnit.id(10, (short) 0, 0));
+    }
+
+    private static ByteString share(int owner, long encodedId) {
         return EpochProof.newBuilder()
                          .setOwner(owner)
                          .setSignature(new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[0], ULong.MIN).toSig())
                          .setMsg(Proof.newBuilder()
-                                      .setEncodedId(PreUnit.id(10, (short) 0, 0))
+                                      .setEncodedId(encodedId)
                                       .setHash(DigestAlgorithm.DEFAULT.digest("the end of epoch 0").toDigeste()))
                          .build()
                          .toByteString();
@@ -79,11 +83,41 @@ public class ShareOwnerTest {
     }
 
     /**
+     * The third share signs the right hash over another id, of another epoch. Counted with the other two it ends the
+     * epoch with a proof member 0's own dealing is refused for, and member 0 is left with no unit in the next epoch.
+     */
+    @Test
+    public void aShareOverAnotherIdDoesNotSpoilTheDealing() throws Exception {
+        var spoiled = share(3, PreUnit.id(10, (short) 0, 5));
+        var dealt = new ArrayList<Integer>();
+        var opened = run((creator, level) -> {
+            if (creator == 3) {
+                return level == 11 ? spoiled : level == 12 ? share(creator) : ByteString.EMPTY;
+            }
+            return level == 11 ? share(creator) : ByteString.EMPTY;
+        }, ethereal -> {
+            try {
+                dealt.add(TestMembers.adder(ethereal, 1).getDag().maxView().heights()[0]);
+            } catch (NullPointerException e) {
+                // there is no epoch 1, as the assertion of the epochs opened says
+            }
+        });
+
+        assertEquals(List.of(0, 1), opened);
+        assertEquals(List.of(0), dealt, "the height of member 0's unit in epoch 1");
+    }
+
+    private List<Integer> run(Data data) throws Exception {
+        return run(data, _ -> {
+        });
+    }
+
+    /**
      * Member 0 is given levels 0 to 13 of members 1 to 3, with the data given for each, and takes all of them
      *
      * @return the epochs member 0 opened
      */
-    private List<Integer> run(Data data) throws Exception {
+    private List<Integer> run(Data data, Then then) throws Exception {
         var config = Config.newBuilder()
                            .setnProc((short) 4)
                            .setPid((short) 0)
@@ -118,6 +152,7 @@ public class ShareOwnerTest {
                 ethereal.processor().updateFrom(update);
                 Thread.yield();
             }
+            then.on(ethereal);
             return List.copyOf(opened);
         } finally {
             ethereal.stop();
@@ -145,6 +180,10 @@ public class ShareOwnerTest {
             }
         }
         return Update.newBuilder().addMissings(missing).build();
+    }
+
+    private interface Then {
+        void on(Ethereal ethereal) throws Exception;
     }
 
     private interface Data {
