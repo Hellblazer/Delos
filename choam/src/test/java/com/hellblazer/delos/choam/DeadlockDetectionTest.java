@@ -180,12 +180,15 @@ public class DeadlockDetectionTest {
     @Test
     void dispatchesInitialViewAndTransactionOutsideLocks() throws Exception {
         startCluster();
-        awaitProgress("initial view", () -> initialized.containsAll(choams.keySet())
-                                           && choams.values().stream().allMatch(CHOAM::active));
+        // active() takes the FSM lock. Keep it and submission off the thread monitoring progress.
+        var activation = executor.submit(() -> Utils.waitForCondition(60_000,
+            () -> initialized.containsAll(choams.keySet()) && choams.values().stream().allMatch(CHOAM::active)));
+        awaitProgress("initial view", activation::isDone);
+        assertTrue(activation.get(), "Cluster did not activate");
 
         var session = choams.get(members.getFirst().getId()).getSession();
-        // Keep the test thread free to check for cycles even if submission itself blocks.
-        var result = executor.submit(() -> session.submit(ByteMessage.getDefaultInstance(), Duration.ofSeconds(60)).get());
+        var result = executor.submit(() ->
+            session.submit(ByteMessage.getDefaultInstance(), Duration.ofSeconds(60)).get());
         awaitProgress("submission", result::isDone);
         result.get();
         awaitProgress("replication", () -> executed.containsAll(choams.keySet()));
