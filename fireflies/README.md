@@ -181,26 +181,25 @@ __Current Functionality__
 #### `View` (Membership Representation)
 **Location**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/View.java`
 
-Immutable representation of consensus-agreed membership at a logical time.
+A node's participation in a Fireflies context: gossip, failure detection and the sequence of view changes.
 
 **Key Methods**:
-- `getId(): Digest` - Returns view identity (rehashed HexBloom crown)
-- `getCrown(): Digest` - Returns XOR aggregate of all member digests
-- `getMembers(): Set<Member>` - Returns current live members
-- `getFailed(): Set<Member>` - Returns known failed members (shunned)
-- `getContext(): Context<Member>` - Returns underlying Fireflies context
-- `allMembers(): Stream<Member>` - Returns all members (live + failed)
-- `isStable(): boolean` - Returns true if no rebuttal timers active
-- `totalMembers(): int` - Returns count of all known members
+- `start(CompletableFuture<Void> onJoin, Duration gossip, List<Seed> seeds)` - Joins through the seeds, or bootstraps if there are none, and starts gossip. `start(Runnable, Duration, List<Seed>)` is the callback form. A View that has been stopped cannot be started again
+- `stop()` - Stops the View for good. Create a new View to rejoin
+- `getContext(): DynamicContext<Participant>` - Returns the underlying Fireflies context
+- `getNode(): Node`, `getNodeId(): Digest` - This member
+- `getCurrentViewId(): Digest` - Identifier of the current view as last announced to listeners, or the bootstrap identifier before the first view
+- `register(String key, Consumer<ViewChange> listener)` - Notifies the listener of each view change, one at a time and in install order, replacing any listener under that key
+- `deregister(Consumer<ViewChange> listener)` - Removes the listener under every key it is registered with
+- `shun(Digest)`, `getShunnedMembers()`, `getAccusedMembers()` - Shun a member; list shunned and accused members
 
 **Properties**:
-- **Immutable**: No mutations after creation
-- **Self-verifying**: Identity bound to membership via HexBloom
+- **Self-verifying**: View identity is bound to membership via HexBloom
 - **Cryptographically authenticated**: Rehashed crown prevents tampering
 - **Thread-safe**: Used across gossip, voting, and failure detection concurrently
 
 **Integration**:
-- Created by ViewManagement consensus on membership changes
+- ViewManagement installs each new view on consensus
 - Used by Binding join protocol for bloom filter verification
 - Referenced by failure detection for member status
 
