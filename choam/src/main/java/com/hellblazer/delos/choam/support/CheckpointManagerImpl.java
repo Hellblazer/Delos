@@ -269,23 +269,8 @@ public class CheckpointManagerImpl implements CheckpointManager {
      * @param state  the state file to checkpoint
      */
     private void createCheckpointInternal(ULong height, File state) {
-        var cp = checkpoint.get();
-        Checkpoint chkpt = buildCheckpoint(params.digestAlgorithm(), state, params.checkpointSegmentSize(), cp.hash,
-                                           params.crowns(), params.member().getId());
-        if (chkpt == null) {
+        if (createCheckpointInternalAndGet(height, state) == null) {
             throw new IllegalStateException("Failed to create checkpoint at height: " + height);
-        }
-
-        MVMap<Integer, byte[]> stored = blockStore.putCheckpoint(height, state, chkpt);
-        try {
-            cachedCheckpoints.put(height, new CheckpointState(chkpt, stored));
-            evictOldCheckpoints();
-            log.info("Created checkpoint at height: {} on: {}", height, params.member().getId());
-        } finally {
-            if (!state.delete()) {
-                log.warn("Failed to delete checkpoint state file: {} on: {}",
-                         state.getAbsolutePath(), params.member().getId());
-            }
         }
     }
 
@@ -298,15 +283,16 @@ public class CheckpointManagerImpl implements CheckpointManager {
      * @return the created checkpoint, or null if creation fails
      */
     private Checkpoint createCheckpointInternalAndGet(ULong height, File state) {
-        var cp = checkpoint.get();
-        Checkpoint chkpt = buildCheckpoint(params.digestAlgorithm(), state, params.checkpointSegmentSize(), cp.hash,
-                                           params.crowns(), params.member().getId());
-        if (chkpt == null) {
-            return null;
-        }
-
-        MVMap<Integer, byte[]> stored = blockStore.putCheckpoint(height, state, chkpt);
+        // the state file is this method's to remove, whether or not the checkpoint is stored
         try {
+            var cp = checkpoint.get();
+            Checkpoint chkpt = buildCheckpoint(params.digestAlgorithm(), state, params.checkpointSegmentSize(), cp.hash,
+                                               params.crowns(), params.member().getId());
+            if (chkpt == null) {
+                return null;
+            }
+
+            MVMap<Integer, byte[]> stored = blockStore.putCheckpoint(height, state, chkpt);
             cachedCheckpoints.put(height, new CheckpointState(chkpt, stored));
             evictOldCheckpoints();
             log.info("Created checkpoint at height: {} on: {}", height, params.member().getId());

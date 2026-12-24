@@ -465,6 +465,7 @@ public class SqlStateMachine {
                     statement.close();
                 } catch (SQLException e) {
                     log.error("unable to checkpoint: {} on: {}", height, id, e);
+                    temp.delete(); // whatever the script wrote before it failed
                     return null;
                 }
                 if (!temp.exists()) {
