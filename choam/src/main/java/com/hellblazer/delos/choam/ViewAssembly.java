@@ -398,7 +398,8 @@ public class ViewAssembly {
 
     private void vote() {
         Multiset<View> candidates = HashMultiset.create();
-        viewProposals.values().forEach(v -> candidates.addAll(v.getViewsList()));
+        // However often a member lists a view, it is one vote for it
+        viewProposals.values().forEach(v -> candidates.addAll(new HashSet<>(v.getViewsList())));
         var majority = params().majority();
         var majorities = candidates.entrySet()
                                    .stream()

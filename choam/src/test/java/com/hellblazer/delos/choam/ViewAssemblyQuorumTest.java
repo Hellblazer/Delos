@@ -137,6 +137,24 @@ public class ViewAssemblyQuorumTest {
         assertEquals(high, selected);
     }
 
+    /** However often a member lists a view, it is one vote: a single member does not make a view a majority */
+    @Test
+    public void countsAMemberOnceForAView() {
+        var diadems = List.of(diadem, diadem.prefix("other"), diadem.prefix("third"));
+        var pending = ImmutablePendingViews.EMPTY;
+        for (var d : diadems) {
+            pending = pending.add(d, context);
+        }
+        var held = new PendingViews(pending);
+        var repeated = view(diadems.get(0));
+        var selected = new CompletableFuture<ViewAssembly.Vue>();
+
+        assembly(() -> held, selected, List.of(List.of(repeated, repeated, repeated), List.of(view(diadems.get(1))),
+                                               List.of(view(diadems.get(1))), List.of(view(diadems.get(2)))));
+
+        assertFalse(selected.isDone(), () -> "selected: " + selected.join());
+    }
+
     /**
      * A node which does not hold the selected view does not seat another view's members in its place: it waits for the
      * view.
