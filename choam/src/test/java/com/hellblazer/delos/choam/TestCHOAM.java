@@ -16,6 +16,7 @@ import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.choam.regression.CHOAMStateInvariants;
 import com.hellblazer.delos.choam.support.MicrometerChoamMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.hellblazer.delos.context.StaticContext;
@@ -196,6 +197,8 @@ public class TestCHOAM {
                                                                        .map(CHOAM::logState)
                                                                        .toList());
 
+        var initial = choams.values().stream()
+                            .collect(Collectors.toMap(CHOAM::getId, CHOAMStateInvariants::assertAllInvariants));
         transactioneers.forEach(Transactioneer::start);
         try {
             final var complete = countdown.await(LARGE_TESTS ? 3200 : 240, TimeUnit.SECONDS);
@@ -203,6 +206,11 @@ public class TestCHOAM {
                                                                                    .map(Transactioneer::getCompleted)
                                                                                    .filter(i -> i < max)
                                                                                    .count());
+            // A client also counts down when it exhausts its retries.
+            assertTrue(transactioneers.stream().anyMatch(client -> client.getCompleted() > 0),
+                       "No transaction completed between invariant checks");
+            choams.forEach((id, member) ->
+                CHOAMStateInvariants.assertAllInvariants(member).assertFollows(initial.get(id)));
         } finally {
             routers.values().forEach(e -> e.close(Duration.ofSeconds(0)));
             choams.values().forEach(CHOAM::stop);
