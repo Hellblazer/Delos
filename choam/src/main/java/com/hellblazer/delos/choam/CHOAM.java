@@ -214,7 +214,7 @@ public class CHOAM implements ConsensusEngine {
                                                    transitions, log, this::checkpoint);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute);
-        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, logger) -> new CommitteeSynchronizer(this, validatorsOf(reconfigure, params.context(), params.member().getId(), logger), logger));
+        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> committeeOf(reconfigure));
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
                                             params.context().timeToLive());
         combine.register(_ -> roundScheduler.tick());
@@ -931,8 +931,11 @@ public class CHOAM implements ConsensusEngine {
         log.info("Recovering from: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
         cancelSynchronization();
         cancelBootstrap();
+        var certifier = new ChainCertifier(anchor, params, store, comm, scheduler, this::committeeOf);
         asyncOperationState.getFutureBootstrapRef().set(
-        new Bootstrapper(anchor, params, store, comm, scheduler).synchronize().whenComplete((s, t) -> {
+        new Bootstrapper(anchor, params, store, comm, scheduler).synchronize()
+                                                                .thenCompose(certifier::certify)
+                                                                .whenComplete((s, t) -> {
             if (t == null) {
                 try {
                     synchronize(s);
@@ -950,6 +953,11 @@ public class CHOAM implements ConsensusEngine {
     @Override
     public void restore(HashedCertifiedBlock checkpoint) throws IllegalStateException {
         stateRestorer.restore(checkpoint);
+    }
+
+    /** The committee that certifies the blocks of the view, for a node that is catching up */
+    private Committee committeeOf(Reconfigure view) {
+        return new CommitteeSynchronizer(this, validatorsOf(view, params.context(), params.member().getId(), log), log);
     }
 
     private void restoreFrom(HashedCertifiedBlock block, CheckpointState checkpoint) {

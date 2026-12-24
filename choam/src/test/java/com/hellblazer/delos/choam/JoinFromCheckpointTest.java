@@ -329,6 +329,71 @@ public class JoinFromCheckpointTest {
         assertFails(List.of());
     }
 
+    /**
+     * The hash of a block does not cover its certifications, so a reply without them has the blocks that the anchor
+     * names. Another member has the certifications.
+     */
+    @Test
+    public void asksAnotherMemberForMissingCertifications() {
+        var first = new AtomicBoolean(true);
+        voters.values().forEach(v -> v.anchorChain = b -> first.compareAndSet(true, false) ? uncertified(b) : b);
+        joinAt(LATEST + 3);
+        assertReplayedFrom(LATEST);
+        assertFalse(first.get());
+    }
+
+    @Test
+    public void asksMembersForCertificationsOfTheAnchor() {
+        joinWith(List.of(uncertified(block(LATEST + 1)), block(LATEST + 2), block(LAST)));
+        assertReplayedFrom(LATEST);
+    }
+
+    @Test
+    public void asksMembersForCertificationsOfGenesis() {
+        certifyGenesis();
+        voters.values().forEach(v -> {
+            v.reached(0);
+            v.initial = i -> i.toBuilder().setGenesis(uncertified(block(0)).certifiedBlock).build();
+        });
+        joinAt(2);
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
+                   joiner.logState());
+        assertFalse(failed());
+        assertEquals(LongStream.rangeClosed(0, LAST).boxed().toList(), List.copyOf(applied));
+        assertEquals(ledger, List.copyOf(replica));
+    }
+
+    /** Linked to the chain, and not certified by anyone */
+    @Test
+    public void failsWhenAnchorIsNotCertified() {
+        var forged = block(LATEST + 1).certifiedBlock.toBuilder().clearCertifications();
+        forged.getBlockBuilder().getHeaderBuilder().setLastCheckpoint(PRECEDING);
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, forged.build())));
+        assertFails(List.of());
+    }
+
+    private void certifyGenesis() {
+        var genesis = block(0).certifiedBlock.toBuilder();
+        committee.forEach(m -> genesis.addCertifications(
+        Certification.newBuilder()
+                     .setId(m.getId().toDigeste())
+                     .setSignature(m.sign(genesis.getBlock().getHeader().toByteString()).toSig())));
+        store.put(new HashedCertifiedBlock(ALGO, genesis.build()));
+    }
+
+    private static HashedCertifiedBlock uncertified(HashedCertifiedBlock block) {
+        return new HashedCertifiedBlock(ALGO, block.certifiedBlock.toBuilder().clearCertifications().build());
+    }
+
+    private static Blocks uncertified(Blocks original) {
+        return Blocks.newBuilder()
+                     .addAllBlocks(original.getBlocksList()
+                                           .stream()
+                                           .map(b -> b.toBuilder().clearCertifications().build())
+                                           .toList())
+                     .build();
+    }
+
     /** No view change has happened when this checkpoint is made: its view is the one the genesis block sets up */
     @Test
     public void restoresCheckpointInGenesisView() {
@@ -605,9 +670,7 @@ public class JoinFromCheckpointTest {
     }
 
     private void uncertify(int height) {
-        store.put(new HashedCertifiedBlock(ALGO, block(height).certifiedBlock.toBuilder()
-                                                                             .clearCertifications()
-                                                                             .build()));
+        store.put(uncertified(block(height)));
     }
 
     private static CertifiedBlock forged(CertifiedBlock original) {
