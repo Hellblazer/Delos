@@ -17,9 +17,9 @@ import java.util.function.Consumer;
 
 /**
  * The room in one gossip response, for all the epochs it answers. gRPC refuses a message over 4 MiB unless told
- * otherwise, and a response which is refused is as large the next time, so what does not fit waits for a later exchange. What a member asks for grows with
- * the votes it keeps, and takes room from the rest. This is sized for the default replayCacheSize: with one several times
- * that, a full unit can still take a response over 4 MiB, or no room be left for votes.
+ * otherwise, and a response which is refused is as large the next time, so what does not fit waits for a later
+ * exchange. What a member asks for takes room from the rest: the filters naming the votes it has are at most
+ * {@link Adder#VOTE_FILTER_BYTES} each, so votes and a full unit fit beside those of two epochs.
  */
 final class Room {
     static final int RESPONSE = 7 * 512 * 1024;

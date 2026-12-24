@@ -155,6 +155,9 @@ public class Adder {
     // haveUnits() does not name it, it is offered again. There is one unit per (creator, height), see
     // unitsByCreatorHeight, so no more than WINDOW units of a creator wait. This bounds their number, not their size.
     private static final int                        WINDOW          = 3;
+
+    /** The most that a filter naming the votes held may take. A response has two of them for each epoch */
+    static final int VOTE_FILTER_BYTES = 128 * 1024;
     private final        int[]                      firstMissing;    // the lowest height the dag lacks, by creator
     private final        BitSet                     deferred        = new BitSet(); // creators with a unit deferred
     // A vote may name any digest, so a member could fill the vote maps with digests of units which do not exist. A
@@ -908,7 +911,8 @@ public class Adder {
      */
     private boolean wellFormed(PreUnit.preUnit unit) {
         var heights = unit.crown().heights();
-        if (heights.length != conf.nProc() || Arrays.stream(heights).anyMatch(height -> height < -1)) {
+        // Heights of more than 16 bits would run into the creator in the id of a parent
+        if (heights.length != conf.nProc() || Arrays.stream(heights).anyMatch(h -> h < -1 || h > PreUnit.MAX_HEIGHT)) {
             return false;
         }
         return verifiers == null || heights[unit.creator()] == unit.height() - 1
@@ -1072,7 +1076,7 @@ public class Adder {
      */
     private Biff haveCommits() {
         var n = votesToName(signedCommits);
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, 1.0 / ((double) n * 2.0));
+        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
         signedCommits.keySet().forEach(d -> bff.add(d));
         return bff.toBff();
     }
@@ -1082,9 +1086,18 @@ public class Adder {
      */
     private Biff havePreVotes() {
         var n = votesToName(signedPrevotes);
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, 1.0 / ((double) n * 2));
+        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
         signedPrevotes.keySet().forEach(d -> bff.add(d));
         return bff.toBff();
+    }
+
+    /**
+     * The false positive rate for a filter naming n votes: half a vote per filter, or what keeps the filter to
+     * VOTE_FILTER_BYTES. Each filter has a seed of its own, so a vote that one hides is sent for a later one.
+     */
+    static double voteFpr(int n) {
+        var ln2 = Math.log(2);
+        return Math.max(1.0 / (n * 2.0), Math.exp(-ln2 * ln2 * VOTE_FILTER_BYTES * 8 / n));
     }
 
     /**

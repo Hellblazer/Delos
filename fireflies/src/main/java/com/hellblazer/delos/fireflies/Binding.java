@@ -151,7 +151,7 @@ class Binding {
         return true;
     }
 
-    private void complete(Member member, CompletableFuture<Bound> gateway, HashMultiset<Bootstrapping> trusts,
+    void complete(Member member, CompletableFuture<Bound> gateway, HashMultiset<Bootstrapping> trusts,
                           Set<SignedNote> iss, Digest v, int majority, CompletableFuture<Boolean> complete,
                           AtomicInteger remaining, ListenableFuture<Gateway> futureSailor, AtomicInteger abandon) {
         if (complete.isDone()) {
@@ -203,9 +203,27 @@ class Binding {
             return;
         }
 
-        trusts.add(new Bootstrapping(g.getTrust()));
+        try {
+            // Replies are handled each on a thread of its own
+            synchronized (trusts) {
+                tally(g, member, gateway, trusts, iss, v, majority, complete, remaining);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Unusable gateway from: {} on: {}", member.getId(), node.getId(), e);
+            dec(complete, remaining);
+        }
+    }
+
+    private void tally(Gateway g, Member member, CompletableFuture<Bound> gateway, HashMultiset<Bootstrapping> trusts,
+                       Set<SignedNote> iss, Digest v, int majority, CompletableFuture<Boolean> complete,
+                       AtomicInteger remaining) {
+        var offered = new Bootstrapping(g.getTrust());
+        // Notes that cannot be read are refused here, as those of the first of several like it stand for all
+        offered.successors.forEach(sn -> new NoteWrapper(sn, digestAlgo));
         var initialSeedSet = new HashSet<>(iss);
         initialSeedSet.addAll(g.getInitialSeedSetList());
+        initialSeedSet.forEach(sn -> new NoteWrapper(sn, digestAlgo));
+        trusts.add(offered);
         log.trace("Initial seed set count: {} view: {} from: {} on: {}", g.getInitialSeedSetCount(), v, member.getId(),
                   node.getId());
 
@@ -227,7 +245,6 @@ class Binding {
             log.debug("Gateway received, trust count: {} majority: {} from: {} trusts: {} view: {} context: {} on: {}",
                       trusts.size(), majority, member.getId(), v, trusts.entrySet()
                                                                         .stream()
-                                                                        .sorted()
                                                                         .map(
                                                                         e -> "%s x %s".formatted(e.getElement().diadem,
                                                                                                  e.getCount()))
@@ -380,7 +397,6 @@ class Binding {
                 }
                 var trustsSummary = trusts.entrySet()
                                           .stream()
-                                          .sorted()
                                           .map(e -> "%s x %s".formatted(e.getElement().diadem, e.getCount()))
                                           .toList();
                 log.info("Join unsuccessful - expected view: {} abandoned: {} majority: {} trusts.size: {} trusts: {} on: {}",
@@ -561,7 +577,7 @@ class Binding {
         return new NoteWrapper(seedNote, digestAlgo);
     }
 
-    private record Bootstrapping(Digest diadem, HexBloom crown, Set<SignedNote> successors) {
+    record Bootstrapping(Digest diadem, HexBloom crown, Set<SignedNote> successors) {
         public Bootstrapping(BootstrapTrust trust) {
             this(HexBloom.from(trust.getDiadem()), new HashSet<>(trust.getSuccessorsList()));
             log.info("BOOTSTRAPPING FROM GATEWAY: diadem: {} compactWrapped: {} compact: {} crowns: {}",

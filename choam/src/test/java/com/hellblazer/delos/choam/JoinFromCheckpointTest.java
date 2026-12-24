@@ -157,6 +157,8 @@ public class JoinFromCheckpointTest {
                            .setGenesisViewId(ALGO.getOrigin())
                            .setGossipDuration(Duration.ofMillis(5))
                            .setMaxSyncAttempts(3)
+                           // so that a checkpoint takes more than one reply to assemble
+                           .setCheckpointSegmentSize(2)
                            .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                      .setGossipDuration(Duration.ofMillis(5))
                                                                      .build());
