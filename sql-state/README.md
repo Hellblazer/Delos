@@ -148,6 +148,9 @@ Keys are ignored until an `IdempotencyConfig` transaction has been applied
 look, as they did before keys existed. New `Domain` groups include that transaction in their genesis, so the members
 that form a new group must run the same version: genesis blocks built with and without it differ.
 
+A `Statement` or `Call` that answers no rows, as DML does, used to fail and be rolled back. It succeeds once keys are
+enabled and not before, since members of the earlier version still roll it back.
+
 **Send the configuration transaction only after every member runs a version that knows it.** An older member ignores
 both the transaction and the key, so it executes a duplicate that the others skip, and the replicas diverge. After it,
 no member may be downgraded and no older member may join. There is no way to turn keys off again.

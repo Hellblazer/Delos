@@ -716,10 +716,11 @@ public class SqlStateMachine {
         });
     }
 
-    // A statement or call may answer no rows at all, as DML and DDL do
+    // A statement or call may answer no rows at all, as DML and DDL do. A member of an earlier version fails there and
+    // rolls the work back, so this one does too until the keys are enabled: every member is of this version by then
     private void addResultSets(PreparedStatement exec, List<ResultSet> results) throws SQLException {
         var rows = exec.getResultSet();
-        if (rows != null) {
+        if (rows != null || !ledger.enabled()) {
             var rowset = factory.createCachedRowSet();
             rowset.populate(rows);
             results.add(rowset);

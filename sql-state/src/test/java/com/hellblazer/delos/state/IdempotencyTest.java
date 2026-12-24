@@ -195,8 +195,21 @@ public class IdempotencyTest {
         assertEquals(1, value());
     }
 
+    /**
+     * Answering no rows used to fail, rolling DML back. A member of an earlier version still does that, so the change
+     * comes with the keys, which are enabled once every member is of this version
+     */
+    @Test
+    public void aStatementThatAnswersNoRowsStillFailsUntilKeysAreEnabled() throws Exception {
+        assertInstanceOf(SQLException.class,
+                         fail(txn(mutator.statement(EXECUTION.UPDATE, "update s.t set v = v + 1"))));
+        assertInstanceOf(SQLException.class, fail(txn(mutator.call("update s.t set v = v + 1"))));
+        assertEquals(0, value());
+    }
+
     @Test
     public void aStatementThatAnswersNoRowsSucceedsHoweverItIsExecuted() throws Exception {
+        enable(0);
         assertEquals(List.of(), succeed(txn(mutator.statement("update s.t set v = v + 1"))));
         assertEquals(List.of(), succeed(txn(mutator.statement(EXECUTION.UPDATE, "update s.t set v = v + 1"))));
         assertEquals(List.of(), succeed(txn(mutator.statement("create view s.plain as select * from s.log"))));
