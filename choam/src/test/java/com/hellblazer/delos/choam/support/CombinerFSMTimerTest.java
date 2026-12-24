@@ -101,6 +101,17 @@ public class CombinerFSMTimerTest {
         verify(choam, never()).cancelSynchronization();
     }
 
+    @Test
+    public void memberWithAStoredChainFormsNoGenesis() {
+        when(choam.storedChain().exists()).thenReturn(true);
+        tickPastTheDeadline();
+        tickPastTheDeadline();
+
+        // still waiting for a block of its committee
+        verify(choam, times(2)).cancelSynchronization();
+        verify(choam.committeeState(), never()).setCommittee(any());
+    }
+
     private void tickPastTheDeadline() {
         for (var i = 0; i <= ROUNDS; i++) {
             scheduler.tick();

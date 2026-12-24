@@ -62,7 +62,6 @@ import java.sql.*;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -141,7 +140,7 @@ import java.util.zip.GZIPOutputStream;
 public class SqlStateMachine {
 
     private static final String        CREATE_ALIAS_DALOS_INTERNAL_PUBLISH   = String.format(
-    "CREATE ALIAS delos_internal.publish FOR \"%s.publish\"", SqlStateMachine.class.getCanonicalName());
+    "CREATE ALIAS IF NOT EXISTS delos_internal.publish FOR \"%s.publish\"", SqlStateMachine.class.getCanonicalName());
     private static final String        DELETE_FROM_DALOS_INTERNAL_TRAMPOLINE = "DELETE FROM delos_internal.trampoline";
     private static final RowSetFactory factory;
     private static final Logger        log                                    = LoggerFactory.getLogger(
@@ -149,6 +148,8 @@ public class SqlStateMachine {
     private static final ObjectMapper  MAPPER                                 = new ObjectMapper();
     private static final String        PUBLISH_INSERT                         = "INSERT INTO delos_internal.trampoline(channel, body) VALUES(?1, ?2 FORMAT JSON)";
     private static final String        SELECT_FROM_DALOS_INTERNAL_TRAMPOLINE = "SELECT * FROM delos_internal.trampoline";
+    private static final String        SELECT_CURRENT                         = "SELECT height, block_hash, transaction FROM delos_internal.current";
+    private static final String        SELECT_CURRENT_TABLE                   = "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'DELOS_INTERNAL' AND table_name = 'CURRENT'";
     private static final String        SQL_STATE_INTERNAL                     = "/sql-state/internal.xml";
     private static final String        UPDATE_CURRENT                         = "MERGE INTO delos_internal.current(_u, height, block_hash, transaction, transaction_hash) KEY(_U) VALUES(1, ?1, ?2, ?3, ?4)";
 
@@ -170,31 +171,15 @@ public class SqlStateMachine {
     private final ScriptCompiler                compiler       = new ScriptCompiler();
     private final JdbcConnection                connection;
     private final AtomicReference<Current>      currentBlock   = new AtomicReference<>();
-    private final AtomicReference<SecureRandom> entropy        = new AtomicReference<>();
     private final AtomicReference<Current>      executingBlock = new AtomicReference<>();
     private final TxnExec                       executor       = new TxnExec();
     /**
-     * Guard to ensure secureEntropy is not used before seeding.
+     * The secure random of the block that executes, null before the first block.
      * <p>
-     * CRITICAL: This prevents non-deterministic self-seeding. If SecureRandom is accessed
-     * before the first begin() call seeds it, SHA1PRNG will self-seed from /dev/random,
-     * making replicas diverge. This guard fails-fast if code attempts to use unseeded entropy.
-     * <p>
-     * Related: Delos-a0mt (SecureRandom seeding guard and validation)
-     */
-    private final AtomicBoolean                 seeded         = new AtomicBoolean(false);
-    /**
-     * Deterministic secure random for replica synchronization.
-     * <p>
-     * CRITICAL: This instance is seeded with block hashes via begin() to ensure all replicas
-     * produce identical random values. The determinism relies on:
-     * 1. All replicas create SecureRandom.getInstance("SHA1PRNG") identically
-     * 2. setSeed() is called with same block hash sequence across all replicas
-     * 3. All replicas generate same number of random values per block (CHOAM guarantees this)
-     * 4. This instance is NEVER used before the first begin() call (enforced by seeded guard)
-     * <p>
-     * SHA1PRNG.setSeed() supplements internal state deterministically - as long as all replicas
-     * start from getInstance() and follow the same setSeed() sequence, they remain synchronized.
+     * Every block has an instance of its own, seeded with nothing but the hash of the block. SHA1PRNG.setSeed()
+     * supplements the state of an instance that is in use. One instance for all blocks would give a member values that
+     * depend on every block it has executed since it started, and a member that was restarted, or that joined from a
+     * checkpoint, has not executed the same ones.
      * <p>
      * <strong>JVM COMPATIBILITY VALIDATION:</strong>
      * SqlStateMachine validates JVM compatibility at construction via {@link #validateJvmCompatibility()}.
@@ -213,11 +198,11 @@ public class SqlStateMachine {
      *   <li>Runtime validation at startup detects incompatible configurations</li>
      * </ul>
      * <p>
-     * See SecureRandomDeterminismTest and SqlStateMachineEntropyPatternTest for verification.
+     * See SecureRandomDeterminismTest for verification.
      * <p>
-     * Related: Delos-a0mt (SecureRandom seeding guard), Delos-rjtp (JVM validation)
+     * Related: Delos-rjtp (JVM validation)
      */
-    private final SecureRandom                  secureEntropy;
+    private final AtomicReference<SecureRandom> entropy        = new AtomicReference<>();
     private final EventTrampoline               trampoline     = new EventTrampoline();
     private final String                        url;
     private final Digest                        id;
@@ -225,15 +210,6 @@ public class SqlStateMachine {
     private       PreparedStatement             deleteEvents;
     private       PreparedStatement             getEvents;
     private       PreparedStatement             updateCurrent;
-
-    {
-        try {
-            // Create deterministic random instance - MUST NOT be used before first begin() call
-            secureEntropy = SecureRandom.getInstance("SHA1PRNG");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("Unable to get SHA1PRNG secure random instance", e);
-        }
-    }
 
     /**
      * Validate JVM compatibility for Byzantine fault tolerance.
@@ -385,6 +361,19 @@ public class SqlStateMachine {
             });
             return c;
         });
+        withContext(() -> {
+            var executed = stored();
+            if (executed != null) {
+                try {
+                    initializeStatements();
+                } catch (SQLException e) {
+                    throw new IllegalStateException("Unable to open the state of block: " + executed + " on: " + id, e);
+                }
+                currentBlock.set(new Current(executed.height(), executed.block()));
+                log.info("Opened state: {} of: {} on: {}", url, executed, id);
+            }
+            return null;
+        });
     }
 
     public static boolean publish(Connection connection, String channel, String jsonBody) {
@@ -463,6 +452,9 @@ public class SqlStateMachine {
                         log.info("Restored from checkpoint: {}", block.height());
                         statement.close();
                         initializeStatements();
+                        // the script has the block the checkpoint was made of
+                        updateCurrent(block.height(), block.hash, -1, Digest.NONE);
+                        commit();
                         endBlock(block.height(), block.hash);
                     } catch (SQLException e) {
                         log.error("unable to restore checkpoint: {} on: {}", block.height(), id, e);
@@ -558,6 +550,31 @@ public class SqlStateMachine {
 
     public void register(Consumer<List<Event>> handler) {
         trampoline.register(handler);
+    }
+
+    /** What the current block has as its transaction while the transaction of the index executes. -1 is none */
+    private static int begun(int index) {
+        return -2 - index;
+    }
+
+    /**
+     * @return the current block of the database and its transaction, null if it holds no state
+     */
+    private TransactionExecutor.Executed stored() {
+        try (var statement = connection().createStatement()) {
+            try (var tables = statement.executeQuery(SELECT_CURRENT_TABLE)) {
+                if (!tables.next() || tables.getInt(1) == 0) {
+                    return null;
+                }
+            }
+            try (var current = statement.executeQuery(SELECT_CURRENT)) {
+                return current.next() ? new TransactionExecutor.Executed(ULong.valueOf(current.getLong(1)),
+                                                                         QualifiedBase64.digest(current.getString(2)),
+                                                                         current.getInt(3)) : null;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Unable to read the current block on: " + id, e);
+        }
     }
 
     // Test accessible
@@ -833,11 +850,7 @@ public class SqlStateMachine {
      * This ensures all replicas produce identical random values when SQL code uses
      * RAND(), RANDOM_UUID(), or other random functions.
      * <p>
-     * The seeding pattern relies on SHA1PRNG.setSeed() mixing the seed into internal
-     * state deterministically. All replicas maintain synchronized state by:
-     * 1. Processing blocks in same order (CHOAM consensus guarantee)
-     * 2. Calling setSeed() with identical block hashes
-     * 3. Generating same number of random values per block (deterministic execution)
+     * What a block draws depends on that block only, and not on the blocks this member executed before it.
      */
     private void begin(ULong height, Digest blkHash) {
         final var session = getSession();
@@ -848,17 +861,29 @@ public class SqlStateMachine {
         // Seed H2 session random for RAND() function
         session.getRandom().setSeed(new DigestHasher(blkHash, height.longValue()).identityHash());
         // Seed secure entropy for RANDOM_UUID() and crypto operations
-        secureEntropy.setSeed(blkHash.getBytes());
-        // Mark as seeded to prevent non-deterministic self-seeding (Delos-a0mt)
-        seeded.set(true);
-        entropy.set(secureEntropy);
-        clock.incrementHeight();
+        entropy.set(seededWith(blkHash));
+        // The clock of a member that starts at a later block than the genesis has the height of those that did not
+        do {
+            clock.incrementHeight();
+        } while (clock.getHeight() <= height.longValue());
+    }
+
+    private static SecureRandom seededWith(Digest hash) {
+        try {
+            var random = SecureRandom.getInstance("SHA1PRNG");
+            // the first seed of an instance is its whole state
+            random.setSeed(hash.getBytes());
+            return random;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("Unable to get SHA1PRNG secure random instance", e);
+        }
     }
 
     private void beginBlock(ULong height, Digest hash) {
         begin(height, hash);
         withContext(() -> {
             updateCurrent(height, hash, -1, Digest.NONE);
+            commit();
             log.debug("Begin block: {} hash: {} on: {}", height, hash, id);
         });
     }
@@ -966,12 +991,16 @@ public class SqlStateMachine {
                          @SuppressWarnings("rawtypes") CompletableFuture onCompletion) {
         log.debug("executing: {} on: {}", tx.getExecutionCase(), id);
         var executing = executingBlock.get();
-        updateCurrent(executing.height, executing.blkHash, index, txnHash);
 
         // CRITICAL: Advance BlockClock for this transaction.
         // This MUST be called exactly once per transaction, in transaction order.
         // Multi-threaded execution would cause non-deterministic timestamp ordering.
+        // The database transaction starts with the next statement, and has the time of the clock at its start.
         clock.incrementTxn();
+
+        // The index is committed with the transaction, so a restarted member knows which transactions the database has.
+        // DDL commits what is before it: if the member dies then, the database says that the transaction was begun.
+        updateCurrent(executing.height, executing.blkHash, begun(index), txnHash);
 
         try {
             Object results = switch (tx.getExecutionCase()) {
@@ -984,11 +1013,13 @@ public class SqlStateMachine {
                 case MIGRATION -> acceptMigration(tx.getMigration());
                 default -> null;
             };
+            updateCurrent(executing.height, executing.blkHash, index, txnHash);
             this.complete(onCompletion, results);
         } catch (JdbcSQLNonTransientConnectionException e) {
             // ignore
         } catch (Exception e) {
             rollback();
+            updateCurrent(executing.height, executing.blkHash, index, txnHash);
             exception(onCompletion, e);
             if (e instanceof BatchedTransactionException bte) {
                 log.error("error executing: {}: {} on: {}", tx.getExecutionCase(), bte.getCause().getMessage(), id);
@@ -1161,23 +1192,11 @@ public class SqlStateMachine {
                       txnHash, id);
             throw new IllegalStateException("Cannot update the CURRENT BLOCK on: " + id, e);
         }
-        commit();
     }
 
     private <T> T withContext(Callable<T> action) {
-        // Guard against using unseeded SecureRandom (Delos-a0mt)
-        // If entropy is set but not seeded, we risk non-deterministic self-seeding
-        SecureRandom entropyInstance = entropy.get();
-        if (entropyInstance != null && !seeded.get()) {
-            throw new IllegalStateException(
-                "SecureRandom accessed before seeding. Must call begin() first to seed with block hash. " +
-                "This guard prevents non-deterministic self-seeding from /dev/random, which would " +
-                "cause replica state divergence in Byzantine fault tolerance. See Delos-a0mt."
-            );
-        }
-
         SecureRandom prev = MathUtils.SECURE_RANDOM.get();
-        MathUtils.SECURE_RANDOM.set(entropyInstance);
+        MathUtils.SECURE_RANDOM.set(entropy.get());
         BlockClock prevClock = DateTimeUtils.CLOCK.get();
         DateTimeUtils.CLOCK.set(clock);
         try {
@@ -1327,6 +1346,17 @@ public class SqlStateMachine {
 
     public class TxnExec implements TransactionExecutor {
         @Override
+        public Executed lastExecuted() {
+            var executed = stored();
+            if (executed != null && executed.transaction() < -1) {
+                throw new IllegalStateException(
+                "The state has a part of transaction: " + begun(executed.transaction()) + " of block: "
+                + executed.block() + " height: " + executed.height() + " on: " + id);
+            }
+            return executed;
+        }
+
+        @Override
         public void beginBlock(ULong height, Digest hash) {
             SqlStateMachine.this.beginBlock(height, hash);
         }
@@ -1353,7 +1383,14 @@ public class SqlStateMachine {
                 txn = Txn.parseFrom(tx.getContent());
             } catch (InvalidProtocolBufferException e) {
                 log.warn("invalid txn: {} on: {}", tx, id, e);
-                onComplete.completeExceptionally(e);
+                withContext(() -> {
+                    var executing = executingBlock.get();
+                    updateCurrent(executing.height, executing.blkHash, index, txnHash);
+                    commit();
+                });
+                if (onComplete != null) {
+                    onComplete.completeExceptionally(e);
+                }
                 return;
             }
             withContext(() -> {
@@ -1361,16 +1398,25 @@ public class SqlStateMachine {
             });
         }
 
+        /**
+         * @throws IllegalStateException if the database holds the state of a chain
+         */
         @Override
         public void genesis(Digest hash, List<Transaction> initialization) {
+            var executed = stored();
+            if (executed != null) {
+                throw new IllegalStateException(
+                "Not initializing with genesis: " + hash + ", the state is of: " + executed + " on: " + id);
+            }
             begin(ULong.valueOf(0), hash);
             withContext(() -> {
                 initializeState();
                 updateCurrent(ULong.valueOf(0), hash, -1, Digest.NONE);
+                commit();
+                return null;
             });
-            int i = 0;
-            for (Transaction txn : initialization) {
-                execute(i, Digest.NONE, txn, null);
+            for (int i = 0; i < initialization.size(); i++) {
+                execute(i, Digest.NONE, initialization.get(i), null);
             }
             log.debug("Genesis executed on: {}", id);
         }

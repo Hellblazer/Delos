@@ -107,6 +107,7 @@ public class CHOAM implements ConsensusEngine {
     private final    RecoveryCoordinator                                 recoveryCoordinator;
     private final    BlockDispatcher                                     blockDispatcher;
     private final    StateRestorer                                       stateRestorer;
+    private final    StoredChain                                         storedChain;
     private final    CheckpointBlockBuilder                              checkpointBlockBuilder;
     private final    ReconfigurationCoordinator                          reconfigCoordinator;
     private final    StateSnapshotCapture                                stateSnapshotCapture;
@@ -215,6 +216,7 @@ public class CHOAM implements ConsensusEngine {
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute);
         this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, logger) -> new CommitteeSynchronizer(this, validatorsOf(reconfigure, params.context(), params.member().getId(), logger), logger));
+        this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.context()::toleranceLevel, params.member().getId());
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
                                             params.context().timeToLive());
         combine.register(_ -> roundScheduler.tick());
@@ -469,6 +471,10 @@ public class CHOAM implements ConsensusEngine {
         return store;
     }
 
+    public StoredChain storedChain() {
+        return storedChain;
+    }
+
     /**
      * Returns the BlockProcessor for block processing operations.
      * <p>
@@ -530,12 +536,25 @@ public class CHOAM implements ConsensusEngine {
         }
     }
 
+    /**
+     * Start this member. A member whose block store is not empty is first restored to the last block it has. It never
+     * forms a genesis.
+     *
+     * @throws IllegalStateException if this member cannot be restored from its stores
+     */
     public void start() {
         if (!controlState.start()) {
             return;
         }
         log.info("CHOAM startup: {} majority: {} on: {}", params.context().getId(), params.majority(),
                  params.member().getId());
+        try {
+            storedChain.restore();
+        } catch (Throwable t) {
+            log.error("Not starting: {}", params.member().getId(), t);
+            controlState.stop();
+            throw t;
+        }
         combine.start(params.producer().gossipDuration());
         transitions.fsm().enterStartState();
         transitions.start();
@@ -792,6 +811,8 @@ public class CHOAM implements ConsensusEngine {
         } catch (Throwable t) {
             log.error("Exception processing genesis initialization block: {} on: {}", h.hash, params.member().getId(),
                       t);
+            transitions.fail();
+            throw t;
         }
     }
 
