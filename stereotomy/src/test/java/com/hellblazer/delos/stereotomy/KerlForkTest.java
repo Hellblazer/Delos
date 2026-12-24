@@ -287,6 +287,99 @@ public class KerlForkTest {
         assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
     }
 
+    /**
+     * The rotation chains to an interaction that the log does not have: it holds another one with the same coordinates
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void aRotationRetiresAConflictingInteraction(String kind) throws Exception {
+        var keyStore = new MemKeyStore();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        var inception = source.getKeyEvent(owner.getCoordinates());
+        var fork = interaction(identifier, inception.getCoordinates(), inception.hash(DigestAlgorithm.DEFAULT), key,
+                               EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("fork"), 0));
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.rotate();
+        var rotation = source.getKeyEvent(owner.getCoordinates());
+        owner.seal(InteractionSpecification.newBuilder());
+        var next = source.getKeyEvent(owner.getCoordinates());
+
+        var kerl = kerl(kind);
+        kerl.append(inception);
+        kerl.append(fork);
+        kerl.append(rotation);
+        assertNotNull(kerl.getKeyEvent(rotation.getCoordinates()));
+        kerl.append(next);
+        assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
+    }
+
+    /**
+     * An append can fail for its caller and still have reached a replica
+     */
+    @Test
+    public void aRepeatedRotationIsTheSameEvent() {
+        var fail = new AtomicBoolean();
+        var replica = new MemKERL(DigestAlgorithm.DEFAULT);
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                replica.append(event);
+                if (fail.get()) {
+                    throw new IllegalStateException("too few replicas");
+                }
+                return super.append(event);
+            }
+        };
+        var owner = new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier();
+        fail.set(true);
+        assertThrows(IllegalStateException.class, owner::rotate);
+        fail.set(false);
+        owner.rotate();
+        owner.rotate();
+        owner.seal(InteractionSpecification.newBuilder());
+
+        assertEquals(3, kerl.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
+        assertEquals(kerl.getKeyState(owner.getIdentifier()), replica.getKeyState(owner.getIdentifier()));
+    }
+
+    @Test
+    public void batchesInOppositeOrderDoNotBlockEachOther() throws Exception {
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), source, entropy);
+        var url = database();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < 25; i++) {
+                var a = stereotomy.newIdentifier();
+                var b = stereotomy.newIdentifier();
+                var inceptions = List.of(source.getKeyEvent(a.getCoordinates()), source.getKeyEvent(b.getCoordinates()));
+                a.seal(InteractionSpecification.newBuilder());
+                b.seal(InteractionSpecification.newBuilder());
+                var interactions = List.of(source.getKeyEvent(a.getCoordinates()),
+                                           source.getKeyEvent(b.getCoordinates()));
+                for (var batch : List.of(inceptions, interactions)) {
+                    var barrier = new CyclicBarrier(2);
+                    var results = List.of(batch, batch.reversed())
+                                      .stream()
+                                      .map(events -> executor.submit(() -> {
+                                          var kerl = new UniKERLDirect(connect(url), DigestAlgorithm.DEFAULT);
+                                          barrier.await(30, TimeUnit.SECONDS);
+                                          return kerl.append(events, Collections.emptyList());
+                                      }))
+                                      .toList();
+                    for (var result : results) {
+                        assertEquals(2, result.get(60, TimeUnit.SECONDS).size(), "trial " + i);
+                    }
+                }
+                var stored = new UniKERLDirect(connect(url), DigestAlgorithm.DEFAULT);
+                assertEquals(source.getKeyState(a.getIdentifier()), stored.getKeyState(a.getIdentifier()));
+                assertEquals(source.getKeyState(b.getIdentifier()), stored.getKeyState(b.getIdentifier()));
+            }
+        }
+    }
+
     private static KeyEvent interaction(Identifier identifier, EventCoordinates previous, Digest prior, KeyPair key,
                                         Seal... seals) {
         return new ProtobufEventFactory().interaction(InteractionSpecification.newBuilder()

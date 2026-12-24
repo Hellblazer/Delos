@@ -300,7 +300,14 @@ public class StereotomyImpl implements Stereotomy {
                                       .orElseThrow(() -> new IllegalArgumentException(
                                       "next key pair for identifier not found in keystore: " + currentKeyCoordinates));
 
-        KeyPair newNextKeyPair = spec.getSignatureAlgorithm().generateKeyPair(entropy);
+        // An append that is reported as failed may still have reached some replicas. A second rotation from the same
+        // event would conflict with it there, so the next attempt commits to the same key.
+        var attempt = nextAttempt(establishing);
+        KeyPair newNextKeyPair = keyStore.getNextKey(attempt).orElseGet(() -> {
+            var generated = spec.getSignatureAlgorithm().generateKeyPair(entropy);
+            keyStore.storeNextKey(attempt, generated);
+            return generated;
+        });
 
         specification.setSigningThreshold(unweighted(1))
                      .setIdentifier(identifier)
@@ -325,10 +332,19 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     /**
+     * Where the next key of a rotation from the establishing event is kept until the rotation is in the log
+     */
+    private static KeyCoordinates nextAttempt(EstablishmentEvent establishing) {
+        return KeyCoordinates.of(establishing, Integer.MAX_VALUE);
+    }
+
+    /**
      * Forget the keys that controlled the state before a rotation
      */
     private void retireKeys(KeyState rotated) {
-        var retired = KeyCoordinates.of(getLastEstablishingEvent(rotated), 0);
+        var establishing = getLastEstablishingEvent(rotated);
+        var retired = KeyCoordinates.of(establishing, 0);
+        keyStore.removeNextKey(nextAttempt(establishing));
         keyStore.removeKey(retired);
         keyStore.removeNextKey(retired);
     }
@@ -532,9 +548,13 @@ public class StereotomyImpl implements Stereotomy {
         public Void commit(DelegatedRotationEvent delegation, AttachmentEvent commitment) {
             stateLock.lock();
             try {
+                var rotated = latest(getState());
                 List<KeyState> ks = kerl.append(Collections.singletonList(delegation),
                                                 Collections.singletonList(commitment));
                 setState(ks.getFirst());
+                if (!rotated.getLastEstablishmentEvent().equals(ks.getFirst().getLastEstablishmentEvent())) {
+                    retireKeys(rotated);
+                }
                 return null;
             } finally {
                 stateLock.unlock();
@@ -546,9 +566,8 @@ public class StereotomyImpl implements Stereotomy {
             stateLock.lock();
             try {
                 var state = latest(getState());
-                RotationEvent rot = StereotomyImpl.this.rotate(spec, state, true);
-                retireKeys(state);
-                return (DelegatedRotationEvent) rot;
+                // the keys are retired when the rotation is committed: until then the current ones are in force
+                return (DelegatedRotationEvent) StereotomyImpl.this.rotate(spec, state, true);
             } finally {
                 stateLock.unlock();
             }

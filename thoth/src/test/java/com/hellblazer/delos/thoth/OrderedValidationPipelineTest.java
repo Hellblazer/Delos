@@ -61,7 +61,7 @@ class OrderedValidationPipelineTest {
 
         // Add BFT validations (enables Maat BFT signature validation)
         var digest = ((SelfAddressingIdentifier) inception.getIdentifier()).getDigest();
-        var serialized = inception.toKeyEvent_().toByteString();
+        var serialized = inception.getSignedBytes();
         var validations = new HashMap<EventCoordinates, JohnHancock>();
         context.successors(digest).stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
             validations.put(m.getEvent().getCoordinates(), m.sign(serialized));
@@ -159,7 +159,7 @@ class OrderedValidationPipelineTest {
 
         // Add BFT validations
         var digest = ((SelfAddressingIdentifier) inception.getIdentifier()).getDigest();
-        var serialized = inception.toKeyEvent_().toByteString();
+        var serialized = inception.getSignedBytes();
         var validations = new HashMap<EventCoordinates, JohnHancock>();
         context.successors(digest).stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
             validations.put(m.getEvent().getCoordinates(), m.sign(serialized));

@@ -177,8 +177,11 @@ public interface Validator {
 
     private void validateKeyConfiguration(EstablishmentEvent ee) {
         validate(!ee.getKeys().isEmpty(), "establishment events must have at least one key");
+        validate(distinct(ee.getKeys()), "establishment events must not repeat a key");
 
         if (ee.getSigningThreshold() instanceof SigningThreshold.Unweighted) {
+            validate(((SigningThreshold.Unweighted) ee.getSigningThreshold()).getThreshold() > 0,
+                     "unweighted signing threshold must be greater than 0");
             validate(ee.getKeys().size() >= ((SigningThreshold.Unweighted) ee.getSigningThreshold()).getThreshold(),
                      "unweighted signing threshold must be less than or equals to the number of keys");
         } else if (ee.getSigningThreshold() instanceof SigningThreshold.Weighted weightedThreshold) {

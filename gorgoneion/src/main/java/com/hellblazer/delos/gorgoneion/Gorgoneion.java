@@ -787,7 +787,7 @@ public class Gorgoneion implements Closeable {
         var event = (InceptionEvent) ProtobufEventFactory.from(
         credentials.getAttestation().getAttestation().getKerl().getEvents(0)).event();
         Signer signer = member.getIdentifier().getSigner();
-        var johnHancock = signer.sign(event.toKeyEvent_().toByteString());
+        var johnHancock = signer.sign(event.getSignedBytes());
         log.info("Signed credentials for: {} on: {}", event.getIdentifier(), member.getId());
         var validation = Validation_.newBuilder()
                                     .setValidator(member.getIdentifier().getCoordinates().toEventCoords())
@@ -1167,7 +1167,7 @@ public class Gorgoneion implements Closeable {
                             continue;
                         }
                         if (new DefaultVerifier(parameters.kerl().getKeyState(validator).getKeys()).verify(
-                        JohnHancock.from(validation.getSignature()), establishment.toKeyEvent_().toByteString())) {
+                        JohnHancock.from(validation.getSignature()), establishment.getSignedBytes())) {
                             validators.add(validator.getIdentifier());
                         } else {
                             log.warn("Invalid notarization, invalid validation signature for: {} from: {} on: {}", identifier, from,

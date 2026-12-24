@@ -148,7 +148,7 @@ public class KerlValidator {
             return state.getWitnessThreshold() == 0;
         }
 
-        var message = event.toKeyEvent_().toByteString();
+        var message = event.getSignedBytes();
         int verifiedCount = 0;
         for (var entry : endorsements.entrySet()) {
             int idx = entry.getKey();

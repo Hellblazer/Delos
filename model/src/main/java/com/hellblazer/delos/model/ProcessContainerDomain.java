@@ -149,7 +149,7 @@ public class ProcessContainerDomain extends ProcessDomain {
             newSpec.setWitnesses(newWitnesses);
             var incp = demesne.inception(member.getIdentifier().getIdentifier().toIdent(), newSpec);
             var sigs = new HashMap<Integer, JohnHancock>();
-            sigs.put(0, new Signer.SignerImpl(witness.getPrivate(), ULong.MIN).sign(incp.toKeyEvent_().toByteString()));
+            sigs.put(0, new Signer.SignerImpl(witness.getPrivate(), ULong.MIN).sign(incp.getSignedBytes()));
             var attached = new com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl(sigs);
             var seal = Seal.EventSeal.construct(incp.getIdentifier(), incp.hash(dht.digestAlgorithm()),
                                                 incp.getSequenceNumber().longValue());
