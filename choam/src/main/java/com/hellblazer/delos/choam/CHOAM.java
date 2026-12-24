@@ -256,7 +256,8 @@ public class CHOAM implements ConsensusEngine {
      *   <li><b>Byzantine</b>: Signature failures and timing anomalies</li>
      * </ul>
      * <p>
-     * Recovery strategies:
+     * Recovery strategies, none of which can yet recover a node that has state. They report that and leave the node as
+     * it is:
      * <ul>
      *   <li><b>PARTITION</b> → {@link StallRecoveryStrategy.ReconnectRecovery}</li>
      *   <li><b>CONSENSUS_SLOW</b> → {@link StallRecoveryStrategy.ResyncRecovery}</li>
@@ -916,8 +917,24 @@ public class CHOAM implements ConsensusEngine {
         reconfigCoordinator.reconfigure(hash, reconfigure);
     }
 
+    /**
+     * Synchronize this node, which has no state yet, with the other members.
+     *
+     * @param anchor a block of the chain, from which the node works back to the last checkpoint
+     * @throws IllegalStateException if there is no such block, or this node already has state: synchronizing would
+     *                               restore a checkpoint over it. A bootstrap under way is left alone.
+     */
     @Override
     public void recover(HashedCertifiedBlock anchor) {
+        if (anchor.height() == null) {
+            throw new IllegalStateException("No block to synchronize from");
+        }
+        var current = blockChainState.getHead();
+        if (current.height() != null) {
+            throw new IllegalStateException(
+            "Already at block: %s height: %s, cannot synchronize a node that has state, blocks pending: %s".formatted(
+            current.hash, current.height(), blockChainState.getPendingSize()));
+        }
         cancelBootstrap();
         log.info("Recovering from: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
         cancelSynchronization();

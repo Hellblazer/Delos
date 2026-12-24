@@ -360,6 +360,44 @@ public class JoinFromCheckpointTest {
         assertFails(List.of(LATEST + 1L));
     }
 
+    /** A node that is refused recovery, since it has no block to recover from, goes on with the bootstrap it is in */
+    @Test
+    public void refusedRecoveryLeavesTheBootstrapAlone() throws Exception {
+        var assembled = new CountDownLatch(1);
+        voters.values().forEach(v -> v.withhold = assembled);
+        joinAt(LATEST + 1);
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> voters.values().stream().anyMatch(v -> v.asked)),
+                   "Never asked for the checkpoint: " + joiner.logState());
+        recoverFromStall(new StallRecoveryStrategy.ResyncRecovery(), StallCause.CONSENSUS_SLOW);
+        recoverFromStall(new StallRecoveryStrategy.ReconnectRecovery(), StallCause.PARTITION);
+        assembled.countDown();
+        assertReplayedFrom(LATEST);
+    }
+
+    /** Synchronizing builds the state of a node that has none, and cannot be done over the state of a live one */
+    @Test
+    public void stallOfLiveMemberIsNotReportedAsRecovered() throws Exception {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var resync = new StallRecoveryStrategy.ResyncRecovery();
+        for (int i = 0; i < 3; i++) {
+            recoverFromStall(resync, StallCause.CONSENSUS_SLOW);
+        }
+        assertEquals(CircuitBreaker.State.OPEN, resync.getCircuitState());
+        var current = joiner.blockChainState().getHead();
+        assertThrows(IllegalStateException.class, () -> joiner.recover(current));
+
+        transaction();
+        assertTrue(joiner.blockChainState().addPending(head));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LAST + 1L)), joiner.logState());
+        assertEquals(ledger, List.copyOf(replica));
+    }
+
+    private void recoverFromStall(StallRecoveryStrategy strategy, StallCause cause) {
+        strategy.recover(joiner, new StallDetectedEvent(joiner.blockChainState().getHead().height(),
+                                                        Duration.ofSeconds(6), 10, context), cause);
+    }
+
     private void assertFails(List<Long> heights) {
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::failed),
                    "Neither joined nor failed, applied: " + applied + " " + joiner.logState());
@@ -528,6 +566,7 @@ public class JoinFromCheckpointTest {
         private       UnaryOperator<Blocks>  viewChain   = b -> b;
         private       CheckpointManagerImpl  segments    = checkpoints;
         private       CountDownLatch         withhold    = new CountDownLatch(0);
+        private volatile boolean             asked;
 
         private Voter(Parameters params) {
             this.params = params;
@@ -574,6 +613,7 @@ public class JoinFromCheckpointTest {
 
         @Override
         public CheckpointSegments fetch(CheckpointReplication request, Digest from) {
+            asked = true;
             try {
                 assertTrue(withhold.await(DEADLINE_MS, TimeUnit.MILLISECONDS));
             } catch (InterruptedException e) {
