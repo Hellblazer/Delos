@@ -131,6 +131,7 @@ public class CHOAM implements ConsensusEngine {
         this.blockProcessor = new BlockProcessorImpl(blockChainState.getPendingQueue(), controlState.getStartedRef(), params, blockChainState.getHeadRef(), this::consume);
         // Register for stall detection events
         blockProcessor.setStallListener(this::handleStallDetected);
+        blockProcessor.setIdleCheck(this::noBlockIsDue);
 
         rotateViewKeys();
         var bContext = new DelegatedContext<>(params.context());
@@ -240,6 +241,15 @@ public class CHOAM implements ConsensusEngine {
                 }
             }
         );
+    }
+
+    /**
+     * The committee makes a block only when there is something to put in it. Without one, a node that has joined, is in
+     * contact with other members and waits for no transaction of its own has no sign that it is behind: a member that
+     * has a later block would have gossiped it.
+     */
+    private boolean noBlockIsDue() {
+        return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy();
     }
 
     /**
