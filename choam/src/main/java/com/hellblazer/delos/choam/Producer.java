@@ -60,7 +60,7 @@ public class Producer {
     private final        ViewAssembly                 assembly;
     private final        int                          maxEpoch;
     private final        AtomicBoolean                assembled          = new AtomicBoolean(false);
-    private final        AtomicBoolean                ending             = new AtomicBoolean(); // in the last epoch
+    private final        FinalBlock                   finalBlock;
     private final        AtomicInteger                epoch              = new AtomicInteger(-1);
     private final        AtomicInteger                preblocks          = new AtomicInteger();
     private final        HashedCertifiedBlock         initialBlock;
@@ -138,6 +138,7 @@ public class Producer {
         var ethereal = new Ethereal(config.build(), params().producer().maxBatchByteSize() + (8 * 1024), ds, this::serial,
                                     this::epochOpened, label, view.verifiersByPid());
         ethereal.whenEpochBegins(this::newEpoch);
+        this.finalBlock = FinalBlock.of(ethereal);
         this.haltWatch = HaltWatch.of(ethereal, label);
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
                                      ethereal.processor(), params().communications(), producerMetrics, scheduler);
@@ -167,7 +168,10 @@ public class Producer {
         };
     }
 
-    /** The epoch this member's consensus did not get past, if it has halted: it then produces no further block */
+    /**
+     * The epoch this member's consensus reported that it does not get past, if it has. It is a record only: nothing here
+     * stops or restarts anything
+     */
     public OptionalInt halted() {
         return haltWatch.halted();
     }
@@ -249,7 +253,8 @@ public class Producer {
         return aggregate;
     }
 
-    private void create(List<ByteString> preblock, boolean last) {
+    private void create(List<ByteString> preblock, boolean endsEpoch) {
+        var last = finalBlock.isFinal(endsEpoch);
         var count = preblocks.incrementAndGet();
         if (log.isDebugEnabled()) {
             log.debug("emit #{} epoch: {} hashes: {} last: {} on: {}", count, epoch,
@@ -271,7 +276,7 @@ public class Producer {
     /** Units of the new epoch are about to be made: they may be given data again */
     private void epochOpened(Integer e) {
         serialize.execute(Utils.wrapped(() -> {
-            if (!ending.get()) {
+            if (!finalBlock.isEnding()) {
                 ds.reset();
             }
         }, log));
@@ -288,8 +293,7 @@ public class Producer {
             assembly.newEpoch();
             var last = e >= maxEpoch && assembled.get();
             if (last) {
-                ending.set(true);
-                consensusOracle.completeIt(e);
+                finalBlock.lastEpochBegins();
                 Producer.this.transitions.viewComplete();
             }
             transitions.newEpoch(e, last);
@@ -422,9 +426,9 @@ public class Producer {
         }
     }
 
-    private void serial(List<ByteString> preblock, Boolean last) {
+    private void serial(List<ByteString> preblock, Boolean endsEpoch) {
         try {
-            serialize.execute(Utils.wrapped(() -> create(preblock, last), log));
+            serialize.execute(Utils.wrapped(() -> create(preblock, endsEpoch), log));
         } catch (Throwable e) {
             if (!(e instanceof RejectedExecutionException ree)) {
                 log.error("cannot serialize preblock processing: {} on: {}", preblock, params().member().getId(), e);
