@@ -14,6 +14,7 @@ import com.hellblazer.delos.choam.fsm.Reconfiguration;
 import com.hellblazer.delos.choam.fsm.Reconfiguration.Reconfigure;
 import com.hellblazer.delos.choam.fsm.Reconfiguration.Transitions;
 import com.hellblazer.delos.choam.proto.*;
+import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.proto.Digeste;
@@ -61,6 +62,8 @@ public class ViewAssembly {
     private final        List<SignedViewMember>        pendingJoins  = new CopyOnWriteArrayList<>();
     private final        Map<Digest, SignedJoin>       joins         = new ConcurrentHashMap<>();
     private volatile     Vue                           selected;
+    /* The view chosen by the vote, which this node does not hold yet */
+    private volatile     View                          awaited;
 
     public ViewAssembly(Digest nextViewId, ViewContext vc, Consumer<Assemblies> publisher,
                         CompletableFuture<Vue> onConsensus) {
@@ -122,15 +125,16 @@ public class ViewAssembly {
             join(joins.stream().map(SignedJoin::getJoin).toList());
         }
 
+        selectAwaited();
+
         var views = viewz.stream().filter(SignedViews::hasViews).toList();
         if (views.isEmpty()) {
             return;
         }
         log.debug("Assembling views: {} on: {}", views.size(), params().member().getId());
 
-        if (selected != null) {
-            log.trace("Already selected: {}, ignoring views: {} on: {}", selected.diadem, views.size(),
-                      params().member().getId());
+        if (selected != null || awaited != null) {
+            log.trace("Already voted, ignoring views: {} on: {}", views.size(), params().member().getId());
             return;
         }
         views.forEach(svs -> {
@@ -210,6 +214,7 @@ public class ViewAssembly {
     }
 
     void newEpoch() {
+        selectAwaited();
         var current = countdown.decrementAndGet();
         if (current == 0) {
             transitions.countdownCompleted();
@@ -217,17 +222,51 @@ public class ViewAssembly {
     }
 
     /**
-     * Every seat of the selected committee. A member the context no longer holds keeps its seat, and no join from it
-     * will verify: a committee short of a seat is not a committee.
+     * Every seat of the selected committee, with its members taken from the view it was chosen from. A member that view
+     * no longer holds keeps its seat, and no join from it will verify: a committee short of a seat is not a committee.
      */
-    private Map<Digest, Member> assemblyOf(View winner) {
-        var pendingViews = view.pendingViews();
-        var selectedFrom = pendingViews.get(Digest.from(winner.getDiadem()));
-        var context = (selectedFrom != null ? selectedFrom : pendingViews.last()).context();
+    private Map<Digest, Member> assemblyOf(View winner, Context<Member> context) {
         return winner.getCommitteeList().stream().map(Digest::from).collect(Collectors.toMap(id -> id, id -> {
             var member = context.getMember(id);
             return member != null ? member : new MockMember(id);
         }));
+    }
+
+    /** The view the vote chose may reach this node after the vote did */
+    private void selectAwaited() {
+        var winner = awaited;
+        if (winner != null) {
+            select(winner);
+        }
+    }
+
+    /**
+     * Seat the committee of the chosen view. A node which does not hold that view waits for it: the members of any other
+     * are not the members the committee was chosen from, and this node's slate would differ from the others'. Until then
+     * it takes no part in the assembly, as if faulty.
+     */
+    private void select(View winner) {
+        var diadem = Digest.from(winner.getDiadem());
+        var held = view.pendingViews().get(diadem);
+        if (held == null) {
+            if (awaited == null) {
+                log.info("Awaiting the selected view: {} on: {}", diadem, params().member().getId());
+            }
+            awaited = winner;
+            return;
+        }
+        awaited = null;
+        selected = new Vue(diadem, assemblyOf(winner, held.context()), winner.getMajority());
+        if (log.isDebugEnabled()) {
+            log.debug("Selected: {} on: {}", selected, params().member().getId());
+        }
+        onConsensus.complete(selected);
+        transitions.viewAcquired();
+        if (joins.size() >= selected.majority) {
+            publishJoins();
+        }
+        join(pendingJoins);
+        pendingJoins.clear();
     }
 
     private boolean checkAssembly() {
@@ -375,18 +414,7 @@ public class ViewAssembly {
         var winner = ratification.getFirst();
         assert Dag.validate(winner.getCommitteeCount()) : "Winner committee: %s is not BFT".formatted(
         winner.getCommitteeList().size());
-        selected = new Vue(Digest.from(winner.getDiadem()), assemblyOf(winner),
-                           winner.getMajority());
-        if (log.isDebugEnabled()) {
-            log.debug("Selected: {} on: {}", selected, params().member().getId());
-        }
-        onConsensus.complete(selected);
-        transitions.viewAcquired();
-        if (joins.size() >= selected.majority) {
-            publishJoins();
-        }
-        join(pendingJoins);
-        pendingJoins.clear();
+        select(winner);
     }
 
     public record Vue(Digest diadem, Map<Digest, Member> assembly, int majority) {
