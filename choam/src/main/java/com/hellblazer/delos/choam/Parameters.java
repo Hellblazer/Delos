@@ -883,10 +883,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             if (Double.isNaN(minFreeMemoryRatio)) {
                 throw new IllegalArgumentException("minFreeMemoryRatio cannot be NaN");
             }
-            if (maxCachedCheckpoints < 1 || maxCachedCheckpoints > 100) {
-                throw new IllegalArgumentException(
-                "maxCachedCheckpoints must be in range [1, 100], got: " + maxCachedCheckpoints);
-            }
+            validateCachedCheckpoints(maxCachedCheckpoints);
             return new Parameters(runtime, combine, gossipDuration, maxCheckpointSegments, submitTimeout, genesisViewId,
                                   checkpointBlockDelta, crowns, digestAlgorithm, viewSigAlgorithm,
                                   synchronizationCycles, regenerationCycles, bootstrap, producer, mvBuilder,
@@ -1164,15 +1161,23 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             return this;
         }
 
+        /*
+         * At least two: a joiner is given the latest checkpoint more members vouch for than can be faulty, which may be
+         * the one before the latest, and fetches its state from the members' cache.
+         */
+        private static void validateCachedCheckpoints(int maxCachedCheckpoints) {
+            if (maxCachedCheckpoints < 2 || maxCachedCheckpoints > 100) {
+                throw new IllegalArgumentException(
+                "maxCachedCheckpoints must be in range [2, 100], got: " + maxCachedCheckpoints);
+            }
+        }
+
         public int getMaxCachedCheckpoints() {
             return maxCachedCheckpoints;
         }
 
         public Builder setMaxCachedCheckpoints(int maxCachedCheckpoints) {
-            if (maxCachedCheckpoints < 1 || maxCachedCheckpoints > 100) {
-                throw new IllegalArgumentException(
-                "maxCachedCheckpoints must be in range [1, 100], got: " + maxCachedCheckpoints);
-            }
+            validateCachedCheckpoints(maxCachedCheckpoints);
             this.maxCachedCheckpoints = maxCachedCheckpoints;
             return this;
         }
