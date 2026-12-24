@@ -42,6 +42,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.stubbing.Answer;
 import org.slf4j.LoggerFactory;
 
@@ -49,6 +50,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -107,6 +109,7 @@ public class JoinFromCheckpointTest {
     private       HashedCertifiedBlock             view;
     private       Parameters.Builder               params;
     private       ExecutorService                  executor;
+    private       Router                           joinerRouter;
     private       CHOAM                            joiner;
 
     @BeforeEach
@@ -171,18 +174,16 @@ public class JoinFromCheckpointTest {
                           TerminalClient.getCreate(null), Terminal.getLocalLoopback(member, voter));
             router.start();
         }
-        var router = router(prefix, members.getLast());
-        joiner = new CHOAM(params.setGenerateGenesis(false)
-                                 .build(runtime(members.getLast()).setCommunications(router)
-                                                                  .setProcessor(new Replica())
-                                                                  .setRestorer(this::restore)
-                                                                  .build()));
-        router.start();
+        params.setGenerateGenesis(false);
+        joinerRouter = router(prefix, members.getLast());
+        joinerRouter.start();
     }
 
     @AfterEach
     public void after() {
-        joiner.stop();
+        if (joiner != null) {
+            joiner.stop();
+        }
         routers.forEach(r -> r.close(Duration.ofSeconds(0)));
         executor.shutdownNow();
     }
@@ -398,6 +399,51 @@ public class JoinFromCheckpointTest {
                                                         Duration.ofSeconds(6), 10, context), cause);
     }
 
+    @Test
+    public void restartsWithPersistedGenesis(@TempDir Path directory) {
+        restartsWithChainTo(0, directory);
+    }
+
+    @Test
+    public void restartsWithChainPersistedToEarlierCheckpoint(@TempDir Path directory) {
+        restartsWithChainTo(PRECEDING + 1, directory);
+    }
+
+    @Test
+    public void restartsWithChainPersistedToAnchor(@TempDir Path directory) {
+        restartsWithChainTo(LATEST + 1, directory);
+    }
+
+    /** The node has run before, and its block store holds the chain up to this height */
+    private void restartsWithChainTo(int height, Path directory) {
+        persist(directory, LongStream.rangeClosed(0, height).mapToObj(this::block).toList());
+        joinAt(LATEST + 2);
+        assertReplayedFrom(LATEST);
+    }
+
+    /** The members this node can reach are on another chain than the one it ran on */
+    @Test
+    public void failsWhenPersistedGenesisIsNotThatOfTheMembers(@TempDir Path directory) {
+        persist(directory, List.of(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock))));
+        params.setMaxSyncAttempts(3);
+        joinAt(LATEST + 2);
+        // each abandoned attempt waits for a block to try again from, which the members' gossip keeps offering
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 100, () -> {
+            joiner.blockChainState().addPending(block(LAST));
+            return failed();
+        }), joiner.logState());
+        assertFails(List.of());
+    }
+
+    private void persist(Path directory, List<HashedCertifiedBlock> blocks) {
+        var file = directory.resolve("blocks").toFile();
+        params.getMvBuilder().setFileName(file);
+        try (var mvStore = params.getMvBuilder().build()) {
+            var persisted = new MVBlockStore(ALGO, mvStore);
+            blocks.forEach(persisted::put);
+        }
+    }
+
     private void assertFails(List<Long> heights) {
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::failed),
                    "Neither joined nor failed, applied: " + applied + " " + joiner.logState());
@@ -424,6 +470,11 @@ public class JoinFromCheckpointTest {
 
     /** Queue the blocks the joiner has from gossip, the lowest of which becomes its anchor, and start it */
     private void joinAt(int anchor) {
+        // built here, so that it opens the block store a test has prepared
+        joiner = new CHOAM(params.build(runtime(members.getLast()).setCommunications(joinerRouter)
+                                                                  .setProcessor(new Replica())
+                                                                  .setRestorer(this::restore)
+                                                                  .build()));
         LongStream.rangeClosed(anchor, LAST).forEach(h -> assertTrue(joiner.blockChainState().addPending(block(h))));
         joiner.start();
     }

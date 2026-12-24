@@ -52,7 +52,6 @@ public class Bootstrapper {
     private final    HashedCertifiedBlock                      anchor;
     private final    CompletableFuture<Boolean>                anchorSynchronized    = new CompletableFuture<>();
     private final    CommonCommunications<Terminal, Concierge> comms;
-    private final    ULong                                     lastCheckpoint;
     private final    Parameters                                params;
     private final    BlockStore                                store;
     private final    CompletableFuture<SynchronizedState>      sync                  = new CompletableFuture<>();
@@ -87,10 +86,8 @@ public class Bootstrapper {
         if (g != null) {
             genesis = new HashedCertifiedBlock(params.digestAlgorithm(), g);
             log.info("Restore using genesis: {} on: {}", genesis.hash, params.member().getId());
-            lastCheckpoint = ULong.valueOf(store.getLastBlock().block.getHeader().getLastCheckpoint());
         } else {
             log.info("Restore using no prior state on: {}", params.member().getId());
-            lastCheckpoint = null;
         }
     }
 
@@ -361,17 +358,6 @@ public class Bootstrapper {
                                           // If restoring from known genesis...
                                           .filter(e -> genesis == null || genesis.hash.equals(
                                           hashed(e.getValue().getGenesis()).hash))
-                                          .filter(e -> {
-                                              if (lastCheckpoint != null
-                                              && lastCheckpoint.compareTo(ULong.valueOf(0)) > 0) {
-                                                  log.trace("Rejecting genesis from: {} last checkpoint: {} > 0 on: {}",
-                                                            e.getKey(), lastCheckpoint, params.member().getId());
-                                                  return false;
-                                              }
-                                              log.trace("Accepting genesis from: {} on: {}", e.getKey(),
-                                                        params.member().getId());
-                                              return true;
-                                          })
                                           .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
         int threshold = params.context().toleranceLevel();
