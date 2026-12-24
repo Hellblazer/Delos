@@ -275,23 +275,6 @@ public class LeydenJar {
         }
     }
 
-    private Stream<Digest> bindingsIn(KeyInterval i) {
-        // Collect keys synchronously to avoid iterator issues with concurrent modifications
-        List<Digest> keys;
-        synchronized (mvMapLock) {
-            keys = new ArrayList<>();
-            var it = bottled.keyIterator(i.getBegin());
-            while (it.hasNext()) {
-                var key = it.next();
-                if (key.compareTo(i.getEnd()) > 0) {
-                    break;
-                }
-                keys.add(key);
-            }
-        }
-        return keys.stream();
-    }
-
     private void failedMajority(CompletableFuture<?> result, int maxAgree) {
         result.completeExceptionally(new NoSuchElementException(
         "Unable to achieve majority read, max: %s required: %s on: %s".formatted(maxAgree, context.majority(),
@@ -306,7 +289,7 @@ public class LeydenJar {
 
         Member predecessor = context.predecessor(ring, member);
         if (predecessor == null || !from.equals(predecessor.getId())) {
-            log.warn("Invalid, not predecessor: {}, ring: {} expected: {} on: {}", from, ring, predecessor.getId(),
+            log.warn("Invalid, not predecessor: {}, ring: {} expected: {} on: {}", from, ring, predecessor == null ? null : predecessor.getId(),
                      member.getId());
             return true;
         }
@@ -323,10 +306,10 @@ public class LeydenJar {
     }
 
     /**
-     * @return true if bind() would give this member the binding of the key
+     * @return true if bind() would give the member the binding of the key
      */
-    private boolean holds(Digest hash) {
-        return context.bftSubset(hash).stream().anyMatch(m -> m.getId().equals(member.getId()));
+    private boolean holds(Digest holder, Digest hash) {
+        return context.bftSubset(hash).stream().anyMatch(m -> m.getId().equals(holder));
     }
 
     /**
@@ -368,27 +351,6 @@ public class LeydenJar {
         }
     }
 
-    private CombinedIntervals keyIntervals() {
-        List<KeyInterval> intervals = new ArrayList<>();
-        for (int i = 0; i < context.getRingCount(); i++) {
-            Member predecessor = context.predecessor(i, member);
-            if (predecessor == null) {
-                continue;
-            }
-
-            Digest begin = context.hashFor(predecessor, i);
-            Digest end = context.hashFor(member, i);
-
-            if (begin.compareTo(end) > 0) { // wrap around the origin of the ring
-                intervals.add(new KeyInterval(end, algorithm.getLast()));
-                intervals.add(new KeyInterval(algorithm.getOrigin(), begin));
-            } else {
-                intervals.add(new KeyInterval(begin, end));
-            }
-        }
-        return new CombinedIntervals(intervals);
-    }
-
     private <T> Multiset.Entry<T> max(HashMultiset<T> gathered) {
         return gathered.entrySet().stream().max(Ordering.natural().onResultOf(Multiset.Entry::getCount)).orElse(null);
     }
@@ -398,20 +360,14 @@ public class LeydenJar {
         return max.isEmpty() ? 0 : max.get().getCount();
     }
 
-    private Biff populate(long seed, CombinedIntervals keyIntervals) {
+    /**
+     * @return the bloom filter of the digests of the bindings this member has
+     */
+    private Biff populate(long seed) {
         synchronized (mvMapLock) {
-            BloomFilter.DigestBloomFilter bff = new BloomFilter.DigestBloomFilter(seed, Math.max(bottled.size(), 100),
-                                                                                   fpr);
-            bottled.keyIterator(algorithm.getOrigin()).forEachRemaining(d -> {
-                if (keyIntervals.test(d)) {
-                    var bound = bottled.get(d);
-                    if (bound != null) {
-                        var digest = algorithm.digest(bound.toByteString());
-                        bff.add(digest);
-                    }
-                }
-            });
-            return bff.toBff();
+            var have = new BloomFilter.DigestBloomFilter(seed, Math.max(digests.size(), 100), fpr);
+            digests.values().forEach(have::add);
+            return have.toBff();
         }
     }
 
@@ -458,14 +414,9 @@ public class LeydenJar {
             log.debug("Reconciliation on ring: {} with self on: {} ", ring, member.getId());
             return null;
         }
-        CombinedIntervals keyIntervals = keyIntervals();
-        log.debug("Interval reconciliation on ring: {} with: {} intervals: {} on: {} ", ring, link.getMember().getId(),
-                  keyIntervals, member.getId());
-        return link.reconcile(Intervals.newBuilder()
-                                       .setRing(ring)
-                                       .addAllIntervals(keyIntervals.toIntervals())
-                                       .setHave(populate(Entropy.nextBitsStreamLong(), keyIntervals))
-                                       .build());
+        log.debug("Reconciliation on ring: {} with: {} on: {} ", ring, link.getMember().getId(), member.getId());
+        return link.reconcile(
+        Intervals.newBuilder().setRing(ring).setHave(populate(Entropy.nextBitsStreamLong())).build());
     }
 
     private void reconcile(Update update, ReconciliationClient link) {
@@ -475,6 +426,7 @@ public class LeydenJar {
         if (update == null) {
             log.trace("Received no events in interval reconciliation from: {} on: {}", link.getMember().getId(),
                       member.getId());
+            return;
         }
         try {
             log.trace("Received: {} events in interval reconciliation from: {} on: {}", update.getBindingsCount(),
@@ -515,32 +467,29 @@ public class LeydenJar {
     }
 
     /**
-     * Reconcile the intervals for our partner
+     * Reconcile with our partner
      *
-     * @param intervals - the relevant intervals of keys and the  digests of these keys the partner already have
-     * @return the Update.Builder of missing keys, based on the supplied intervals
+     * @param have    - the digests of the bindings the partner already has
+     * @param partner - the id of the partner
+     * @return the Update.Builder of the bindings that the partner should hold and does not have
      */
-    private Update.Builder reconcile(Intervals intervals) {
-        var biff = BloomFilter.from(intervals.getHave());
-        var update = Update.newBuilder();
-
-        // Collect all Bound objects inside synchronized block to prevent concurrent modification
-        List<Bound> bounds;
+    private Update.Builder reconcile(Biff have, Digest partner) {
+        var biff = BloomFilter.<Digest>from(have);
+        var missing = new HashMap<Digest, Bound>();
         synchronized (mvMapLock) {
-            bounds = intervals.getIntervalsList()
-                              .stream()
-                              .map(KeyInterval::new)
-                              .flatMap(this::bindingsIn)
-                              .peek(d -> log.debug("reconcile digest: {} on: {}", d, member.getId()))
-                              .filter(d -> !biff.contains(d))
-                              .peek(d -> log.debug("filtered reconcile digest: {} on: {}", d, member.getId()))
-                              .map(d1 -> bottled.get(d1))
-                              .filter(Objects::nonNull)
-                              .toList();
+            digests.entrySet().stream().filter(e -> !biff.contains(e.getValue())).forEach(e -> {
+                var bound = bottled.get(e.getKey());
+                if (bound != null) {
+                    missing.put(e.getKey(), bound);
+                }
+            });
         }
-
-        // Add collected bounds to update outside lock
-        bounds.forEach(update::addBindings);
+        var update = Update.newBuilder();
+        missing.forEach((hash, bound) -> {
+            if (holds(partner, hash)) {
+                update.addBindings(bound);
+            }
+        });
         return update;
     }
 
@@ -579,7 +528,11 @@ public class LeydenJar {
         for (var bound : bindings) {
             var hash = algorithm.digest(bound.getKey());
             // Only the members that bind() gives a binding to take it, as those are the ones that unbind() reaches
-            if (!holds(hash)) {
+            if (!holds(member.getId(), hash)) {
+                continue;
+            }
+            if (!validator.validateBind(bound)) {
+                log.warn("Invalid binding: {} from: {} on: {}", hash, from, member.getId());
                 continue;
             }
             synchronized (mvMapLock) {
@@ -666,10 +619,8 @@ public class LeydenJar {
                 return Update.getDefaultInstance();
             }
             log.trace("Reconcile from: {} ring: {} on: {}", from, ring, member.getId());
-            var builder = LeydenJar.this.reconcile(intervals);
-            CombinedIntervals keyIntervals = keyIntervals();
-            builder.addAllIntervals(keyIntervals.toIntervals())
-                   .setHave(populate(Entropy.nextBitsStreamLong(), keyIntervals));
+            var builder = LeydenJar.this.reconcile(intervals.getHave(), from);
+            builder.setHave(populate(Entropy.nextBitsStreamLong()));
             log.trace("Reconcile for: {} ring: {} count: {} on: {}", from, ring, builder.getBindingsCount(),
                       member.getId());
             return builder.build();

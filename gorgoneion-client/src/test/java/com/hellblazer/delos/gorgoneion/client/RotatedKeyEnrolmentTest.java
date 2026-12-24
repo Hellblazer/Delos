@@ -61,15 +61,21 @@ public class RotatedKeyEnrolmentTest {
 
     @Test
     public void rotatedClientEnrols() throws Exception {
-        enrol(false);
+        enrol(false, false);
     }
 
     @Test
     public void rotatedClientEnrolsWithRotatedMembers() throws Exception {
-        enrol(true);
+        enrol(true, false);
     }
 
-    private void enrol(boolean rotateMembers) throws Exception {
+    /** The members have never seen the client, and learn of its rotation from the log it presents */
+    @Test
+    public void unknownRotatedClientEnrols() throws Exception {
+        enrol(false, true);
+    }
+
+    private void enrol(boolean rotateMembers, boolean unknown) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 7 });
         final var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
@@ -97,7 +103,9 @@ public class RotatedKeyEnrolmentTest {
                                            observer, router, null));
         }
 
-        var client = new ControlledIdentifierMember(stereotomy.newIdentifier());
+        var clients = unknown ? new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy)
+                              : stereotomy;
+        var client = new ControlledIdentifierMember(clients.newIdentifier());
         client.getIdentifier().rotate();
 
         var clientRouter = new LocalServer(prefix, client).router(ServerConnectionCache.newBuilder().setTarget(2));
@@ -125,7 +133,7 @@ public class RotatedKeyEnrolmentTest {
             var validator = EventCoordinates.from(validation.getValidator());
             var current = kerl.getKeyState(validator.getIdentifier());
             assertTrue(new DefaultVerifier(current.getKeys()).verify(JohnHancock.from(validation.getSignature()),
-                                                                     latest.toKeyEvent_().toByteString()),
+                                                                     latest.getSignedBytes()),
                        "Validation does not cover the latest establishment event");
         }
         Mockito.verify(observer, Mockito.timeout(5_000).atLeast(context.majority()))

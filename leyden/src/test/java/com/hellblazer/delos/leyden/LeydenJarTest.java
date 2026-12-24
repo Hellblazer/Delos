@@ -256,6 +256,67 @@ public class LeydenJarTest {
     }
 
     /**
+     * A holder that a binding did not reach gets it from the others, and gets only what it holds and lacks
+     */
+    @Test
+    public void aHolderIsGivenTheBindingsItLacks() throws Exception {
+        var missed = new HashMap<Key, Member>();
+        for (int i = 0; i < 20; i++) {
+            var key = key("missed-" + i);
+            var holders = holders(key);
+            missed.put(key, holders.getFirst());
+            for (var holder : holders.subList(1, holders.size())) {
+                ((BinderService) field(dhts.get(holder), "borders")).bind(binding(key, "v"), holder.getId());
+            }
+        }
+        var before = missed.entrySet().stream().filter(e -> holds(e.getValue(), e.getKey())).count();
+        assertEquals(0, before);
+
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofMillis(5)));
+
+        assertTrue(Utils.waitForCondition(30_000, () -> missed.entrySet()
+                                                              .stream()
+                                                              .allMatch(e -> holds(e.getValue(), e.getKey()))),
+                   () -> "not replicated: " + missed.entrySet()
+                                                    .stream()
+                                                    .filter(e -> !holds(e.getValue(), e.getKey()))
+                                                    .count());
+        for (var key : missed.keySet()) {
+            var holders = holders(key);
+            dhts.keySet().stream().filter(m -> !holders.contains(m)).forEach(m -> assertFalse(holds(m, key)));
+        }
+    }
+
+    @Test
+    public void onlyValidBindingsAreTakenFromReconciliation() throws Exception {
+        var accepts = validator;
+        var key = key("not valid");
+        validator = new LeydenJar.OpValidator() {
+            @Override
+            public boolean validateBind(Bound bound) {
+                return false;
+            }
+
+            @Override
+            public boolean validateGet(byte[] k) {
+                return accepts.validateGet(k);
+            }
+
+            @Override
+            public boolean validateUnbind(byte[] k) {
+                return accepts.validateUnbind(k);
+            }
+        };
+        var holders = holders(key);
+        var bound = binding(key, "v").getBound();
+        for (var from : holders.subList(1, holders.size())) {
+            replicate(dhts.get(holders.getFirst()), bound, from);
+        }
+        assertFalse(holds(holders.getFirst(), key));
+    }
+
+    /**
      * What was counted towards a replicated binding before its removal does not count after it
      */
     @Test

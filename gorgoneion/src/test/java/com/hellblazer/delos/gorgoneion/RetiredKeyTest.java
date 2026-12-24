@@ -218,7 +218,7 @@ public class RetiredKeyTest {
         var latest = ProtobufEventFactory.from(kerl.getEvents(kerl.getEventsCount() - 1)).event();
         return Validation_.newBuilder()
                           .setValidator(coordinates.toEventCoords())
-                          .setSignature(signer.sign(latest.toKeyEvent_().toByteString()).toSig())
+                          .setSignature(signer.sign(latest.getSignedBytes()).toSig())
                           .build();
     }
 }

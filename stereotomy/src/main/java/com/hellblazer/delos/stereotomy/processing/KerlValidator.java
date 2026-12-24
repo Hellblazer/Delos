@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.stereotomy.processing;
 
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.stereotomy.KERL;
@@ -16,6 +17,7 @@ import com.hellblazer.delos.stereotomy.event.InceptionEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,17 +42,24 @@ public class KerlValidator {
     private static final Logger log = LoggerFactory.getLogger(KerlValidator.class);
 
     private final KeyEventProcessor processor;
+    private final DigestAlgorithm   algorithm;
 
     public KerlValidator(KERL kerl) {
         this.processor = new KeyEventProcessor(kerl);
-    }
-
-    public KerlValidator(KeyEventProcessor processor) {
-        this.processor = processor;
+        this.algorithm = kerl.getDigestAlgorithm();
     }
 
     /**
-     * Validate a complete KERL chain.
+     * A validator for chains whose events are digested with the default algorithm
+     */
+    public KerlValidator(KeyEventProcessor processor) {
+        this.processor = processor;
+        this.algorithm = DigestAlgorithm.DEFAULT;
+    }
+
+    /**
+     * Validate a complete KERL chain. The chain has to be valid in itself: the receiver's log need not know the
+     * identifier, and whether the log knows a later or a conflicting state is for the caller to check.
      *
      * @param kerl the KERL protobuf containing the event chain
      * @return the final KeyState after validating all events
@@ -71,11 +80,12 @@ public class KerlValidator {
         }
 
         // Step 4: Process each event sequentially
+        var chain = new MemKERL(algorithm);
         KeyState currentState = null;
         for (int i = 0; i < events.size(); i++) {
             KeyEvent event = events.get(i);
             try {
-                currentState = processor.process(event);
+                currentState = chain.append(event);
 
                 // Validate sequence number progression
                 if (!currentState.getSequenceNumber().equals(ULong.valueOf(i))) {

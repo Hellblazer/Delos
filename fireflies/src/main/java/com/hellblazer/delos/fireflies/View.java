@@ -2054,17 +2054,13 @@ public class View {
 
         @Override
         public boolean verify(JohnHancock signature, InputStream message) {
-            final var current = note;
-            if (current == null) {
-                return true;
-            }
-            return View.this.verify(getIdentifier(), signature, message);
+            // without a note nothing says which identifier signs for the member
+            return note != null && View.this.verify(getIdentifier(), signature, message);
         }
 
         @Override
         public boolean verify(SigningThreshold threshold, JohnHancock signature, InputStream message) {
-            final var current = note;
-            return View.this.verify(getIdentifier(), threshold, signature, message);
+            return note != null && View.this.verify(getIdentifier(), threshold, signature, message);
         }
 
         /**
