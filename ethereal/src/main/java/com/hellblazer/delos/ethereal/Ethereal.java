@@ -77,7 +77,7 @@ public class Ethereal {
     private Ethereal(String label, Config conf, int maxSerializedSize, DataSource ds,
                      BiConsumer<Boolean, List<Unit>> toPreblock, Consumer<Integer> newEpochAction,
                      Verifier[] verifiers, BlacklistStore blacklistStore, EtherealMetrics metrics) {
-        if (!Dag.validate(conf.nProc())) {
+        if (!Dag.validate(conf.nProc(), conf.bias())) {
             throw new IllegalArgumentException("Invalid # of processes, unable to build quorum: " + conf.nProc());
         }
         this.config = conf;

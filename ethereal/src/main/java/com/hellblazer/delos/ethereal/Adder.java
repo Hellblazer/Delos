@@ -126,7 +126,8 @@ public class Adder {
     // CRITICAL (Delos-0s4b): Bounded LRU caches prevent Byzantine DoS via signature flooding
     private final        Map<Digest, SignedCommit>  signedCommits;
     private final        Map<Digest, SignedPreVote> signedPrevotes;
-    private final        int                        threshold;
+    private final        int                        toleranceLevel;
+    private final        int                        quorum;
     private final        Verifier[]                 verifiers;
     private final        Map<Digest, Waiting>       waiting         = new TreeMap<>();
     private final        Map<Long, Waiting>         waitingById     = new TreeMap<>();
@@ -155,7 +156,8 @@ public class Adder {
         this.conf = conf;
         this.failed = failed;
         this.verifiers = verifiers;
-        this.threshold = Dag.threshold(conf.nProc());
+        this.toleranceLevel = conf.toleranceLevel();
+        this.quorum = conf.quorum();
         this.maxSize = maxSize;
         this.blacklistStore = blacklistStore;
         this.metrics = metrics;
@@ -228,7 +230,7 @@ public class Adder {
                 .append("commits: ")
                 .append(commits.entrySet()
                                .stream()
-                               .filter(e -> e.getValue().size() < 2 * threshold + 1)
+                               .filter(e -> e.getValue().size() < quorum)
                                .map(e -> e.getKey() + ":" + e.getValue())
                                .toList())
                 .append('\n')
@@ -236,7 +238,7 @@ public class Adder {
                 .append("prevotes: ")
                 .append(prevotes.entrySet()
                                 .stream()
-                                .filter(e -> e.getValue().size() < 2 * threshold + 1)
+                                .filter(e -> e.getValue().size() < quorum)
                                 .map(e -> e.getKey() + ":" + e.getValue())
                                 .toList());
             var units = new ArrayList<Unit>();
@@ -442,7 +444,7 @@ public class Adder {
         }
         log.trace("Committed: {} count: {} on: {}", wpu == null ? digest : wpu, committed.size(), conf.logLabel());
 
-        if (committed.size() <= threshold) {
+        if (committed.size() <= toleranceLevel) {
             return;
         }
 
@@ -454,13 +456,13 @@ public class Adder {
 
         switch (wpu.state()) {
         case PREVOTED:
-            if (committed.size() > threshold) {
+            if (committed.size() > toleranceLevel) {
                 log.trace("Committing: {} on: {}", wpu, conf.logLabel());
                 commit(wpu);
             }
             break;
         case COMMITTED:
-            if (committed.size() > 2 * threshold) {
+            if (committed.size() >= quorum) {
                 log.trace("Outputting: {} on: {}", wpu, conf.logLabel());
                 output(wpu);
             }
@@ -549,8 +551,8 @@ public class Adder {
             return;
         }
 
-        // We only care if the # of prevotes is >= 2*f + 1
-        if (prepared.size() <= 2 * threshold) {
+        // We only care if the prevotes are a quorum
+        if (prepared.size() < quorum) {
             return;
         }
 
@@ -1275,13 +1277,18 @@ public class Adder {
         return valid;
     }
 
+    /**
+     * A unit has a quorum of parents on the level below it, and no parent above that level. A dealing unit has none at
+     * all. The Creator makes no other unit, and one that has fewer can be built without having heard of a unit that a
+     * quorum voted for.
+     */
     private boolean validateParents(Waiting wp) {
         int count = parentsOnPreviousLevel(wp.pu());
-        int minimumTrusted = 2 * threshold;
-        boolean result = count > minimumTrusted;
+        var heights = wp.pu().view().heights();
+        boolean result = count >= quorum && Arrays.stream(heights).allMatch(h -> h < wp.height());
         if (!result) {
-            log.error("Failed validation: {} expected: {} found: {} heights: {} on: {}", wp, count, minimumTrusted + 1,
-                      wp.pu().view().heights(), conf.logLabel());
+            log.error("Failed validation: {} expected: {} found: {} heights: {} on: {}", wp, quorum, count, heights,
+                      conf.logLabel());
         }
         return result;
     }

@@ -8,7 +8,6 @@
 package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
-import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Verifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -70,14 +69,18 @@ public class Creator {
         }
         this.lastTiming = lastTiming;
 
-        quorum = Context.minimalQuorum(config.nProc(), config.bias()) + 1;
+        quorum = config.quorum();
     }
 
+    /**
+     * The number of parents of the unit on the level below it. The height of a unit is its level, as each unit of a
+     * process is one level above the one before.
+     */
     public static int parentsOnPreviousLevel(PreUnit pu) {
         var heights = pu.view().heights();
         int count = 0;
         for (short creator = 0; creator < heights.length; creator++) {
-            if (heights[creator] < pu.height()) {
+            if (heights[creator] == pu.height() - 1) {
                 count++;
             }
         }
