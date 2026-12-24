@@ -53,6 +53,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.nio.ByteBuffer;
 import java.security.KeyPair;
 import java.util.*;
 import java.util.concurrent.*;
@@ -132,11 +133,12 @@ public class CHOAM implements ConsensusEngine {
         this.blockProcessor = new BlockProcessorImpl(blockChainState.getPendingQueue(), controlState.getStartedRef(), params, blockChainState.getHeadRef(), this::consume);
         // Register for stall detection events
         blockProcessor.setStallListener(this::handleStallDetected);
+        blockProcessor.setIdleCheck(this::noBlockIsDue);
 
         rotateViewKeys();
         var bContext = new DelegatedContext<>(params.context());
         var adapter = new MessageAdapter(this::hasOwnBody, this::gossipHash, _ -> Collections.emptyList(),
-                                         (_, any) -> any, AgedMessageOrBuilder::getContent);
+                                         (_, any) -> any, AgedMessageOrBuilder::getContent, this::formerGossipHash);
 
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
@@ -241,6 +243,15 @@ public class CHOAM implements ConsensusEngine {
                 }
             }
         );
+    }
+
+    /**
+     * The committee makes a block only when there is something to put in it. Without one, a node that has joined, is in
+     * contact with other members and waits for no transaction of its own has no sign that it is behind: a member that
+     * has a later block would have gossiped it.
+     */
+    private boolean noBlockIsDue() {
+        return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy();
     }
 
     /**
@@ -1109,7 +1120,8 @@ public class CHOAM implements ConsensusEngine {
     /**
      * What gossip knows a block by, whatever the order of its certifications. It covers all of the block and each
      * certification: gossip drops a message whose hash it already has, so a forgery with the hash of the genuine block
-     * would keep that from arriving.
+     * would keep that from arriving. The digests of the certifications are digested once more and not combined with an
+     * exclusive or, since certifications can be made up that give any value that way.
      */
     private Digest gossipHash(ByteString any) {
         CertifiedBlock cb;
@@ -1118,10 +1130,34 @@ public class CHOAM implements ConsensusEngine {
         } catch (InvalidProtocolBufferException e) {
             return params.digestAlgorithm().digest(any);
         }
-        return cb.getCertificationsList()
-                 .stream()
-                 .map(cert -> params.digestAlgorithm().digest(cert.toByteString()))
-                 .reduce(HashedBlock.hash(cb.getBlock(), params.digestAlgorithm()), Digest::xor);
+        var digests = new ArrayList<ByteBuffer>();
+        digests.add(HashedBlock.hash(cb.getBlock(), params.digestAlgorithm()).toByteBuffer());
+        cb.getCertificationsList()
+          .stream()
+          .map(cert -> params.digestAlgorithm().digest(cert.toByteString()))
+          .sorted()
+          .map(Digest::toByteBuffer)
+          .forEach(digests::add);
+        return params.digestAlgorithm().digest(digests);
+    }
+
+    /**
+     * What gossip knew a block by in earlier builds: the hash of the body and the signatures, and nothing else of the
+     * block. It tells a member of such a build which blocks this node has, and is to go when there are none left.
+     *
+     * @return null if there is no such hash
+     */
+    private Digest formerGossipHash(ByteString any) {
+        try {
+            var cb = CertifiedBlock.parseFrom(any);
+            return cb.getCertificationsList()
+                     .stream()
+                     .map(cert -> JohnHancock.from(cert.getSignature()).toDigest(params.digestAlgorithm()))
+                     .reduce(Digest.from(cb.getBlock().getHeader().getBodyHash()), Digest::xor);
+        } catch (InvalidProtocolBufferException | RuntimeException e) {
+            log.trace("No former hash of block on: {}", params.member().getId(), e);
+            return null;
+        }
     }
 
     /**

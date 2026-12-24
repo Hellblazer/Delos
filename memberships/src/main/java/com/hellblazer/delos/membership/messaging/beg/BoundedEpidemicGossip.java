@@ -501,10 +501,22 @@ public class BoundedEpidemicGossip {
         void message(Digest context, List<Msg> messages);
     }
 
+    /**
+     * @param formerHasher how builds before the present one hash a message, or null if they do it as {@code hasher} does.
+     *                     Members of either build then know which messages the other has, and do not send them again. It
+     *                     returns null for a message that such a build cannot hash
+     */
     public record MessageAdapter(Predicate<ByteString> verifier, Function<ByteString, Digest> hasher,
                                  Function<ByteString, List<Digest>> source,
                                  BiFunction<SigningMember, ByteString, ByteString> wrapper,
-                                 Function<AgedMessageOrBuilder, ByteString> extractor) {
+                                 Function<AgedMessageOrBuilder, ByteString> extractor,
+                                 Function<ByteString, Digest> formerHasher) {
+        public MessageAdapter(Predicate<ByteString> verifier, Function<ByteString, Digest> hasher,
+                              Function<ByteString, List<Digest>> source,
+                              BiFunction<SigningMember, ByteString, ByteString> wrapper,
+                              Function<AgedMessageOrBuilder, ByteString> extractor) {
+            this(verifier, hasher, source, wrapper, extractor, null);
+        }
     }
 
     public record Msg(List<Digest> source, ByteString content, Digest hash) {

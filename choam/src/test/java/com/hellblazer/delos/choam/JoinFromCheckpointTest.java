@@ -7,6 +7,10 @@
  */
 package com.hellblazer.delos.choam;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -561,6 +565,70 @@ public class JoinFromCheckpointTest {
         assertEquals(ledger, List.copyOf(replica));
     }
 
+    /** No blocks are made while nothing is submitted. A member that hears from the others is not stalled then */
+    @Test
+    public void idleMemberOfHealthyGroupIsNotStalled() {
+        IntStream.range(0, committee.size()).forEach(this::gossipFrom);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var log = new StallLog();
+        try {
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> log.idle.get() > 25 || !log.stalls.isEmpty()));
+            assertEquals(List.of(), log.stalls);
+
+            // It waits for a transaction now, and the members do not take any
+            var refused = joiner.getSession().submit(StringValue.of("refused"), Duration.ofMillis(DEADLINE_MS));
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> !log.stalls.isEmpty()), "submitted, no stall");
+            refused.cancel(true);
+        } catch (InvalidTransaction e) {
+            throw new IllegalStateException(e);
+        } finally {
+            log.detach();
+        }
+    }
+
+    @Test
+    public void memberThatHearsFromNoOtherIsStalled() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var log = new StallLog();
+        try {
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> !log.stalls.isEmpty()));
+            assertEquals(0, log.idle.get());
+        } finally {
+            log.detach();
+        }
+    }
+
+    /** What the nodes in this process log about stalls */
+    private static class StallLog extends AppenderBase<ILoggingEvent> {
+        private final Logger        choam     = (Logger) LoggerFactory.getLogger(CHOAM.class.getPackageName());
+        private final Logger        processor = (Logger) LoggerFactory.getLogger(BlockProcessorImpl.class);
+        private final AtomicInteger idle      = new AtomicInteger();
+        private final List<String>  stalls    = new CopyOnWriteArrayList<>();
+
+        private StallLog() {
+            start();
+            processor.setLevel(Level.TRACE);
+            choam.addAppender(this);
+        }
+
+        @Override
+        protected void append(ILoggingEvent event) {
+            var message = event.getFormattedMessage();
+            if (message.startsWith("Idle at height")) {
+                idle.incrementAndGet();
+            } else if (event.getLevel().isGreaterOrEqual(Level.WARN) && message.toLowerCase().contains("stall")) {
+                stalls.add(event.getLevel() + " " + message);
+            }
+        }
+
+        private void detach() {
+            choam.detachAppender(this);
+            processor.setLevel(null);
+        }
+    }
+
     private void recoverFromStall(StallRecoveryStrategy strategy, StallCause cause) {
         strategy.recover(joiner, new StallDetectedEvent(joiner.blockChainState().getHead().height(),
                                                         Duration.ofSeconds(6), 10, context), cause);
@@ -642,6 +710,64 @@ public class JoinFromCheckpointTest {
         assertAppliesGenuineHead();
     }
 
+    /**
+     * A forger picks certifications whose digests combine to those of the genuine ones. With the exclusive or, any 256
+     * bit value can be had from a few hundred certifications of its own making.
+     */
+    @Test
+    public void acceptsGenuineBlockGossipedWithForgedCombination() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        transaction();
+        var genuine = head.certifiedBlock;
+        var target = genuine.getCertificationsList()
+                            .stream()
+                            .map(c -> ALGO.digest(c.toByteString()))
+                            .reduce(Digest::xor)
+                            .orElseThrow();
+        gossip(genuine.toBuilder().clearCertifications().addAllCertifications(combiningTo(target)).build());
+        gossiped.add(genuine);
+        assertAppliesGenuineHead();
+    }
+
+    /** Certifications by nobody, the digests of which have this exclusive or. Solves for it by elimination */
+    private static List<Certification> combiningTo(Digest target) {
+        var candidates = IntStream.range(0, ALGO.digestLength() * 8 + 64)
+                                  .mapToObj(i -> Certification.newBuilder()
+                                                              .setId(ALGO.digest("nobody " + i).toDigeste())
+                                                              .build())
+                                  .toList();
+        // by the highest bit of the combined digest: that digest, and the candidates it is combined from
+        var basis = new TreeMap<Integer, Map.Entry<BitSet, BitSet>>();
+        for (int i = 0; i < candidates.size(); i++) {
+            var digest = BitSet.valueOf(ALGO.digest(candidates.get(i).toByteString()).getLongs());
+            var from = new BitSet();
+            from.set(i);
+            reduce(digest, from, basis);
+            if (!digest.isEmpty()) {
+                basis.put(digest.length() - 1, Map.entry(digest, from));
+            }
+        }
+        var remaining = BitSet.valueOf(target.getLongs());
+        var chosen = new BitSet();
+        reduce(remaining, chosen, basis);
+        assertTrue(remaining.isEmpty(), "no such combination");
+        return chosen.stream().mapToObj(candidates::get).toList();
+    }
+
+    private static void reduce(BitSet digest, BitSet from, Map<Integer, Map.Entry<BitSet, BitSet>> basis) {
+        for (int bit = digest.length() - 1; bit >= 0; bit = digest.previousSetBit(bit - 1)) {
+            var row = basis.get(bit);
+            if (row != null) {
+                digest.xor(row.getKey());
+                from.xor(row.getValue());
+            }
+            if (bit == 0) {
+                break;
+            }
+        }
+    }
+
     @Test
     public void malformedGossipDoesNotLoseTheRest() {
         joinAt(LATEST + 1);
@@ -696,13 +822,17 @@ public class JoinFromCheckpointTest {
      * anew in every round, and knows each by its whole content.
      */
     private void gossip(Message... messages) {
-        var member = committee.getFirst();
+        gossiped.addAll(List.of(messages));
+        gossipFrom(0);
+    }
+
+    private void gossipFrom(int index) {
+        var member = committee.get(index);
         var gossip = new BoundedEpidemicGossip(context, member, params.build(runtime(member).build()).combine(),
-                                               routers.getFirst(), null,
+                                               routers.get(index), null,
                                                new MessageAdapter(_ -> true, any -> ALGO.digest(any), _ -> List.of(),
                                                                   (_, any) -> any, AgedMessageOrBuilder::getContent));
         gossips.add(gossip);
-        gossiped.addAll(List.of(messages));
         gossip.register(_ -> gossiped.forEach(gossip::publish));
         gossip.start(Duration.ofMillis(5));
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> gossip.getRound() > 5));
