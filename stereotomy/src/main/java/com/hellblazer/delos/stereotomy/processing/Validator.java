@@ -115,6 +115,8 @@ public interface Validator {
             if (event instanceof DelegatedInceptionEvent dee) {
                 validate(dee.getDelegatingPrefix() != null,
                          "delegated establishment event must contain referenced delegating identifier");
+                validate(!(dee.getIdentifier() instanceof BasicIdentifier),
+                         "a delegated identifier must be derived from the inception statement that names its delegator");
             }
         } else if (event instanceof InteractionEvent ixn) {
             validate(ixn.getSequenceNumber().compareTo(ULong.valueOf(0)) > 0,

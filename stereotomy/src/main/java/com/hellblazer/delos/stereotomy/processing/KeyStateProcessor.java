@@ -58,7 +58,7 @@ public class KeyStateProcessor implements BiFunction<KeyState, KeyEvent, KeyStat
                                         nextKeyConfigugurationDigest.orElse(null), witnessThreshold, witnesses,
                                         currentState.configurationTraits(), event, lastEstablishmentEvent,
                                         currentState.getDelegatingIdentifier().orElse(null),
-                                        events.getDigestAlgorithm().digest(event.getBytes()));
+                                        event.hash(events.getDigestAlgorithm()));
     }
 
 }

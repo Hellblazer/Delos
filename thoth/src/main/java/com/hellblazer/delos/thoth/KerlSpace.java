@@ -155,7 +155,8 @@ public class KerlSpace {
             id = result.value1();
         }
 
-        final var digest = event.hash(digestAlgorithm);
+        // Nothing has checked the event yet, so a copy with a bad signature must not pass for the event itself
+        final var digest = digestAlgorithm.digest(event.getBytes());
         try {
             context.insertInto(PENDING_EVENT)
                    .set(PENDING_EVENT.COORDINATES, id)

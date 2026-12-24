@@ -88,6 +88,11 @@ public class RotationEventImpl extends EstablishmentEventImpl implements Rotatio
     }
 
     @Override
+    public byte[] getSignedBytes() {
+        return event.getSpecification().toByteArray();
+    }
+
+    @Override
     protected ByteString toByteString() {
         return event.toByteString();
     }

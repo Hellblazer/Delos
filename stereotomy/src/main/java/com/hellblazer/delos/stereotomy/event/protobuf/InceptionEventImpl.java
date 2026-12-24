@@ -64,6 +64,19 @@ public class InceptionEventImpl extends EstablishmentEventImpl implements Incept
         return event.getSpecification().toByteArray();
     }
 
+    /**
+     * The identifier is derived from the inception statement, which therefore cannot name it. What is signed is the
+     * statement with the identifier in its header.
+     */
+    @Override
+    public byte[] getSignedBytes() {
+        var specification = event.getSpecification();
+        return specification.toBuilder()
+                            .setHeader(specification.getHeader().toBuilder().setIdentifier(getIdentifier().toIdent()))
+                            .build()
+                            .toByteArray();
+    }
+
     @Override
     public List<BasicIdentifier> getWitnesses() {
         return event.getSpecification().getWitnessesList().stream().map(s -> witness(s)).collect(Collectors.toList());

@@ -7,6 +7,8 @@
  */
 package com.hellblazer.delos.stereotomy;
 
+import com.google.protobuf.ByteString;
+import com.google.protobuf.UnknownFieldSet;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
@@ -14,6 +16,8 @@ import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
+import com.hellblazer.delos.stereotomy.event.proto.EventCommon;
+import com.hellblazer.delos.stereotomy.event.protobuf.InteractionEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
@@ -43,6 +47,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -140,6 +145,75 @@ public class KerlForkTest {
         assertEquals(scenario.kerl.getKeyState(identifier), lagging.getKeyState(identifier));
         assertEquals(next.getCoordinates(), lagging.getKeyState(identifier, ULong.valueOf(2)).getCoordinates());
         assertEquals(3, lagging.kerl(identifier).size());
+    }
+
+    /**
+     * Whoever passes an event on can change what its signature does not cover. The owner's chain goes on whichever copy
+     * a log was given, and a copy without the owner's signature is refused.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void aChangedCopyDoesNotReplaceTheEvent(String kind) throws Exception {
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(new MemKeyStore(), source, entropy).newIdentifier();
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.rotate();
+        owner.seal(InteractionSpecification.newBuilder());
+        var events = source.kerl(owner.getIdentifier()).stream().map(e -> e.event()).sorted(
+        java.util.Comparator.comparing(KeyEvent::getSequenceNumber)).toList();
+        assertEquals(4, events.size());
+
+        var kerl = kerl(kind);
+        for (var event : events) {
+            var unsigned = changed(event, c -> c.clearAuthentication());
+            assertThrows(InvalidKeyEventException.class, () -> kerl.append(unsigned), event.toString());
+            var mangled = changed(event, c -> c.setAuthentication(c.getAuthenticationBuilder()
+                                                                   .setSignatures(0, ByteString.copyFrom(new byte[64]))));
+            assertThrows(InvalidKeyEventException.class, () -> kerl.append(mangled), event.toString());
+
+            var copy = changed(event, c -> c.setUnknownFields(
+            UnknownFieldSet.newBuilder()
+                           .addField(99, UnknownFieldSet.Field.newBuilder().addVarint(1).build())
+                           .build()));
+            assertFalse(java.util.Arrays.equals(event.getBytes(), copy.getBytes()));
+            assertEquals(event.hash(DigestAlgorithm.DEFAULT), copy.hash(DigestAlgorithm.DEFAULT));
+            kerl.append(copy);
+            // the owner's own copy is the same event
+            assertEquals(event.getCoordinates(), kerl.append(event).getCoordinates());
+        }
+        assertEquals(source.getKeyState(owner.getIdentifier()), kerl.getKeyState(owner.getIdentifier()));
+    }
+
+    /**
+     * The inception statement names the delegator, and the identifier is derived from the statement. The event has
+     * another field for the delegator that nothing covers.
+     */
+    @Test
+    public void theDelegatorCannotBeChanged() {
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var delegator = stereotomy.newIdentifier();
+        var other = stereotomy.newIdentifier();
+        var delegated = kerl.getKeyEvent(delegator.newIdentifier(IdentifierSpecification.newBuilder()).getCoordinates());
+        var changed = delegated.toKeyEvent_().getInception().toBuilder().setDelegatingPrefix(
+        other.getIdentifier().toIdent()).build();
+
+        var elsewhere = new MemKERL(DigestAlgorithm.DEFAULT);
+        var state = elsewhere.append(ProtobufEventFactory.toKeyEvent(changed));
+        assertEquals(delegator.getIdentifier(), state.getDelegatingIdentifier().orElseThrow());
+    }
+
+    private static KeyEvent changed(KeyEvent event, UnaryOperator<EventCommon.Builder> change) {
+        var e = event.toKeyEvent_();
+        return switch (e.getEventCase()) {
+            case INCEPTION -> ProtobufEventFactory.toKeyEvent(
+            e.getInception().toBuilder().setCommon(change.apply(e.getInception().getCommon().toBuilder())).build());
+            case ROTATION -> ProtobufEventFactory.toKeyEvent(
+            e.getRotation().toBuilder().setCommon(change.apply(e.getRotation().getCommon().toBuilder())).build());
+            case INTERACTION -> new InteractionEventImpl(
+            e.getInteraction().toBuilder().setCommon(change.apply(e.getInteraction().getCommon().toBuilder())).build());
+            default -> throw new IllegalArgumentException(e.toString());
+        };
     }
 
     @ParameterizedTest
