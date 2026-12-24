@@ -528,6 +528,50 @@ public class JoinFromCheckpointTest {
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::regenerating), joiner.logState());
     }
 
+    /**
+     * The members with the chain are slow to answer. The others answer that they have none, but they are not a quorum:
+     * the member does not form a genesis, and joins the chain when its holders are heard from.
+     */
+    @Test
+    public void formsNoGenesisWhileTheMembersWithTheChainAreSilent() {
+        params.setGenerateGenesis(true);
+        var asked = new AtomicInteger();
+        answerWithoutAChain(2, asked);
+        joinWith(List.of());
+        // several rounds of asking everyone
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size() || regenerating()),
+                   joiner.logState());
+        assertFalse(regenerating(), "formed a genesis without a quorum of answers: " + joiner.logState());
+
+        joiner.blockChainState().addPending(block(LAST));
+        voters.values().forEach(v -> v.initial = i -> i);
+        assertReplayedFrom(LATEST);
+    }
+
+    /** With this member, three of the others are a quorum of five */
+    @Test
+    public void formsAGenesisWhenAQuorumHasNoChain() {
+        params.setGenerateGenesis(true);
+        answerWithoutAChain(3, new AtomicInteger());
+        joinWith(List.of());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::regenerating), joiner.logState());
+    }
+
+    /** So many members answer that they have no chain, and the rest do not answer */
+    private void answerWithoutAChain(int answering, AtomicInteger asked) {
+        var i = new AtomicInteger();
+        voters.values().forEach(v -> {
+            var answers = i.getAndIncrement() < answering;
+            v.initial = _ -> {
+                asked.incrementAndGet();
+                if (!answers) {
+                    throw new IllegalStateException("too slow to answer");
+                }
+                return Initial.getDefaultInstance();
+            };
+        });
+    }
+
     private boolean regenerating() {
         return joiner.getCurrentState() == Mercantile.REGENERATING;
     }

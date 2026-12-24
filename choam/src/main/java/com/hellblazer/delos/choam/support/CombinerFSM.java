@@ -142,16 +142,17 @@ public class CombinerFSM implements Combine {
     }
 
     /**
-     * Hearing no block is not evidence that there is no chain: a quiet group makes few. A genesis is formed only when no
-     * member reports one. Otherwise this member keeps waiting for a block of that chain.
+     * Hearing no block is not evidence that there is no chain: a quiet group makes few. A genesis is formed only when a
+     * quorum of members answers and none reports one. Otherwise this member keeps waiting for a block, and asks again
+     * when it has waited as long as before.
      */
     private void formGenesisUnlessThereIsAChain(int activeCount, int required) {
-        choam.membersReportAChain().whenComplete((reported, t) -> {
+        choam.membersAllowAGenesis().whenComplete((allowed, t) -> {
             if (!choam.controlState().isStarted() || choam.getCurrentState() != Combine.Mercantile.RECOVERING) {
                 return;
             }
-            if (t != null || reported) {
-                log.info("A chain exists, not forming a genesis: waiting for a block of it on: {}",
+            if (t != null || !allowed) {
+                log.info("A chain exists, or too few members answer: not forming a genesis, waiting for a block on: {}",
                          choam.params().member().getId(), t);
                 awaitSynchronization();
             } else if (choam.committeeState().compareAndSetCommittee(null, new GenesisFormation(choam, log))) {

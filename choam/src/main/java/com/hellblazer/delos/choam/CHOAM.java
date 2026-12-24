@@ -1031,29 +1031,33 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * Ask the other members whether there is a chain, which is whether they have a genesis block. One report is enough: a
-     * faulty member which makes one up keeps a new group from forming, as it can anyway by taking no part, since genesis
-     * needs every member.
+     * Ask the other members whether there is a chain, which is whether they have a genesis block. A genesis may be formed
+     * only when a quorum of the members, this one included, has answered and none has one: silence is not an answer, and
+     * the members with the chain may be the slow ones. One report of a chain is enough to refuse: a faulty member which
+     * makes one up keeps a new group from forming, as it can anyway by taking no part, since genesis needs every member.
      */
-    public CompletableFuture<Boolean> membersReportAChain() {
+    public CompletableFuture<Boolean> membersAllowAGenesis() {
         var others = params.context()
                            .allMembers()
                            .filter(m -> !m.getId().equals(params.member().getId()))
                            .toList();
         if (others.isEmpty()) {
-            return CompletableFuture.completedFuture(false);
+            return CompletableFuture.completedFuture(true);
         }
-        var reported = new CompletableFuture<Boolean>();
+        var needed = Committee.quorumOf(others.size() + 1) - 1;
+        var without = ConcurrentHashMap.<Digest>newKeySet();
+        var allowed = new CompletableFuture<Boolean>();
         var request = Synchronize.newBuilder().setHeight(0).build();
         new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
-                            scheduler).iterate(link -> link.sync(request), (reply, _, _, _) -> {
+                            scheduler).iterate(link -> link.sync(request), (reply, _, _, member) -> {
             if (reply.map(Initial::hasGenesis).orElse(false)) {
-                reported.complete(true);
+                allowed.complete(false);
                 return false;
             }
+            reply.ifPresent(_ -> without.add(member.getId()));
             return true;
-        }, () -> reported.complete(false), params.gossipDuration());
-        return reported;
+        }, () -> allowed.complete(without.size() >= needed), params.gossipDuration());
+        return allowed;
     }
 
     /** The committee that certifies the blocks of the view, for a node that is catching up */

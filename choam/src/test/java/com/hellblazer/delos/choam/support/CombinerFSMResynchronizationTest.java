@@ -101,7 +101,7 @@ public class CombinerFSMResynchronizationTest {
     private void start(int restarts) {
         when(choam.asyncOperationState().getBootstrapRestarts()).thenReturn(restarts);
         when(choam.getCurrentState()).thenReturn(Combine.Mercantile.RECOVERING);
-        when(choam.membersReportAChain()).thenReturn(CompletableFuture.completedFuture(false));
+        when(choam.membersAllowAGenesis()).thenReturn(CompletableFuture.completedFuture(true));
         transitions.start(); // RECOVERING
     }
 
