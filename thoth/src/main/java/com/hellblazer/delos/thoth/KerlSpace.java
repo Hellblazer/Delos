@@ -23,6 +23,8 @@ import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.KeyEventProcessingException;
 import com.hellblazer.delos.thoth.proto.Intervals;
 import com.hellblazer.delos.thoth.proto.Update;
 import org.h2.jdbcx.JdbcConnectionPool;
@@ -368,7 +370,12 @@ public class KerlSpace {
                                       log.error("Cannot deserialize validation on: {}", member, e);
                                   }
                               });
-                       kerl.append(event);
+                       try {
+                           kerl.append(event);
+                       } catch (KeyEventProcessingException | InvalidKeyEventException e) {
+                           // One bad event must not hold back the rest of the batch
+                           log.warn("Discarding pending event: {} on: {}", coordinates, member, e);
+                       }
                    }
                    context.deleteFrom(PENDING_COORDINATES).where(PENDING_COORDINATES.ID.eq(r.value1())).execute();
                });

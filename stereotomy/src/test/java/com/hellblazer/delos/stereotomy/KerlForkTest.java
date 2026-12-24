@@ -1,0 +1,378 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.stereotomy;
+
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.Seal;
+import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import liquibase.Liquibase;
+import liquibase.database.core.H2Database;
+import liquibase.resource.ClassLoaderResourceAccessor;
+import org.h2.jdbc.JdbcConnection;
+import org.joou.ULong;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.security.KeyPair;
+import java.security.SecureRandom;
+import java.util.Collections;
+import java.util.List;
+import java.util.Properties;
+import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * An event extends an identifier only from its current state. An event chained to an earlier state is a fork, even when
+ * the keys of that earlier state signed it. Only a rotation may go back, and only over interactions.
+ *
+ * @author hal.hildebrand
+ */
+public class KerlForkTest {
+    private SecureRandom entropy;
+
+    private static KERL.AppendKERL kerl(String kind) throws Exception {
+        return kind.equals("memory") ? new MemKERL(DigestAlgorithm.DEFAULT) : new UniKERLDirect(connect(database()),
+                                                                                                DigestAlgorithm.DEFAULT);
+    }
+
+    private static JdbcConnection connect(String url) throws Exception {
+        return new JdbcConnection(url, new Properties(), "", "", false);
+    }
+
+    private static String database() throws Exception {
+        var url = "jdbc:h2:mem:%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID());
+        var database = new H2Database();
+        database.setConnection(new liquibase.database.jvm.JdbcConnection(connect(url)));
+        try (var liquibase = new Liquibase("/stereotomy/initialize.xml", new ClassLoaderResourceAccessor(),
+                                           database)) {
+            liquibase.update((String) null);
+        }
+        return url;
+    }
+
+    @BeforeEach
+    public void before() throws Exception {
+        entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void retiredKeyCannotExtendTheLog(String kind) throws Exception {
+        var scenario = new Scenario(kind);
+        var rotated = scenario.kerl.getKeyState(scenario.inception.getIdentifier());
+
+        assertThrows(InvalidKeyEventException.class, () -> scenario.kerl.append(scenario.oldInteraction));
+        assertThrows(InvalidKeyEventException.class,
+                     () -> scenario.kerl.append(List.of(scenario.oldInteraction), Collections.emptyList()));
+        assertThrows(InvalidKeyEventException.class, () -> scenario.kerl.append(scenario.oldRotation),
+                     "a second rotation from the inception state");
+
+        assertEquals(rotated, scenario.kerl.getKeyState(scenario.inception.getIdentifier()));
+        assertNotEquals(scenario.oldInteraction, scenario.kerl.getKeyEvent(scenario.oldInteraction.getCoordinates()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void replayLeavesTheCurrentStateAlone(String kind) throws Exception {
+        var scenario = new Scenario(kind);
+        var rotated = scenario.kerl.getKeyState(scenario.inception.getIdentifier());
+
+        var replayed = scenario.kerl.append(scenario.inception);
+
+        assertEquals(scenario.inception.getCoordinates(), replayed.getCoordinates());
+        assertEquals(rotated, scenario.kerl.getKeyState(scenario.inception.getIdentifier()));
+        scenario.owner.seal(InteractionSpecification.newBuilder());
+        assertEquals(2, scenario.kerl.getKeyState(scenario.inception.getIdentifier()).getSequenceNumber().intValue());
+    }
+
+    /**
+     * A replica that missed the rotation still believes the retired key, and accepts interactions signed with it. The
+     * rotation has to win when it arrives.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void rotationSupersedesInteractions(String kind) throws Exception {
+        var scenario = new Scenario(kind);
+        var identifier = scenario.inception.getIdentifier();
+        var rotation = scenario.kerl.getKeyEvent(scenario.owner.getCoordinates());
+        scenario.owner.seal(InteractionSpecification.newBuilder());
+        var next = scenario.kerl.getKeyEvent(scenario.owner.getCoordinates());
+
+        var lagging = kerl(kind);
+        lagging.append(scenario.inception);
+        lagging.append(scenario.oldInteraction);
+        lagging.append(scenario.laterOldInteraction);
+        assertEquals(2, lagging.getKeyState(identifier).getSequenceNumber().intValue());
+
+        lagging.append(rotation);
+        assertEquals(rotation.getCoordinates(), lagging.getKeyState(identifier).getCoordinates());
+        assertEquals(rotation.getCoordinates(), lagging.getKeyState(identifier, ULong.valueOf(1)).getCoordinates());
+        assertNull(lagging.getKeyState(identifier, ULong.valueOf(2)), "superseded");
+        assertThrows(InvalidKeyEventException.class, () -> lagging.append(scenario.oldRotation));
+
+        lagging.append(next);
+        assertEquals(scenario.kerl.getKeyState(identifier), lagging.getKeyState(identifier));
+        assertEquals(next.getCoordinates(), lagging.getKeyState(identifier, ULong.valueOf(2)).getCoordinates());
+        assertEquals(3, lagging.kerl(identifier).size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void eventMustChainToItsOwnIdentifier(String kind) throws Exception {
+        var kerl = kerl(kind);
+        var keyStore = new MemKeyStore();
+        var attacker = new StereotomyImpl(keyStore, kerl, entropy).newIdentifier();
+        var elsewhere = new MemKERL(DigestAlgorithm.DEFAULT);
+        var victim = new StereotomyImpl(new MemKeyStore(), elsewhere, entropy).newIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(attacker.getLastEstablishingEvent(), 0)).orElseThrow();
+        var forged = interaction(victim.getIdentifier(), attacker.getCoordinates(), attacker.getDigest(), key);
+
+        assertThrows(InvalidKeyEventException.class, () -> kerl.append(forged));
+        assertNull(kerl.getKeyState(victim.getIdentifier()));
+        kerl.append(elsewhere.getKeyEvent(victim.getCoordinates()));
+        assertEquals(victim.getCoordinates(), kerl.getKeyState(victim.getIdentifier()).getCoordinates());
+    }
+
+    /**
+     * The holder of the current key can sign an interaction that names the wrong prior event. Were it accepted, no
+     * rotation could be built on it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void interactionMustNameThePriorEvent(String kind) throws Exception {
+        var kerl = kerl(kind);
+        var keyStore = new MemKeyStore();
+        var owner = new StereotomyImpl(keyStore, kerl, entropy).newIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        var inception = owner.getCoordinates();
+
+        assertThrows(InvalidKeyEventException.class, () -> kerl.append(
+        interaction(owner.getIdentifier(), inception, DigestAlgorithm.DEFAULT.digest("wrong"), key)));
+        owner.rotate();
+        assertEquals(1, kerl.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
+        assertEquals("rot", kerl.getKeyState(owner.getIdentifier()).getCoordinates().getIlk());
+    }
+
+    /**
+     * A refused fork shares coordinates with the event it lost to, and what follows the fork is refused as well
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void successorsOfAForkAreRefused(String kind) throws Exception {
+        var keyStore = new MemKeyStore();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        var inception = source.getKeyEvent(owner.getCoordinates());
+        owner.seal(InteractionSpecification.newBuilder());
+        var first = source.getKeyEvent(owner.getCoordinates());
+        owner.seal(InteractionSpecification.newBuilder());
+        var second = source.getKeyEvent(owner.getCoordinates());
+        owner.rotate();
+        var rotation = source.getKeyEvent(owner.getCoordinates());
+
+        var fork = interaction(identifier, inception.getCoordinates(), inception.hash(DigestAlgorithm.DEFAULT), key,
+                               EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("fork"), 0));
+        var successor = interaction(identifier, fork.getCoordinates(), fork.hash(DigestAlgorithm.DEFAULT), key);
+        assertEquals(first.getCoordinates(), fork.getCoordinates());
+
+        var kerl = kerl(kind);
+        kerl.append(inception);
+        kerl.append(first);
+        assertThrows(InvalidKeyEventException.class, () -> kerl.append(fork));
+        assertThrows(InvalidKeyEventException.class, () -> kerl.append(successor));
+        kerl.append(second);
+        kerl.append(rotation);
+        assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
+    }
+
+    private static KeyEvent interaction(Identifier identifier, EventCoordinates previous, Digest prior, KeyPair key,
+                                        Seal... seals) {
+        return new ProtobufEventFactory().interaction(InteractionSpecification.newBuilder()
+                                                                              .setPriorEventDigest(prior)
+                                                                              .setLastEvent(previous)
+                                                                              .setIdentifier(identifier)
+                                                                              .addAllSeals(List.of(seals))
+                                                                              .setSigner(
+                                                                              new SignerImpl(key.getPrivate(),
+                                                                                             ULong.MIN))
+                                                                              .build());
+    }
+
+    @Test
+    public void handleFollowsARecoveryRotation() throws Exception {
+        var scenario = new Scenario("memory");
+        var identifier = scenario.inception.getIdentifier();
+        var rotation = scenario.kerl.getKeyEvent(scenario.owner.getCoordinates());
+        var lagging = new MemKERL(DigestAlgorithm.DEFAULT);
+        lagging.append(List.of(scenario.inception, scenario.oldInteraction, scenario.laterOldInteraction),
+                       Collections.emptyList());
+        var handle = new StereotomyImpl(scenario.ownerKeys, lagging, entropy).controlOf(identifier);
+
+        lagging.append(rotation);
+        handle.seal(InteractionSpecification.newBuilder());
+        assertEquals(rotation.getCoordinates(), lagging.getKeyState(identifier).getLastEstablishmentEvent());
+        assertEquals(2, lagging.getKeyState(identifier).getSequenceNumber().intValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void handlesFollowTheLog(String kind) throws Exception {
+        var kerl = kerl(kind);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var first = stereotomy.newIdentifier();
+        var second = stereotomy.controlOf(first.getIdentifier());
+
+        assertNotNull(first.newIdentifier(IdentifierSpecification.newBuilder()));
+        assertEquals(kerl.getKeyState(first.getIdentifier()).getCoordinates(), first.getCoordinates());
+        assertNotNull(first.newIdentifier(IdentifierSpecification.newBuilder()));
+        second.seal(InteractionSpecification.newBuilder());
+        first.rotate();
+        second.rotate();
+        first.seal(InteractionSpecification.newBuilder());
+
+        assertEquals(6, kerl.getKeyState(first.getIdentifier()).getSequenceNumber().intValue());
+    }
+
+    @Test
+    public void refusedRotationKeepsTheKeys() {
+        var refuse = new AtomicBoolean();
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                if (refuse.get()) {
+                    throw new InvalidKeyEventException("refused");
+                }
+                return super.append(event);
+            }
+        };
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var identifier = stereotomy.newIdentifier();
+
+        refuse.set(true);
+        assertThrows(InvalidKeyEventException.class, identifier::rotate);
+        assertThrows(InvalidKeyEventException.class,
+                     () -> stereotomy.controlOf(identifier.getIdentifier()).rotate());
+        refuse.set(false);
+
+        identifier.seal(InteractionSpecification.newBuilder());
+        identifier.rotate();
+        assertEquals(2, kerl.getKeyState(identifier.getIdentifier()).getSequenceNumber().intValue());
+    }
+
+    @Test
+    public void cacheReportsRefusal() throws Exception {
+        var scenario = new Scenario("memory");
+        var cached = ((MemKERL) scenario.kerl).cached();
+
+        assertThrows(InvalidKeyEventException.class, () -> cached.append(scenario.oldInteraction));
+        assertThrows(InvalidKeyEventException.class,
+                     () -> cached.append(List.of(scenario.oldInteraction), Collections.emptyList()));
+    }
+
+    /**
+     * Whichever order a rotation and an interaction from the same state arrive in, the rotation ends up current
+     */
+    @Test
+    public void rotationWinsARace() throws Exception {
+        var url = database();
+        try (var a = connect(url); var b = connect(url); var executor = Executors.newFixedThreadPool(2)) {
+            var left = new UniKERLDirect(a, DigestAlgorithm.DEFAULT);
+            var right = new UniKERLDirect(b, DigestAlgorithm.DEFAULT);
+            for (int i = 0; i < 100; i++) {
+                var scenario = new Scenario("memory");
+                var rotation = scenario.kerl.getKeyEvent(scenario.owner.getCoordinates());
+                left.append(scenario.inception);
+
+                var start = new CyclicBarrier(2);
+                var rotating = executor.submit(() -> {
+                    start.await();
+                    return left.append(rotation);
+                });
+                var interacting = executor.submit(() -> {
+                    start.await();
+                    return right.append(scenario.oldInteraction);
+                });
+                rotating.get(30, TimeUnit.SECONDS);
+                try {
+                    interacting.get(30, TimeUnit.SECONDS);
+                } catch (ExecutionException e) {
+                    assertInstanceOf(InvalidKeyEventException.class, e.getCause());
+                }
+                assertEquals(rotation.getCoordinates(),
+                             left.getKeyState(scenario.inception.getIdentifier()).getCoordinates(), "trial " + i);
+            }
+        }
+    }
+
+    private class Scenario {
+        final KERL.AppendKERL kerl;
+        final KeyEvent        inception;
+        final KeyEvent        oldInteraction;
+        final KeyEvent        laterOldInteraction;
+        final KeyEvent        oldRotation;
+        final ControlledIdentifier<?> owner;
+        final StereotomyKeyStore      ownerKeys;
+
+        Scenario(String kind) throws Exception {
+            kerl = kerl(kind);
+            var keyStore = new MemKeyStore();
+            var elsewhere = new MemKERL(DigestAlgorithm.DEFAULT);
+            var identifier = new StereotomyImpl(keyStore, elsewhere, entropy).newIdentifier();
+            inception = elsewhere.getKeyEvent(identifier.getLastEstablishmentEvent());
+            var third = new MemKERL(DigestAlgorithm.DEFAULT);
+            third.append(inception);
+
+            identifier.seal(InteractionSpecification.newBuilder());
+            oldInteraction = elsewhere.getKeyEvent(identifier.getCoordinates());
+            identifier.seal(InteractionSpecification.newBuilder());
+            laterOldInteraction = elsewhere.getKeyEvent(identifier.getCoordinates());
+
+            // the two rotations of one inception share coordinates, and differ in their next keys
+            var rotatedElsewhere = new StereotomyImpl(keyStore, third, entropy).controlOf(identifier.getIdentifier());
+            var spec = RotationSpecification.newBuilder();
+            kerl.append(inception);
+            ownerKeys = copy(keyStore, inception, elsewhere);
+            owner = new StereotomyImpl(ownerKeys, kerl, entropy).controlOf(identifier.getIdentifier());
+            rotatedElsewhere.rotate(spec);
+            oldRotation = third.getKeyEvent(rotatedElsewhere.getCoordinates());
+            owner.rotate();
+        }
+
+        private StereotomyKeyStore copy(MemKeyStore keyStore, KeyEvent inception, KERL source) {
+            var copy = new MemKeyStore();
+            var state = source.getKeyState(inception.getCoordinates());
+            var coordinates = KeyCoordinates.of((com.hellblazer.delos.stereotomy.event.EstablishmentEvent) inception, 0);
+            copy.storeKey(coordinates, keyStore.getKey(coordinates).orElseThrow());
+            copy.storeNextKey(coordinates, keyStore.getNextKey(coordinates).orElseThrow());
+            return copy;
+        }
+    }
+}

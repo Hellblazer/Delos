@@ -189,7 +189,7 @@ public interface Validator {
     private void validateRotationWitnesses(RotationEvent rot, KeyState state) {
         validate(distinct(rot.getWitnessesRemovedList()), "removed witnesses must not have duplicates");
 
-        validate(distinct(rot.getWitnessesRemovedList()), "added witnesses must not have duplicates");
+        validate(distinct(rot.getWitnessesAddedList()), "added witnesses must not have duplicates");
 
         validate(state.getWitnesses().containsAll(rot.getWitnessesRemovedList()),
                  "removed witnesses must be present witness list");
