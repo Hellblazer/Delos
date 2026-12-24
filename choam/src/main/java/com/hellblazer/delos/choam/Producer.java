@@ -34,6 +34,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 /**
  * An "Earner"
@@ -64,7 +65,8 @@ public class Producer {
     private final        HashedCertifiedBlock         initialBlock;
 
     public Producer(Digest nextViewId, ViewContext view, HashedCertifiedBlock lastBlock,
-                    HashedCertifiedBlock checkpoint, String label, ScheduledExecutorService scheduler) {
+                    HashedCertifiedBlock checkpoint, String label, ScheduledExecutorService scheduler,
+                    Predicate<Transaction> valid) {
         assert view != null;
         this.view = view;
         this.previousBlock.set(lastBlock);
@@ -134,7 +136,7 @@ public class Producer {
 
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter
         var ethereal = new Ethereal(config.build(), params().producer().maxBatchByteSize() + (8 * 1024), ds, this::serial,
-                                    this::newEpoch, label, view.verifiersByPid());
+                                    this::newEpoch, label, view.verifiersByPid(), data -> vouches(data, valid));
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
                                      ethereal.processor(), params().communications(), producerMetrics, scheduler);
         this.consensusOracle = new com.hellblazer.delos.choam.consensus.EtherealConsensusOracle(ethereal, gossip);
@@ -207,6 +209,18 @@ public class Producer {
             return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
         } else {
             return SubmitResult.newBuilder().setResult(Result.BUFFER_FULL).build();
+        }
+    }
+
+    /**
+     * Whether every transaction in the data of a unit is valid. Data that does not parse holds none, as in
+     * {@link #aggregate(List)}; nor do the epoch proofs of Ethereal.
+     */
+    private static boolean vouches(ByteString data, Predicate<Transaction> valid) {
+        try {
+            return UnitData.parseFrom(data).getTransactionsList().stream().allMatch(valid);
+        } catch (InvalidProtocolBufferException e) {
+            return true;
         }
     }
 
