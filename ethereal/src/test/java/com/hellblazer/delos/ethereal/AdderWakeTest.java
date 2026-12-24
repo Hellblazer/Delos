@@ -132,6 +132,21 @@ public class AdderWakeTest {
         assertBothOutput(u, c);
     }
 
+    /** The others commit before this node has the unit, and it arrives before one of its parents */
+    @Test
+    public void aUnitCommittedBeforeItsParentIsHereIsStillOutput() {
+        adder.produce(unit(0, 1, d0, d2, d3));
+        var u = unit(1, 2, a1, a2, a3);
+        commits(u);
+        propose(u); // a1 not yet delivered
+
+        deliver(a1);
+        prevotes(u);
+
+        assertTrue(dag.contains(u.hash()),
+                   "u has its parents, its prevotes and its commits, and is not output: " + adder.getWaiting().values());
+    }
+
     /** Deliver the missing a1 and the commits of both */
     private void assertBothOutput(Unit parent, Unit child) {
         deliver(a1);

@@ -568,15 +568,7 @@ public class Adder {
 
         switch (wpu.state()) {
         case PREVOTED:
-            waitingById.put(wpu.id(), wpu);
-            checkParents(wpu);
-            checkIfMissing(wpu);
-            if (wpu.parentsOutput()) {
-                commit(wpu);
-            } else {
-                wpu.setState(State.WAITING_FOR_PARENTS);
-                log.trace("Waiting for parents: {} on: {}", wpu, conf.logLabel());
-            }
+            linkThenCommit(wpu);
             break;
         case WAITING_FOR_PARENTS:
             if (wpu.parentsOutput()) {
@@ -1105,7 +1097,23 @@ public class Adder {
         // Commits recorded before this proposal are not delivered again, so they are counted here
         var committed = commits.get(wpu.hash());
         if (wpu.state() == State.PREVOTED && committed != null && committed.size() > threshold) {
+            linkThenCommit(wpu);
+        }
+    }
+
+    /**
+     * Link the unit to its parents, then commit it if they are all output, else leave it waiting for them. A unit
+     * committed without being linked is never woken when they arrive, and no later vote moves it.
+     */
+    private void linkThenCommit(Waiting wpu) {
+        waitingById.put(wpu.id(), wpu);
+        checkParents(wpu);
+        checkIfMissing(wpu);
+        if (wpu.parentsOutput()) {
             commit(wpu);
+        } else {
+            wpu.setState(State.WAITING_FOR_PARENTS);
+            log.trace("Waiting for parents: {} on: {}", wpu, conf.logLabel());
         }
     }
 
