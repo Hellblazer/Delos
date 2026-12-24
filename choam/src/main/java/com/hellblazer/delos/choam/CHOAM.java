@@ -313,20 +313,30 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * This node holds only blocks above its next height. Fail it if the missing block has not arrived by the time gossip
-     * has dropped every message now in flight, since after that nothing will bring it.
+     * This node holds only blocks above its next height. Fail it if the missing block has not arrived once gossip has
+     * run for as many rounds as a member keeps a message: a member that has the block now has dropped it by then. The
+     * rounds are counted and not converted to a time, since a round lasts at least twice the gossip duration, and longer
+     * when the members are slow to answer.
      */
-    private void failUnlessAdvanced(ULong height) {
-        var patience = params.producer().gossipDuration().multipliedBy(params.context().timeToLive());
-        log.warn("Joining node is missing the block after: {} pending: {}, waiting: {} on: {}", height,
-                 blockChainState.getPendingSize(), patience, params.member().getId());
-        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
-            if (controlState.isStarted() && awaitingFirstView() && Objects.equals(height, currentHeight())) {
-                log.error("Joining node cannot get past: {}, the block after it never arrived on: {}", height,
-                          params.member().getId());
-                transitions.fail();
+    void failUnlessAdvanced(ULong height) {
+        // one more, since the present round has already begun
+        var last = combine.getRound() + combine.messageLifetime() + 1;
+        log.warn("Joining node is missing the block after: {} pending: {}, waiting: {} gossip rounds on: {}", height,
+                 blockChainState.getPendingSize(), last - combine.getRound(), params.member().getId());
+        var registration = new AtomicReference<UUID>();
+        registration.set(combine.register(round -> {
+            if (round < last) {
+                return;
             }
-        }, log)), patience.toNanos(), TimeUnit.NANOSECONDS);
+            combine.removeRoundListener(registration.get());
+            Thread.ofVirtual().start(Utils.wrapped(() -> {
+                if (controlState.isStarted() && awaitingFirstView() && Objects.equals(height, currentHeight())) {
+                    log.error("Joining node cannot get past: {}, the block after it never arrived on: {}", height,
+                              params.member().getId());
+                    transitions.fail();
+                }
+            }, log));
+        }));
     }
 
     /**

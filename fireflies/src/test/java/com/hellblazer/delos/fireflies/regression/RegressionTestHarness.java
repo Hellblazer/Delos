@@ -187,19 +187,6 @@ public class RegressionTestHarness {
         }
 
         @Test
-        @Order(5)
-        @DisplayName("View serialization invariant holds")
-        void testViewSerializationInvariant() throws Exception {
-            bootstrapCluster();
-
-            for (var view : views) {
-                var result = FirefliesStateInvariants.checkViewSerializationInvariant(view);
-                assertTrue(result.passed(),
-                    "View serialization invariant failed: " + result.violation().map(Object::toString).orElse(""));
-            }
-        }
-
-        @Test
         @Order(6)
         @DisplayName("All invariants hold under normal operation")
         void testAllInvariantsUnderNormalOperation() throws Exception {

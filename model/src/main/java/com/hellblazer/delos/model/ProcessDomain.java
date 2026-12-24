@@ -57,6 +57,8 @@ public class ProcessDomain extends Domain {
     private final   List<BiConsumer<Context, Digest>>   lifecycleListeners = new CopyOnWriteArrayList<>();
     private final   Consumer<ViewChange>                listener           = listener();
 
+    private volatile boolean stopped;
+
     public ProcessDomain(Digest group, ControlledIdentifierMember member, ProcessDomainParameters pdParams,
                          Builder builder, Parameters.RuntimeParameters.Builder runtime, String endpoint,
                          com.hellblazer.delos.fireflies.Parameters.Builder ff, StereotomyMetrics stereotomyMetrics) {
@@ -105,14 +107,28 @@ public class ProcessDomain extends Domain {
         verifiers.setDelegate(Verifiers.NONE);
     }
 
+    /**
+     * Start the domain. A domain that has been stopped cannot be started again: its View cannot, and its connection pool
+     * has been disposed.
+     *
+     * @throws IllegalStateException if the domain has been stopped
+     */
     @Override
     public void start() {
+        if (stopped) {
+            throw new IllegalStateException("A stopped ProcessDomain cannot be started again: " + member.getId());
+        }
         startServices();
         super.start();
     }
 
+    /**
+     * Stop the domain and its View, and dispose its connection pool. Stopping is final, also for a domain that was never
+     * started, unlike {@link View#stop()}: the constructor has already acquired the pool, and this releases it.
+     */
     @Override
     public void stop() {
+        stopped = true;
         super.stop();
         foundation.deregister(listener);
         try {

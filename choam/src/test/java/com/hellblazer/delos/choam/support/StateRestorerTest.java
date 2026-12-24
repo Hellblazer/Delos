@@ -45,15 +45,21 @@ public class StateRestorerTest {
     private       StateRestorer         restorer;
     private       HashedCertifiedBlock  restored;
 
-    /** 0 genesis, 1 user, 2 view, 3 checkpoint (restored), 4 user, 5 checkpoint, the last block of the store */
+    /**
+     * 0 genesis, 1 user, 2 view, 3 checkpoint (restored), 4 user, 5 checkpoint, 6 user. The last block of the store
+     * names the later checkpoint, not the restored one.
+     */
     @BeforeEach
     public void before() {
         chainStore = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
         var chain = new TestChain(chainStore).genesis().userBlocks(1).viewChange();
         restored = chain.checkpoint().getLastBlock();
-        var last = chain.userBlocks(1).checkpoint().getLastBlock();
+        var later = chain.userBlocks(1).checkpoint().getLastBlock();
+        var last = chain.userBlocks(1).getLastBlock();
+        assertEquals(later.height().longValue(), last.block.getHeader().getLastCheckpoint());
         store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
         store.put(restored);
+        store.put(later);
         store.put(last);
 
         SigningMember member = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);

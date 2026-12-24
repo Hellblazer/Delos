@@ -78,8 +78,10 @@ public class SynchronizedBlockValidator {
      * processor.
      *
      * @param certifiedBlock the certified block to validate and process
-     * @throws IllegalStateException if the block is not linked to the head or not certified. The node cannot get past
-     *                               such a block, so its synchronization has failed.
+     * @throws IllegalStateException if the block is the first replayed, the one next after the head, and is not linked
+     *                               to the head or not certified. The node cannot get past such a block, so its
+     *                               synchronization has failed. A later block is only deferred here, and is checked
+     *                               when the block processor reaches it.
      */
     public void processSynchronizedBlock(CertifiedBlock certifiedBlock) {
         if (!controlState.isStarted()) {

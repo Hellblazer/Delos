@@ -187,6 +187,14 @@ public class BoundedEpidemicGossip {
         return member;
     }
 
+    /**
+     * @return the number of gossip rounds this member keeps a message for, from the round it is sent to the one that
+     * drops it
+     */
+    public int messageLifetime() {
+        return params.getMaxAge(context) + 1;
+    }
+
     public int getRound() {
         return buffer.round();
     }

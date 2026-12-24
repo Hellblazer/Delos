@@ -45,6 +45,7 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.MessageAdapter;
+import com.hellblazer.delos.membership.messaging.beg.MessageBuffer;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.messaging.proto.AgedMessageOrBuilder;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -459,6 +460,47 @@ public class JoinFromCheckpointTest {
         voters.values().forEach(v -> v.reached(0));
         joinAt(2);
         assertFails(List.of());
+    }
+
+    /**
+     * A member sends the missing block as the joiner finds it missing, and the joiner gets that copy in the last round
+     * that a member still has it
+     */
+    @Test
+    public void waitsAsLongAsMembersKeepTheMissingBlock() {
+        gossipEvery(Duration.ofMillis(100));
+        joinWith(LongStream.of(LATEST + 1, LAST));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LATEST + 1L)
+        && joiner.getCurrentState() == Mercantile.OPERATIONAL), joiner.logState());
+
+        var rounds = joiner.roundScheduler();
+        var sent = rounds.get();
+        joiner.failUnlessAdvanced(joiner.currentHeight());
+        var held = roundsHeld(block(LATEST + 2));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> rounds.get() >= sent + held));
+        assertTrue(joiner.blockChainState().addPending(block(LATEST + 2)));
+        assertReplayedFrom(LATEST);
+    }
+
+    /** The rounds after which a member still has a block that it has sent */
+    private int roundsHeld(HashedCertifiedBlock block) {
+        var member = members.getFirst();
+        var gossip = params.build(runtime(member).build()).combine();
+        var buffer = new MessageBuffer(10, 0.125, 10, 1024 * 1024, gossip.getMaxAge(context),
+                                       BoundedEpidemicGossip.defaultMessageAdapter(context, ALGO), null,
+                                       member.getId(), context.getId(), _ -> {
+        });
+        buffer.send(block.certifiedBlock.toByteString(), member);
+        int rounds = 0;
+        for (buffer.tick(); buffer.size() > 0; buffer.tick()) {
+            rounds++;
+        }
+        return rounds;
+    }
+
+    private void gossipEvery(Duration duration) {
+        params.setProducer(Parameters.ProducerParameters.newBuilder().setGossipDuration(duration).build());
+        params.getProducer().ethereal().setSigner(members.getLast());
     }
 
     /** A block is refused while blocks above it wait for it */

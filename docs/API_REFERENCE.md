@@ -671,21 +671,28 @@ Set<Document> alicesDocs = oracle.query(alice, Permission.OWNER);
 
 **Key Methods**:
 ```java
-Context<Member> getContext()
+void start(CompletableFuture<Void> onJoin, Duration gossip, List<Seed> seeds)
+    // Join through the seeds, or bootstrap if there are none, and start gossip.
+    // Also start(Runnable, Duration, List<Seed>).
+    // A View that has been stopped cannot be started again
+
+void stop()
+    // Stop gossip and membership service, for good
+
+DynamicContext<Participant> getContext()
     // Get current membership context
     // Updated by gossip protocol
 
-void start()
-    // Start gossip and membership service
+Digest getCurrentViewId()
+    // Identifier of the current view as last announced to listeners,
+    // or the bootstrap identifier before the first view
 
-void stop()
-    // Stop gossip and membership service
+void register(String key, Consumer<ViewChange> listener)
+    // Notify the listener of each view change, one at a time and in install
+    // order, replacing any listener under that key
 
-long getRound()
-    // Get current gossip round number
-
-int getViewChanges()
-    // Get number of view changes (Byzantine detection)
+void deregister(Consumer<ViewChange> listener)
+    // Remove the listener under every key it is registered with
 ```
 
 **Properties**:
@@ -701,21 +708,21 @@ int getViewChanges()
 
 **Example**:
 ```java
-// Create and start membership
-View view = new View.Builder()
-    .setMember(selfMember)
-    .setMembers(clusterMembers)
-    .build();
-view.start();
+// Create the node's View. The routers carry gossip (router) and join requests (gateway)
+DynamicContext<View.Participant> membership = DynamicContext.<View.Participant>newBuilder().build();
+var view = new View(membership, member, endpoint, EventValidation.NONE, verifiers, router,
+                    Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
 
-// Get context (used by consensus)
-Context<Member> context = view.getContext();
+// Be told of each view change
+view.register("app", viewChange -> System.out.println("View " + viewChange.diadem() + " with "
+    + viewChange.context().size() + " members, left: " + viewChange.leaving()));
 
-// Monitor Byzantine detection
-long changes = view.getViewChanges();
-if (changes > 0) {
-    System.out.println("Byzantine nodes detected: " + changes);
-}
+// Join through the seeds; an empty list bootstraps a new cluster
+view.start(() -> System.out.println("Joined"), Duration.ofMillis(5), seeds); // List<View.Seed>
+
+// The View's context. A View that CHOAM runs over must be built with .setBias(3) or more: with the
+// default, 2, four members have three rings, too few for a committee
+var context = view.getContext();
 ```
 
 ---
