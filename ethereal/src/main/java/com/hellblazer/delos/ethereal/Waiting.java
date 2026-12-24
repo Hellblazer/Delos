@@ -32,6 +32,7 @@ public class Waiting implements Comparable<Waiting> {
     private final    List<Waiting>          children       = new ArrayList<>();
     private final    PreUnit                pu;
     private final    PreUnit_s              serialized;
+    private final    boolean                vouched;
     private volatile Unit                   decoded;
     private volatile int                    missingParents = 0;
     private          AtomicReference<State> state          = new AtomicReference<>(State.PROPOSED);
@@ -56,8 +57,20 @@ public class Waiting implements Comparable<Waiting> {
     }
 
     public Waiting(PreUnit pu, PreUnit_s serialized) {
+        this(pu, serialized, true);
+    }
+
+    /**
+     * @param vouched - whether this process vouches for the data of the unit, and so casts a prevote for it
+     */
+    public Waiting(PreUnit pu, PreUnit_s serialized, boolean vouched) {
         this.pu = pu;
         this.serialized = serialized;
+        this.vouched = vouched;
+    }
+
+    public boolean vouched() {
+        return vouched;
     }
 
     public void addChild(Waiting wp) {

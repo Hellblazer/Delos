@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.ethereal;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
@@ -25,6 +26,7 @@ import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static com.hellblazer.delos.ethereal.Creator.parentsOnPreviousLevel;
@@ -128,6 +130,7 @@ public class Adder {
     private final        Map<Digest, SignedPreVote> signedPrevotes;
     private final        int                        threshold;
     private final        Verifier[]                 verifiers;
+    private final        Predicate<ByteString>      vouches;
     private final        Map<Digest, Waiting>       waiting         = new TreeMap<>();
     private final        Map<Long, Waiting>         waitingById     = new TreeMap<>();
     private final        Map<Digest, Waiting>       waitingForRound = new TreeMap<>();
@@ -150,6 +153,19 @@ public class Adder {
 
     public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
                  BlacklistStore blacklistStore, EtherealMetrics metrics) {
+        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, _ -> true);
+    }
+
+    /**
+     * @param vouches - whether this process vouches for the data of a unit another process created. It withholds its
+     *                prevote from a unit it does not vouch for. A unit needs the prevotes of a quorum, so data that no
+     *                correct process vouches for never enters the DAG of any of them. When a quorum prevotes for a unit
+     *                this process does not vouch for, this process commits to it like the others: the answer may differ
+     *                between processes without their DAGs differing. Called without the lock held.
+     */
+    public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
+                 BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches) {
+        this.vouches = vouches;
         this.epoch = epoch;
         this.dag = dag;
         this.conf = conf;
@@ -328,13 +344,12 @@ public class Adder {
     public void updateFrom(Missing update) {
         assert update.getEpoch() == epoch : "Update from incorrect epoch: " + update.getEpoch() + " expected: " + epoch
         + " on: " + conf.logLabel();
+        final var proposals = proposals(update);
         writeLocked(() -> {
-            update.getUnitsList().forEach(u -> {
-                final var signature = JohnHancock.from(u.getSignature());
-                final var digest = signature.toDigest(conf.digestAlgorithm());
-                if (!failed.contains(digest)) {
-                    log.trace("propose: {} : {} on: {}", digest, PreUnit.decode(u.getId()), conf.logLabel());
-                    propose(digest, u);
+            proposals.forEach(p -> {
+                if (!failed.contains(p.hash)) {
+                    log.trace("propose: {} : {} on: {}", p.hash, PreUnit.decode(p.unit.getId()), conf.logLabel());
+                    propose(p.hash, p.unit, p.vouched);
                 }
             });
 
@@ -453,6 +468,7 @@ public class Adder {
         }
 
         switch (wpu.state()) {
+        case PROPOSED:
         case PREVOTED:
             if (committed.size() > threshold) {
                 log.trace("Committing: {} on: {}", wpu, conf.logLabel());
@@ -554,9 +570,15 @@ public class Adder {
             return;
         }
 
-        log.trace("Prevoting: {} wpu: {} count: {} on: {}", digest, wpu, prepared.size(), conf.logLabel());
+        prevoted(wpu, prepared);
+    }
+
+    // A quorum has prevoted for the unit
+    private void prevoted(Waiting wpu, Set<Short> prepared) {
+        log.trace("Prevoting: {} wpu: {} count: {} on: {}", wpu.hash(), wpu, prepared.size(), conf.logLabel());
 
         switch (wpu.state()) {
+        case PROPOSED:
         case PREVOTED:
             waitingById.put(wpu.id(), wpu);
             checkParents(wpu);
@@ -586,6 +608,10 @@ public class Adder {
      * @param u      - the serialized preUnit
      */
     void propose(Digest digest, PreUnit_s u) {
+        propose(digest, u, vouches.test(u.getData()));
+    }
+
+    private void propose(Digest digest, PreUnit_s u, boolean vouched) {
         if (failed.contains(digest)) {
             log.trace("Failed preunit: {} on: {}", digest, conf.logLabel());
             return;
@@ -637,7 +663,7 @@ public class Adder {
             return;
         }
 
-        wpu = new Waiting(preunit, u);
+        wpu = new Waiting(preunit, u, vouched);
 
         if (!validateParents(wpu)) {
             failed.add(digest);
@@ -701,7 +727,45 @@ public class Adder {
         }
 
         log.trace("Proposed: {} on: {}", wpu, conf.logLabel());
-        prevote(wpu);
+        vote(wpu);
+    }
+
+    /**
+     * The units of the update that this process does not have, and whether it vouches for the data of each. Checking the
+     * data can take a signature verification per transaction, so that is done without the lock.
+     */
+    private List<Proposal> proposals(Missing update) {
+        record received(Digest hash, PreUnit_s unit) {
+        }
+        final var units = update.getUnitsList()
+                                .stream()
+                                .map(u -> new received(
+                                JohnHancock.from(u.getSignature()).toDigest(conf.digestAlgorithm()), u))
+                                .toList();
+        final var unknown = readLocked(() -> units.stream()
+                                                  .filter(u -> !failed.contains(u.hash) && !waiting.containsKey(u.hash)
+                                                  && !dag.contains(u.hash))
+                                                  .toList());
+        return unknown.stream().map(u -> new Proposal(u.hash, u.unit, vouches.test(u.unit.getData()))).toList();
+    }
+
+    // Prevote for the unit if this process vouches for its data. If not, the unit waits for the prevotes of a quorum.
+    private void vote(Waiting wpu) {
+        if (wpu.vouched()) {
+            prevote(wpu);
+            return;
+        }
+        if (wpu.state() == State.WAITING_ON_ROUND) {
+            wpu.setState(State.PROPOSED);
+        }
+        if (wpu.state() != State.PROPOSED) {
+            return;
+        }
+        log.warn("Withholding prevote, not vouching for the data of: {} on: {}", wpu, conf.logLabel());
+        final var prepared = prevotes.get(wpu.hash());
+        if (prepared != null && prepared.size() > 2 * threshold) {
+            prevoted(wpu, prepared);
+        }
     }
 
     /**
@@ -773,7 +837,7 @@ public class Adder {
         }
         ready.forEach(w -> {
             log.trace("Advanced: {} clearing round: {} on: {}", w, round, conf.logLabel());
-            prevote(w);
+            vote(w);
         });
     }
 
@@ -1296,5 +1360,8 @@ public class Adder {
     }
 
     public record Signed<T>(Digest hash, T signed) {
+    }
+
+    private record Proposal(Digest hash, PreUnit_s unit, boolean vouched) {
     }
 }

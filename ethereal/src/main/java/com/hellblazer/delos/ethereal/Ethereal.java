@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static java.util.concurrent.Executors.newSingleThreadScheduledExecutor;
 
@@ -54,29 +55,45 @@ public class Ethereal {
     private final        ScheduledExecutorService        timeoutChecker;
     private final        BiConsumer<Boolean, List<Unit>> toPreblock;
     private final        Verifier[]                      verifiers;
+    private final        Predicate<ByteString>           vouches;
     private volatile     boolean                         completeIt   = false;
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers) {
         this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers,
-             new BlacklistStore.InMemoryBlacklistStore(), null);
+             new BlacklistStore.InMemoryBlacklistStore(), null, _ -> true);
+    }
+
+    /**
+     * @param vouches - whether this process vouches for the data of a unit another process created, see
+     *                {@link Adder#Adder(int, Dag, int, Config, Set, Verifier[], BlacklistStore, EtherealMetrics,
+     *                Predicate)}. It is called for every unit, those with the epoch proofs of Ethereal itself included.
+     */
+    public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
+                    Consumer<Integer> newEpochAction, String label, Verifier[] verifiers,
+                    Predicate<ByteString> vouches) {
+        this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers,
+             new BlacklistStore.InMemoryBlacklistStore(), null, vouches);
     }
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers,
                     BlacklistStore blacklistStore) {
-        this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers, blacklistStore, null);
+        this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers, blacklistStore, null,
+             _ -> true);
     }
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers,
                     BlacklistStore blacklistStore, EtherealMetrics metrics) {
-        this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers, blacklistStore, metrics);
+        this(label, config, maxSerializedSize, ds, blocker(blocker, config), newEpochAction, verifiers, blacklistStore, metrics,
+             _ -> true);
     }
 
     private Ethereal(String label, Config conf, int maxSerializedSize, DataSource ds,
                      BiConsumer<Boolean, List<Unit>> toPreblock, Consumer<Integer> newEpochAction,
-                     Verifier[] verifiers, BlacklistStore blacklistStore, EtherealMetrics metrics) {
+                     Verifier[] verifiers, BlacklistStore blacklistStore, EtherealMetrics metrics,
+                     Predicate<ByteString> vouches) {
         if (!Dag.validate(conf.nProc())) {
             throw new IllegalArgumentException("Invalid # of processes, unable to build quorum: " + conf.nProc());
         }
@@ -88,6 +105,7 @@ public class Ethereal {
         this.maxSerializedSize = maxSerializedSize;
         this.metrics = metrics;
         this.verifiers = verifiers;
+        this.vouches = vouches;
         this.consumer = consumer(label, conf.consumerThreadCount());
 
         creator = new Creator(config, ds, lastTiming, u -> {
@@ -344,7 +362,8 @@ public class Ethereal {
             }
 
         });
-        final var adder = new Adder(epoch, dg, maxSerializedSize, config, failed, verifiers, blacklistStore, metrics);
+        final var adder = new Adder(epoch, dg, maxSerializedSize, config, failed, verifiers, blacklistStore, metrics,
+                                    vouches);
         return new epoch(epoch, dg, adder, new AtomicBoolean(true));
     }
 
