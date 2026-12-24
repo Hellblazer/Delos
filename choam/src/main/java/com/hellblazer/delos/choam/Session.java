@@ -289,6 +289,8 @@ public class Session {
 
         var stxn = new SubmittedTransaction(txnView.height(), hash, txn, result, startNanos);
         submitted.put(stxn.hash(), stxn);
+        // however it ends: a submission may fail, or be cancelled, before a member has taken it
+        result.whenComplete((_, _) -> submitted.remove(hash));
 
         var backoff = params.submitPolicy().build();
         var target = Instant.now().plus(timeout);
@@ -442,7 +444,6 @@ public class Session {
     }
 
     private void complete(Digest hash, final long startNanos, Throwable t) {
-        submitted.remove(hash);
         if (params.metrics() != null && startNanos > 0) {
             params.metrics().recordTransactionLatencyDuration(System.nanoTime() - startNanos);
             log.trace("Transaction lifecycle complete: {} error: {} on: {}", hash, t, params.member().getId());
