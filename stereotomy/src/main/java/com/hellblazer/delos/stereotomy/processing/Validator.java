@@ -10,6 +10,7 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
+import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KEL;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.*;
@@ -82,6 +83,8 @@ public interface Validator {
             if (event instanceof InceptionEvent icp) {
                 validate(icp.getSequenceNumber().equals(ULong.valueOf(0)),
                          "inception events must have a sequence number of 0");
+                // no signature covers it, and a log follows it to the events before this one
+                validate(EventCoordinates.NONE.equals(icp.getPrevious()), "inception events have no previous event");
                 validateIdentifier(icp);
                 validateInceptionWitnesses(icp);
             } else if (event instanceof RotationEvent rot) {

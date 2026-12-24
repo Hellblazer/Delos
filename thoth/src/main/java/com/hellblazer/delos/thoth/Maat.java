@@ -199,10 +199,10 @@ public class Maat extends DelegatedKERL {
         Map<EventCoordinates, JohnHancock> validations = delegate.getValidations(event.getCoordinates());
         validations.entrySet().forEach(e -> {
             KeyEvent ev = validators.getKeyEvent(e.getKey());
-            if (ev == null) {
+            if (!(ev instanceof EstablishmentEvent signer)) {
+                // unknown, or not an event with keys: anybody may name one as the validator
                 return;
             }
-            var signer = (EstablishmentEvent) ev;
             if ((signer.getIdentifier() instanceof SelfAddressingIdentifier sai)) {
                 if (!successors.contains(sai.getDigest())) {
                     log.warn("Rejecting signature: {} not successor of: {} ", signer.getCoordinates(), event.getCoordinates());

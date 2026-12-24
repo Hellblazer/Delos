@@ -175,6 +175,11 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         var keys = (event instanceof EstablishmentEvent ee) ? ee.getKeys() : state.getKeys();
         var threshold = (event instanceof EstablishmentEvent ee) ? ee.getSigningThreshold() : state.getSigningThreshold();
 
+        if (signature.signatureCount() > keys.size()) {
+            // a signature that belongs to no key would never be checked, and copies of the event would differ in it
+            throw new InvalidKeyEventException("More signatures than keys for " + event.getCoordinates());
+        }
+
         var verifier = new DefaultVerifier(keys);
         boolean verified;
         try {

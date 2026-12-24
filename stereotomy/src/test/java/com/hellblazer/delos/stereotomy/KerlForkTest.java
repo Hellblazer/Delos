@@ -170,6 +170,9 @@ public class KerlForkTest {
             var mangled = changed(event, c -> c.setAuthentication(c.getAuthenticationBuilder()
                                                                    .setSignatures(0, ByteString.copyFrom(new byte[64]))));
             assertThrows(InvalidKeyEventException.class, () -> kerl.append(mangled), event.toString());
+            var padded = changed(event, c -> c.setAuthentication(c.getAuthenticationBuilder()
+                                                                  .addSignatures(ByteString.copyFrom(new byte[64]))));
+            assertThrows(InvalidKeyEventException.class, () -> kerl.append(padded), event.toString());
 
             var copy = changed(event, c -> c.setUnknownFields(
             UnknownFieldSet.newBuilder()
@@ -181,6 +184,27 @@ public class KerlForkTest {
             // the owner's own copy is the same event
             assertEquals(event.getCoordinates(), kerl.append(event).getCoordinates());
         }
+        assertEquals(source.getKeyState(owner.getIdentifier()), kerl.getKeyState(owner.getIdentifier()));
+    }
+
+    /** The signature of a first event does not cover the event it claims to follow */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void theFirstEventFollowsNoOther(String kind) throws Exception {
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), source, entropy);
+        var other = source.getKeyEvent(stereotomy.newIdentifier().getCoordinates());
+        var owner = stereotomy.newIdentifier();
+        var inception = source.getKeyEvent(owner.getCoordinates());
+
+        var kerl = kerl(kind);
+        kerl.append(other);
+        for (var previous : List.of(other.getCoordinates(), inception.getCoordinates())) {
+            var copy = changed(inception, c -> c.setPrevious(previous.toEventCoords()));
+            assertThrows(InvalidKeyEventException.class, () -> kerl.append(copy));
+        }
+        kerl.append(inception);
+        assertEquals(1, kerl.kerl(owner.getIdentifier()).size());
         assertEquals(source.getKeyState(owner.getIdentifier()), kerl.getKeyState(owner.getIdentifier()));
     }
 
@@ -343,6 +367,38 @@ public class KerlForkTest {
 
         assertEquals(3, kerl.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
         assertEquals(kerl.getKeyState(owner.getIdentifier()), replica.getKeyState(owner.getIdentifier()));
+    }
+
+    /** An event signed after a rotation that only some replicas took must follow the rotation */
+    @Test
+    public void anUnconfirmedRotationComesBeforeTheNextEvent() {
+        var fail = new AtomicBoolean();
+        var replica = new MemKERL(DigestAlgorithm.DEFAULT);
+        var keyStore = new MemKeyStore();
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                replica.append(event);
+                if (fail.get()) {
+                    throw new IllegalStateException("too few replicas");
+                }
+                return super.append(event);
+            }
+        };
+        var owner = new StereotomyImpl(keyStore, kerl, entropy).newIdentifier();
+        var first = KeyCoordinates.of(owner.getLastEstablishingEvent(), 0);
+        fail.set(true);
+        assertThrows(IllegalStateException.class, owner::rotate);
+        assertTrue(keyStore.getKey(first).isPresent());
+        assertThrows(IllegalStateException.class, () -> owner.seal(InteractionSpecification.newBuilder()));
+        fail.set(false);
+        owner.seal(InteractionSpecification.newBuilder());
+        assertTrue(keyStore.getKey(first).isEmpty());
+        assertEquals(2, kerl.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
+        owner.rotate();
+
+        assertEquals(kerl.getKeyState(owner.getIdentifier()), replica.getKeyState(owner.getIdentifier()));
+        assertEquals(4, replica.kerl(owner.getIdentifier()).size());
     }
 
     @Test
