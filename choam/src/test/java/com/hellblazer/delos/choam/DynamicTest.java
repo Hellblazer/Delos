@@ -7,6 +7,8 @@ import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import java.util.concurrent.Executors;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.membership.Member;
@@ -16,6 +18,7 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
+import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -27,7 +30,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -48,6 +53,8 @@ public class DynamicTest {
     private Map<Member, CHOAM>                  choams;
     private Map<Member, DynamicContext<Member>> contexts;
     private ExecutorService                     executor;
+    private volatile BiConsumer<Member, ULong>  onBlock = (_, _) -> {
+    };
 
     @BeforeEach
     public void setUp() throws Exception {
@@ -204,6 +211,45 @@ public class DynamicTest {
         System.out.println("**");
     }
 
+    /**
+     * The next committee is chosen from all the members, so most of its seats go to nodes that have only just joined, or
+     * have yet to. The chain goes on once they have caught up, as they then take their seats.
+     */
+    @Test
+    public void joinersTakeTheirSeats() throws Exception {
+        var bootstrap = members.subList(0, 4);
+        var joining = members.subList(4, members.size());
+        onBlock = (member, height) -> {
+            if (height.equals(ULong.valueOf(1))) {
+                joining.forEach(m -> contexts.get(member).activate(m));
+            }
+        };
+        bootstrap.forEach(member -> bootstrap.forEach(m -> contexts.get(member).activate(m)));
+        bootstrap.parallelStream().forEach(member -> {
+            routers.get(member).start();
+            choams.get(member).start();
+        });
+        assertTrue(Utils.waitForCondition(30_000, 100, () -> bootstrap.stream()
+                                                                      .map(m -> choams.get(m).currentHeight())
+                                                                      .allMatch(h -> h != null && h.compareTo(
+                                                                      ULong.valueOf(2)) >= 0)),
+                   "The next committee was not chosen");
+        onBlock = (_, _) -> {
+        };
+
+        joining.forEach(member -> members.forEach(m -> contexts.get(member).activate(m)));
+        joining.parallelStream().forEach(member -> {
+            routers.get(member).start();
+            choams.get(member).start();
+        });
+
+        assertTrue(Utils.waitForCondition(60_000, 100, () -> members.stream()
+                                                                    .map(m -> choams.get(m).currentHeight())
+                                                                    .allMatch(h -> h != null && h.compareTo(
+                                                                    ULong.valueOf(7)) >= 0)),
+                   "The chain stopped: " + members.stream().map(m -> choams.get(m).logState()).toList());
+    }
+
     @AfterEach
     public void tearDown() throws Exception {
         if (choams != null) {
@@ -222,9 +268,17 @@ public class DynamicTest {
     }
 
     private CHOAM constructCHOAM(SigningMember m, Parameters.Builder params, Context<Member> context) {
-        final TransactionExecutor processor = (index, hash, t, f) -> {
-            if (f != null) {
-                f.completeAsync(Object::new, executor);
+        final var processor = new TransactionExecutor() {
+            @Override
+            public void beginBlock(ULong height, Digest hash) {
+                onBlock.accept(m, height);
+            }
+
+            @Override
+            public void execute(int index, Digest hash, Transaction t, CompletableFuture f) {
+                if (f != null) {
+                    f.completeAsync(Object::new, executor);
+                }
             }
         };
 

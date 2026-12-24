@@ -226,7 +226,7 @@ public class CHOAM implements ConsensusEngine {
                                                    transitions, log, this::checkpoint);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute);
-        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> committeeOf(reconfigure));
+        this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> restoredCommitteeOf(reconfigure));
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
                                             params.context().timeToLive());
         combine.register(_ -> roundScheduler.tick());
@@ -1102,6 +1102,13 @@ public class CHOAM implements ConsensusEngine {
     @Override
     public void restore(HashedCertifiedBlock checkpoint) throws IllegalStateException {
         stateRestorer.restore(checkpoint);
+        viewStateLock.lock();
+        try {
+            // The next view is named by the block of this one, as when the reconfiguration is executed
+            viewStateHolder.setNextViewId(blockChainState.getView().hash);
+        } finally {
+            viewStateLock.unlock();
+        }
     }
 
     /**
@@ -1137,6 +1144,17 @@ public class CHOAM implements ConsensusEngine {
     /** The committee that certifies the blocks of the view, for a node that is catching up */
     private Committee committeeOf(Reconfigure view) {
         return new CommitteeSynchronizer(this, validatorsOf(view, params.context(), params.member().getId(), log), log);
+    }
+
+    /**
+     * The committee of the view this node has restored. Until the next reconfiguration this node is no part of it, but
+     * the next committee may be chosen from all the members, and it cannot be formed without the keys of a quorum.
+     */
+    private Committee restoredCommitteeOf(Reconfigure view) {
+        var validators = validatorsOf(view, params.context(), params.member().getId(), log);
+        return new CommitteeSynchronizer(this, validators, log, assemble -> new Client(this, validators,
+                                                                                       viewStateHolder.getNextViewId()).assemble(
+        assemble));
     }
 
     private void restoreFrom(HashedCertifiedBlock block, CheckpointState checkpoint) {

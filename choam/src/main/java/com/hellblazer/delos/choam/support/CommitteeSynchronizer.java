@@ -11,6 +11,7 @@ package com.hellblazer.delos.choam.support;
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.Parameters;
+import com.hellblazer.delos.choam.proto.Assemble;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.Verifier;
@@ -18,6 +19,7 @@ import com.hellblazer.delos.membership.Member;
 import org.slf4j.Logger;
 
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Synchronizer committee implementation for CHOAM synchronization protocol
@@ -28,16 +30,32 @@ public class CommitteeSynchronizer implements Committee {
     private final CHOAM                   choam;
     private final Logger                  log;
     private final Map<Member, Verifier>   validators;
+    private final Consumer<Assemble>      assembly;
 
     public CommitteeSynchronizer(CHOAM choam, Map<Member, Verifier> validators, Logger log) {
+        this(choam, validators, log, _ -> {
+        });
+    }
+
+    /**
+     * @param assembly - what to do when the next committee is being assembled
+     */
+    public CommitteeSynchronizer(CHOAM choam, Map<Member, Verifier> validators, Logger log,
+                                 Consumer<Assemble> assembly) {
         this.choam = choam;
         this.validators = validators;
         this.log = log;
+        this.assembly = assembly;
     }
 
     @Override
     public void accept(HashedCertifiedBlock next) {
         choam.process();
+    }
+
+    @Override
+    public void assemble(Assemble assemble) {
+        assembly.accept(assemble);
     }
 
     @Override
