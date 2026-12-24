@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 import static com.hellblazer.delos.ethereal.TestMembers.carrying;
@@ -293,8 +294,10 @@ public class EpochDealingsTest {
         var node = new Node(size, 0);
         var told = new ArrayList<Integer>();
         node.ethereal.whenHalted(told::add);
-        node.processor().gossip(Gossip.newBuilder().addHaves(have(node.config, 3)).build());
-        assertTrue(requested(node).contains(3), "it does not ask for what was named: " + requested(node));
+        var reply = node.processor().gossip(Gossip.newBuilder().addHaves(have(node.config, 3)).build());
+        assertTrue(reply.getMissingsList().stream().anyMatch(m -> m.getEpoch() == 3),
+                   "it does not ask for what was named");
+        assertFalse(requested(node).contains(3), "it keeps what was named");
 
         node.processor()
             .updateFrom(carrying(node.config, 3,
@@ -342,10 +345,30 @@ public class EpochDealingsTest {
         assertEquals(List.of(), told);
     }
 
-    /** The same through the messages members really send: the one behind hears the number, asks, and is told */
+    /**
+     * The same through the messages members really send: a peer further on starts an exchange, the one behind asks in
+     * its reply for what the peer named, and is told
+     */
     @ParameterizedTest
     @ValueSource(ints = { 4, 7 })
     public void aMemberCutOffForThreeEpochsIsToldOnceItHearsAPeer(int size) throws Exception {
+        leftThreeBehind(size, _ -> {
+        });
+    }
+
+    /**
+     * One message naming an epoch no one has, sent to every member once, is not kept: it neither stands in the way of
+     * the real ones nor is passed on
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void oneBogusFarNameDoesNotHideThatAMemberIsLeftBehind(int size) throws Exception {
+        leftThreeBehind(size, nodes -> nodes.forEach(
+        n -> n.processor().gossip(Gossip.newBuilder().addHaves(have(n.config, 1_000_000)).build())));
+    }
+
+    /** Member 0 hears nothing while the others go through three epochs, then exchanges with one of them */
+    private void leftThreeBehind(int size, Consumer<List<Node>> meanwhile) throws Exception {
         var nodes = new ArrayList<Node>();
         for (var pid = 0; pid < size; pid++) {
             var node = new Node(size, pid);
@@ -373,9 +396,11 @@ public class EpochDealingsTest {
                 return others.stream().allMatch(n -> n.firstUnits(next) == size - 1);
             }, "the others did not all get to epoch " + next);
         }
+        meanwhile.accept(nodes);
 
         until(() -> {
             exchange(cut, others.getFirst());
+            exchange(others.getFirst(), cut);
             return !told.isEmpty();
         }, "the member left behind was not told");
 

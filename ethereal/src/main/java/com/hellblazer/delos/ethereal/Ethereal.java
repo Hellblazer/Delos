@@ -48,6 +48,7 @@ public class Ethereal {
     private static final Logger                          log          = LoggerFactory.getLogger(Ethereal.class);
     // Members this many epochs on have closed the one after ours: they hold the two newest only
     private static final int                             OUT_OF_REACH = 3;
+    private static final int                             MOST_NAMED   = 3; // the epochs an honest peer names
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
@@ -68,7 +69,6 @@ public class Ethereal {
     private final        BiConsumer<Boolean, List<Unit>> toPreblock;
     private final        Verifier[]                      verifiers;
     private volatile     int                             overtaken    = -1; // the epoch a peer was last heard past
-    private volatile     int                             farNamed     = -1; // the last out of reach a peer named
     private volatile     int                             completedAt  = Integer.MAX_VALUE; // the last epoch or before
     private volatile     IntConsumer                     haltedAction = epoch -> {
     };
@@ -199,7 +199,8 @@ public class Ethereal {
 
     /**
      * Set what is told that this member cannot go on producing preblocks, because an epoch was closed before all of it
-     * was ordered here, or because f+1 members are so far on that no one holds the epoch after this member's. It is
+     * was ordered here, or because f+1 members are three or more epochs on and so no longer hold the epoch after this
+     * member's (another, only two on, may still). It is
      * given the epoch this member does not get past, once at most. The member goes on taking part in consensus, and has
      * to get the blocks it lacks some other way. It is called on a thread of the consensus, which may hold its locks: it
      * must not block, or call back into this.
@@ -254,10 +255,6 @@ public class Ethereal {
                 if (isOvertaken(current)) {
                     builder.addHaves(nothingOf(current + 1));
                 }
-                final var far = farNamed;
-                if (isOutOfReach(far, current)) {
-                    builder.addHaves(nothingOf(far));
-                }
                 return builder.build();
             }
 
@@ -281,10 +278,16 @@ public class Ethereal {
                 if (isOvertaken(current)) {
                     builder.addMissings(Missing.newBuilder().setEpoch(current + 1).setHaves(nothingOf(current + 1)));
                 }
-                final var far = farNamed;
-                if (isOutOfReach(far, current)) {
-                    builder.addMissings(Missing.newBuilder().setEpoch(far).setHaves(nothingOf(far)));
-                }
+                // Epochs out of reach which this message names are asked of its sender, in this reply only. A name is no
+                // evidence, and one kept would let a member naming an epoch no one has decide what is asked of the others
+                gossip.getHavesList()
+                      .stream()
+                      .map(Have::getEpoch)
+                      .filter(named -> isOutOfReach(named, current))
+                      .distinct()
+                      .limit(MOST_NAMED)
+                      .forEach(far -> builder.addMissings(
+                      Missing.newBuilder().setEpoch(far).setHaves(nothingOf(far))));
                 return builder.build();
             }
 
@@ -516,9 +519,6 @@ public class Ethereal {
         }
         if (epoch > currentId) {
             overtaken = currentId;
-            if (epoch >= currentId + OUT_OF_REACH) {
-                farNamed = epoch;
-            }
         }
         return null;
     }
