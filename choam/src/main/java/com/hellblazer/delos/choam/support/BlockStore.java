@@ -187,6 +187,9 @@ public interface BlockStore {
      */
     HashedCertifiedBlock getLastBlock();
 
+    /** Have all that was put on the disk itself, so that it outlasts a loss of power and not only the process */
+    void sync();
+
     /**
      * Retrieves the last view (checkpoint) block.
      *

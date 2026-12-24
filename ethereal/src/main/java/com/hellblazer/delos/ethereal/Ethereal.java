@@ -81,6 +81,7 @@ public class Ethereal {
     private              boolean                         closed       = false; // guarded by epochs
     private volatile     List<Unit>                      restored; // while restoring, the units output so far
     private volatile     boolean                         restoring;
+    private volatile     boolean                         stopped;
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
                     Consumer<Integer> newEpochAction, String label, Verifier[] verifiers) {
@@ -296,7 +297,7 @@ public class Ethereal {
             @Override
             public Gossip gossip(Digest context) {
                 final var builder = Gossip.newBuilder();
-                if (restoring) {
+                if (isSilent()) {
                     return builder.build();
                 }
                 final var current = currentEpoch.get();
@@ -312,7 +313,7 @@ public class Ethereal {
             @Override
             public Update gossip(Gossip gossip) {
                 final var builder = Update.newBuilder();
-                if (restoring) {
+                if (isSilent()) {
                     return builder.build();
                 }
                 final var haves = new HashSet<Integer>();
@@ -350,7 +351,7 @@ public class Ethereal {
             @Override
             public Update update(Update update) {
                 final var builder = Update.newBuilder();
-                if (restoring) {
+                if (isSilent()) {
                     return builder.build();
                 }
                 final var haves = new HashMap<Adder, Have>();
@@ -368,7 +369,7 @@ public class Ethereal {
 
             @Override
             public void updateFrom(Update update) {
-                if (restoring) {
+                if (isSilent()) {
                     return;
                 }
                 update.getMissingsList().forEach(missing -> {
@@ -379,6 +380,11 @@ public class Ethereal {
                 });
             }
         };
+    }
+
+    /** Whether this has nothing to say or hear: it has not caught up with its log yet, or has been stopped */
+    private boolean isSilent() {
+        return restoring || stopped;
     }
 
     /** Add what the partner lacks of each epoch to a response which has all else in it */
@@ -460,6 +466,7 @@ public class Ethereal {
         if (!started.compareAndSet(true, false)) {
             return;
         }
+        stopped = true; // what a partner still answers is not for this any more
         log.trace("Stopping Ethereal on: {}", config.logLabel());
         completeIt(currentEpoch.get());
 

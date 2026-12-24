@@ -63,10 +63,15 @@ class CommitteeProcess implements AutoCloseable {
      * @param log             - what the process prints
      */
     CommitteeProcess(File directory, boolean generateGenesis, File log) throws IOException {
+        this(directory, generateGenesis, log, CARDINALITY);
+    }
+
+    CommitteeProcess(File directory, boolean generateGenesis, File log, int cardinality) throws IOException {
         var java = new File(System.getProperty("java.home"), "bin/java").getAbsolutePath();
         process = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
                                      CommitteeProcess.class.getName(), directory.getAbsolutePath(),
-                                     Boolean.toString(generateGenesis)).redirectError(log).start();
+                                     Boolean.toString(generateGenesis), Integer.toString(cardinality)).redirectError(
+        ProcessBuilder.Redirect.appendTo(log)).start();
         commands = new PrintStream(process.getOutputStream(), true, UTF_8);
         Thread.ofVirtual().start(() -> {
             try (var output = new PrintStream(new java.io.FileOutputStream(log, true), true, UTF_8);
@@ -84,15 +89,20 @@ class CommitteeProcess implements AutoCloseable {
     }
 
     public static void main(String[] args) throws Exception {
-        var committee = new Members(new File(args[0]), Boolean.parseBoolean(args[1]));
+        var committee = new Members(new File(args[0]), Boolean.parseBoolean(args[1]),
+                                    Integer.parseInt(args[2]));
         var reader = new BufferedReader(new InputStreamReader(System.in, UTF_8));
         for (var command = reader.readLine(); command != null; command = reader.readLine()) {
             var words = command.split(" ", 2);
             String reply;
             try {
                 reply = switch (words[0]) {
-                    case "start" -> committee.start();
-                    case "active" -> String.valueOf(committee.choams.stream().allMatch(CHOAM::active));
+                    case "start" -> committee.start(words.length == 1 ? "" : words[1]);
+                    case "load" -> committee.load(Integer.parseInt(words[1]));
+                    case "chains" -> committee.chains();
+                    case "split" -> committee.split(Integer.parseInt(words[1]));
+                    case "active" -> String.valueOf(
+                    committee.started.stream().map(committee.choams::get).allMatch(CHOAM::active));
                     case "genesis" -> committee.genesis();
                     case "heights" -> committee.choams.stream().map(CHOAM::currentHeight).toList().toString();
                     case "execute" -> committee.execute(words[1]);
@@ -135,6 +145,14 @@ class CommitteeProcess implements AutoCloseable {
         }
     }
 
+    /** End the process as a crash would, once this many members have the block of a new view and the others do not */
+    void split(int ahead) throws InterruptedException {
+        commands.println("split " + ahead);
+        if (!process.waitFor(90, TimeUnit.SECONDS) || process.exitValue() != 3) {
+            throw new IllegalStateException("Not split, alive: " + process.isAlive() + " replies: " + replies);
+        }
+    }
+
     /** Stop the members, close their stores and end the process */
     void stop() throws InterruptedException {
         ask("stop");
@@ -147,19 +165,20 @@ class CommitteeProcess implements AutoCloseable {
         private final List<CHOAM>           choams  = new ArrayList<>();
         private final List<Router>          routers = new ArrayList<>();
         private final List<SqlStateMachine> states  = new ArrayList<>();
+        private final java.util.TreeSet<Integer> started = new java.util.TreeSet<>();
 
-        private Members(File directory, boolean generateGenesis) throws Exception {
+        private Members(File directory, boolean generateGenesis, int cardinality) throws Exception {
             var entropy = SecureRandom.getInstance("SHA1PRNG");
             entropy.setSeed(new byte[] { 6, 6, 6 });
             var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-            var context = new DynamicContextImpl<Member>(DigestAlgorithm.DEFAULT.getOrigin(), CARDINALITY, 0.2, 3);
+            var context = new DynamicContextImpl<Member>(DigestAlgorithm.DEFAULT.getOrigin(), cardinality, 0.2, 3);
             var members = new ArrayList<SigningMember>();
-            for (int i = 0; i < CARDINALITY; i++) {
+            for (int i = 0; i < cardinality; i++) {
                 members.add(new ControlledIdentifierMember(stereotomy.newIdentifier()));
             }
             members.forEach(context::activate);
             var prefix = UUID.randomUUID().toString();
-            for (int i = 0; i < CARDINALITY; i++) {
+            for (int i = 0; i < cardinality; i++) {
                 var member = members.get(i);
                 var home = new File(directory, "member-" + i);
                 home.mkdirs();
@@ -192,8 +211,8 @@ class CommitteeProcess implements AutoCloseable {
         }
 
         private String execute(String sql) throws Exception {
-            states.getFirst()
-                  .getMutator(choams.getFirst().getSession())
+            states.get(started.first())
+                  .getMutator(choams.get(started.first()).getSession())
                   .execute(Mutator.batch(sql), 3, Duration.ofSeconds(10))
                   .get(60, TimeUnit.SECONDS);
             return "ok";
@@ -207,8 +226,8 @@ class CommitteeProcess implements AutoCloseable {
 
         private String query(String sql) throws Exception {
             var results = new ArrayList<String>();
-            for (var state : states) {
-                try (var connection = state.newConnection(); var statement = connection.createStatement();
+            for (var i : started) {
+                try (var connection = states.get(i).newConnection(); var statement = connection.createStatement();
                      var result = statement.executeQuery(sql)) {
                     result.next();
                     results.add(result.getString(1));
@@ -217,9 +236,75 @@ class CommitteeProcess implements AutoCloseable {
             return results.toString();
         }
 
-        private String start() {
-            routers.forEach(Router::start);
-            choams.forEach(CHOAM::start);
+        // "ok" if no two members have different blocks at a height
+        private String chains() {
+            var known = new java.util.HashMap<Long, Digest>();
+            for (var choam : choams) {
+                var height = choam.currentHeight();
+                for (long h = 0; height != null && h <= height.longValue(); h++) {
+                    var block = choam.getBlockStore().getBlock(ULong.valueOf(h));
+                    var other = block == null ? null : known.putIfAbsent(h, block.hash);
+                    if (other != null && !other.equals(block.hash)) {
+                        return "differ at: " + h;
+                    }
+                }
+            }
+            return "ok";
+        }
+
+        // Insert rows from the id on, one after the other, until the process ends
+        private String load(int from) {
+            Thread.ofVirtual().start(() -> {
+                for (int id = from; ; id++) {
+                    try {
+                        execute("merge into t values (" + id + ")");
+                    } catch (Exception e) {
+                        // a view change cancels what waits
+                    }
+                }
+            });
+            return "loading";
+        }
+
+        // End the process as a crash would, when so many members have the block of a new view and the others do not
+        private String split(int ahead) {
+            var last = new long[choams.size()];
+            for (int i = 0; i < last.length; i++) {
+                last[i] = view(i);
+            }
+            var before = java.util.Arrays.stream(last).max().orElseThrow();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (System.nanoTime() < deadline) {
+                int with = 0;
+                for (int i = 0; i < last.length; i++) {
+                    if (view(i) > before) {
+                        with++;
+                    }
+                }
+                if (with == ahead) {
+                    Runtime.getRuntime().halt(3);
+                }
+                if (with > ahead) { // missed it, the next one then
+                    before = java.util.stream.IntStream.range(0, last.length).mapToLong(this::view).max().orElseThrow();
+                }
+                Thread.onSpinWait();
+            }
+            return "no split";
+        }
+
+        // the height of the last view block the member has stored
+        private long view(int i) {
+            var view = choams.get(i).getBlockStore().getLastView();
+            return view == null ? -1 : view.height().longValue();
+        }
+
+        // all members, or those of the numbers
+        private String start(String numbers) {
+            var starting = numbers.isEmpty() ? java.util.stream.IntStream.range(0, choams.size()).boxed().toList()
+                                             : java.util.Arrays.stream(numbers.split(",")).map(Integer::valueOf).toList();
+            starting.forEach(i -> routers.get(i).start());
+            starting.forEach(i -> choams.get(i).start());
+            started.addAll(starting);
             return "started";
         }
 

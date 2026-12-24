@@ -264,6 +264,7 @@ public class CHOAM implements ConsensusEngine {
 
                 @Override
                 public void entered(Digest viewId) {
+                    store.sync(); // the log of the view before is needed until the block of this one is there to stay
                     consensusRecords.entered(viewId);
                 }
             }

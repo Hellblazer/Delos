@@ -578,6 +578,11 @@ public class MVBlockStore implements BlockStore {
         }
     }
 
+    @Override
+    public void sync() {
+        blocks.store.sync();
+    }
+
     private <T> T transactionally(Callable<T> action) throws ExecutionException {
         try {
             T result = action.call();
