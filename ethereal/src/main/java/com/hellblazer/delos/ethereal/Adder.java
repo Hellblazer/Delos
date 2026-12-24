@@ -21,6 +21,7 @@ import com.hellblazer.delos.utils.Entropy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.InstantSource;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -113,6 +114,7 @@ public class Adder {
     private static final int                        MAX_COLLECTION_SIZE = 100_000; // Prevent DoS via collection exhaustion
     private static final int                        DEFAULT_CACHE_SIZE = 10_000;  // CRITICAL (Delos-0s4b): Bound signature caches
 
+    private final        InstantSource              clock; // ages the waiting units
     private final        Map<Digest, Set<Short>>    commits         = new TreeMap<>();
     private final        Config                     conf;
     private final        Dag                        dag;
@@ -150,6 +152,12 @@ public class Adder {
 
     public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
                  BlacklistStore blacklistStore, EtherealMetrics metrics) {
+        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, InstantSource.system());
+    }
+
+    Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
+          BlacklistStore blacklistStore, EtherealMetrics metrics, InstantSource clock) {
+        this.clock = clock;
         this.epoch = epoch;
         this.dag = dag;
         this.conf = conf;
@@ -291,7 +299,7 @@ public class Adder {
             assert u.creator() == conf.pid();
             round = u.height();
             log.trace("Producing unit: {}:{} on: {}", u.hash(), u, conf.logLabel());
-            final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
+            final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s(), clock);
             waiting.put(wpu.hash(), wpu);
             checkIfMissing(wpu);
             prevote(wpu);
@@ -639,7 +647,7 @@ public class Adder {
             return;
         }
 
-        wpu = new Waiting(preunit, u);
+        wpu = new Waiting(preunit, u, clock);
 
         if (!validateParents(wpu)) {
             failed.add(digest);

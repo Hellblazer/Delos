@@ -20,8 +20,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,6 +37,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class StaleUnitProposedAgainTest {
     private static final int TIMEOUT_MILLIS = 1000;
+
+    /** Time passes only when a test says so */
+    private final AtomicLong now = new AtomicLong();
 
     private Adder adder;
     private Dag   dag;
@@ -62,7 +67,7 @@ public class StaleUnitProposedAgainTest {
                            .build();
         dag = new DagImpl(config, 0);
         adder = new Adder(0, dag, 1024 * 1024, config, new HashSet<Digest>(), null,
-                          new BlacklistStore.InMemoryBlacklistStore());
+                          new BlacklistStore.InMemoryBlacklistStore(), null, () -> Instant.ofEpochMilli(now.get()));
         unit = PreUnit.newFreeUnit((short) 1, 0, new Unit[4], 0, ByteString.copyFromUtf8("data"),
                                    DigestAlgorithm.DEFAULT, members.get(1));
         other = PreUnit.newFreeUnit((short) 1, 0, new Unit[4], 0, ByteString.copyFromUtf8("other"),
@@ -71,7 +76,7 @@ public class StaleUnitProposedAgainTest {
 
     /** The timeout forgets that the unit is waiting, not that its creator made one at that height */
     @Test
-    public void noSecondUnitAtTheSameHeightIsPrevotedAfterATimeout() throws Exception {
+    public void noSecondUnitAtTheSameHeightIsPrevotedAfterATimeout() {
         propose();
         timeOut();
         try {
@@ -85,7 +90,7 @@ public class StaleUnitProposedAgainTest {
     }
 
     @Test
-    public void prevotesRecordedBeforeAreCounted() throws Exception {
+    public void prevotesRecordedBeforeAreCounted() {
         propose();
         adder.prevote(unit.hash(), (short) 1);
         timeOut();
@@ -97,7 +102,7 @@ public class StaleUnitProposedAgainTest {
     }
 
     @Test
-    public void aCommittedUnitIsStillOutput() throws Exception {
+    public void aCommittedUnitIsStillOutput() {
         propose();
         adder.prevote(unit.hash(), (short) 1);
         adder.prevote(unit.hash(), (short) 2);
@@ -110,7 +115,7 @@ public class StaleUnitProposedAgainTest {
     }
 
     @Test
-    public void commitsRecordedBeforeAreCounted() throws Exception {
+    public void commitsRecordedBeforeAreCounted() {
         propose();
         timeOut();
         adder.commit(unit.hash(), (short) 1);
@@ -124,8 +129,9 @@ public class StaleUnitProposedAgainTest {
         adder.propose(unit.hash(), unit.toPreUnit_s());
     }
 
-    private void timeOut() throws InterruptedException {
-        Thread.sleep(TIMEOUT_MILLIS + 100);
+    private void timeOut() {
+        now.addAndGet(TIMEOUT_MILLIS + 1);
         adder.runTimeoutCheck();
+        assertFalse(adder.getWaiting().containsKey(unit.hash()), "setup: the unit is not dropped");
     }
 }

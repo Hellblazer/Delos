@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.ethereal;
 
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -42,7 +43,8 @@ public class Waiting implements Comparable<Waiting> {
      * Used to detect Byzantine withholding - if unit waits too long for parents,
      * timeout triggers recovery mechanism (broadcast request to peers).
      */
-    private final    long                   arrivedAt      = System.currentTimeMillis();
+    private final    InstantSource          clock;
+    private final    long                   arrivedAt;
 
     /**
      * CASCADE FAILURE RECOVERY (Delos-7p41): Transient failure tracking to avoid
@@ -56,6 +58,12 @@ public class Waiting implements Comparable<Waiting> {
     }
 
     public Waiting(PreUnit pu, PreUnit_s serialized) {
+        this(pu, serialized, InstantSource.system());
+    }
+
+    Waiting(PreUnit pu, PreUnit_s serialized, InstantSource clock) {
+        this.clock = clock;
+        this.arrivedAt = clock.millis();
         this.pu = pu;
         this.serialized = serialized;
     }
@@ -201,7 +209,7 @@ public class Waiting implements Comparable<Waiting> {
      * @return true if unit has been waiting longer than timeoutMs
      */
     public boolean isStaleAfterMillis(long timeoutMs) {
-        return System.currentTimeMillis() - arrivedAt > timeoutMs;
+        return clock.millis() - arrivedAt > timeoutMs;
     }
 
     /**

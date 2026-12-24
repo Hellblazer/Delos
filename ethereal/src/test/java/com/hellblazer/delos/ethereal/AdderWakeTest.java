@@ -20,8 +20,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,8 +35,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author hal.hildebrand
  */
 public class AdderWakeTest {
-    // wide enough apart that a stalled JVM does not age the child past the timeout with its parent
     private static final int TIMEOUT_MILLIS = 4000;
+
+    /** Time passes only when a test says so */
+    private final AtomicLong now = new AtomicLong();
 
     private List<SigningMember> members;
     private Dag                 dag;
@@ -62,7 +66,7 @@ public class AdderWakeTest {
                            .build();
         dag = new DagImpl(config, 0);
         adder = new Adder(0, dag, 1024 * 1024, config, new HashSet<Digest>(), null,
-                          new BlacklistStore.InMemoryBlacklistStore());
+                          new BlacklistStore.InMemoryBlacklistStore(), null, () -> Instant.ofEpochMilli(now.get()));
 
         // level 0 complete, and level 1 without member 1's unit
         d0 = unit(0, 0);
@@ -104,7 +108,7 @@ public class AdderWakeTest {
     }
 
     @Test
-    public void aChildOfADroppedAndReofferedParentIsWoken() throws InterruptedException {
+    public void aChildOfADroppedAndReofferedParentIsWoken() {
         var own1 = unit(0, 1, d0, d2, d3);
         adder.produce(own1);
         var u = unit(1, 2, a1, a2, a3);
@@ -115,11 +119,11 @@ public class AdderWakeTest {
         deliver(b2);
         deliver(b3);
         adder.produce(unit(0, 2, own1, a2, a3));
-        Thread.sleep(TIMEOUT_MILLIS * 3 / 4);
+        now.addAndGet(TIMEOUT_MILLIS * 3 / 4);
         var c = unit(2, 3, u, b2, b3);
         propose(c);
         prevotes(c); // a child of u
-        Thread.sleep(TIMEOUT_MILLIS * 3 / 8);
+        now.addAndGet(TIMEOUT_MILLIS * 3 / 8);
         adder.runTimeoutCheck(); // u is stale, c is not
         assertTrue(!adder.getWaiting().containsKey(u.hash()) && adder.getWaiting().containsKey(c.hash()),
                    "setup: u dropped and c kept: " + adder.getWaiting().values());
