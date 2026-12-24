@@ -8,6 +8,7 @@
 package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.Dag.DagImpl;
@@ -17,8 +18,11 @@ import com.hellblazer.delos.ethereal.linear.Extender;
 import com.hellblazer.delos.ethereal.linear.TimingRound;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
 import com.hellblazer.delos.ethereal.proto.Gossip;
+import com.hellblazer.delos.ethereal.proto.Have;
 import com.hellblazer.delos.ethereal.proto.Missing;
+import com.hellblazer.delos.ethereal.proto.PreUnit_s;
 import com.hellblazer.delos.ethereal.proto.Update;
+import com.hellblazer.delos.utils.Entropy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,6 +35,11 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
+ * A member opens epoch e+1 when it reaches the end of e itself and deals its first unit of e+1, or when f+1 members
+ * have dealt theirs: no f members, lying or not, can move it on. It matters because a member stops taking the units of e
+ * once it is in e+1. The proof that e has ended, which a dealing carries, is checked but protects nothing with the
+ * default {@link WeakThresholdKey}, which accepts any.
+ *
  * @author hal.hildebrand
  */
 public class Ethereal {
@@ -42,6 +51,7 @@ public class Ethereal {
     private final        ThreadPoolExecutor              consumer;
     private final        Creator                         creator;
     private final        AtomicInteger                   currentEpoch = new AtomicInteger(-1);
+    private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
     private final        Map<Integer, epoch>             epochs       = new ConcurrentHashMap<>();
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
     private final        Queue<Unit>                     lastTiming;
@@ -52,6 +62,7 @@ public class Ethereal {
     private final        BiConsumer<Boolean, List<Unit>> toPreblock;
     private final        Verifier[]                      verifiers;
     private volatile     boolean                         completeIt   = false;
+    private volatile     int                             overtaken    = -1; // the epoch a peer was last heard past
     private              boolean                         closed       = false; // guarded by epochs
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
@@ -183,6 +194,9 @@ public class Ethereal {
                       .stream()
                       .filter(e -> e.getKey() >= current)
                       .forEach(e -> builder.addHaves(e.getValue().adder().have()));
+                if (isOvertaken(current)) {
+                    builder.addHaves(nothingOf(current + 1));
+                }
                 return builder.build();
             }
 
@@ -204,6 +218,9 @@ public class Ethereal {
                       .filter(e -> !haves.contains(e.getKey()))
                       .forEach(e -> builder.addMissings(
                       Missing.newBuilder().setEpoch(e.getKey()).setHaves(e.getValue().adder().have())));
+                if (isOvertaken(current)) {
+                    builder.addMissings(Missing.newBuilder().setEpoch(current + 1).setHaves(nothingOf(current + 1)));
+                }
                 return builder.build();
             }
 
@@ -212,7 +229,7 @@ public class Ethereal {
                 final var builder = Update.newBuilder();
                 final var current = currentEpoch.get();
                 update.getMissingsList().forEach(missing -> {
-                    var epoch = retreiveEpoch(missing.getEpoch());
+                    var epoch = epochFor(missing);
                     if (epoch != null) {
                         final var adder = epoch.adder();
                         if (epoch.id() >= current) {
@@ -229,7 +246,7 @@ public class Ethereal {
                 final var current = currentEpoch.get();
                 update.getMissingsList().forEach(missing -> {
                     if (missing.getEpoch() >= current) {
-                        var epoch = retreiveEpoch(missing.getEpoch());
+                        var epoch = epochFor(missing);
                         if (epoch != null) {
                             epoch.adder().updateFrom(missing);
                         }
@@ -406,6 +423,7 @@ public class Ethereal {
             epochs.put(epoch, e);
             prev = epochs.remove(epoch - 2);
             currentEpoch.set(epoch);
+            dealers.clear();
         }
         log.trace("new epoch created: {} on: {}", epoch, config.logLabel());
         if (prev != null) {
@@ -418,7 +436,7 @@ public class Ethereal {
     }
 
     /**
-     * newEpoch creates and returns a new epoch object with the given EpochID. If the epoch already exists, return it.
+     * The epoch of this id, if it is open. A peer naming a later one opens nothing, except epoch 0 where there is none.
      */
     private epoch retreiveEpoch(int epoch) {
         final var currentId = currentEpoch.get();
@@ -426,18 +444,89 @@ public class Ethereal {
         if (e != null && epoch == e.id()) {
             return e;
         }
-        if (e == null && epoch == currentId + 1) {
+        if (e == null && currentId == -1 && epoch == 0) {
             // CRITICAL: Delegate to newEpoch() to ensure currentEpoch is updated
-            // and newEpochAction callback is invoked. This fixes the bug where
-            // epochs advanced via gossip bypassed the callback, preventing termination.
+            // and newEpochAction callback is invoked.
             return newEpoch(epoch);
+        }
+        if (epoch > currentId) {
+            overtaken = currentId;
         }
         return null;
     }
 
     /**
+     * The epoch a peer's message is for. A message for the epoch after the current one opens it only if it, with those
+     * before it, carries the first units of f+1 members; then the whole of it is taken. Until then nothing of it is kept
+     * but who dealt, and nothing is marked failed, so gossip brings it again.
+     */
+    private epoch epochFor(Missing missing) {
+        final var id = missing.getEpoch();
+        final var open = retreiveEpoch(id);
+        if (open != null || id != currentEpoch.get() + 1) {
+            return open;
+        }
+        // signatures are verified outside the lock
+        final var dealt = missing.getUnitsList().stream().mapToInt(u -> dealerOf(u, id)).filter(c -> c >= 0).toArray();
+        synchronized (epochs) {
+            if (closed || id != currentEpoch.get() + 1) {
+                return epochs.get(id);
+            }
+            for (var creator : dealt) {
+                dealers.set(creator);
+            }
+            if (dealers.cardinality() <= Dag.threshold(config.nProc())) {
+                return null;
+            }
+        }
+        return newEpoch(id);
+    }
+
+    /** The member whose signed first unit of the epoch this is, or -1 */
+    private int dealerOf(PreUnit_s u, int epoch) {
+        final var id = PreUnit.decode(u.getId());
+        final var creator = id.creator();
+        if (id.height() != 0 || id.epoch() != epoch || creator < 0 || creator >= config.nProc()
+        || blacklistStore.isBlacklisted(creator) || u.toByteString().size() > maxSerializedSize) {
+            return -1;
+        }
+        // Unlike the Adder, which takes a unit where there is no verifier for its creator, this counts none
+        if (verifiers == null || creator >= verifiers.length || verifiers[creator] == null) {
+            return -1;
+        }
+        try {
+            final var unit = PreUnit.from(u, config.digestAlgorithm());
+            return unit.verify(verifiers) && EpochProofBuilder.epochProof(unit, config.WTKey()) ? creator : -1;
+        } catch (RuntimeException e) {
+            log.debug("Malformed dealing from: {} of epoch: {} on: {}", creator, epoch, config.logLabel(), e);
+            return -1;
+        }
+    }
+
+    /**
+     * Whether a peer has named an epoch after the current one. If so this member asks for the next: by that it gets the
+     * dealings which open it, also from a peer which is further on and no longer names it.
+     */
+    private boolean isOvertaken(int current) {
+        return current >= 0 && overtaken == current;
+    }
+
+    /** What a member which holds nothing of an epoch says it has of it, so that a peer sends all it has */
+    private static Have nothingOf(int epoch) {
+        final var none = new DigestBloomFilter(Entropy.nextBitsStreamLong(), 1, 0.01).toBff();
+        return Have.newBuilder()
+                   .setEpoch(epoch)
+                   .setHaveCommits(none)
+                   .setHavePreVotes(none)
+                   .setHaveUnits(none)
+                   .build();
+    }
+
+    /**
      * retrieveEpoch returns an epoch for the given preunit. If the preunit comes from a future epoch, it is checked for
-     * new epoch proof.
+     * new epoch proof. Only this member's own units come this way: its dealing opens the next epoch. With the default
+     * {@link WeakThresholdKey} the proof check verifies nothing; what keeps a peer from moving this member on is the f+1
+     * dealings of {@link #epochFor}.
      */
     private epoch retrieveEpoch(PreUnit pu) {
         var epochId = pu.epoch();

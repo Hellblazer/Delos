@@ -112,10 +112,11 @@ public class WaitingBoundsTest {
                                    .addMissings(Missing.newBuilder().setEpoch(0).addUnits(child.toPreUnit_s()))
                                    .build());
         var first = TestMembers.adder(ethereal, 0);
-        processor.gossip(haveOf(config, 1));
+        processor.updateFrom(TestMembers.carrying(config, 1, TestMembers.dealings(members, 1, 1, 2)));
         assertTrue(first.getWaiting().containsKey(child.hash()), "setup: the unit is not waiting in epoch 0");
 
-        processor.gossip(haveOf(config, 2)); // epoch 0 is retired
+        // epoch 0 is retired
+        processor.updateFrom(TestMembers.carrying(config, 2, TestMembers.dealings(members, 2, 1, 2)));
 
         assertTrue(first.getWaiting().isEmpty() && first.getMissing().isEmpty());
     }

@@ -66,7 +66,7 @@ public class EpochCreatedOnceTest {
         assertEquals(List.of(0), opened);
     }
 
-    /** Gossip creates epoch 1 while this node's first unit of it is looking the epoch up */
+    /** Others' dealings create epoch 1 while this node's first unit of it is looking the epoch up */
     @Test
     @Timeout(60)
     public void ownUnitIsKeptWhenItsEpochIsCreatedDuringTheLookup() throws Exception {
@@ -74,7 +74,7 @@ public class EpochCreatedOnceTest {
         var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setSigner(members.get(0)).build();
         var ethereal = new Ethereal(config, 1024 * 1024, mock(DataSource.class), (_, _) -> {
         }, _ -> {
-        }, "race", new Verifier[4]);
+        }, "race", members.toArray(Verifier[]::new));
         var armed = new AtomicBoolean();
         var victim = Thread.currentThread();
         var epochs = new ConcurrentHashMap<Integer, Object>() {
@@ -83,7 +83,7 @@ public class EpochCreatedOnceTest {
                 var found = super.get(key);
                 if (Thread.currentThread() == victim && found == null && Integer.valueOf(1).equals(key)
                 && armed.compareAndSet(true, false)) {
-                    gossipAndWait(ethereal, gossip(config, 1));
+                    dealtByOthersAndWait(ethereal, config, members);
                 }
                 return found;
             }
@@ -109,23 +109,32 @@ public class EpochCreatedOnceTest {
     @Test
     @Timeout(60)
     public void noEpochIsCreatedAfterStop() throws Exception {
-        var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setSigner(members().get(0)).build();
+        var members = members();
+        var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setSigner(members.get(0)).build();
         var opened = new CopyOnWriteArrayList<Integer>();
         var ethereal = new Ethereal(config, 1024 * 1024, mock(DataSource.class), (_, _) -> {
-        }, opened::add, "stopped", new Verifier[4]);
+        }, opened::add, "stopped", members.toArray(Verifier[]::new));
         ethereal.start();
         ethereal.stop();
 
-        gossipAndWait(ethereal, gossip(config, 1)); // a peer's message which was on its way
+        dealtByOthersAndWait(ethereal, config, members); // peers' messages which were on their way
 
         assertEquals(List.of(0), opened);
     }
 
     private static void gossipAndWait(Ethereal ethereal, Gossip gossip) {
+        andWait(() -> ethereal.processor().gossip(gossip));
+    }
+
+    /** A peer brings the dealings of two other members of epoch 1, which open it */
+    private static void dealtByOthersAndWait(Ethereal ethereal, Config config, List<SigningMember> members) {
+        andWait(() -> ethereal.processor()
+                              .updateFrom(TestMembers.carrying(config, 1, TestMembers.dealings(members, 1, 1, 2))));
+    }
+
+    private static void andWait(Runnable receive) {
         var thrown = new CopyOnWriteArrayList<Throwable>();
-        var thread = Thread.ofPlatform()
-                           .uncaughtExceptionHandler((_, t) -> thrown.add(t))
-                           .start(() -> ethereal.processor().gossip(gossip));
+        var thread = Thread.ofPlatform().uncaughtExceptionHandler((_, t) -> thrown.add(t)).start(receive);
         try {
             thread.join(30_000);
         } catch (InterruptedException e) {
