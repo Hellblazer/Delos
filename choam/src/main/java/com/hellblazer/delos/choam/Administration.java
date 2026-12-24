@@ -223,8 +223,10 @@ abstract class Administration implements Committee {
                 t.fs.addListener(() -> {
                     try {
                         t.fs.get();
-                        members.remove(t.m);
-                        joined.incrementAndGet();
+                        // A member asked again because it was slow can answer more than once
+                        if (members.remove(t.m)) {
+                            joined.incrementAndGet();
+                        }
                         log.trace("Joined with: {} view: {} diadem: {} on: {}", t.m.getId(),
                                   Digest.from(inView.getId()), Digest.from(view.getDiadem()),
                                   choam.params().member().getId());
