@@ -1094,17 +1094,10 @@ public class CHOAM implements ConsensusEngine {
         }
         log.info("Resuming view: {} height: {} at block: {} members: {} of: {} on: {}", view.hash, view.height(),
                  currentHeight(), present, joins.size(), params.member().getId());
-        try {
-            reconfigCoordinator.resume(view);
-            if (getNextView().member().getConsensusKey().equals(ConsensusRecords.keyOf(view, params.member().getId()))) {
-                rotateViewKeys(); // stopped as this view began
-            }
-        } catch (Throwable t) {
-            log.error("Cannot resume view: {} on: {}", view.hash, params.member().getId(), t);
-            transitions.fail();
-            return true;
+        transitions.resume();
+        if (committeeState.getCommittee() == null) {
+            return true; // failed
         }
-        transitions.resumed();
         transitions.combine();
         // The others may not have been given this member's key for the next view
         for (var next = stored(view.height().add(1)); next != null; next = stored(next.height().add(1))) {
@@ -1115,6 +1108,15 @@ public class CHOAM implements ConsensusEngine {
         }
         catchUp();
         return true;
+    }
+
+    /** Take up the committee of the restored view, as part of the transition out of recovery */
+    public void resumeCommittee() {
+        var view = blockChainState.getView();
+        reconfigCoordinator.resume(view);
+        if (getNextView().member().getConsensusKey().equals(ConsensusRecords.keyOf(view, params.member().getId()))) {
+            rotateViewKeys(); // stopped as this view began
+        }
     }
 
     private HashedCertifiedBlock stored(ULong height) {

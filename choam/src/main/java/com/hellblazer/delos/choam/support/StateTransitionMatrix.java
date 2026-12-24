@@ -162,8 +162,8 @@ public class StateTransitionMatrix {
             "Queue blocks during synchronization (loopback)"
         );
 
-        add(RECOVERING, OPERATIONAL, "resumed",
-            snapshot -> snapshot.started() && snapshot.hasCommittee(),
+        add(RECOVERING, OPERATIONAL, "resume",
+            snapshot -> snapshot.started() && snapshot.hasGenesis() && snapshot.hasView(),
             (pre, post) -> post.hasGenesis() && post.hasView() && post.fsmState().equals("OPERATIONAL"),
             "Go on with the stored chain: RECOVERING → OPERATIONAL"
         );
@@ -255,7 +255,7 @@ public class StateTransitionMatrix {
         addProtocolFailureTransition("regenerated");
         addProtocolFailureTransition("rotateViewKeys");
         addProtocolFailureTransition("start");
-        addProtocolFailureTransition("resumed");
+        addProtocolFailureTransition("resume");
         addProtocolFailureTransition("synchd");
         addProtocolFailureTransition("synchronizationFailed");
         addProtocolFailureTransition("synchronizing");

@@ -294,8 +294,8 @@ class CommitteeProcess implements AutoCloseable {
 
         // the height of the last view block the member has stored
         private long view(int i) {
-            var view = choams.get(i).getBlockStore().getLastView();
-            return view == null ? -1 : view.height().longValue();
+            var view = choams.get(i).blockChainState().getView().height();
+            return view == null ? -1 : view.longValue();
         }
 
         // all members, or those of the numbers

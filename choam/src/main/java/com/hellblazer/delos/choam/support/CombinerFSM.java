@@ -133,6 +133,11 @@ public class CombinerFSM implements Combine {
     }
 
     @Override
+    public void resume() {
+        choam.resumeCommittee();
+    }
+
+    @Override
     public void recover(HashedCertifiedBlock anchor) {
         choam.requireRecoverable(anchor); // before the committee is replaced
         choam.committeeState().setCommittee(new GenesisFormation(choam, log));
