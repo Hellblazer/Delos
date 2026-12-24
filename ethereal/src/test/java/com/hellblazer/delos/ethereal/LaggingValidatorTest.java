@@ -55,19 +55,8 @@ public class LaggingValidatorTest {
     }
 
     @ParameterizedTest
-    @CsvSource({ "4, AS_SENT", "4, SHUFFLED", "4, VOTES_FIRST" })
+    @CsvSource({ "4, AS_SENT", "4, SHUFFLED", "4, VOTES_FIRST", "5, AS_SENT", "5, SHUFFLED", "5, VOTES_FIRST" })
     public void catchesUpAndOrdersWhatTheOthersDid(int size, Delivery delivery) throws Exception {
-        catchUp(size, delivery, true);
-    }
-
-    /** The dag alone: a committee of five orders nothing, lagging or not, as its units have fewer parents than a vote needs */
-    @ParameterizedTest
-    @CsvSource({ "5, AS_SENT", "5, SHUFFLED", "5, VOTES_FIRST" })
-    public void catchesUpWithTheUnits(int size, Delivery delivery) throws Exception {
-        catchUp(size, delivery, false);
-    }
-
-    private void catchUp(int size, Delivery delivery, boolean orders) throws Exception {
         members = TestMembers.of(size);
         for (var pid = 0; pid < size; pid++) {
             all.add(new Validator(pid));
@@ -80,7 +69,7 @@ public class LaggingValidatorTest {
 
         var before = late.height();
         for (var i = 0; i < 100 && !(lowest(others) >= before + LAG
-                                     && (!orders || others.getFirst().preblocks.size() > late.preblocks.size())); i++) {
+                                     && others.getFirst().preblocks.size() > late.preblocks.size()); i++) {
             round(others, late, Delivery.AS_SENT);
         }
         assertTrue(lowest(others) >= before + LAG, "setup: the others did not go on");
@@ -88,7 +77,7 @@ public class LaggingValidatorTest {
         var missed = others.getFirst().units().keySet();
         assertFalse(late.units().keySet().containsAll(missed));
         var ordered = List.copyOf(others.getFirst().preblocks);
-        assertEquals(orders, ordered.size() > late.preblocks.size(), "setup: what was ordered meanwhile");
+        assertTrue(ordered.size() > late.preblocks.size(), "setup: nothing was ordered meanwhile");
 
         if (delivery == Delivery.VOTES_FIRST) {
             for (var i = 0; i < 2; i++) {
@@ -106,7 +95,7 @@ public class LaggingValidatorTest {
 
         // It makes units again, and the others build on them
         var own = late.heightOf(late.pid);
-        var goal = orders ? ordered.size() + 3 : 0;
+        var goal = ordered.size() + 3;
         for (var i = 0; i < 100 && !(all.stream().allMatch(v -> v.preblocks.size() >= goal)
                                      && others.stream().allMatch(v -> v.heightOf(late.pid) > own)); i++) {
             round(all, late, then);
