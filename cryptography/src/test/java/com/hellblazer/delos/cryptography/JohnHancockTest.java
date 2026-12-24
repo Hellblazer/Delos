@@ -10,13 +10,38 @@ package com.hellblazer.delos.cryptography;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.security.KeyPair;
+import java.security.SecureRandom;
+import java.util.stream.Stream;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * @author hal.hildebrand
  */
 public class JohnHancockTest {
+
+    @Test
+    public void onlyTheSignaturesThatDoNotVerifyAreFilteredOut() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var keys = Stream.generate(() -> SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)).limit(3).toList();
+        var message = "a message".getBytes();
+        var signature = new Signer.SignerImpl(keys.stream().map(KeyPair::getPrivate).toList(), ULong.MIN).sign(message);
+        var publicKeys = Verifier.DefaultVerifier.mapped(keys.stream().map(KeyPair::getPublic).toList());
+        publicKeys.put(1, SignatureAlgorithm.DEFAULT.generateKeyPair(entropy).getPublic());
+
+        var filtered = signature.filter(SigningThreshold.unweighted(2), publicKeys, new ByteArrayInputStream(message));
+
+        assertTrue(filtered.verified());
+        assertEquals(2, filtered.validating());
+        assertArrayEquals(new byte[][] { signature.getBytes()[0], {}, signature.getBytes()[2] },
+                          filtered.filtered().getBytes());
+        assertEquals(filtered.filtered(), JohnHancock.from(filtered.filtered().toSig()));
+    }
 
     @Test
     public void everySignatureOfASigIsKept() {
