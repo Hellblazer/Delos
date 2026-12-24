@@ -57,10 +57,15 @@ class Binding {
     private final        Node                                    node;
     private final        Parameters                              params;
     private final        List<Seed>                              seeds;
+    /** Rounds with the same introductions. One of them may have left, or be lying, so ask the seeds for others */
+    private static final int                                     ROUNDS_PER_SEEDING = 3;
+
     private final        View                                    view;
     private final        ScheduledExecutorService                scheduler;
 
     private final        AtomicInteger                            reseedDepth = new AtomicInteger(0);
+    // Over all the introductions this member has been given
+    private final        AtomicInteger                            rounds      = new AtomicInteger(0);
 
     public Binding(View view, List<Seed> seeds, Duration duration, DynamicContext<Participant> context,
                    CommonCommunications<Entrance, Service> approaches, Node node, Parameters params,
@@ -224,12 +229,15 @@ class Binding {
     private void tally(Gateway g, Member member, CompletableFuture<Bound> gateway, HashMultiset<Bootstrapping> trusts,
                        Set<SignedNote> iss, Digest v, int majority, CompletableFuture<Boolean> complete,
                        AtomicInteger remaining) {
+        if (complete.isDone()) {
+            return;
+        }
         var offered = new Bootstrapping(g.getTrust());
-        // Notes that cannot be read are refused here, as those of the first of several like it stand for all
+        // Notes that cannot be read are refused here, as the notes of all that agree are used
         offered.successors.forEach(sn -> new NoteWrapper(sn, digestAlgo));
-        var initialSeedSet = new HashSet<>(iss);
-        initialSeedSet.addAll(g.getInitialSeedSetList());
-        initialSeedSet.forEach(sn -> new NoteWrapper(sn, digestAlgo));
+        g.getInitialSeedSetList().forEach(sn -> new NoteWrapper(sn, digestAlgo));
+        iss.addAll(g.getInitialSeedSetList());
+        trusts.elementSet().stream().filter(offered::equals).forEach(e -> e.successors.addAll(offered.successors));
         trusts.add(offered);
         log.trace("Initial seed set count: {} view: {} from: {} on: {}", g.getInitialSeedSetCount(), v, member.getId(),
                   node.getId());
@@ -242,8 +250,7 @@ class Binding {
                           .orElse(null);
         if (trust != null) {
             var bound = new Bound(trust.crown,
-                                  trust.successors.stream().map(sn -> new NoteWrapper(sn, digestAlgo)).toList(),
-                                  initialSeedSet.stream().map(sn -> new NoteWrapper(sn, digestAlgo)).toList());
+                                  membersOf(trust.crown, trust.successors), membersOf(trust.crown, iss));
             if (gateway.complete(bound)) {
                 log.info("Gateway acquired: {} context: {} on: {}", trust.diadem, this.context.getId(), node.getId());
             }
@@ -258,6 +265,14 @@ class Binding {
                                                                         .toList(), this.context.getId(), node.getId());
             dec(complete, remaining);
         }
+    }
+
+    /** One gateway alone may have sent a note, so those of others than the members of the view are left out */
+    private List<NoteWrapper> membersOf(HexBloom crown, Set<SignedNote> notes) {
+        return notes.stream()
+                    .map(sn -> new NoteWrapper(sn, digestAlgo))
+                    .filter(nw -> crown.contains(nw.getId()))
+                    .toList();
     }
 
     private void gatewaySRE(Digest v, Entrance link, StatusRuntimeException sre, AtomicInteger abandon,
@@ -347,7 +362,17 @@ class Binding {
                 if (metrics != null && startNanos > 0) {
                     metrics.recordSeedDuration(System.nanoTime() - startNanos);
                 }
-                join(r, view, duration);
+                try {
+                    join(r, view, duration);
+                } catch (RuntimeException e) {
+                    log.warn("Unusable redirect to view: {} on: {}", view, node.getId(), e);
+                    if (rounds.incrementAndGet() > params.joinRetries()) {
+                        giveUp(view);
+                        return;
+                    }
+                    scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(this::seeding, log)),
+                                       params.retryDelay().toNanos(), TimeUnit.NANOSECONDS);
+                }
             }, log));
         };
     }
@@ -368,10 +393,7 @@ class Binding {
         gateway.whenComplete(view.join(duration, joinStartNanos));
 
         var regate = new AtomicReference<Runnable>();
-        var retries = new AtomicInteger();
-
-        HashMultiset<Bootstrapping> trusts = HashMultiset.create();
-        HashSet<SignedNote> initialSeedSet = new HashSet<>();
+        var asked = new AtomicInteger();
 
         final var cardinality = redirect.getCardinality();
 
@@ -388,10 +410,14 @@ class Binding {
         final var join = join(v);
         var scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         regate.set(() -> {
-            log.info("Round: {} formally joining view: {} on: {}", retries.get(), v, node.getId());
+            log.info("Round: {} formally joining view: {} on: {}", rounds.get(), v, node.getId());
             if (!view.started.get()) {
+                scheduler.shutdown();
                 return;
             }
+            // Of this round only: an answer to an earlier one may still arrive
+            final HashMultiset<Bootstrapping> trusts = HashMultiset.create();
+            final var initialSeedSet = new HashSet<SignedNote>();
             var complete = new CompletableFuture<Boolean>();
             final var abandon = new AtomicInteger();
             complete.whenComplete((success, error) -> {
@@ -405,28 +431,28 @@ class Binding {
                     reseedDepth.set(0); // Reset on successful join
                     return;
                 }
-                var trustsSummary = trusts.entrySet()
+                if (!view.started.get()) {
+                    scheduler.shutdown();
+                    return;
+                }
+                List<String> trustsSummary;
+                int answers;
+                synchronized (trusts) {
+                    answers = trusts.size();
+                    trustsSummary = trusts.entrySet()
                                           .stream()
                                           .map(e -> "%s x %s".formatted(e.getElement().diadem, e.getCount()))
                                           .toList();
-                log.info("Join unsuccessful - expected view: {} abandoned: {} majority: {} trusts.size: {} trusts: {} on: {}",
-                         v, abandon.get(), majority, trusts.size(), trustsSummary, node.getId());
-
-                // Check if we're stuck with stale observers (no progress)
-                if (trusts.isEmpty() && abandon.get() > 0) {
-                    log.info("No progress (trusts empty, abandons: {}), forcing reseed for view: {} on: {}", abandon.get(), v, node.getId());
-                    // Force reseed when making no progress with current introductions
-                    abandon.set(majority);
                 }
-                // Check if we need to reseed due to stale observers (OUT_OF_RANGE)
-                if (abandon.get() >= majority) {
+                log.info("Join unsuccessful - expected view: {} abandoned: {} majority: {} of: {} trusts: {} on: {}", v,
+                         abandon.get(), majority, sample.size(), trustsSummary, node.getId());
+
+                if (abandon.get() >= majority || (answers == 0 && abandon.get() > 0)) {
+                    // The introductions are stale
                     final int depth = reseedDepth.incrementAndGet();
                     if (depth > params.maxReseedDepth()) {
-                        log.warn(
-                        "Abandoning Gateway view: {} abandons: {} reseed depth: {} exceeds max: {} giving up on: {}", v,
-                        abandon.get(), depth, params.maxReseedDepth(), node.getId());
                         scheduler.shutdown();
-                        reseedDepth.set(0); // Reset for next attempt
+                        giveUp(v);
                         return;
                     }
                     // Reseed with backoff to allow gossip propagation
@@ -435,35 +461,32 @@ class Binding {
                     // Increased exponential cap from 3 to 5 to give more time at higher reseed depths
                     final long reseedBaseDelay = params.retryDelay().toNanos() * 2;
                     final long reseedExponentialDelay = reseedBaseDelay * (1L << Math.min(depth - 1, 5));
-                    final long reseedDelayWithJitter = Entropy.nextBitsStreamLong(reseedExponentialDelay);
-                    log.info("Abandoning Gateway view: {} abandons: {} >= majority: {} reseeding (depth: {}) after backoff: {}ms on: {}",
-                             v, abandon.get(), majority, depth, TimeUnit.NANOSECONDS.toMillis(reseedDelayWithJitter), node.getId());
-                    trusts.clear();
-                    initialSeedSet.clear();
-                    scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> seeding(), log)),
-                                       reseedDelayWithJitter, TimeUnit.NANOSECONDS);
+                    reseed(scheduler, v, reseedExponentialDelay);
                     return;
                 }
-                abandon.set(0);
-                if (retries.get() < params.joinRetries()) {
-                    final int currentRetry = retries.incrementAndGet();
-                    // Moderate exponential backoff: baseDelay * 2^min(retry-1, 3) with jitter
-                    // Capped at 8x base delay to prevent excessive wait times
-                    // retry 1-3: 1x, 2x, 4x, then stays at 8x
-                    final long exponentialDelay = params.retryDelay().toNanos() * (1L << Math.min(currentRetry - 1, 3));
-                    final long delayWithJitter = Entropy.nextBitsStreamLong(exponentialDelay);
-                    log.info("Failed to join view: {} retry: {} out of: {} backoff: {}ms on: {}", v, currentRetry,
-                             params.joinRetries(), TimeUnit.NANOSECONDS.toMillis(delayWithJitter), node.getId());
-                    trusts.clear();
-                    initialSeedSet.clear();
-                    scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(regate.get(), log)),
-                                       delayWithJitter, TimeUnit.NANOSECONDS);
-                } else {
+                final int round = rounds.incrementAndGet();
+                if (round > params.joinRetries()) {
                     scheduler.shutdown();
-                    log.error("Failed to join view: {} cannot obtain majority Gateway on: {}", view, node.getId());
-                    view.stop();
+                    giveUp(v);
+                    return;
                 }
+                // Moderate exponential backoff: baseDelay * 2^min(round-1, 3) with jitter
+                // Capped at 8x base delay to prevent excessive wait times
+                final long exponentialDelay = params.retryDelay().toNanos() * (1L << Math.min(round - 1, 3));
+                if (sample.size() < majority || asked.incrementAndGet() >= ROUNDS_PER_SEEDING) {
+                    reseed(scheduler, v, exponentialDelay);
+                    return;
+                }
+                final long delayWithJitter = Entropy.nextBitsStreamLong(exponentialDelay);
+                log.info("Failed to join view: {} retry: {} out of: {} backoff: {}ms on: {}", v, round,
+                         params.joinRetries(), TimeUnit.NANOSECONDS.toMillis(delayWithJitter), node.getId());
+                scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(regate.get(), log)), delayWithJitter,
+                                   TimeUnit.NANOSECONDS);
             });
+            if (sample.isEmpty()) {
+                complete.complete(false);
+                return;
+            }
             var remaining = new AtomicInteger(sample.size());
             redirecting.iterate((link) -> join(v, link, gateway, join, abandon, complete),
                                 (futureSailor, _, _, member) -> join(member, gateway, futureSailor, trusts,
@@ -473,27 +496,29 @@ class Binding {
                                         return;
                                     }
                                     if (abandon.get() >= majority) {
-                                        final int depth = reseedDepth.incrementAndGet();
-                                        if (depth > params.maxReseedDepth()) {
-                                            log.warn(
-                                            "Continuation: Abandoning view: {} abandons: {} reseed depth: {} exceeds max: {} giving up on: {}",
-                                            v, abandon.get(), depth, params.maxReseedDepth(), node.getId());
-                                            scheduler.shutdown();
-                                            reseedDepth.set(0);
-                                            complete.completeExceptionally(
-                                            new TimeoutException("Failed Join - reseed depth exceeded"));
-                                            return;
-                                        }
-                                        log.debug(
-                                        "Abandoning Gateway view: {} abandons: {} majority: {} reseeding (depth: {}) on: {}",
-                                        v, abandon.get(), majority, depth, node.getId());
-                                        scheduler.shutdown();
-                                        complete.completeExceptionally(new TimeoutException("Failed Join"));
-                                        seeding();
+                                        complete.complete(false);
                                     }
                                 }, params.retryDelay());
         });
         regate.get().run();
+    }
+
+    /** The member will not join: stopping the view tells whoever waits for it */
+    private void giveUp(Digest v) {
+        log.error("Failed to join view: {} rounds: {} reseed depth: {} cannot obtain majority Gateway on: {}", v,
+                  rounds.get(), reseedDepth.get(), node.getId());
+        view.stop();
+    }
+
+    /** Ask the seeds for the current view and other introductions, within the delay */
+    private void reseed(ScheduledExecutorService scheduler, Digest v, long delay) {
+        final long delayWithJitter = Entropy.nextBitsStreamLong(delay);
+        log.info("Abandoning Gateway view: {} reseeding (depth: {} round: {}) after backoff: {}ms on: {}", v,
+                 reseedDepth.get(), rounds.get(), TimeUnit.NANOSECONDS.toMillis(delayWithJitter), node.getId());
+        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(this::seeding, log)), delayWithJitter,
+                           TimeUnit.NANOSECONDS);
+        // what is scheduled already still runs
+        scheduler.shutdown();
     }
 
     private ListenableFuture<Gateway> join(Digest v, Entrance link, CompletableFuture<Bound> gateway, Join join,
@@ -560,7 +585,8 @@ class Binding {
                 return false;
 
             Bootstrapping that = (Bootstrapping) o;
-            return diadem.equals(that.diadem);
+            // the crowns alone leave the cardinality and the membership to whoever answers first
+            return diadem.equals(that.diadem) && crown.toHexBloome().equals(that.crown.toHexBloome());
         }
 
         @Override

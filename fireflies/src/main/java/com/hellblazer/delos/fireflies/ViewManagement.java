@@ -785,7 +785,7 @@ public class ViewManagement {
     }
 
     boolean joined() {
-        return onJoined.isDone();
+        return onJoined.isDone() && !onJoined.isCompletedExceptionally();
     }
 
     /**
@@ -952,7 +952,8 @@ public class ViewManagement {
             // Three-tier observer selection with conditional batch fallback
             // Use batch members only if batch is small or mixed with stable observers
             // Reject large batches with no stable observers to prevent circular dependency deadlock
-            final int TARGET_INTRODUCTIONS = 3;
+            // A joiner needs a quorum of them to answer, so one for each ring lets a minority fail
+            final int TARGET_INTRODUCTIONS = Math.max(3, context.getRingCount());
             List<Digest> selectedObservers = new ArrayList<>();
             String tierUsed;
 
@@ -1045,6 +1046,14 @@ public class ViewManagement {
                            .setRings(context.getRingCount())
                            .build();
         });
+    }
+
+    /** The view has stopped: if it had not joined, it never will */
+    void stopped() {
+        final var current = onJoined;
+        if (current != null) {
+            current.completeExceptionally(new CancellationException("View stopped before it joined: " + node.getId()));
+        }
     }
 
     void start(CompletableFuture<Void> onJoin, boolean bootstrap) {

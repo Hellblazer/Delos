@@ -82,7 +82,7 @@ public class BindingTrustTest {
         entropy.setSeed(new byte[] { 8, 8, 8 });
         var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
         var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 6; i++) {
             members.add(new ControlledIdentifierMember(stereotomy.newIdentifier()));
         }
         executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -91,7 +91,7 @@ public class BindingTrustTest {
         var gateway = router(prefix, node);
         context = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(0.1).setCardinality(CARDINALITY).build();
         view = new View(context, node, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
-                        Parameters.newBuilder().setRetryDelay(Duration.ofMillis(10)).build(), gateway,
+                        Parameters.newBuilder().setRetryDelay(Duration.ofMillis(10)).setJoinRetries(20).build(), gateway,
                         DigestAlgorithm.DEFAULT, null);
         joined = new CompletableFuture<>();
     }
@@ -123,6 +123,62 @@ public class BindingTrustTest {
         assertEquals(List.of(offered), asked.stream().distinct().toList());
     }
 
+    /**
+     * Every introduction has to answer, and one of them has left. The seed knows others by then.
+     */
+    @Test
+    public void aMemberThatIsGoneDoesNotKeepOthersOut() throws Exception {
+        var seed = members.get(1);
+        var gone = members.get(2);
+        var gateways = members.subList(3, 6);
+        var view = Stream.concat(Stream.of(members.getFirst()), gateways.stream()).toList();
+        var diadem = HexBloom.construct(view.size(), view.stream().map(ControlledIdentifierMember::getId),
+                                        this.view.bootstrapView(), 2);
+        var requests = new AtomicInteger();
+        serve(seed, (_, _) -> {
+        }, () -> {
+            var introduced = requests.incrementAndGet() == 1 ? List.of(gone, gateways.get(0), gateways.get(1)) : gateways;
+            return Redirect.newBuilder()
+                           .setView(diadem.compactWrapped().toDigeste())
+                           .setCardinality(view.size())
+                           .setRings(10)
+                           .setBootstrap(true)
+                           .addAllIntroductions(introduced.stream().map(m -> note(m, offered)).toList())
+                           .build();
+        });
+        serve(gone, (_, response) -> response.onError(Status.UNAVAILABLE.asRuntimeException()),
+              Redirect::getDefaultInstance);
+        for (var gateway : gateways) {
+            serve(gateway, (_, response) -> {
+                response.onNext(JoinResponse.newBuilder()
+                                            .setGateway(Gateway.newBuilder()
+                                                               .addAllInitialSeedSet(
+                                                               gateways.stream().map(m -> note(m, offered)).toList())
+                                                               .setTrust(BootstrapTrust.newBuilder()
+                                                                                       .addSuccessors(
+                                                                                       note(gateway, offered))
+                                                                                       .setDiadem(
+                                                                                       diadem.toHexBloome())))
+                                            .build());
+                response.onCompleted();
+            }, Redirect::getDefaultInstance);
+        }
+        this.view.start(joined, Duration.ofMillis(10), List.of(seedOf(seed)));
+
+        joined.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(diadem.compactWrapped(), this.view.getCurrentViewId());
+    }
+
+    @Test
+    public void givingUpIsReported() {
+        introduce(false, new CopyOnWriteArrayList<>());
+
+        assertTrue(Utils.waitForCondition(30_000, () -> joined.isDone()), "still waiting to join");
+
+        assertTrue(joined.isCompletedExceptionally());
+        assertFalse(view.started.get());
+    }
+
     @Test
     public void seedingEndsWhenTheViewIsStopped() throws Exception {
         var requests = new AtomicInteger();
@@ -141,6 +197,7 @@ public class BindingTrustTest {
         Thread.sleep(500);
 
         assertEquals(settled, requests.get(), "seed requests after the view was stopped");
+        assertTrue(joined.isCompletedExceptionally(), "nobody is told that the member will not join");
     }
 
     /**

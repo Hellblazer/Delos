@@ -259,6 +259,8 @@ public class View {
     /**
      * Start the View. This does nothing if the View is already started.
      *
+     * @param onJoin completed when the member has joined, or exceptionally if the View stops before that. The View stops
+     *               itself when it cannot join.
      * @throws IllegalStateException if the View has been stopped
      */
     public void start(CompletableFuture<Void> onJoin, Duration d, List<Seed> seedpods) {
@@ -293,11 +295,18 @@ public class View {
     /**
      * Start the View. This does nothing if the View is already started.
      *
+     * @param onJoin run when the member has joined, and not at all if the View stops before that
      * @throws IllegalStateException if the View has been stopped
      */
     public void start(Runnable onJoin, Duration d, List<Seed> seedpods) {
         final var futureSailor = new CompletableFuture<Void>();
-        futureSailor.whenComplete((v, t) -> onJoin.run());
+        futureSailor.whenComplete((_, t) -> {
+            if (t == null) {
+                onJoin.run();
+            } else {
+                log.warn("Did not join: {} on: {}", context.getId(), node.getId(), t);
+            }
+        });
         start(futureSailor, d, seedpods);
     }
 
@@ -331,6 +340,7 @@ public class View {
         observations.clear();
         cancelTimers();
         viewManagement.clear();
+        viewManagement.stopped();
     }
 
     @Override
