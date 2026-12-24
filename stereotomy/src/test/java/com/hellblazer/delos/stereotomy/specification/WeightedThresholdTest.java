@@ -16,6 +16,7 @@ import com.hellblazer.delos.stereotomy.event.InceptionEvent;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.KeyConfigurationDigester;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
@@ -63,9 +64,23 @@ public class WeightedThresholdTest {
     @Test
     public void tooLittleWeightIsRefused() {
         // the first two of the keys sign
-        assertNotNull(new MemKERL(DigestAlgorithm.DEFAULT).append(inception(weighted("1/2", "1/2", "1/2"), 2)));
-        var event = inception(weighted("1/4", "1/4", "1/2"), 2);
-        assertThrows(InvalidKeyEventException.class, () -> new MemKERL(DigestAlgorithm.DEFAULT).append(event));
+        var signer = signer(2);
+        for (var enough : List.of(true, false)) {
+            var event = inception(enough ? weighted("1/2", "1/2", "1/2") : weighted("1/4", "1/4", "1/2"), 3);
+            var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+            var state = kerl.append(event);
+            var next = new ProtobufEventFactory().interaction(InteractionSpecification.newBuilder()
+                                                                                      .setLastEvent(state.getCoordinates())
+                                                                                      .setIdentifier(state.getIdentifier())
+                                                                                      .setSigner(signer)
+                                                                                      .setPriorEventDigest(state.getDigest())
+                                                                                      .build());
+            if (enough) {
+                assertNotNull(kerl.append(next));
+            } else {
+                assertThrows(InvalidKeyEventException.class, () -> kerl.append(next));
+            }
+        }
     }
 
     @Test
@@ -93,14 +108,16 @@ public class WeightedThresholdTest {
     }
 
     private InceptionEvent inception(SigningThreshold threshold, int signing) {
-        var signer = new Signer.SignerImpl(keys.subList(0, signing).stream().map(KeyPair::getPrivate).toList(),
-                                           ULong.MIN);
         var specification = IdentifierSpecification.newBuilder()
                                                    .setKeys(keys.stream().map(KeyPair::getPublic).toList())
                                                    .setNextKeys(List.of(keys.getFirst().getPublic()))
                                                    .setSigningThreshold(threshold)
-                                                   .setSigner(signer)
+                                                   .setSigner(signer(signing))
                                                    .build();
         return new ProtobufEventFactory().inception(Identifier.NONE, specification);
+    }
+
+    private Signer signer(int signing) {
+        return new Signer.SignerImpl(keys.subList(0, signing).stream().map(KeyPair::getPrivate).toList(), ULong.MIN);
     }
 }

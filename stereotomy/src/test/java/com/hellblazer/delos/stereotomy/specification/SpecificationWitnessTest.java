@@ -15,6 +15,7 @@ import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
@@ -61,12 +62,13 @@ public class SpecificationWitnessTest {
         var identifier = stereotomy.newIdentifier(IdentifierSpecification.newBuilder().setWitnesses(witnesses));
         var specification = RotationSpecification.newBuilder();
         for (int i = 0; i < 2; i++) {
-            assertNotNull(identifier.rotate(specification));
+            identifier.rotate(specification);
+            assertEquals(ULong.valueOf(i + 1), identifier.getSequenceNumber());
             assertEquals(witnesses, identifier.getWitnesses());
             assertEquals(2, identifier.getWitnessThreshold());
             assertEquals(1, identifier.getKeys().size());
         }
-        assertNotNull(identifier.rotate(RotationSpecification.newBuilder().setWitnessThreshold(3)));
+        identifier.rotate(RotationSpecification.newBuilder().setWitnessThreshold(3));
         assertEquals(3, identifier.getWitnessThreshold());
     }
 

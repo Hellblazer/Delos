@@ -14,12 +14,12 @@ import liquibase.Liquibase;
 import liquibase.database.core.H2Database;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import org.h2.jdbc.JdbcConnection;
+import org.jooq.exception.DataAccessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Properties;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -77,9 +77,9 @@ public class EdgeTest {
         oracle.map(a, b).get();
         oracle.map(b, c).get();
 
-        assertThrows(ExecutionException.class, () -> oracle.map(a, a).get());
-        assertThrows(ExecutionException.class, () -> oracle.map(b, a).get());
-        assertThrows(ExecutionException.class, () -> oracle.map(c, a).get(), "by way of b");
+        assertThrows(DataAccessException.class, () -> oracle.map(a, a).get());
+        assertThrows(DataAccessException.class, () -> oracle.map(b, a).get());
+        assertThrows(DataAccessException.class, () -> oracle.map(c, a).get(), "by way of b");
     }
 
     @Test
@@ -114,6 +114,24 @@ public class EdgeTest {
         oracle.add(reader.assertion(ns.object("4", member))).get();
         assertTrue(oracle.check(reader.assertion(ns.object("3", member))));
         assertFalse(oracle.check(reader.assertion(ns.object("1", member))));
+    }
+
+    @Test
+    public void removingAMappingOfObjectsIsNotUndoneByThoseOfSubjects() throws Exception {
+        for (int i = 1; i < 4; i++) {
+            oracle.map(ns.object("" + i, member), ns.object("" + (i + 1), member)).get();
+        }
+        // the same ids as the objects
+        for (int i = 1; i < 4; i++) {
+            oracle.map(subject("" + i), subject("" + (i + 1))).get();
+        }
+        var reader = subject("reader");
+        oracle.add(reader.assertion(ns.object("4", member))).get();
+        assertTrue(oracle.check(reader.assertion(ns.object("1", member))));
+
+        oracle.remove(ns.object("2", member), ns.object("3", member)).get();
+        assertFalse(oracle.check(reader.assertion(ns.object("1", member))));
+        assertTrue(oracle.check(reader.assertion(ns.object("3", member))));
     }
 
     private Subject subject(String name) {
