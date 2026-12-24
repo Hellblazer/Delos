@@ -21,6 +21,7 @@ import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.proto.EventCoords;
 import com.hellblazer.delos.stereotomy.event.proto.Sealed;
+import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
@@ -44,6 +45,7 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.sql.Connection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -253,6 +255,24 @@ abstract public class UniKERL implements DigestKERL {
                 append(context, event);
             });
         });
+    }
+
+    /**
+     * The {@code stereotomy.appendValidations} SQL alias: {@link #appendValidations} for a change that reaches the
+     * database through consensus
+     *
+     * @param serialized the bytes of a {@code Validations} message
+     */
+    public static void appendValidationsCall(Connection connection, byte[] serialized)
+    throws InvalidProtocolBufferException {
+        var validations = Validations.parseFrom(serialized);
+        // the order of the message, so every replica inserts the rows in the same order
+        var signatures = new LinkedHashMap<EventCoordinates, JohnHancock>();
+        validations.getValidationsList()
+                   .forEach(v -> signatures.put(EventCoordinates.from(v.getValidator()),
+                                                JohnHancock.from(v.getSignature())));
+        appendValidations(DSL.using(connection, SQLDialect.H2),
+                          EventCoordinates.from(validations.getCoordinates()), signatures);
     }
 
     public static byte[] appendEvent(Connection connection, byte[] event, String ilk, int digestCode) {

@@ -41,4 +41,10 @@
                 referencedTableSchemaName="stereotomy"/>
 
     </changeSet>
+    <changeSet author="hhildebrand" id="uni-kerl-2-validations">
+        <sql>create
+        alias IF NOT EXISTS stereotomy.appendValidations for
+            "com.hellblazer.delos.stereotomy.db.UniKERL.appendValidationsCall"
+        </sql>
+    </changeSet>
 </databaseChangeLog>

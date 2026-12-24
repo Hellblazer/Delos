@@ -43,7 +43,7 @@ public class ScriptTest {
         SqlStateMachine.CallService service = mock(SqlStateMachine.CallService.class);
         machine.register("foo", service);
         machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
-        Connection connection = machine.newConnection();
+        Connection connection = machine.connection();
         createAndInsert(connection);
         connection.commit();
         Txn txn = Txn.newBuilder()
@@ -77,7 +77,7 @@ public class ScriptTest {
         SqlStateMachine machine = new SqlStateMachine("jdbc:h2:mem:test_script", new Properties(),
                                                       new File("target/chkpoints"));
         machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
-        Connection connection = machine.newConnection();
+        Connection connection = machine.connection();
         createAndInsert(connection);
         connection.commit();
         Txn txn = Txn.newBuilder()

@@ -547,6 +547,13 @@
       "type": "com.hellblazer.delos.stereotomy.db.UniKERL",
       "methods": [
         {
+          "name": "appendValidationsCall",
+          "parameterTypes": [
+            "java.sql.Connection",
+            "byte[]"
+          ]
+        },
+        {
           "name": "appendEvent",
           "parameterTypes": [
             "java.sql.Connection",

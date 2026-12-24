@@ -51,8 +51,10 @@ The  __Oracle__  interface provides the following API:
 * read(Relation, Object...) - return subjects with direct access to the objects, filtered by relation predicate
 * read(Subject...) - return objects with direct access from the subjects
 * read(Relation, Subject...) - return objects with direct access from the subjects, filtered by relation predicate
-* expand(Object...) - return subjects with transitive and direct access to the objects
-* expand(Relation, Object...) - return subjects with transitive and direct access to the objects
+* expand(Object) - return the subjects with direct or transitive access to the object: those `check` accepts
+* expand(Relation, Object) - the same, only subjects with that relation
+* expand(Subject) - return the objects the subject has direct or transitive access to
+* expand(Relation, Subject) - the same, only objects with that relation
 * add(T) where T in {Object, Relation, Subject, Assertion) - Add the entity
 * delete(T) where T in {Object, Relation, Subject, Assertion) - Delete the entity
 * map(A, B) where A,B in {Object, Relation, Subject} - Map and create all inferred mappings from entity A to entity B
