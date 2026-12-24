@@ -64,7 +64,11 @@ public class GossipConnectionReleaseTest {
                                                                             executor);
                 comms.start();
                 gateway.start();
-                var context = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(0.1).setCardinality(4).build();
+                DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
+                                                                    .setBias(3)
+                                                                    .setpByz(0.1)
+                                                                    .setCardinality(4)
+                                                                    .build();
                 var view = new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
                                     Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
                 views.add(view);
