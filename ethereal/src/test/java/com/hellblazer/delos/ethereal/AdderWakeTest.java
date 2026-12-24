@@ -103,6 +103,31 @@ public class AdderWakeTest {
         assertBothOutput(u, c);
     }
 
+    @Test
+    public void aChildOfADroppedAndReofferedParentIsWoken() throws InterruptedException {
+        var own1 = unit(0, 1, d0, d2, d3);
+        adder.produce(own1);
+        var u = unit(1, 2, a1, a2, a3);
+        propose(u);
+        prevotes(u); // waits for a1
+        var b2 = unit(2, 2, own1, a2, a3);
+        var b3 = unit(3, 2, own1, a2, a3);
+        deliver(b2);
+        deliver(b3);
+        adder.produce(unit(0, 2, own1, a2, a3));
+        Thread.sleep(TIMEOUT_MILLIS * 3 / 4);
+        var c = unit(2, 3, u, b2, b3);
+        propose(c);
+        prevotes(c); // a child of u
+        Thread.sleep(TIMEOUT_MILLIS * 3 / 8);
+        adder.runTimeoutCheck(); // u is stale, c is not
+        assertTrue(!adder.getWaiting().containsKey(u.hash()) && adder.getWaiting().containsKey(c.hash()),
+                   "setup: u dropped and c kept: " + adder.getWaiting().values());
+        propose(u);
+
+        assertBothOutput(u, c);
+    }
+
     /** Deliver the missing a1 and the commits of both */
     private void assertBothOutput(Unit parent, Unit child) {
         deliver(a1);

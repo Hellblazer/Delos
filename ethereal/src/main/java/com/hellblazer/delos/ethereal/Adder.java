@@ -745,6 +745,7 @@ public class Adder {
             }
 
             // Remove stale units
+            var dropped = new ArrayList<Waiting>();
             for (var hash : staleUnits) {
                 var staleUnit = waiting.remove(hash);
                 if (staleUnit != null) {
@@ -753,7 +754,21 @@ public class Adder {
                     // Also remove from waitingForRound if present
                     waitingForRound.remove(hash);
                     // unitsByCreatorHeight keeps it: the unit is dropped, the fact that its creator made it is not
+                    dropped.add(staleUnit);
                 }
+            }
+
+            // A child still held was waiting for a dropped unit to be output. It misses that unit now, and is linked to
+            // it again when it is offered and prevoted again, as the child of any parent not yet seen is
+            for (var parent : dropped) {
+                for (var child : parent.children()) {
+                    if (waiting.get(child.hash()) == child) {
+                        child.decWaiting();
+                        child.incMissing();
+                        registerMissing(parent.id(), child);
+                    }
+                }
+                parent.clearChildren();
             }
 
             return null;
