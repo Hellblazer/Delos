@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 
 import static org.mockito.Mockito.*;
@@ -99,6 +100,8 @@ public class CombinerFSMResynchronizationTest {
 
     private void start(int restarts) {
         when(choam.asyncOperationState().getBootstrapRestarts()).thenReturn(restarts);
+        when(choam.getCurrentState()).thenReturn(Combine.Mercantile.RECOVERING);
+        when(choam.membersReportAChain()).thenReturn(CompletableFuture.completedFuture(false));
         transitions.start(); // RECOVERING
     }
 

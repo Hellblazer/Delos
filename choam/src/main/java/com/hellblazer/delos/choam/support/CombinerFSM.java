@@ -141,6 +141,28 @@ public class CombinerFSM implements Combine {
         choam.rotateViewKeys();
     }
 
+    /**
+     * Hearing no block is not evidence that there is no chain: a quiet group makes few. A genesis is formed only when no
+     * member reports one. Otherwise this member keeps waiting for a block of that chain.
+     */
+    private void formGenesisUnlessThereIsAChain(int activeCount, int required) {
+        choam.membersReportAChain().whenComplete((reported, t) -> {
+            if (!choam.controlState().isStarted() || choam.getCurrentState() != Combine.Mercantile.RECOVERING) {
+                return;
+            }
+            if (t != null || reported) {
+                log.info("A chain exists, not forming a genesis: waiting for a block of it on: {}",
+                         choam.params().member().getId(), t);
+                awaitSynchronization();
+            } else if (choam.committeeState().compareAndSetCommittee(null, new GenesisFormation(choam, log))) {
+                log.info(
+                "Quorum achieved, triggering regeneration. members: {} required: {} forming Genesis committee on: {}",
+                activeCount, required, choam.params().member().getId());
+                choam.transitionsRegenerate();
+            }
+        });
+    }
+
     private void synchronizationFailed() {
         choam.cancelSynchronization();
         if (choam.asyncOperationState().getBootstrapRestarts() > 0 && choam.committeeState().getCommittee() == null) {
@@ -152,14 +174,12 @@ public class CombinerFSM implements Combine {
         var activeCount = memberContext.size();
         var count = choam.context().getRingCount();
         if (choam.params().generateGenesis() && activeCount >= choam.context().getRingCount()) {
-            if (choam.committeeState().getCommittee() == null && choam.committeeState().compareAndSetCommittee(null, new GenesisFormation(choam, log))) {
-                log.info(
-                "Quorum achieved, triggering regeneration. members: {} required: {} forming Genesis committee on: {}",
-                activeCount, count, choam.params().member().getId());
-                choam.transitionsRegenerate();
+            final var c = choam.committeeState().getCommittee();
+            if (c == null) {
+                formGenesisUnlessThereIsAChain(activeCount, count);
             } else {
                 log.info("Quorum achieved, members: {} required: {} existing committee: {} on: {}", activeCount,
-                         count, choam.committeeState().getCommittee().getClass().getSimpleName(), choam.params().member().getId());
+                         count, c.getClass().getSimpleName(), choam.params().member().getId());
             }
         } else {
             final var c = choam.committeeState().getCommittee();

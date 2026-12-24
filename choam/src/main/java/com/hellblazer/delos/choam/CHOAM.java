@@ -20,6 +20,7 @@ import com.hellblazer.delos.choam.fsm.Combine.Mercantile;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.proto.SubmitResult.Result;
 import com.hellblazer.delos.choam.support.*;
+import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.choam.support.CheckpointManagerImpl;
 import com.hellblazer.delos.choam.support.Bootstrapper.SynchronizedState;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock.NullBlock;
@@ -1016,6 +1017,32 @@ public class CHOAM implements ConsensusEngine {
     @Override
     public void restore(HashedCertifiedBlock checkpoint) throws IllegalStateException {
         stateRestorer.restore(checkpoint);
+    }
+
+    /**
+     * Ask the other members whether there is a chain, which is whether they have a genesis block. One report is enough: a
+     * faulty member which makes one up keeps a new group from forming, as it can anyway by taking no part, since genesis
+     * needs every member.
+     */
+    public CompletableFuture<Boolean> membersReportAChain() {
+        var others = params.context()
+                           .allMembers()
+                           .filter(m -> !m.getId().equals(params.member().getId()))
+                           .toList();
+        if (others.isEmpty()) {
+            return CompletableFuture.completedFuture(false);
+        }
+        var reported = new CompletableFuture<Boolean>();
+        var request = Synchronize.newBuilder().setHeight(0).build();
+        new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
+                            scheduler).iterate(link -> link.sync(request), (reply, _, _, _) -> {
+            if (reply.map(Initial::hasGenesis).orElse(false)) {
+                reported.complete(true);
+                return false;
+            }
+            return true;
+        }, () -> reported.complete(false), params.gossipDuration());
+        return reported;
     }
 
     /** The committee that certifies the blocks of the view, for a node that is catching up */

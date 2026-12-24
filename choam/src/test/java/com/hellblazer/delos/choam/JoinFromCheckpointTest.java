@@ -69,6 +69,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -494,6 +495,39 @@ public class JoinFromCheckpointTest {
         assertFails(List.of(LATEST + 1L));
     }
 
+    /**
+     * A member restarted with nothing, in a quiet group: it hears no block for longer than it waits before forming a
+     * genesis. The members report a chain, so it keeps waiting for a block of it.
+     */
+    @Test
+    public void formsNoGenesisWhileMembersReportAChain() {
+        params.setGenerateGenesis(true);
+        var asked = new AtomicInteger();
+        voters.values().forEach(v -> v.initial = i -> {
+            asked.incrementAndGet();
+            return i;
+        });
+        joinWith(List.of());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 || regenerating()), joiner.logState());
+        assertFalse(regenerating(), "formed a genesis beside the chain of the members: " + joiner.logState());
+
+        joiner.blockChainState().addPending(block(LAST)); // the next block of the group
+        assertReplayedFrom(LATEST);
+    }
+
+    /** A new group: no member has a chain to report, so they form one */
+    @Test
+    public void formsAGenesisWhenNoMemberReportsAChain() {
+        params.setGenerateGenesis(true);
+        voters.values().forEach(v -> v.initial = _ -> Initial.getDefaultInstance());
+        joinWith(List.of());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::regenerating), joiner.logState());
+    }
+
+    private boolean regenerating() {
+        return joiner.getCurrentState() == Mercantile.REGENERATING;
+    }
+
     /** A node that is refused recovery, since it has no block to recover from, goes on with the bootstrap it is in */
     @Test
     public void refusedRecoveryLeavesTheBootstrapAlone() throws Exception {
@@ -781,7 +815,7 @@ public class JoinFromCheckpointTest {
                                                                   .setRestorer(this::restore)
                                                                   .build()));
         blocks.forEach(b -> assertTrue(joiner.blockChainState().addPending(b)));
-        offered = blocks.getLast();
+        offered = blocks.isEmpty() ? null : blocks.getLast();
         joiner.start();
     }
 
