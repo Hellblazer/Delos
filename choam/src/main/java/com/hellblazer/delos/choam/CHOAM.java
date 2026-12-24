@@ -52,6 +52,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.nio.ByteBuffer;
 import java.security.KeyPair;
 import java.util.*;
 import java.util.concurrent.*;
@@ -1029,7 +1030,8 @@ public class CHOAM implements ConsensusEngine {
     /**
      * What gossip knows a block by, whatever the order of its certifications. It covers all of the block and each
      * certification: gossip drops a message whose hash it already has, so a forgery with the hash of the genuine block
-     * would keep that from arriving.
+     * would keep that from arriving. The digests of the certifications are digested once more and not combined with an
+     * exclusive or, since certifications can be made up that give any value that way.
      */
     private Digest gossipHash(ByteString any) {
         CertifiedBlock cb;
@@ -1038,10 +1040,15 @@ public class CHOAM implements ConsensusEngine {
         } catch (InvalidProtocolBufferException e) {
             return params.digestAlgorithm().digest(any);
         }
-        return cb.getCertificationsList()
-                 .stream()
-                 .map(cert -> params.digestAlgorithm().digest(cert.toByteString()))
-                 .reduce(HashedBlock.hash(cb.getBlock(), params.digestAlgorithm()), Digest::xor);
+        var digests = new ArrayList<ByteBuffer>();
+        digests.add(HashedBlock.hash(cb.getBlock(), params.digestAlgorithm()).toByteBuffer());
+        cb.getCertificationsList()
+          .stream()
+          .map(cert -> params.digestAlgorithm().digest(cert.toByteString()))
+          .sorted()
+          .map(Digest::toByteBuffer)
+          .forEach(digests::add);
+        return params.digestAlgorithm().digest(digests);
     }
 
     /**

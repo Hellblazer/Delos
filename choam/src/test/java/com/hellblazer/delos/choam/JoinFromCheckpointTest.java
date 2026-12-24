@@ -604,6 +604,64 @@ public class JoinFromCheckpointTest {
         assertAppliesGenuineHead();
     }
 
+    /**
+     * A forger picks certifications whose digests combine to those of the genuine ones. With the exclusive or, any 256
+     * bit value can be had from a few hundred certifications of its own making.
+     */
+    @Test
+    public void acceptsGenuineBlockGossipedWithForgedCombination() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        transaction();
+        var genuine = head.certifiedBlock;
+        var target = genuine.getCertificationsList()
+                            .stream()
+                            .map(c -> ALGO.digest(c.toByteString()))
+                            .reduce(Digest::xor)
+                            .orElseThrow();
+        gossip(genuine.toBuilder().clearCertifications().addAllCertifications(combiningTo(target)).build());
+        gossiped.add(genuine);
+        assertAppliesGenuineHead();
+    }
+
+    /** Certifications by nobody, the digests of which have this exclusive or. Solves for it by elimination */
+    private static List<Certification> combiningTo(Digest target) {
+        var candidates = IntStream.range(0, ALGO.digestLength() * 8 + 64)
+                                  .mapToObj(i -> Certification.newBuilder()
+                                                              .setId(ALGO.digest("nobody " + i).toDigeste())
+                                                              .build())
+                                  .toList();
+        // by the highest bit of the combined digest: that digest, and the candidates it is combined from
+        var basis = new TreeMap<Integer, Map.Entry<BitSet, BitSet>>();
+        for (int i = 0; i < candidates.size(); i++) {
+            var digest = BitSet.valueOf(ALGO.digest(candidates.get(i).toByteString()).getLongs());
+            var from = new BitSet();
+            from.set(i);
+            reduce(digest, from, basis);
+            if (!digest.isEmpty()) {
+                basis.put(digest.length() - 1, Map.entry(digest, from));
+            }
+        }
+        var remaining = BitSet.valueOf(target.getLongs());
+        var chosen = new BitSet();
+        reduce(remaining, chosen, basis);
+        assertTrue(remaining.isEmpty(), "no such combination");
+        return chosen.stream().mapToObj(candidates::get).toList();
+    }
+
+    private static void reduce(BitSet digest, BitSet from, Map<Integer, Map.Entry<BitSet, BitSet>> basis) {
+        for (int bit = digest.length() - 1; bit >= 0; bit = digest.previousSetBit(bit - 1)) {
+            var row = basis.get(bit);
+            if (row != null) {
+                digest.xor(row.getKey());
+                from.xor(row.getValue());
+            }
+            if (bit == 0) {
+                break;
+            }
+        }
+    }
+
     @Test
     public void malformedGossipDoesNotLoseTheRest() {
         joinAt(LATEST + 1);
