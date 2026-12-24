@@ -48,10 +48,9 @@ public class ViewManagement {
     private static final Logger log = LoggerFactory.getLogger(ViewManagement.class);
 
     /**
-     * Immutable result of atomic view installation. Captures all data needed to complete the
-     * installation outside the write lock. This enables the "capture-and-release" pattern where
-     * consensus operations stay inside the lock, but listener notifications and join completions
-     * execute outside the lock.
+     * Immutable result of atomic view installation: the data completeInstall needs after the write lock is released.
+     * installCore queues listener notifications while the lock is held, and they are delivered asynchronously; pending
+     * join callbacks run outside the lock.
      */
     record InstallResult(
         Digest previousView,
@@ -419,17 +418,23 @@ public class ViewManagement {
                             .toList();
 
         view.reset();
-        setDiadem(
-        HexBloom.construct(context.memberCount(), context.allMembers().map(Participant::getId), view.bootstrapView(),
-                           params.crowns()));
+        final var installed = HexBloom.construct(context.memberCount(), context.allMembers().map(Participant::getId),
+                                                 view.bootstrapView(), params.crowns());
+        setDiadem(installed);
+        // stop() resets the live identifier without the view lock, so what was installed is passed on, not re-read
+        final var installedView = installed.compactWrapped();
 
-        return new InstallResult(previousView, currentView.get(), diadem.get(), joining,
+        // Announced here, under the lock, so that listeners see installs in order. Delivery is asynchronous
+        view.notifyListeners(installedView, joining, ballot.leaving);
+
+        return new InstallResult(previousView, installedView, installed, joining,
                                  ballot.leaving, seedSet, pending);
     }
 
     /**
      * Complete the view installation by executing post-lock work.
-     * This executes listener notifications and pending join callbacks outside the write lock.
+     * This executes pending join callbacks outside the write lock. The listeners have already been notified, by
+     * {@link #installCore(Ballot)}.
      *
      * @param result the InstallResult from {@link #installCore(Ballot)}
      */
@@ -451,8 +456,6 @@ public class ViewManagement {
         "Installed view: {} -> {} crown: {} for context: {} cardinality: {} count: {} pending: {} leaving: {} joining: {} on: {}",
         result.previousView(), result.currentView(), result.diadem().compactWrapped(), context.getId(), cardinality(),
         context.allMembers().count(), result.pendingCallbacks().size(), result.leaving().size(), result.joining().size(), node.getId());
-
-        view.notifyListeners(result.joining(), result.leaving());
     }
 
     /**
@@ -493,7 +496,7 @@ public class ViewManagement {
                 throw new IllegalStateException("Invalid crown");
             }
             setDiadem(calculated);
-            view.notifyListeners(context.allMembers()
+            view.notifyListeners(calculated.compactWrapped(), context.allMembers()
                                         .filter(java.util.Objects::nonNull)
                                         .map(p -> p.note.getIdentifier())
                                         .toList(),
