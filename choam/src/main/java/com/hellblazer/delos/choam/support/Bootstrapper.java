@@ -72,6 +72,8 @@ public class Bootstrapper {
     private volatile CheckpointState                           checkpointState;
     private volatile HashedCertifiedBlock                      checkpointView;
     private volatile HashedCertifiedBlock                      genesis;
+    /* The state to hand over has been chosen, and no more votes are wanted */
+    private volatile boolean                                   decided;
 
     public Bootstrapper(HashedCertifiedBlock anchor, Parameters params, BlockStore store,
                         CommonCommunications<Terminal, Concierge> bootstrapComm, ScheduledExecutorService scheduler) {
@@ -372,6 +374,13 @@ public class Bootstrapper {
                                           .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
         int threshold = params.context().toleranceLevel();
+        // A stored genesis block names the chain, and says nothing of where it has reached
+        if (genesis != null && valid.size() <= threshold) {
+            log.info("No more than: {} votes on the state after genesis: {} on: {}", threshold, genesis.hash,
+                     params.member().getId());
+            scheduleSample();
+            return;
+        }
         var winner = genesis != null ? genesis : electGenesis(valid.values(), threshold);
         if (winner == null) {
             log.debug("No genesis winner on: {}", params.member().getId());
@@ -386,6 +395,7 @@ public class Bootstrapper {
             return;
         }
         genesis = winner;
+        decided = true;
         log.info("Winner: {} checkpoint: {} on: {}", genesis.hash, elected == null ? null : elected.checkpoint.height(),
                  params.member().getId());
         keep(genesis);
@@ -498,10 +508,8 @@ public class Bootstrapper {
     }
 
     private void sample() {
-        final HashedCertifiedBlock established = genesis;
-        if (sync.isDone() || established != null) {
-            log.trace("Synchronization isDone: {} genesis: {} on: {}", sync.isDone(),
-                      established == null ? null : established.hash, params.member().getId());
+        if (sync.isDone() || decided) {
+            log.trace("Synchronization isDone: {} decided: {} on: {}", sync.isDone(), decided, params.member().getId());
             return;
         }
         HashMap<Digest, Initial> votes = new HashMap<>();
@@ -572,10 +580,9 @@ public class Bootstrapper {
             log.info("Scheduling state sample attempt {}/{} on: {}", attempts, MAX_SAMPLE_ATTEMPTS, params.member().getId());
         }
         scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
-            final HashedCertifiedBlock established = genesis;
-            if (sync.isDone() || established != null) {
-                log.trace("Synchronization isDone: {} genesis: {} on: {}", sync.isDone(),
-                          established == null ? null : established.hash, params.member().getId());
+            if (sync.isDone() || decided) {
+                log.trace("Synchronization isDone: {} decided: {} on: {}", sync.isDone(), decided,
+                          params.member().getId());
                 return;
             }
             try {
@@ -621,10 +628,9 @@ public class Bootstrapper {
     }
 
     private boolean synchronize(Optional<Initial> fs, HashMap<Digest, Initial> votes, Member member) {
-        final HashedCertifiedBlock established = genesis;
-        if (sync.isDone() || established != null) {
-            log.trace("Terminating synchronization early isDone: {} genesis: {} cancelled: {} on: {}", sync.isDone(),
-                      established == null ? null : established.hash, member.getId(), params.member().getId());
+        if (sync.isDone() || decided) {
+            log.trace("Terminating synchronization early isDone: {} decided: {} cancelled: {} on: {}", sync.isDone(),
+                      decided, member.getId(), params.member().getId());
             return false;
         }
         if (fs.isEmpty()) {

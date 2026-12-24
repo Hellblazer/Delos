@@ -357,6 +357,35 @@ public class JoinerResynchronizationTest {
         assertTriedAgain();
     }
 
+    /**
+     * A node which stored the genesis block, and stopped before it had joined, ends its bootstrap: it synchronizes, or
+     * fails once its attempts are exhausted.
+     */
+    @Test
+    public void aJoinerWithAStoredGenesisDoesNotHang() {
+        produce(2);
+        viewChange();
+        produce(2);
+        checkpoint();
+        var anchor = produce(3);
+        var seen = ConcurrentHashMap.<Long>newKeySet();
+        beforeSync = () -> anchorsAsked.forEach(asked -> {
+            if (seen.add(asked)) {
+                gossip(produce(1));
+            }
+        });
+        join();
+        joiner.getBlockStore().put(chain.getGenesis());
+        start(anchor);
+
+        assertTrue(Utils.waitForCondition(50_000, 10, () -> joinerFailed.isDone()
+        || joiner.getCurrentState() == Combine.Mercantile.OPERATIONAL), "state: " + joiner.getCurrentState());
+        assertFalse(anchorsAsked.isEmpty(), "the members were asked");
+        if (joinerFailed.isDone()) {
+            assertEquals(List.of(), applied, "nothing is applied without a vote");
+        }
+    }
+
     @Test
     public void synchronizesAgainWhenTheCheckpointStateIsNoLongerServed() throws Exception {
         produce(2);
