@@ -134,8 +134,8 @@ public class CHOAM implements ConsensusEngine {
 
         rotateViewKeys();
         var bContext = new DelegatedContext<>(params.context());
-        var adapter = new MessageAdapter(_ -> true, this::signatureHash, _ -> Collections.emptyList(), (_, any) -> any,
-                                         AgedMessageOrBuilder::getContent);
+        var adapter = new MessageAdapter(this::hasOwnBody, this::gossipHash, _ -> Collections.emptyList(),
+                                         (_, any) -> any, AgedMessageOrBuilder::getContent);
 
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
@@ -981,18 +981,32 @@ public class CHOAM implements ConsensusEngine {
         };
     }
 
-    private Digest signatureHash(ByteString any) {
+    /** Whether the content is a block with the body that its header names. Gossip drops it if not. */
+    private boolean hasOwnBody(ByteString any) {
+        try {
+            return HashedBlock.hasOwnBody(CertifiedBlock.parseFrom(any).getBlock(), params.digestAlgorithm());
+        } catch (InvalidProtocolBufferException e) {
+            log.debug("Not a block, dropped on: {}", params.member().getId());
+            return false;
+        }
+    }
+
+    /**
+     * What gossip knows a block by, whatever the order of its certifications. It covers all of the block and each
+     * certification: gossip drops a message whose hash it already has, so a forgery with the hash of the genuine block
+     * would keep that from arriving.
+     */
+    private Digest gossipHash(ByteString any) {
         CertifiedBlock cb;
         try {
             cb = CertifiedBlock.parseFrom(any);
         } catch (InvalidProtocolBufferException e) {
-            throw new IllegalStateException(e);
+            return params.digestAlgorithm().digest(any);
         }
         return cb.getCertificationsList()
                  .stream()
-                 .map(cert -> JohnHancock.from(cert.getSignature()))
-                 .map(sig -> sig.toDigest(params.digestAlgorithm()))
-                 .reduce(Digest.from(cb.getBlock().getHeader().getBodyHash()), Digest::xor);
+                 .map(cert -> params.digestAlgorithm().digest(cert.toByteString()))
+                 .reduce(HashedBlock.hash(cb.getBlock(), params.digestAlgorithm()), Digest::xor);
     }
 
     /**
