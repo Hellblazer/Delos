@@ -103,7 +103,16 @@ public class LeydenJar {
                                                                             .valueType(new DigestDatatype(algorithm)));
     }
 
+    /**
+     * Bind the key to the value on the members that hold the key
+     *
+     * @throws IllegalStateException  if the receiver is not running
+     * @throws NoSuchElementException if not enough members accepted the binding within the operation timeout
+     * @throws CancellationException  if the calling thread is interrupted. Its interrupt status remains set, and the
+     *                                binding may or may not have been made
+     */
     public void bind(Binding bound) {
+        var scheduler = running();
         var key = bound.getBound().getKey();
         var hex = Hex.hex(key.toByteArray());
         log.info("Bind: {} on: {}", hex, member.getId());
@@ -123,19 +132,18 @@ public class LeydenJar {
                          () -> failedMajority(result, maxCount(gathered)), operationsFrequency,
                          () -> failedMajority(result, maxCount(gathered)));
 
-        try {
-            result.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException e) {
-            if (e.getCause() instanceof RuntimeException re) {
-                throw re;
-            }
-            throw new IllegalStateException(e.getCause());
-        }
+        await(result, timedOut);
     }
 
+    /**
+     * Answer the binding of the key, as agreed by the members that hold it
+     *
+     * @throws IllegalStateException  if the receiver is not running
+     * @throws NoSuchElementException if not enough members agreed within the operation timeout
+     * @throws CancellationException  if the calling thread is interrupted. Its interrupt status remains set
+     */
     public Bound get(Key keyAndToken) {
+        var scheduler = running();
         var hash = algorithm.digest(keyAndToken.getKey());
         log.info("Get: {} on: {}", hash, member.getId());
         Instant timedOut = Instant.now().plus(operationTimeout);
@@ -155,17 +163,7 @@ public class LeydenJar {
                          }, (r, tally, comm, m) -> read(result, gathered, tally, r, hash, isTimedOut, m, "Get"),
                          () -> failedMajority(result, maxCount(gathered)), operationsFrequency,
                          () -> failedMajority(result, maxCount(gathered)));
-        try {
-            return result.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
-        } catch (ExecutionException e) {
-            if (e.getCause() instanceof RuntimeException re) {
-                throw re;
-            }
-            throw new IllegalStateException(e.getCause());
-        }
+        return await(result, timedOut);
     }
 
     public void start(Duration gossip) {
@@ -217,7 +215,16 @@ public class LeydenJar {
         }
     }
 
+    /**
+     * Remove the binding of the key from the members that hold it
+     *
+     * @throws IllegalStateException  if the receiver is not running
+     * @throws NoSuchElementException if not enough members removed it within the operation timeout
+     * @throws CancellationException  if the calling thread is interrupted. Its interrupt status remains set, and the
+     *                                binding may or may not have been removed
+     */
     public void unbind(Key keyAndToken) {
+        var scheduler = running();
         // The members that bind() gave the binding to are those of the digest of the key alone
         var hash = algorithm.digest(keyAndToken.getKey());
         log.info("Unbind: {} on: {}", hash, member.getId());
@@ -236,16 +243,7 @@ public class LeydenJar {
                          }, (r, tally, comm, m) -> read(result, gathered, tally, r, hash, isTimedOut, m, "Unbind"),
                          () -> failedMajority(result, maxCount(gathered)), operationsFrequency,
                          () -> failedMajority(result, maxCount(gathered)));
-        try {
-            result.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException e) {
-            if (e.getCause() instanceof RuntimeException re) {
-                throw re;
-            }
-            throw new IllegalStateException(e.getCause());
-        }
+        await(result, timedOut);
     }
 
     private void add(Digest hash, Bound bound, Digest digest) {
@@ -256,6 +254,27 @@ public class LeydenJar {
                 digests.put(hash, digest);
                 log.info("Add: <{}> on: {}", bound.getKey().toStringUtf8(), member.getId());
             }
+        }
+    }
+
+    /**
+     * Wait for the result of an operation, no longer than the time at which the operation times out
+     */
+    private <T> T await(CompletableFuture<T> result, Instant timedOut) {
+        try {
+            return result.get(Math.max(0, Duration.between(Instant.now(), timedOut).toNanos()), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            var cancelled = new CancellationException("Interrupted on: " + member.getId());
+            cancelled.initCause(e);
+            throw cancelled;
+        } catch (TimeoutException e) {
+            throw new NoSuchElementException("Operation timed out on: " + member.getId());
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new IllegalStateException(e.getCause());
         }
     }
 
@@ -453,6 +472,17 @@ public class LeydenJar {
         // Add collected bounds to update outside lock
         bounds.forEach(update::addBindings);
         return update;
+    }
+
+    /**
+     * @return the scheduler of the running receiver
+     */
+    private ScheduledExecutorService running() {
+        var current = scheduler;
+        if (!started.get() || current == null) {
+            throw new IllegalStateException("Leyden jar is not running on: " + member.getId());
+        }
+        return current;
     }
 
     private void schedule(Duration duration, ScheduledExecutorService scheduler) {

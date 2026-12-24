@@ -131,6 +131,70 @@ public class LeydenJarTest {
     }
 
     @Test
+    public void operationsOnAJarThatIsNotRunningFail() {
+        routers.values().forEach(r -> r.start());
+        var jar = dhts.firstEntry().getValue();
+        assertNotRunning(jar);
+        jar.start(Duration.ofDays(1));
+        jar.stop();
+        assertNotRunning(jar);
+    }
+
+    @Test
+    public void operationsThatNobodyAnswersTimeOut() {
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofDays(1)));
+        var release = new CountDownLatch(1);
+        validator = stalling(new CountDownLatch(1), release);
+        var jar = dhts.firstEntry().getValue();
+        var key = key("unanswered");
+        try {
+            // the operation timeout of the jar is 5 seconds
+            assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+                assertThrows(NoSuchElementException.class, () -> jar.bind(binding(key, "v")));
+                assertThrows(NoSuchElementException.class, () -> jar.get(key));
+                assertThrows(NoSuchElementException.class, () -> jar.unbind(key));
+            });
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    public void interruptedOperationsDoNotReturnAsIfTheyHadSucceeded() throws Exception {
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofDays(1)));
+        var jar = dhts.firstEntry().getValue();
+        var key = key("interrupted");
+        List<Runnable> operations = List.of(() -> jar.bind(binding(key, "v")), () -> jar.get(key),
+                                            () -> jar.unbind(key));
+        for (var operation : operations) {
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            validator = stalling(entered, release);
+            var thrown = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+            var caller = Thread.ofPlatform().start(() -> {
+                try {
+                    operation.run();
+                } catch (Throwable t) {
+                    thrown.set(t);
+                }
+                interrupted.set(Thread.currentThread().isInterrupted());
+            });
+            try {
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                caller.interrupt();
+                assertTrue(caller.join(Duration.ofSeconds(10)));
+                assertInstanceOf(java.util.concurrent.CancellationException.class, thrown.get());
+                assertTrue(interrupted.get(), "the interrupt status of the caller was lost");
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
     public void connectionsOfReconciliationAreReleased() {
         routers.values().forEach(r -> r.start());
         dhts.values().forEach(lj -> lj.start(Duration.ofMillis(10)));
@@ -406,6 +470,55 @@ public class LeydenJarTest {
                           "Should be able to restart after complete shutdown");
 
         jar.stop();
+    }
+
+    private void assertNotRunning(LeydenJar jar) {
+        var key = key("not running");
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            assertThrows(IllegalStateException.class, () -> jar.bind(binding(key, "v")));
+            assertThrows(IllegalStateException.class, () -> jar.get(key));
+            assertThrows(IllegalStateException.class, () -> jar.unbind(key));
+        });
+    }
+
+    private static Binding binding(Key key, String value) {
+        return Binding.newBuilder()
+                      .setBound(Bound.newBuilder().setKey(key.getKey()).setValue(ByteString.copyFromUtf8(value)))
+                      .build();
+    }
+
+    private static Key key(String name) {
+        return Key.newBuilder().setKey(ByteString.copyFromUtf8(name)).build();
+    }
+
+    /** A validator that does not answer until released */
+    private static LeydenJar.OpValidator stalling(CountDownLatch entered, CountDownLatch release) {
+        return new LeydenJar.OpValidator() {
+            private boolean stall() {
+                entered.countDown();
+                try {
+                    release.await(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return true;
+            }
+
+            @Override
+            public boolean validateBind(Bound bound) {
+                return stall();
+            }
+
+            @Override
+            public boolean validateGet(byte[] key) {
+                return stall();
+            }
+
+            @Override
+            public boolean validateUnbind(byte[] key) {
+                return stall();
+            }
+        };
     }
 
     protected void instantiate(SigningMember member, Context<Member> context) {
