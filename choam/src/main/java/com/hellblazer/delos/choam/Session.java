@@ -276,19 +276,20 @@ public class Session {
         var hash = CHOAM.hashOf(txn, params.digestAlgorithm());
         final long startNanos = params.metrics() != null ? System.nanoTime() : 0;
 
-        var result = new CompletableFuture<T>().whenComplete((r, t) -> {
-            if (params.metrics() != null) {
-                if (t instanceof CancellationException) {
-                    params.metrics().transactionCancelled();
-                }
-            }
-        });
+        var result = new CompletableFuture<T>();
         if (timeout == null) {
             timeout = params.submitTimeout();
         }
 
         var stxn = new SubmittedTransaction(txnView.height(), hash, txn, result, startNanos);
         submitted.put(stxn.hash(), stxn);
+        // however the transaction ends, it is no longer pending
+        result.whenComplete((r, t) -> {
+            submitted.remove(hash, stxn);
+            if (params.metrics() != null && t instanceof CancellationException) {
+                params.metrics().transactionCancelled();
+            }
+        });
 
         var backoff = params.submitPolicy().build();
         var target = Instant.now().plus(timeout);

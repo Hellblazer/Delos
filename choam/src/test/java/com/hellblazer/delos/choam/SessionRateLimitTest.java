@@ -25,6 +25,7 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.test.proto.ByteMessage;
+import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -111,6 +112,8 @@ public class SessionRateLimitTest {
             release.countDown();
             assertEquals("limited", limited.get(20, TimeUnit.SECONDS));
             assertEquals("held", held.get(20, TimeUnit.SECONDS).get(20, TimeUnit.SECONDS));
+            assertTrue(Utils.waitForCondition(2_000, 10, () -> session.submitted() == 0),
+                       "finished transactions are still held as pending");
         } finally {
             release.countDown();
             scheduler.shutdownNow();
