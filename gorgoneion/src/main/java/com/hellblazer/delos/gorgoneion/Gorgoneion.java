@@ -883,13 +883,6 @@ public class Gorgoneion implements Closeable {
             return false;
         }
 
-        // Replay attack prevention: Check if we've seen this nonce before
-        var nonceKey = new ReplayCache.NonceKey(Digest.from(sn.getNonce().getNoise()), issuer, sn.getNonce().getTimestamp());
-        if (!replayCache.tryAdmit(nonceKey)) {
-            log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
-            return false;
-        }
-
         final var serialized = sn.getNonce().toByteString();
         var expectedSigners = credentialValidator.expectedBftSigners(sn.getNonce().getMember());
         // Use CredentialValidator for signature counting with BFT subset enforcement
@@ -974,6 +967,13 @@ public class Gorgoneion implements Closeable {
         } else {
             log.warn("Invalid credential attestation, no establishment event in validated state for: {} from: {} on: {}",
                      identifier, from, member.getId());
+            return false;
+        }
+
+        // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
+        var nonceKey = new ReplayCache.NonceKey(Digest.from(sn.getNonce().getNoise()), issuer, nonceTimestamp);
+        if (!replayCache.tryAdmit(nonceKey)) {
+            log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
             return false;
         }
 
@@ -1159,7 +1159,7 @@ public class Gorgoneion implements Closeable {
 
             // NOTE: We do NOT check replay cache here during nonce endorsement. The endorsement phase is part
             // of nonce generation and involves multiple BFT members signing the same nonce. The replay cache
-            // is enforced during credential registration in validateCredentials() where we check if a completed
+            // is enforced during credential registration in validateCredentials() where we check if an authenticated
             // credential was already submitted. This prevents replay of finished registrations while allowing
             // legitimate nonce endorsements to proceed.
 
