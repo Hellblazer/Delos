@@ -343,6 +343,15 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
+    public void remove(HashedBlock block) {
+        if (!block.hash.equals(hash(block.height()))) {
+            return;
+        }
+        viewChain.remove(block.height());
+        delete(block.height());
+    }
+
+    @Override
     public void rollbackTo(long version) {
         blocks.store.rollbackTo(version);
     }

@@ -39,7 +39,8 @@ import java.util.function.Predicate;
  * have been fetched and are linked by hash, from the anchor down to the checkpoint or to genesis. The hash of a block
  * does not cover its certifications, so any one member can have left them out, and any other can supply them.
  * <p>
- * This fails if no member has the certifications of some block. That is so when the anchor is a forgery.
+ * This fails if no member has the certifications of some block. That is so when the anchor is a forgery, and the node
+ * can then try another.
  *
  * @author hal.hildebrand
  */
@@ -78,7 +79,13 @@ public class ChainCertifier {
      * @return the state, once the store holds the certifications of every block up to the anchor
      */
     public CompletableFuture<SynchronizedState> certify(SynchronizedState state) {
-        check(state);
+        try {
+            check(state);
+        } catch (RuntimeException | AssertionError e) {
+            // a view that no committee can be made of
+            return CompletableFuture.failedFuture(
+            new UnusableAnchor("Cannot check the certifications below anchor: %s".formatted(anchor.hash), e));
+        }
         if (lacking.isEmpty()) {
             certified.complete(null);
         } else {
@@ -87,6 +94,11 @@ public class ChainCertifier {
         }
         return certified.thenApply(_ -> state.lastCheckpoint() != null ? state : new SynchronizedState(
         stored(ULong.valueOf(0)), state.lastView(), null, null));
+    }
+
+    /** Ask no more, and store nothing more */
+    public synchronized void cancel() {
+        certified.cancel(true);
     }
 
     /** Find the blocks that are not certified. Each view change is certified by the committee before it. */
@@ -120,6 +132,9 @@ public class ChainCertifier {
     }
 
     private void fetch() {
+        if (certified.isDone()) {
+            return;
+        }
         var sample = params.context().bftSubset(params.digestAlgorithm().random());
         new SliceIterator<>("Certifications[%s]".formatted(params.member().getId()), params.member(), sample, comms,
                             scheduler).iterate(this::request, (reply, _, _, _) -> adopt(reply), this::retry,
@@ -167,17 +182,14 @@ public class ChainCertifier {
         return true;
     }
 
-    private void retry() {
+    private synchronized void retry() {
         if (certified.isDone()) {
             return;
         }
         if (attempts.incrementAndGet() >= MAX_ATTEMPTS) {
-            certified.completeExceptionally(new IllegalStateException(
-            "No member has the certifications of: %s below anchor: %s height: %s on: %s".formatted(lacking.keySet(),
-                                                                                                   anchor.hash,
-                                                                                                   anchor.height(),
-                                                                                                   params.member()
-                                                                                                         .getId())));
+            certified.completeExceptionally(new UnusableAnchor(
+            "No member has the certifications of: %s, anchor: %s height: %s".formatted(lacking.keySet(), anchor.hash,
+                                                                                       anchor.height()), null));
             return;
         }
         scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(this::fetch, log)),

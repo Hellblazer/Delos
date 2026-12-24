@@ -90,6 +90,12 @@ public interface Combine {
             public Transitions bootstrap(HashedCertifiedBlock anchor) {
                 return null;
             }
+
+            /** The anchor was no good. Take the next */
+            @Override
+            public Transitions synchronizationFailed() {
+                return RECOVERING;
+            }
         },
         /**
          * Creating checkpoint while operational.

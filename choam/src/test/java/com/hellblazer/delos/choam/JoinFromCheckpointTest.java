@@ -72,11 +72,13 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -297,11 +299,11 @@ public class JoinFromCheckpointTest {
 
     /** A block that anyone can gossip, and that is the lowest the joiner has */
     @Test
-    public void failsWhenAnchorDoesNotParse() {
+    public void takesTheNextAnchorWhenOneDoesNotParse() {
         var anchor = block(LATEST + 2).certifiedBlock.toBuilder();
         anchor.getBlockBuilder().getHeaderBuilder().setPrevious(MALFORMED);
         joinWith(List.of(new HashedCertifiedBlock(ALGO, anchor.build()), block(LAST)));
-        assertFails(List.of());
+        assertReplayedFrom(LATEST);
     }
 
     /** The joiner samples some of the members, so the forger is the first it asks */
@@ -333,10 +335,14 @@ public class JoinFromCheckpointTest {
 
     /** The first block after the checkpoint is not certified, so nothing after the checkpoint can be applied */
     @Test
-    public void failsWhenSynchronizedBlockIsNotCertified() {
+    public void joinsOnceASynchronizedBlockIsCertified() {
+        var certified = block(LATEST + 1);
         uncertify(LATEST + 1);
         joinAt(LATEST + 2);
-        assertFails(List.of());
+        assertRefusesAnchors();
+        store.put(certified);
+        assertTrue(joiner.blockChainState().addPending(block(LAST)));
+        assertReplayedFrom(LATEST);
     }
 
     /**
@@ -373,13 +379,134 @@ public class JoinFromCheckpointTest {
         assertEquals(ledger, List.copyOf(replica));
     }
 
-    /** Linked to the chain, and not certified by anyone */
+    /** Linked to the chain, and not certified by anyone. The joiner has no other block until later */
     @Test
-    public void failsWhenAnchorIsNotCertified() {
-        var forged = block(LATEST + 1).certifiedBlock.toBuilder().clearCertifications();
+    public void waitsForAnotherAnchorWhenOneIsNotCertified() {
+        joinWith(List.of(forgedAnchor(block(LATEST + 1).certifiedBlock)));
+        assertRefusesAnchors();
+        assertTrue(joiner.blockChainState().addPending(block(LAST)));
+        assertReplayedFrom(LATEST);
+    }
+
+    /** It is linked to the chain, and sets up a view that has no members */
+    @Test
+    public void takesTheNextAnchorWhenOneSetsUpNoView() {
+        var body = Reconfigure.getDefaultInstance();
+        var previous = block(LATEST);
+        var forged = Block.newBuilder()
+                          .setHeader(HashedBlock.buildHeader(ALGO, body, previous.hash, ULong.valueOf(LATEST + 1),
+                                                             previous.height(), previous.hash, ULong.valueOf(8),
+                                                             block(8).hash))
+                          .setReconfigure(body)
+                          .build();
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, CertifiedBlock.newBuilder().setBlock(forged).build()),
+                         block(LAST)));
+        assertReplayedFrom(LATEST);
+    }
+
+    /** A member has the block that a made-up anchor names, and that block names one by a digest that does not exist */
+    @Test
+    public void takesTheNextAnchorWhenTheChainOfOneDoesNotParse() {
+        voters.values().forEach(v -> v.reached(PRECEDING));
+        var malformed = block(PRECEDING + 2).certifiedBlock.toBuilder();
+        malformed.getBlockBuilder().getHeaderBuilder().setPrevious(MALFORMED);
+        var below = new HashedCertifiedBlock(ALGO, malformed.build());
+        var forged = block(PRECEDING + 3).certifiedBlock.toBuilder();
+        forged.getBlockBuilder().getHeaderBuilder().setPrevious(below.hash.toDigeste());
+        var anchor = new HashedCertifiedBlock(ALGO, forged.build());
+        voters.values().forEach(v -> v.anchorChain = b -> {
+            var held = joiner.getBlockStore();
+            if (!anchor.hash.equals(held.hash(anchor.height()))) {
+                return b;
+            }
+            var next = below.hash.equals(held.hash(below.height())) ? block(PRECEDING + 1) : below;
+            return Blocks.newBuilder().addBlocks(next.certifiedBlock).build();
+        });
+        joinWith(List.of(anchor, block(LAST)));
+        assertReplayedFrom(PRECEDING);
+    }
+
+    /** A node that may form a genesis with others sets up for that, and must do it again for every anchor */
+    @Test
+    public void founderTakesTheNextAnchor() {
+        params.setGenerateGenesis(true);
+        joinWith(List.of(forgedAnchor(block(LATEST + 1).certifiedBlock), block(LAST)));
+        assertReplayedFrom(LATEST);
+    }
+
+    /** What is stored of the chain of one anchor must not stand in for the chain of the next */
+    @Test
+    public void forgetsTheChainOfARefusedAnchor() {
+        var below = forgedAnchor(block(LATEST + 1).certifiedBlock);
+        var forged = forgedAnchor(block(LATEST + 2).certifiedBlock).certifiedBlock.toBuilder();
+        forged.getBlockBuilder().getHeaderBuilder().setPrevious(below.hash.toDigeste());
+        var anchor = new HashedCertifiedBlock(ALGO, forged.build());
+        var served = new AtomicBoolean();
+        voters.values().forEach(v -> v.anchorChain = b -> {
+            // to a joiner that has no block below the forged anchor
+            if (!anchor.hash.equals(joiner.getBlockStore().hash(anchor.height()))) {
+                return b;
+            }
+            served.set(true);
+            return Blocks.newBuilder().addBlocks(below.certifiedBlock).build();
+        });
+        joinWith(List.of(anchor, block(LAST)));
+        assertReplayedFrom(LATEST);
+        assertTrue(served.get());
+    }
+
+    /**
+     * A bootstrap that was cancelled neither goes on to ask the members nor has a say in what becomes of the joiner. No
+     * member has the certifications the first one lacks.
+     */
+    @Test
+    public void cancelledBootstrapEnds() {
+        gossipEvery(Duration.ofMillis(100));
+        var forged = forgedAnchor(block(LATEST + 1).certifiedBlock);
+        var asked = new AtomicInteger();
+        voters.values().forEach(v -> v.requested = r -> {
+            if (r.getFrom() == LATEST + 1 && r.getTo() == LATEST + 1) {
+                asked.incrementAndGet();
+            }
+        });
+        joinWith(List.of(forged));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() > 0), joiner.logState());
+        joiner.recover(block(LAST));
+        var cancelled = asked.get();
+        assertReplayedFrom(LATEST);
+        assertTrue(asked.get() <= cancelled + 1, "asked: " + asked.get() + " when cancelled: " + cancelled);
+    }
+
+    /** A node that is stopped while it joins has not failed */
+    @Test
+    public void stoppedBootstrapIsNoFailure() {
+        gossipEvery(Duration.ofMillis(100));
+        joinWith(List.of(forgedAnchor(block(LATEST + 1).certifiedBlock)));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> joiner.asyncOperationState().getBootstrapFuture()
+        != null));
+        var bootstrap = joiner.asyncOperationState().getBootstrapFuture();
+        joiner.stop();
+        assertTrue(bootstrap.isCancelled());
+        assertFalse(failed());
+        assertFalse(joiner.params().onFailure().isDone());
+    }
+
+    /** A committee is not replaced when the node cannot synchronize */
+    @Test
+    public void refusedRecoveryLeavesTheCommitteeAlone() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var committee = joiner.committeeState().getCommittee();
+        var combiner = new CombinerFSM(joiner, LoggerFactory.getLogger(JoinFromCheckpointTest.class));
+        assertThrows(IllegalStateException.class, () -> combiner.recover(block(LAST)));
+        assertSame(committee, joiner.committeeState().getCommittee());
+    }
+
+    /** The genuine body and the genuine link to the chain, with a header that no one has signed */
+    private static HashedCertifiedBlock forgedAnchor(CertifiedBlock original) {
+        var forged = original.toBuilder().clearCertifications();
         forged.getBlockBuilder().getHeaderBuilder().setLastCheckpoint(PRECEDING);
-        joinWith(List.of(new HashedCertifiedBlock(ALGO, forged.build())));
-        assertFails(List.of());
+        return new HashedCertifiedBlock(ALGO, forged.build());
     }
 
     private void certifyGenesis() {
@@ -456,10 +583,79 @@ public class JoinFromCheckpointTest {
 
     /** The genesis block of this chain carries no certifications */
     @Test
-    public void failsWhenGenesisIsNotCertified() {
+    public void joinsOnceGenesisIsCertified() {
         voters.values().forEach(v -> v.reached(0));
         joinAt(2);
-        assertFails(List.of());
+        assertRefusesAnchors();
+        certifyGenesis();
+        assertTrue(joiner.blockChainState().addPending(block(LAST)));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
+                   joiner.logState());
+        assertFalse(failed());
+        assertEquals(LongStream.rangeClosed(0, LAST).boxed().toList(), List.copyOf(applied));
+        assertEquals(ledger, List.copyOf(replica));
+    }
+
+    /** The joiner has a genesis block from before, and nothing else */
+    @Test
+    public void synchronizesOverAStoredGenesis() throws Exception {
+        synchronizesOver(0);
+    }
+
+    /** It has blocks from before, the last of them made after a checkpoint */
+    @Test
+    public void synchronizesOverAStoredChain() throws Exception {
+        synchronizesOver(PRECEDING + 1);
+    }
+
+    private void synchronizesOver(int height) throws Exception {
+        var joinerStore = new MVBlockStore(ALGO, new MVStore.Builder().open());
+        IntStream.rangeClosed(0, height).forEach(h -> joinerStore.put(block(h)));
+        @SuppressWarnings("unchecked")
+        CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
+        when(comms.connect(any())).thenAnswer(connect -> terminal(connect.getArgument(0, Member.class)));
+        try (var scheduler = Executors.newScheduledThreadPool(CARDINALITY, Thread.ofVirtual().factory())) {
+            var state = new Bootstrapper(block(LATEST + 2), params.build(runtime(members.getLast()).build()),
+                                         joinerStore, comms, scheduler).synchronize()
+                                                                       .get(20, TimeUnit.SECONDS);
+            assertEquals(block(0).hash, state.genesis().hash);
+            assertEquals(block(LATEST).hash, state.lastCheckpoint().hash);
+        }
+    }
+
+    /** The joiner has blocks from before, and one of them where a made-up anchor goes */
+    @Test
+    public void refusedAnchorLeavesTheStoredChainAsItWas() {
+        var joinerStore = new MVBlockStore(ALGO, new MVStore.Builder().open());
+        IntStream.rangeClosed(0, PRECEDING + 2).forEach(h -> joinerStore.put(block(h)));
+        var before = Map.copyOf(joinerStore.hashes());
+        var anchor = forgedAnchor(block(PRECEDING + 2).certifiedBlock);
+        try (var scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory())) {
+            var bootstrapper = new Bootstrapper(anchor, params.build(runtime(members.getLast()).build()), joinerStore,
+                                                null, scheduler);
+            assertEquals(anchor.hash, joinerStore.hash(anchor.height()));
+            bootstrapper.discard();
+        }
+        assertEquals(before, Map.copyOf(joinerStore.hashes()));
+        assertEquals(block(PRECEDING + 2).certifiedBlock, joinerStore.getCertifiedBlock(anchor.height()));
+        joinerStore.validateViewChain(ULong.valueOf(PRECEDING + 2));
+    }
+
+    /** The members are those of another group */
+    @Test
+    public void refusesAGenesisOtherThanTheOneStored() {
+        var joinerStore = new MVBlockStore(ALGO, new MVStore.Builder().open());
+        joinerStore.put(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock)));
+        @SuppressWarnings("unchecked")
+        CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
+        when(comms.connect(any())).thenAnswer(connect -> terminal(connect.getArgument(0, Member.class)));
+        try (var scheduler = Executors.newScheduledThreadPool(CARDINALITY, Thread.ofVirtual().factory())) {
+            var synchronizing = new Bootstrapper(block(LATEST + 2),
+                                                 params.build(runtime(members.getLast()).build()), joinerStore, comms,
+                                                 scheduler).synchronize();
+            var failure = assertThrows(ExecutionException.class, () -> synchronizing.get(20, TimeUnit.SECONDS));
+            assertTrue(failure.getCause().getMessage().contains("sampling failed"), failure.toString());
+        }
     }
 
     /**
@@ -832,12 +1028,16 @@ public class JoinFromCheckpointTest {
     }
 
     @Test
-    public void failsWhenAnchorHasForgedBody() {
+    public void takesTheNextAnchorWhenOneHasAForgedBody() {
         joinWith(List.of(forgedBody(block(LATEST + 1)), block(LATEST + 2), block(LAST)));
-        assertFails(List.of());
+        assertReplayedFrom(LATEST);
     }
 
-    /** The first member asked for the blocks below the anchor answers with the genuine headers over other bodies */
+    /**
+     * The first member asked for the blocks below the anchor answers with the genuine headers over other bodies. The
+     * hash of a block covers its body, so these are not the blocks that the chain names, whatever is checked of a body
+     * against its header. The test guards that link, and does not show that the check is there.
+     */
     @Test
     public void ignoresForgedBodiesInAnchorChain() {
         var first = new AtomicBoolean(true);
@@ -939,6 +1139,16 @@ public class JoinFromCheckpointTest {
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::failed),
                    "Neither joined nor failed, applied: " + applied + " " + joiner.logState());
         assertEquals(heights, List.copyOf(applied));
+    }
+
+    /** The joiner has given up every block it had to synchronize from, and waits for another */
+    private void assertRefusesAnchors() {
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed()
+        || joiner.getCurrentState() == Mercantile.RECOVERING && joiner.blockChainState().getPendingSize() == 0
+        && joiner.committeeState().getCommittee() == null), joiner.logState());
+        assertFalse(failed(), "Protocol failure");
+        assertEquals(List.of(), List.copyOf(applied));
+        assertEquals(List.of(), List.copyOf(restored));
     }
 
     private void uncertify(int height) {
@@ -1114,6 +1324,8 @@ public class JoinFromCheckpointTest {
         private       CheckpointManagerImpl  segments    = checkpoints;
         private       CountDownLatch         withhold    = new CountDownLatch(0);
         private volatile boolean             asked;
+        private volatile Consumer<BlockReplication> requested = _ -> {
+        };
 
         private Voter(Parameters params) {
             this.params = params;
@@ -1181,6 +1393,7 @@ public class JoinFromCheckpointTest {
 
         @Override
         public Blocks fetchBlocks(BlockReplication request, Digest from) {
+            requested.accept(request);
             var blocks = Blocks.newBuilder();
             store.fetchBlocks(BloomFilter.from(request.getBlocksBff()), blocks, 100, ULong.valueOf(request.getFrom()),
                               ULong.valueOf(request.getTo()));

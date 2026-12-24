@@ -603,6 +603,7 @@ public class CHOAM implements ConsensusEngine {
             return;
         }
         blockProcessor.stop();
+        cancelBootstrap();
         try {
             scheduler.shutdownNow();
         } catch (Throwable e) {
@@ -944,6 +945,56 @@ public class CHOAM implements ConsensusEngine {
      */
     @Override
     public void recover(HashedCertifiedBlock anchor) {
+        requireRecoverable(anchor);
+        log.info("Recovering from: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
+        cancelSynchronization();
+        cancelBootstrap();
+        var certifier = new ChainCertifier(anchor, params, store, comm, scheduler, this::committeeOf);
+        var bootstrapper = new Bootstrapper(anchor, params, store, comm, scheduler);
+        var bootstrap = bootstrapper.synchronize().thenCompose(certifier::certify);
+        asyncOperationState.getFutureBootstrapRef().set(bootstrap);
+        bootstrap.whenComplete((_, t) -> {
+            if (t != null) {
+                certifier.cancel();
+                bootstrapper.discard();
+            }
+        });
+        // on a thread of its own: it may be complete already, and the state machine is not yet out of this transition
+        bootstrap.whenCompleteAsync((s, t) -> {
+            if (!bootstrap.isCancelled()) {
+                bootstrapped(anchor, s, t);
+            }
+        }, action -> Thread.ofVirtual().start(action));
+    }
+
+    private void bootstrapped(HashedCertifiedBlock anchor, SynchronizedState state, Throwable failure) {
+        if (failure == null) {
+            try {
+                synchronize(state);
+            } catch (Throwable e) {
+                log.error("Cannot synchronize on: {}", params.member().getId(), e);
+                transitions.fail();
+            }
+        } else if (UnusableAnchor.isCauseOf(failure)) {
+            log.warn("Cannot synchronize from anchor: {} height: {}, pending: {}, trying another on: {}", anchor.hash,
+                     anchor.height(), blockChainState.getPendingSize(), params.member().getId(), failure);
+            asyncOperationState.clearBootstrapFuture();
+            var formation = committeeState.getCommittee();
+            if (formation != null) {
+                formation.complete();
+                committeeState.setCommittee(null);
+            }
+            transitions.synchronizationFailed();
+        } else {
+            log.error("Synchronization failed on: {}", params.member().getId(), failure);
+            transitions.fail();
+        }
+    }
+
+    /**
+     * @throws IllegalStateException if this node cannot synchronize from the block
+     */
+    public void requireRecoverable(HashedCertifiedBlock anchor) {
         if (anchor.height() == null) {
             throw new IllegalStateException("No block to synchronize from");
         }
@@ -953,27 +1004,6 @@ public class CHOAM implements ConsensusEngine {
             "Already at block: %s height: %s, cannot synchronize a node that has state, blocks pending: %s".formatted(
             current.hash, current.height(), blockChainState.getPendingSize()));
         }
-        cancelBootstrap();
-        log.info("Recovering from: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
-        cancelSynchronization();
-        cancelBootstrap();
-        var certifier = new ChainCertifier(anchor, params, store, comm, scheduler, this::committeeOf);
-        asyncOperationState.getFutureBootstrapRef().set(
-        new Bootstrapper(anchor, params, store, comm, scheduler).synchronize()
-                                                                .thenCompose(certifier::certify)
-                                                                .whenComplete((s, t) -> {
-            if (t == null) {
-                try {
-                    synchronize(s);
-                } catch (Throwable e) {
-                    log.error("Cannot synchronize on: {}", params.member().getId(), e);
-                    transitions.fail();
-                }
-            } else {
-                log.error("Synchronization failed on: {}", params.member().getId(), t);
-                transitions.fail();
-            }
-        }));
     }
 
     @Override

@@ -265,7 +265,9 @@ grep "Circuit breaker" choam.log
 2. Compare its height with that of the other members. The blocks it lacks may still arrive by gossip; if its height advances, there is nothing more to do.
 3. If it does not, restart the process. `CHOAM.recover` serves a node that starts: it takes a block that another member gossips as its anchor, and fetches the chain below it, from the latest checkpoint if there is one and from genesis if not. Look for `Synchronized, resuming view` in its log.
 
-**Known gap**: a node that starts with the block store of an earlier run, and has processed blocks made after a checkpoint, does not take the checkpoint that the others offer. It tries to replay from genesis, and may not be able to. A node that starts with an empty block store joins as a new member does. Do not remove a store without a copy of it, and never from more than one member at a time.
+A node that cannot use the block it took as its anchor says `Cannot synchronize from anchor`, and takes the next that it is sent. Anyone can gossip a made-up block, so one such line is no reason to act. If the line comes back for every block, the members cannot supply the chain below them: look for `No member has the certifications of` in the same entry, which names the heights. The node waits, and does not stop itself.
+
+**Known gap**: a node that starts with the block store of an earlier run takes the checkpoint that the others offer, provided their genesis block is the one it has stored. What its state machine still holds from the earlier run is for the state machine to deal with when it restores the checkpoint. Do not remove a store without a copy of it, and never from more than one member at a time.
 
 ### Repeated Stalls
 
