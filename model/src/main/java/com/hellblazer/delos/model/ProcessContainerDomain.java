@@ -25,7 +25,6 @@ import com.hellblazer.delos.model.demesnes.comm.OuterContextServer;
 import com.hellblazer.delos.model.demesnes.comm.OuterContextService;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent;
-import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
 import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
@@ -50,6 +49,7 @@ import java.io.IOException;
 import java.net.UnixDomainSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -57,7 +57,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
 
@@ -83,6 +83,7 @@ public class ProcessContainerDomain extends ProcessDomain {
     private final        Map<String, UnixDomainSocketAddress>                      routes                = new ConcurrentHashMap<>();
     private final        Map<Digest, SubDomainHandleImpl>                          spawnedHandles        = new ConcurrentHashMap<>();
     private final        Thread                                                     shutdownHook;
+    private final        ReentrantLock                                              spawnLock             = new ReentrantLock();
     private volatile     Server                                                     bridgeServer;
     private final        IdentifierSpecification.Builder<SelfAddressingIdentifier> subDomainSpecification;
 
@@ -123,59 +124,90 @@ public class ProcessContainerDomain extends ProcessDomain {
      * <p>
      * The returned handle starts in {@link SubDomainStatus#STARTING} status and transitions to
      * {@link SubDomainStatus#RUNNING} when route registration completes.
+     * <p>
+     * A context has one subdomain: spawning it again answers the handle of the one there is, and launches nothing.
+     * A spawn which fails leaves no subdomain, and can be made again.
      *
      * @param prototype DemesneParameters builder with subdomain configuration
      * @return SubDomainHandle for managing the spawned subdomain's lifecycle
      */
     public SubDomainHandle spawn(DemesneParameters.Builder prototype) {
-        final var witness = member.getIdentifier().newEphemeral().get();
         final var cloned = prototype.clone();
         var parameters = cloned.setCommDirectory(communicationsDirectory.toString())
                                .setPortal(portalEndpoint.getPath().toString())
                                .setParent(outerContextFilename)
                                .build();
         var ctxId = Digest.from(parameters.getContext());
-        final AtomicBoolean added = new AtomicBoolean();
-        final var demesne = new JniBridge(parameters);
-        var computed = hostedDomains.computeIfAbsent(ctxId, k -> {
-            added.set(true);
-            return demesne;
-        });
-        if (added.get()) {
-            var newSpec = subDomainSpecification.clone();
-            // the receiver is a witness to the subdomain's delegated key
-            var newWitnesses = new ArrayList<>(subDomainSpecification.getWitnesses());
-            newWitnesses.add(new BasicIdentifier(witness.getPublic()));
-            newSpec.setWitnesses(newWitnesses);
-            var incp = demesne.inception(member.getIdentifier().getIdentifier().toIdent(), newSpec);
-            var sigs = new HashMap<Integer, JohnHancock>();
-            sigs.put(0, new Signer.SignerImpl(witness.getPrivate(), ULong.MIN).sign(incp.getSignedBytes()));
-            var attached = new com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl(sigs);
-            var seal = Seal.EventSeal.construct(incp.getIdentifier(), incp.hash(dht.digestAlgorithm()),
-                                                incp.getSequenceNumber().longValue());
-            var builder = InteractionSpecification.newBuilder().addAllSeals(Collections.singletonList(seal));
-            KeyState_ ks = dht.append(AttachmentEvent.newBuilder()
-                                                     .setCoordinates(incp.getCoordinates().toEventCoords())
-                                                     .setAttachment(attached.toAttachemente())
-                                                     .build());
-            var coords = member.getIdentifier().seal(builder);
-
-            // Create handle before commit/start - starts in STARTING status
-            SelfAddressingIdentifier subdomainId = (SelfAddressingIdentifier) incp.getIdentifier();
-            Runnable onTerminal = () -> {
+        // one spawn at a time: a context has one subdomain, and launching an isolate is what must not be repeated
+        spawnLock.lock();
+        try {
+            var existing = spawnedHandles.get(ctxId);
+            if (existing != null) {
+                return existing;
+            }
+            final var witness = member.getIdentifier().newEphemeral().get();
+            final var demesne = newDemesne(parameters);
+            hostedDomains.put(ctxId, demesne);
+            try {
+                return establish(ctxId, demesne, witness);
+            } catch (Throwable e) {
                 spawnedHandles.remove(ctxId);
                 hostedDomains.remove(ctxId);
-            };
-            SubDomainHandleImpl handle = new SubDomainHandleImpl(subdomainId, ctxId, demesne, portalEndpoint,
-                                                                  clientEventLoopGroup, onTerminal);
-            spawnedHandles.put(ctxId, handle);
-
-            demesne.commit(coords.toEventCoords());
-            demesne.start();
-            // Handle remains in STARTING status until register() callback is invoked
-            return handle;
+                try {
+                    demesne.stop();
+                } catch (Throwable stopFailure) {
+                    e.addSuppressed(stopFailure);
+                }
+                throw e;
+            }
+        } finally {
+            spawnLock.unlock();
         }
-        return spawnedHandles.get(ctxId);
+    }
+
+    /**
+     * Delegate the launched subdomain's identifier, start it and answer its handle
+     */
+    private SubDomainHandle establish(Digest ctxId, Demesne demesne, KeyPair witness) {
+        var newSpec = subDomainSpecification.clone();
+        // the receiver is a witness to the subdomain's delegated key
+        var newWitnesses = new ArrayList<>(subDomainSpecification.getWitnesses());
+        newWitnesses.add(new BasicIdentifier(witness.getPublic()));
+        newSpec.setWitnesses(newWitnesses);
+        var incp = demesne.inception(member.getIdentifier().getIdentifier().toIdent(), newSpec);
+        var sigs = new HashMap<Integer, JohnHancock>();
+        sigs.put(0, new Signer.SignerImpl(witness.getPrivate(), ULong.MIN).sign(incp.getSignedBytes()));
+        var attached = new com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl(sigs);
+        var seal = Seal.EventSeal.construct(incp.getIdentifier(), incp.hash(dht.digestAlgorithm()),
+                                            incp.getSequenceNumber().longValue());
+        var builder = InteractionSpecification.newBuilder().addAllSeals(Collections.singletonList(seal));
+        dht.append(AttachmentEvent.newBuilder()
+                                  .setCoordinates(incp.getCoordinates().toEventCoords())
+                                  .setAttachment(attached.toAttachemente())
+                                  .build());
+        var coords = member.getIdentifier().seal(builder);
+
+        // Create handle before commit/start - starts in STARTING status
+        SelfAddressingIdentifier subdomainId = (SelfAddressingIdentifier) incp.getIdentifier();
+        Runnable onTerminal = () -> {
+            spawnedHandles.remove(ctxId);
+            hostedDomains.remove(ctxId);
+        };
+        SubDomainHandleImpl handle = new SubDomainHandleImpl(subdomainId, ctxId, demesne, portalEndpoint,
+                                                             clientEventLoopGroup, onTerminal);
+        spawnedHandles.put(ctxId, handle);
+
+        demesne.commit(coords.toEventCoords());
+        demesne.start();
+        // Handle remains in STARTING status until register() callback is invoked
+        return handle;
+    }
+
+    /**
+     * @return a new, launched subdomain isolate for the parameters
+     */
+    protected Demesne newDemesne(DemesneParameters parameters) {
+        return new JniBridge(parameters);
     }
 
     /**
