@@ -167,7 +167,7 @@ public class ApiReferenceClusterExamplesTest {
             examples(nodes.getFirst());
         } finally {
             nodes.forEach(n -> {
-                shutdown(n.choam(), n.state()); // once per node: SqlStateMachine.close() cannot be repeated
+                shutdown(n.choam(), n.state());
                 n.view().stop();
             });
             routers.forEach(r -> r.close(Duration.ZERO));

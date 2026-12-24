@@ -18,6 +18,7 @@ import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.support.CheckpointState;
 import com.hellblazer.delos.choam.support.HashedBlock;
+import com.hellblazer.delos.choam.support.StoredChain;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.QualifiedBase64;
@@ -145,6 +146,11 @@ import java.util.zip.GZIPOutputStream;
  * <p>
  * The key is recorded only for work that was applied, not for work that failed. Work that commits on the way (DDL, a migration, a stored procedure that commits) and then fails stays
  * partly applied with its key unrecorded, so a retry runs it again.
+ * <p>
+ * <strong>Restarts:</strong> a database in files is gone on with only if {@link #close()} closed it between blocks: see
+ * {@link StateFiles} for why. Any other is left as it is, and {@link TxnExec#lastExecuted()} asks for the chain to be
+ * executed again. When that starts, with the genesis or a checkpoint, the old database is kept beside the new one, as
+ * {@code <name>.unclean-<n>.mv.db}, and is never removed here.
  *
  * @author hal.hildebrand
  * @see TxnExec Single-threaded transaction executor
@@ -181,7 +187,7 @@ public class SqlStateMachine {
     private final File                          checkpointDirectory;
     private final BlockClock                    clock          = new BlockClock();
     private final ScriptCompiler                compiler       = new ScriptCompiler();
-    private final JdbcConnection                connection;
+    private volatile JdbcConnection             connection;
     private final AtomicReference<Current>      currentBlock   = new AtomicReference<>();
     private final AtomicReference<Current>      executingBlock = new AtomicReference<>();
     private final TxnExec                       executor       = new TxnExec();
@@ -218,7 +224,17 @@ public class SqlStateMachine {
     private final EventTrampoline               trampoline     = new EventTrampoline();
     private final IdempotencyLedger             ledger         = new IdempotencyLedger();
     private final String                        url;
+    private final Properties                    info;
+    /** null if the database does not outlive the process */
+    private final StateFiles                    files;
     private final Digest                        id;
+    private final Object                        lifecycle      = new Object();
+    /** the database holds what was not closed cleanly, and no chain has replaced it yet */
+    private volatile boolean                    unclean;
+    /** guarded by lifecycle: a block has begun and not ended */
+    private       boolean                       blockOpen;
+    /** guarded by lifecycle */
+    private       boolean                       closed;
     private final Map<String, CallService>      services       = new HashMap<>();
     private       PreparedStatement             deleteEvents;
     private       PreparedStatement             getEvents;
@@ -333,7 +349,92 @@ public class SqlStateMachine {
                 "Cannot create checkpoint directory: " + checkpointDirectory.getAbsolutePath());
             }
         }
-        connection = withContext(() -> {
+        this.info = (Properties) info.clone();
+        files = StateFiles.of(url, this.info);
+        unclean = files != null && files.unclean();
+        if (files != null) {
+            files.inUse();
+        }
+        connection = connect();
+        if (unclean) {
+            log.warn("The state: {} was not closed cleanly, the chain has to be executed again on: {}", url, id);
+            return;
+        }
+        withContext(() -> {
+            var executed = stored();
+            if (executed != null) {
+                try {
+                    initializeStatements();
+                } catch (SQLException e) {
+                    throw new IllegalStateException("Unable to open the state of block: " + executed + " on: " + id, e);
+                }
+                currentBlock.set(new Current(executed.height(), executed.block()));
+                log.info("Opened state: {} of: {} on: {}", url, executed, id);
+            }
+            return null;
+        });
+    }
+
+    public static boolean publish(Connection connection, String channel, String jsonBody) {
+        try (PreparedStatement statement = connection.prepareStatement(PUBLISH_INSERT)) {
+            statement.setString(1, channel);
+            statement.setString(2, jsonBody);
+            statement.execute();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Unable to publish: " + channel, e);
+        }
+        return true;
+    }
+
+    /**
+     * Close the database. It can be gone on with when it is opened again only if this is done, and no block has begun and
+     * not ended. Closing a closed state machine does nothing.
+     */
+    public void close() {
+        boolean clean;
+        synchronized (lifecycle) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            clean = files != null && !unclean && !blockOpen;
+        }
+        log.info("Closing: {} on: {}", url, id);
+        closeStatements();
+        try {
+            connection.rollback();
+        } catch (SQLException e) {
+            log.debug("Unable to rollback: {} on: {}", url, id, e);
+        }
+        // the last connection does not close the database in every configuration, the command does
+        clean = clean && shutdown();
+        try {
+            connection.close();
+        } catch (SQLException e) {
+            log.debug("Unable to close: {} on: {}", url, id, e);
+        }
+        if (clean) {
+            try {
+                files.closedCleanly();
+            } catch (IOException | RuntimeException e) {
+                log.error("Unable to mark: {} as closed, its chain will be executed again on: {}", url, id, e);
+            }
+        }
+    }
+
+    // close the database, for this and every other connection
+    private boolean shutdown() {
+        try (var statement = connection.createStatement()) {
+            statement.execute("SHUTDOWN");
+            return true;
+        } catch (SQLException e) {
+            log.warn("Unable to shut down: {} on: {}", url, id, e);
+            return false;
+        }
+    }
+
+    private JdbcConnection connect() {
+        return withContext(() -> {
             JdbcConnection c;
             try {
                 c = new JdbcConnection(url, info, "", "", false);
@@ -374,42 +475,50 @@ public class SqlStateMachine {
             });
             return c;
         });
-        withContext(() -> {
-            var executed = stored();
-            if (executed != null) {
-                try {
-                    initializeStatements();
-                } catch (SQLException e) {
-                    throw new IllegalStateException("Unable to open the state of block: " + executed + " on: " + id, e);
-                }
-                currentBlock.set(new Current(executed.height(), executed.block()));
-                log.info("Opened state: {} of: {} on: {}", url, executed, id);
+    }
+
+    /**
+     * A chain is about to be executed from its start. A database that was not closed cleanly is kept aside, and a new one
+     * takes its place
+     */
+    private void replaceUnclean() {
+        synchronized (lifecycle) {
+            if (!unclean) {
+                return;
             }
-            return null;
-        });
+            if (closed) {
+                throw new IllegalStateException("Closed: " + url + " on: " + id);
+            }
+            closeStatements();
+            if (!shutdown()) {
+                throw new IllegalStateException(
+                "Unable to close the state that is to be replaced: " + url + " on: " + id);
+            }
+            try {
+                connection.close();
+            } catch (SQLException e) {
+                log.debug("Unable to close: {} on: {}", url, id, e);
+            }
+            log.warn("The state that was not closed cleanly is kept as: {} on: {}", files.setAside(), id);
+            connection = connect();
+            currentBlock.set(null);
+            unclean = false;
+        }
     }
 
-    public static boolean publish(Connection connection, String channel, String jsonBody) {
-        try (PreparedStatement statement = connection.prepareStatement(PUBLISH_INSERT)) {
-            statement.setString(1, channel);
-            statement.setString(2, jsonBody);
-            statement.execute();
-        } catch (SQLException e) {
-            throw new IllegalStateException("Unable to publish: " + channel, e);
+    // the database is not all of a block until the block ends
+    private void blockBegun() {
+        synchronized (lifecycle) {
+            if (closed) {
+                throw new IllegalStateException("Closed: " + url + " on: " + id);
+            }
+            blockOpen = true;
         }
-        return true;
     }
 
-    public void close() {
-        log.info("Closing: {} on: {}", url, id);
-        closeStatements();
-        try {
-            connection().rollback();
-        } catch (SQLException e1) {
-        }
-        try {
-            connection().close();
-        } catch (SQLException e) {
+    private void blockEnded() {
+        synchronized (lifecycle) {
+            blockOpen = false;
         }
     }
 
@@ -457,6 +566,8 @@ public class SqlStateMachine {
      */
     public BiConsumer<HashedBlock, CheckpointState> getBootstrapper() {
         return (block, state) -> {
+            replaceUnclean();
+            blockBegun();
             begin(block.height(), block.hash);
             withContext(() -> {
                 var temp = new File(checkpointDirectory,
@@ -545,7 +656,7 @@ public class SqlStateMachine {
     }
 
     public Mutator getMutator(Session session) {
-        return new Mutator(session, getSession());
+        return new Mutator(session, () -> connection.getSession());
     }
 
     public SessionServices getServices() {
@@ -556,6 +667,8 @@ public class SqlStateMachine {
      * Answer a connection to this replica for reading. It sees committed data, and nothing it does changes the replica:
      * writes, DDL, commit, locking rows and advancing a sequence fail. A change to the replica goes through consensus, see
      * {@link #getMutator(Session)}
+     * <p>
+     * A connection taken from a database that was not closed cleanly is closed when the chain replaces that database.
      */
     public Connection newConnection() {
         try {
@@ -905,6 +1018,7 @@ public class SqlStateMachine {
     }
 
     private void beginBlock(ULong height, Digest hash) {
+        blockBegun();
         begin(height, hash);
         withContext(() -> {
             try {
@@ -975,6 +1089,7 @@ public class SqlStateMachine {
 
     private void endBlock(ULong height, Digest blkHash) {
         currentBlock.set(new Current(height, blkHash));
+        blockEnded();
     }
 
     private void exception(@SuppressWarnings("rawtypes") CompletableFuture onCompletion, Throwable e) {
@@ -1419,6 +1534,9 @@ public class SqlStateMachine {
         @Override
         public Executed lastExecuted() {
             var executed = stored();
+            if (executed != null && unclean) {
+                return new Executed(executed.height(), executed.block(), StoredChain.REBUILD);
+            }
             if (executed != null && executed.transaction() < -1) {
                 throw new IllegalStateException(
                 "The state has a part of transaction: " + begun(executed.transaction()) + " of block: "
@@ -1474,11 +1592,13 @@ public class SqlStateMachine {
          */
         @Override
         public void genesis(Digest hash, List<Transaction> initialization) {
+            replaceUnclean();
             var executed = stored();
             if (executed != null) {
                 throw new IllegalStateException(
                 "Not initializing with genesis: " + hash + ", the state is of: " + executed + " on: " + id);
             }
+            blockBegun();
             begin(ULong.valueOf(0), hash);
             withContext(() -> {
                 initializeState();
@@ -1489,6 +1609,7 @@ public class SqlStateMachine {
             for (int i = 0; i < initialization.size(); i++) {
                 execute(i, Digest.NONE, initialization.get(i), null);
             }
+            blockEnded();
             log.debug("Genesis executed on: {}", id);
         }
     }
