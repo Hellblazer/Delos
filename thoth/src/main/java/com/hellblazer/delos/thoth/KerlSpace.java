@@ -18,6 +18,7 @@ import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.stereotomy.DigestKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.db.UniKERL;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
@@ -39,10 +40,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeSet;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -68,6 +72,8 @@ public class KerlSpace {
     private final        JdbcConnectionPool connectionPool;
     private final        Digest             member;
     private final        DigestAlgorithm    algorithm;
+    // Predecessors send updates at any time, and their events often have the same identifiers
+    private final        ReentrantLock      updating = new ReentrantLock();
 
     public KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm) {
         this.connectionPool = connectionPool;
@@ -292,24 +298,42 @@ public class KerlSpace {
 
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
-            dsl.transaction(ctx -> {
-                var context = DSL.using(ctx);
-                for (var evente_ : events) {
-                    final var event = ProtobufEventFactory.from(evente_.getEvent());
-                    if (!evente_.getValidations().equals(Validations.getDefaultInstance())) {
-                        upsert(context, evente_.getValidations(), member);
+            // Each on its own and before the transaction, as the key log registers identifiers too
+            identifiersOf(events).forEach(identifier -> UniKERL.register(dsl, identifier));
+            updating.lock();
+            try {
+                dsl.transaction(ctx -> {
+                    var context = DSL.using(ctx);
+                    for (var evente_ : events) {
+                        final var event = ProtobufEventFactory.from(evente_.getEvent());
+                        if (!evente_.getValidations().equals(Validations.getDefaultInstance())) {
+                            upsert(context, evente_.getValidations(), member);
+                        }
+                        if (evente_.hasAttachment()) {
+                            upsert(context, event.getCoordinates().toEventCoords(), evente_.getAttachment(), member);
+                        }
+                        upsert(context, event, digestAlgorithm, member);
                     }
-                    if (evente_.hasAttachment()) {
-                        upsert(context, event.getCoordinates().toEventCoords(), evente_.getAttachment(), member);
-                    }
-                    upsert(context, event, digestAlgorithm, member);
-                }
-            });
-            commitPending(dsl, kerl);
+                });
+                commitPending(dsl, kerl);
+            } finally {
+                updating.unlock();
+            }
         } catch (SQLException e) {
             log.error("Unable to update events, cannot acquire JDBC connection on: {}", member, e);
             throw new IllegalStateException("Unable to update events, cannot acquire JDBC connection on: " + member, e);
         }
+    }
+
+    private static Collection<String> identifiersOf(List<KeyEventWithAttachmentAndValidations_> events) {
+        var identifiers = new TreeSet<String>();
+        for (var event : events) {
+            identifiers.add(b64(ProtobufEventFactory.from(event.getEvent()).getIdentifier().toIdent()));
+            if (!event.getValidations().equals(Validations.getDefaultInstance())) {
+                identifiers.add(b64(event.getValidations().getCoordinates().getIdentifier()));
+            }
+        }
+        return identifiers;
     }
 
     // the estimated cardinality of the number of key events

@@ -143,7 +143,7 @@ abstract public class UniKERL implements DigestKERL {
                  attachment.attachments().endorsements().size(), coordinates);
     }
 
-    static void register(DSLContext context, String identBytes) {
+    public static void register(DSLContext context, String identBytes) {
         try {
             context.mergeInto(IDENTIFIER)
                    .using(context.selectOne())

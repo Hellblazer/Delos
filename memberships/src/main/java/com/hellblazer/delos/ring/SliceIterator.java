@@ -200,8 +200,20 @@ public class SliceIterator<Comm extends Link> {
     }
 
     /**
+     * Asynchronously collect votes from slice members and return the first answer that enough of them agree on. Answers
+     * agree if they are equal.
+     *
+     * @see #voteAsync(Function, Function, int, Duration, Duration)
+     */
+    public <T> CompletableFuture<T> voteAsync(Function<Comm, T> round, int requiredCount, Duration frequency,
+                                              Duration timeout) {
+        return voteAsync(round, Function.identity(), requiredCount, frequency, timeout);
+    }
+
+    /**
      * Asynchronously collect votes from slice members and return the first answer that enough of them agree on.
      *
+     * @param agreeOn       what members have to agree on. Of the answers that agree, the most frequent one is returned
      * @param round         function to invoke on each member's communication link
      * @param requiredCount number of members that must give the same answer
      * @param frequency     delay between iteration attempts
@@ -211,8 +223,8 @@ public class SliceIterator<Comm extends Link> {
      *         or completes exceptionally with QuorumException if quorum not reached,
      *         or TimeoutException if timeout exceeded
      */
-    public <T> CompletableFuture<T> voteAsync(Function<Comm, T> round, int requiredCount, Duration frequency,
-                                              Duration timeout) {
+    public <T> CompletableFuture<T> voteAsync(Function<Comm, T> round, Function<? super T, ?> agreeOn,
+                                              int requiredCount, Duration frequency, Duration timeout) {
         if (requiredCount <= 0) {
             throw new IllegalArgumentException("requiredCount must be positive: " + requiredCount);
         }
@@ -223,7 +235,8 @@ public class SliceIterator<Comm extends Link> {
         var future = new CompletableFuture<T>();
         // HashMultiset is not thread-safe. Synchronization is required because
         // iterations run concurrently in virtual threads (see internalIterate line 331).
-        Multiset<T> votes = HashMultiset.create();
+        Multiset<Object> votes = HashMultiset.create();
+        Map<Object, Multiset<T>> answers = new HashMap<>();
         var lock = new Object();
 
         // Set up timeout
@@ -252,15 +265,24 @@ public class SliceIterator<Comm extends Link> {
             }
 
             result.ifPresent(vote -> {
-                int agreed;
+                final var key = agreeOn.apply(vote);
+                T agreed = null;
                 synchronized (lock) {
-                    votes.add(vote);
-                    agreed = votes.count(vote);
+                    votes.add(key);
+                    var same = answers.computeIfAbsent(key, _ -> HashMultiset.create());
+                    same.add(vote);
+                    if (votes.count(key) >= requiredCount) {
+                        agreed = same.entrySet()
+                                     .stream()
+                                     .max(Comparator.comparingInt(Multiset.Entry::getCount))
+                                     .map(Multiset.Entry::getElement)
+                                     .orElse(vote);
+                    }
                 }
                 tally.incrementAndGet();
 
-                if (agreed >= requiredCount) {
-                    future.complete(vote);
+                if (agreed != null) {
+                    future.complete(agreed);
                 }
             });
 

@@ -161,7 +161,13 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
      * @throws InvalidKeyEventException if signature is missing or invalid
      */
     private void authenticateEvent(KeyState state, KeyEvent event) throws InvalidKeyEventException {
-        var signature = event.getAuthentication();
+        JohnHancock signature;
+        try {
+            signature = event.getAuthentication();
+        } catch (RuntimeException e) {
+            log.error("Event signature cannot be read for {}", event.getCoordinates(), e);
+            throw new InvalidKeyEventException("Event signature cannot be read for " + event.getCoordinates());
+        }
         if (signature == null) {
             log.error("Event missing signature authentication for {}", event.getCoordinates());
             throw new InvalidKeyEventException("Event missing signature authentication for " + event.getCoordinates());

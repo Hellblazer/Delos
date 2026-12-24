@@ -109,5 +109,18 @@ public class MaatTest {
         assertTrue(validations.size() >= context.majority());
         kerl.appendValidations(inception.getCoordinates(), validations);
         assertNull(maat.append(inception), "too few members validated the event");
+
+        var another = context.successors(digest)
+                             .stream()
+                             .distinct()
+                             .map(m -> (ControlledIdentifierMember) m)
+                             .filter(m -> !members.contains(m))
+                             .findFirst()
+                             .orElseThrow()
+                             .getIdentifier();
+        validations.put(kerl.getKeyState(another.getIdentifier()).getLastEstablishmentEvent(),
+                        another.getSigner().sign(inception.getSignedBytes()));
+        kerl.appendValidations(inception.getCoordinates(), validations);
+        assertNotNull(maat.append(inception), "a majority validated the event");
     }
 }

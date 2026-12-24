@@ -31,6 +31,7 @@ import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled.ClosableKERL;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
 import com.hellblazer.delos.stereotomy.services.grpc.kerl.KERLAdapter;
@@ -698,10 +699,26 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         QuorumResponseTracker<KeyEvent_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
         var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
-        result = iter.voteAsync(link -> link.getKeyEvent(coordinates),
+        result = iter.voteAsync(link -> link.getKeyEvent(coordinates), this::nameOf,
                                 context.size() == 1 ? 1 : context.majority(), operationsFrequency, operationTimeout);
         return awaitQuorumRead(result, startNanos, "getKeyEvent", operation,
                                KeyEvent_.getDefaultInstance(), "Get key event failed");
+    }
+
+    /**
+     * Members may hold copies of one event that differ in what its signature does not cover: whoever passed the event on
+     * can have changed that.
+     */
+    private Object nameOf(KeyEvent_ event) {
+        record Name(EventCoordinates coordinates, EventCoordinates previous, Digest digest) {
+        }
+        try {
+            var e = ProtobufEventFactory.from(event);
+            return e == null ? event : new Name(e.getCoordinates(), e.getPrevious(), e.hash(digestAlgorithm()));
+        } catch (RuntimeException e) {
+            log.debug("Unreadable event on: {}", member.getId(), e);
+            return event;
+        }
     }
 
     @Override

@@ -575,8 +575,20 @@ public class SliceIteratorTest {
         assertEquals(1, quorum.getAchieved());
     }
 
+    @Test
+    public void voteAsyncAgreesOnWhatItIsAskedTo() throws Exception {
+        assertEquals("Right", vote(String::toLowerCase, 3, "RIGHT", "wrong", "Right", "Right"));
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> vote(java.util.function.Function.identity(), 3, "RIGHT", "wrong", "Right", "Right"));
+    }
+
     /** the outcome when two of the members have to agree, given the answers in the order they arrive */
     private String vote(String... answers) throws Exception {
+        return vote(java.util.function.Function.identity(), 2, answers);
+    }
+
+    private String vote(java.util.function.Function<String, ?> agreeOn, int required, String... answers)
+    throws Exception {
         var members = java.util.stream.IntStream.range(0, answers.length)
                                                 .mapToObj(i -> (Member) new SigningMemberImpl(Utils.getMember(i),
                                                                                               ULong.MIN))
@@ -595,7 +607,8 @@ public class SliceIteratorTest {
             router.start();
             var next = new java.util.concurrent.atomic.AtomicInteger();
             return new SliceIterator<TestItService>("agreement", self, members, comms)
-                .voteAsync(link -> answers[next.getAndIncrement()], 2, Duration.ofMillis(1), Duration.ofSeconds(5))
+                .voteAsync(link -> answers[next.getAndIncrement()], agreeOn, required, Duration.ofMillis(1),
+                           Duration.ofSeconds(5))
                 .get(10, TimeUnit.SECONDS);
         } finally {
             router.close(Duration.ofSeconds(0));
