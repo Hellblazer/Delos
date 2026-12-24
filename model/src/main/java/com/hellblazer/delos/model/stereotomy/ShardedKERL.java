@@ -152,7 +152,7 @@ public class ShardedKERL extends UniKERL {
 
     private Call appendCall(KeyEvent event) {
         return mutator.call("{ ? = call stereotomy.append(?, ?, ?) }", Collections.singletonList(JDBCType.BINARY),
-                            event.getBytes(), event.getIlk(), DigestAlgorithm.DEFAULT.digestCode());
+                            event.getBytes(), event.getIlk(), getDigestAlgorithm().digestCode());
     }
 
     private Call attachmentsCall(List<AttachmentEvent> events) {

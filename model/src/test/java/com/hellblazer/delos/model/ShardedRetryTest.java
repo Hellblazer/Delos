@@ -31,6 +31,7 @@ import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.state.Mutator;
 import com.hellblazer.delos.state.SqlStateMachine;
 import com.hellblazer.delos.state.proto.Txn;
+import com.hellblazer.delos.stereotomy.KERL.EventWithAttachments;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
@@ -349,6 +350,40 @@ public class ShardedRetryTest {
         assertEquals(Set.of(1), kerl.getAttachment(event.getCoordinates()).endorsements().keySet());
     }
 
+    @Test
+    public void theKerlStoresEventsUnderItsOwnDigestAlgorithm() throws Exception {
+        var algorithm = DigestAlgorithm.SHA3_256;
+        var events = events(3, algorithm);
+        var kerl = new ShardedKERL(chain.machine.newConnection(), chain.mutator, TIMEOUT, algorithm);
+
+        kerl.append(events.get(0));
+        kerl.append(List.of(events.get(1), events.get(2)), List.of());
+
+        for (var event : events) {
+            var digest = event.hash(algorithm);
+            assertNotNull(kerl.getKeyEvent(digest), "not stored under " + algorithm + ": " + event.getIlk());
+            assertNotNull(kerl.getKeyEvent(event.getCoordinates()), "not found by its coordinates: " + event.getIlk());
+        }
+    }
+
+    @Test
+    public void aJoiningMembersKerlIsStoredUnderTheGroupsAlgorithmWithItsAttachments() throws Exception {
+        var algorithm = DigestAlgorithm.SHA3_256;
+        var events = events(2, algorithm);
+        var kerl = new ShardedKERL(chain.machine.newConnection(), chain.mutator, TIMEOUT, algorithm);
+
+        for (var event : events) {
+            var join = new EventWithAttachments(event, attachment(event, 1).attachments()).toKeyEvente();
+            chain.session.submit(Domain.appendTransaction(join, chain.mutator, algorithm), TIMEOUT)
+                         .get(10, TimeUnit.SECONDS);
+        }
+
+        for (var event : events) {
+            assertNotNull(kerl.getKeyEvent(event.hash(algorithm)), "not stored: " + event.getIlk());
+            assertEquals(Set.of(1), kerl.getAttachment(event.getCoordinates()).endorsements().keySet());
+        }
+    }
+
     private static void assertConflict(Executable append) {
         Throwable thrown = assertThrows(RuntimeException.class, append);
         while (thrown != null && !(thrown instanceof IdempotencyKeyConflictException)) {
@@ -361,11 +396,15 @@ public class ShardedRetryTest {
         return new ShardedKERL(chain.machine.newConnection(), chain.mutator, TIMEOUT, DigestAlgorithm.DEFAULT);
     }
 
-    // The first n key events of one identifier
     private List<KeyEvent> events(int n) throws Exception {
+        return events(n, DigestAlgorithm.DEFAULT);
+    }
+
+    // The first n key events of one identifier
+    private List<KeyEvent> events(int n, DigestAlgorithm algorithm) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 1 });
-        var local = new MemKERL(DigestAlgorithm.DEFAULT);
+        var local = new MemKERL(algorithm);
         var identifier = new StereotomyImpl(new MemKeyStore(), local, entropy).newIdentifier();
         for (int i = 1; i < n; i++) {
             identifier.rotate();
