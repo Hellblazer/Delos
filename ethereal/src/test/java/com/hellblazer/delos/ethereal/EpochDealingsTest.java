@@ -41,7 +41,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 
 /**
  * A member opens the next epoch when it reaches the end of this one itself and deals, or when f+1 members have dealt
@@ -156,6 +158,37 @@ public class EpochDealingsTest {
         assertThrows(IllegalStateException.class,
                      () -> node.processor().updateFrom(carrying(node.config, 1, List.of(fork))));
         assertTrue(node.blacklist.isBlacklisted((short) 1));
+    }
+
+    /**
+     * Signatures are checked for what is still needed: not again for a member already counted, and for no one once f+1
+     * are
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void aCountedMembersDealingIsNotVerifiedAgain(int size) throws Exception {
+        var node = new Node(size, 0);
+        var one = carrying(node.config, 1, dealings(node.members, 1, 1));
+
+        node.processor().updateFrom(one);
+        node.processor().updateFrom(one);
+
+        assertEquals(1, node.verified(1));
+        assertEquals(List.of(0), node.opened);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void noDealingIsVerifiedOnceEnoughAreCounted(int size) throws Exception {
+        var node = new Node(size, 0);
+        var beyond = node.f() + 2; // one more than it takes
+        var units = dealings(node.members, 1, IntStream.rangeClosed(1, beyond).toArray());
+
+        node.processor().updateFrom(carrying(node.config, 1, units));
+
+        assertEquals(List.of(0, 1), node.opened);
+        assertEquals(2, node.verified(1), "once to count it, once to take it");
+        assertEquals(1, node.verified(beyond), "only to take it");
     }
 
     @ParameterizedTest
@@ -371,6 +404,7 @@ public class EpochDealingsTest {
         private final List<Integer>       opened    = new CopyOnWriteArrayList<>();
         private final BlacklistStore      blacklist = new BlacklistStore.InMemoryBlacklistStore();
         private final Ethereal            ethereal;
+        private final Verifier[]          verifiers;
 
         private Node(int size, int pid) throws Exception {
             members = TestMembers.of(size);
@@ -379,10 +413,18 @@ public class EpochDealingsTest {
                            .setPid((short) pid)
                            .setSigner(members.get(pid))
                            .build();
+            verifiers = members.stream()
+                               .map(m -> mock(Verifier.class, delegatesTo(m)))
+                               .toArray(Verifier[]::new);
             ethereal = new Ethereal(config, MAX_SIZE, mock(DataSource.class), (_, _) -> {
-            }, opened::add, "dealings " + pid, members.toArray(Verifier[]::new), blacklist);
+            }, opened::add, "dealings " + pid, verifiers, blacklist);
             ethereal.processor().gossip(Gossip.newBuilder().addHaves(have(config, 0)).build());
             assertEquals(List.of(0), opened);
+        }
+
+        /** How often a signature of this member has been checked */
+        private int verified(int creator) {
+            return mockingDetails(verifiers[creator]).getInvocations().size();
         }
 
         private int f() {

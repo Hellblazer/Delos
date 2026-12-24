@@ -513,15 +513,26 @@ public class Ethereal {
         if (open != null || id != currentEpoch.get() + 1) {
             return open;
         }
-        // signatures are verified outside the lock
-        final var dealt = missing.getUnitsList().stream().mapToInt(u -> dealerOf(u, id)).filter(c -> c >= 0).toArray();
+        final var counted = new BitSet();
         synchronized (epochs) {
+            counted.or(dealers);
+        }
+        // signatures are verified outside the lock, and only as many as are still needed
+        for (var u : missing.getUnitsList()) {
+            if (counted.cardinality() > Dag.threshold(config.nProc())) {
+                break;
+            }
+            final var creator = dealerOf(u, id, counted);
+            if (creator >= 0) {
+                counted.set(creator);
+            }
+        }
+        synchronized (epochs) {
+            // the current epoch only rises, so if the id is still the next one, those counted are dealers of it
             if (closed || id != currentEpoch.get() + 1) {
                 return epochs.get(id);
             }
-            for (var creator : dealt) {
-                dealers.set(creator);
-            }
+            dealers.or(counted);
             if (dealers.cardinality() <= Dag.threshold(config.nProc())) {
                 return null;
             }
@@ -529,12 +540,12 @@ public class Ethereal {
         return newEpoch(id);
     }
 
-    /** The member whose signed first unit of the epoch this is, or -1 */
-    private int dealerOf(PreUnit_s u, int epoch) {
+    /** The member, not among those counted, whose signed first unit of the epoch this is, or -1 */
+    private int dealerOf(PreUnit_s u, int epoch, BitSet counted) {
         final var id = PreUnit.decode(u.getId());
         final var creator = id.creator();
         if (id.height() != 0 || id.epoch() != epoch || creator < 0 || creator >= config.nProc()
-        || blacklistStore.isBlacklisted(creator) || u.toByteString().size() > maxSerializedSize) {
+        || counted.get(creator) || blacklistStore.isBlacklisted(creator) || u.toByteString().size() > maxSerializedSize) {
             return -1;
         }
         // Unlike the Adder, which takes a unit where there is no verifier for its creator, this counts none

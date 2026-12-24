@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.*;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -91,6 +92,21 @@ public class EpochLeftRoundTest {
         adder.noMoreOwnUnits();
 
         assertArrayEquals(new int[] { -1, 3, 3, 3 }, heights());
+    }
+
+    /**
+     * When a member's own share is the one which ends an epoch, its unit is produced after the dealing of the next, so
+     * after the epoch has been left: the round, which has followed the others, does not go back to that unit's height
+     */
+    @Test
+    public void anOwnUnitProducedAfterLeavingDoesNotTakeTheRoundBack() {
+        adder.noMoreOwnUnits();
+        adder.updateFrom(withVotes(fourLevels(new Unit[4])));
+        assertEquals(3, adder.round());
+
+        adder.produce(unit(0, new Unit[4], 0));
+
+        assertEquals(3, adder.round());
     }
 
     @Test

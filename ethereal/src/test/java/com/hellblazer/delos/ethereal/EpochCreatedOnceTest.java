@@ -122,6 +122,25 @@ public class EpochCreatedOnceTest {
         assertEquals(List.of(0), opened);
     }
 
+    /** The other road: a unit of this member's own, on its way when it stopped */
+    @Test
+    @Timeout(60)
+    public void noEpochIsCreatedForAnOwnUnitAfterStop() throws Exception {
+        var members = members();
+        var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setSigner(members.get(0)).build();
+        var opened = new CopyOnWriteArrayList<Integer>();
+        var ethereal = new Ethereal(config, 1024 * 1024, mock(DataSource.class), (_, _) -> {
+        }, opened::add, "stopped", members.toArray(Verifier[]::new));
+        ethereal.start();
+        ethereal.stop();
+
+        var insert = Ethereal.class.getDeclaredMethod("insert", Unit.class);
+        insert.setAccessible(true);
+        insert.invoke(ethereal, TestMembers.dealings(members, 1, 0).getFirst());
+
+        assertEquals(List.of(0), opened);
+    }
+
     private static void gossipAndWait(Ethereal ethereal, Gossip gossip) {
         andWait(() -> ethereal.processor().gossip(gossip));
     }

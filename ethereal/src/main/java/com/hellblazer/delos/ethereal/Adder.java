@@ -323,7 +323,7 @@ public class Adder {
         }
         writeLocked(() -> {
             assert u.creator() == conf.pid();
-            round = noMoreOwnUnits ? Math.max(round, u.height()) : u.height();
+            round = u.height(); // follow() raises it again where this member has left the epoch
             log.trace("Producing unit: {}:{} on: {}", u.hash(), u, conf.logLabel());
             final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
             hold(wpu.hash(), wpu);
