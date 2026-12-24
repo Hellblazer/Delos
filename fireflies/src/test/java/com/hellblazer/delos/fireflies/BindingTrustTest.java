@@ -44,6 +44,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -120,6 +121,26 @@ public class BindingTrustTest {
         assertTrue(Utils.waitForCondition(20_000, () -> asked.size() >= 3), "asked: " + asked.size());
 
         assertEquals(List.of(offered), asked.stream().distinct().toList());
+    }
+
+    @Test
+    public void seedingEndsWhenTheViewIsStopped() throws Exception {
+        var requests = new AtomicInteger();
+        var seed = members.get(1);
+        serve(seed, (_, _) -> {
+        }, () -> {
+            requests.incrementAndGet();
+            return Redirect.getDefaultInstance(); // not ready yet
+        });
+        view.start(joined, Duration.ofMillis(10), List.of(seedOf(seed)));
+        assertTrue(Utils.waitForCondition(10_000, () -> requests.get() >= 3), "not seeding: " + requests);
+
+        view.stop();
+        Thread.sleep(200); // a request may have been on its way
+        var settled = requests.get();
+        Thread.sleep(500);
+
+        assertEquals(settled, requests.get(), "seed requests after the view was stopped");
     }
 
     /**

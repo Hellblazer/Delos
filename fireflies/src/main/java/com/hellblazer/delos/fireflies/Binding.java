@@ -85,6 +85,9 @@ class Binding {
     }
 
     void seeding() {
+        if (!view.started.get()) {
+            return;
+        }
         if (seeds.isEmpty()) {// This node is the bootstrap seed
             bootstrap();
             return;
@@ -106,6 +109,10 @@ class Binding {
         AtomicReference<Runnable> reseed = new AtomicReference<>();
         var scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         reseed.set(() -> {
+            if (!view.started.get()) {
+                scheduler.shutdown();
+                return;
+            }
             final var registration = registration();
             seedlings.iterate((link) -> {
                 log.debug("Requesting Seeding from: {} on: {}", link.getMember().getId(), node.getId());
