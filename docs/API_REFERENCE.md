@@ -130,6 +130,10 @@ byte[] getPayload()
 - Order respected across all replicas
 - Byzantine nodes cannot cause reordering
 
+**Limit - replay**: a member cannot replay the transaction of another member. The source itself can, and so can a
+Byzantine committee member through its own units: a committed transaction that is submitted again is executed again, on
+every member. Make a transaction safe to execute twice where that matters.
+
 **Integration Notes**:
 - Typically wrapped in JDBC interface (SqlStateMachine)
 - Don't create directly in application code (use JDBC)

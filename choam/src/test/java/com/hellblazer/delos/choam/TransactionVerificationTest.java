@@ -162,6 +162,48 @@ public class TransactionVerificationTest {
                      submit(valid.toBuilder().setSignature(Sig.newBuilder().setCode(-1)).build(), 1));
     }
 
+    /**
+     * Records a limit, not a requirement: CHOAM keeps no record of what it executed. A change that rejects replays has to
+     * change this test.
+     */
+    @Test
+    public void knownLimitACommittedTransactionExecutesAgainWhenItsSourceResubmitsIt() {
+        var transaction = commit();
+
+        assertEquals(Result.INVALID_SUBMIT, submit(transaction, 2), "another member submits it");
+        assertExecutedAgain(transaction, () -> submit(transaction, 1));
+    }
+
+    /**
+     * Records a limit, not a requirement, as above: the transaction is valid, so the other members vouch for the unit.
+     */
+    @Test
+    public void knownLimitACommittedTransactionExecutesAgainWhenACommitteeMemberPutsItInAUnit() {
+        var transaction = commit();
+
+        assertExecutedAgain(transaction, () -> produce(0, transaction));
+    }
+
+    // offers, as a client would when a producer refuses or drops it, until every member has executed it a second time
+    private void assertExecutedAgain(Transaction transaction, Runnable offer) {
+        assertTrue(Utils.waitForCondition(60_000, 50, () -> {
+            offer.run();
+            return executed.stream().allMatch(e -> e.stream().filter(hashOf(transaction)::equals).count() > 1);
+        }), "not executed again by all: " + executed);
+    }
+
+    // a transaction of member 1, submitted until PUBLISHED and executed once by every member
+    private Transaction commit() {
+        routers.forEach(Router::start);
+        choams.forEach(CHOAM::start);
+        assertTrue(Utils.waitForCondition(60_000, 50, () -> choams.stream().allMatch(CHOAM::active)));
+        var transaction = transaction(1, 0, members.get(1));
+        assertTrue(Utils.waitForCondition(60_000, 50, () -> submit(transaction, 1) == Result.PUBLISHED));
+        assertTrue(Utils.waitForCondition(60_000, 50, () -> executed.stream()
+                                                                    .allMatch(e -> e.contains(hashOf(transaction)))));
+        return transaction;
+    }
+
     private Digest hashOf(Transaction transaction) {
         return CHOAM.hashOf(transaction, DigestAlgorithm.DEFAULT);
     }

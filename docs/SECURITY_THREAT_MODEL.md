@@ -296,9 +296,10 @@ with that member's valid signature. It withholds its Ethereal prevote from a uni
 a transaction without a valid signature of its source, so with fewer than n/3 Byzantine members no such transaction
 reaches a block. The genesis transactions are not signed by a member and are not checked.
 
-**Not covered - transaction replay**: nothing rejects a committed transaction that enters consensus again. Its source can
-submit it again, and so can a Byzantine committee member through its own units, and it is executed again. The transaction
-nonce makes the signatures of a member's submissions differ; no member checks it.
+**Not covered - transaction replay**: a member cannot replay the transaction of another member. The source itself can, and
+so can a Byzantine committee member through its own units: nothing rejects a committed transaction that enters consensus
+again, and every member executes it again. The transaction nonce makes the signatures of a member's submissions differ; no
+member checks it. The `knownLimit` tests of `TransactionVerificationTest` record this.
 
 **Threat**: State divergence, non-deterministic execution, transaction ordering violations
 
@@ -587,7 +588,8 @@ Conditions: Partition 1: 4 nodes (2 Byzantine, 2 correct) | Partition 2: 3 nodes
 ### Attack Vector: Replay Attacks
 - **Threat**: Old credentials reused
 - **Mitigation**: Nonce tracking, TTL enforcement, timestamp validation
-- **Residual Risk**: Clock skew exploitation (mitigated via tolerance)
+- **Residual Risk**: Clock skew exploitation (mitigated via tolerance); a committed CHOAM transaction can be replayed by
+  its source or by a Byzantine committee member (Section 2.5)
 
 ### Attack Vector: Byzantine Consensus Attacks
 - **Threat**: Incorrect state, forked history
