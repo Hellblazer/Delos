@@ -37,6 +37,22 @@ public class ChainPrefixTest {
         ChainPrefix.assertPrefixesOfTheLongest(List.of(chain("a", 3, 5), chain("b", 0, 4)));
     }
 
+    /** The longest has reached two checkpoints since the last block of another, which a third member still has */
+    @Test
+    public void acceptsMemberWhoseLastBlockTheLongestHasDropped() {
+        ChainPrefix.assertPrefixesOfTheLongest(List.of(chain("a", 5, 9), chain("b", 0, 4), chain("c", 3, 7)));
+    }
+
+    @Test
+    public void refusesAnotherLastBlockThatTheLongestHasDropped() {
+        assertRefuses("last block: 4 of: b", chain("a", 5, 9), diverged(chain("b", 0, 4), 4), chain("c", 3, 7));
+    }
+
+    @Test
+    public void refusesChainThatNothingCanBeComparedWith() {
+        assertRefuses("no member has a block of: b", chain("a", 5, 9), chain("b", 0, 4));
+    }
+
     @Test
     public void refusesShorterChainWithAnotherLastBlock() {
         assertRefuses("last block: 4 of: b", chain("a", 0, 5), diverged(chain("b", 0, 4), 4));

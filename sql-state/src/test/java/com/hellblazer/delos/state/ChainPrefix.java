@@ -12,13 +12,17 @@ import org.joou.ULong;
 
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Compares the chains of members that were stopped one after another. Those still running may have added a block
- * meanwhile, so the chains need not end at the same height, but each must be the beginning of the longest.
+ * Compares the chains of members that were stopped one after another. Those still running may have added blocks
+ * meanwhile, so the chains need not end at the same height, but they must agree on every height that two of them have.
+ * A member keeps only the blocks since its preceding checkpoint, and the view chain, so the longest chain may lack the
+ * last block of another. A third may still have it.
  *
  * @author hal.hildebrand
  */
@@ -27,17 +31,17 @@ final class ChainPrefix {
     }
 
     static void assertPrefixesOfTheLongest(Collection<Chain> chains) {
-        var longest = chains.stream().max(Comparator.comparing(Chain::height)).orElseThrow();
-        for (var chain : chains) {
-            assertEquals(longest.hashes.get(chain.height), chain.hash,
-                         "last block: " + chain.height + " of: " + chain.member + " is not in the longest chain");
+        var longestFirst = chains.stream().sorted(Comparator.comparing(Chain::height).reversed()).toList();
+        var known = new HashMap<ULong, Digest>();
+        for (var chain : longestFirst) {
+            assertEquals(chain.hashes.get(chain.height), chain.hash, "last block of: " + chain.member);
+            assertTrue(known.isEmpty() || chain.hashes.keySet().stream().anyMatch(known::containsKey),
+                       "no member has a block of: " + chain.member);
             chain.hashes.forEach((height, hash) -> {
-                var expected = longest.hashes.get(height);
-                // a member keeps only the blocks since its preceding checkpoint, and the view chain
-                if (expected != null) {
-                    assertEquals(expected, hash, "block: " + height + " of: " + chain.member);
-                }
+                var last = height.equals(chain.height) ? "last block: " : "block: ";
+                assertEquals(known.getOrDefault(height, hash), hash, last + height + " of: " + chain.member);
             });
+            known.putAll(chain.hashes);
         }
     }
 
