@@ -65,7 +65,8 @@ import java.util.Objects;
  * @param gossipBaseBackoffMs Base backoff delay in milliseconds for gossip retry (50-1000ms, default 100ms)
  * @param gossipMaxBackoffMs Maximum backoff delay in milliseconds for gossip retry (1000-30000ms, default 5000ms)
  * @param consumerThreadCount Number of threads for parallel unit consumption (1-32, default min(4, cores-1))
- * @param replayCacheSize Size of replay protection caches for signatures (1-1000000, default 10000)
+ * @param replayCacheSize Size of replay protection caches for signatures (1-1000000, default 10000). Gossip messages grow with it: well above
+ *                          the default, gRPC needs a limit above 4 MiB
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,

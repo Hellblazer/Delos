@@ -16,6 +16,7 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.proto.Biff;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
 import com.hellblazer.delos.ethereal.proto.*;
 import com.hellblazer.delos.utils.Entropy;
@@ -372,13 +373,21 @@ public class Adder {
      * @return Missing based on the current state and the haves of the receiver
      */
     public Missing updateFor(Have haves) {
+        var room = new Room();
+        var mine = have();
+        room.reserve(mine);
+        return updateFor(haves, mine, room);
+    }
+
+    /** What the partner lacks, as far as there is room for it in the response, which already counts what is asked of it */
+    Missing updateFor(Have haves, Have mine, Room room) {
         assert haves.getEpoch() == epoch : "Have from incorrect epoch: " + haves.getEpoch() + " expected: " + epoch
         + " on: " + conf.logLabel();
         return readLocked(() -> {
             final var builder = Missing.newBuilder();
             builder.setEpoch(epoch);
-            Adder.this.update(haves, builder);
-            return builder.setHaves(have()).build();
+            Adder.this.update(haves, builder, room);
+            return builder.setHaves(mine).build();
         });
     }
 
@@ -411,6 +420,7 @@ public class Adder {
             // This ensures Byzantine consensus safety by guaranteeing all honest nodes process
             // votes in the same order, preventing divergence from adversarial message ordering.
             update.getPrevotesList().stream()
+                .filter(pv -> namesAUnit(pv.getVote().getHash()))
                 .sorted((pv1, pv2) -> {
                     var hash1 = Digest.from(pv1.getVote().getHash());
                     var hash2 = Digest.from(pv2.getVote().getHash());
@@ -445,6 +455,7 @@ public class Adder {
             // This ensures Byzantine consensus safety by guaranteeing all honest nodes process
             // commits in the same order, preventing divergence from adversarial message ordering.
             update.getCommitsList().stream()
+                .filter(c -> namesAUnit(c.getCommit().getHash()))
                 .sorted((c1, c2) -> {
                     var hash1 = Digest.from(c1.getCommit().getHash());
                     var hash2 = Digest.from(c2.getCommit().getHash());
@@ -834,6 +845,12 @@ public class Adder {
         return true;
     }
 
+    /** Digests of different sizes can not be compared: one held among those of units would fail every later look-up */
+    private boolean namesAUnit(Digeste hash) {
+        return hash.getType() == conf.digestAlgorithm().digestCode()
+        && hash.getHashCount() == conf.digestAlgorithm().longLength();
+    }
+
     /**
      * Whether the unit has the shape every member gives its own. The signature covers the data, the heights, the control
      * hash and the salt end to end without their lengths, so where these are not fixed the same signature is good for
@@ -1140,7 +1157,7 @@ public class Adder {
      * Update the gossip builder with the missing units filtered by the supplied bloom filter indicating units already
      * known
      */
-    private void missing(BloomFilter<Digest> have, Missing.Builder builder) {
+    private void missing(BloomFilter<Digest> have, Missing.Builder builder, Room room) {
         var pus = new TreeMap<Digest, PreUnit_s>();
         dag.missing(have, pus);
         waiting.entrySet()
@@ -1159,9 +1176,9 @@ public class Adder {
                 heights.pollLast();
             }
         });
-        pus.values().forEach(pu -> {
+        Room.offer(pus.values(), pu -> {
             var id = PreUnit.decode(pu.getId());
-            if (lowest.get(id.creator()).contains(id.height())) {
+            if (lowest.get(id.creator()).contains(id.height()) && room.forUnit(pu)) {
                 builder.addUnits(pu);
             }
         });
@@ -1385,21 +1402,36 @@ public class Adder {
     /**
      * Provide the missing state from the receiver based on the supplied haves
      */
-    private void update(Have have, Missing.Builder builder) {
+    private void update(Have have, Missing.Builder builder, Room room) {
         final var cbf = BloomFilter.from(have.getHaveCommits());
+        var commits = new ArrayList<SignedCommit>();
         signedCommits.entrySet().forEach(e -> {
             if (!cbf.contains(e.getKey())) {
-                builder.addCommits(e.getValue());
+                commits.add(e.getValue());
             }
         });
         final var pbf = BloomFilter.from(have.getHavePreVotes());
+        var prevotes = new ArrayList<SignedPreVote>();
         signedPrevotes.entrySet().forEach(e1 -> {
             if (!pbf.contains(e1.getKey())) {
-                builder.addPrevotes(e1.getValue());
+                prevotes.add(e1.getValue());
             }
         });
+        // This member's own votes come first: the others' may be a faulty member's, made up to fill the room
+        for (var own : new boolean[] { true, false }) {
+            Room.offer(commits, c -> {
+                if (own == (c.getCommit().getSource() == conf.pid()) && room.forVote(c)) {
+                    builder.addCommits(c);
+                }
+            });
+            Room.offer(prevotes, p -> {
+                if (own == (p.getVote().getSource() == conf.pid()) && room.forVote(p)) {
+                    builder.addPrevotes(p);
+                }
+            });
+        }
         final BloomFilter<Digest> pubf = BloomFilter.from(have.getHaveUnits());
-        missing(pubf, builder);
+        missing(pubf, builder, room);
     }
 
     /**
@@ -1413,6 +1445,17 @@ public class Adder {
             return false;  // CRITICAL FIX: Fail-closed, not fail-open
         }
         var commit = c.getCommit();
+        if (!c.equals(SignedCommit.newBuilder()
+                                  .setCommit(Commit.newBuilder()
+                                                   .setUnit(commit.getUnit())
+                                                   .setSource(commit.getSource())
+                                                   .setHash(Digest.from(commit.getHash()).toDigeste()))
+                                  .setSignature(JohnHancock.from(c.getSignature()).toSig())
+                                  .build())) {
+            log.warn("Refusing commit with more in it than a vote, from source: {} on: {}", commit.getSource(),
+                     conf.logLabel());
+            return false;
+        }
         var source = commit.getSource();
         if (source < 0 || source >= verifiers.length) {
             log.warn("Invalid commit source: {} (verifiers length: {}) on: {}", source, verifiers.length,
@@ -1448,6 +1491,17 @@ public class Adder {
             return false;  // CRITICAL FIX: Fail-closed, not fail-open
         }
         var vote = pv.getVote();
+        if (!pv.equals(SignedPreVote.newBuilder()
+                                    .setVote(PreVote.newBuilder()
+                                                    .setUnit(vote.getUnit())
+                                                    .setSource(vote.getSource())
+                                                    .setHash(Digest.from(vote.getHash()).toDigeste()))
+                                    .setSignature(JohnHancock.from(pv.getSignature()).toSig())
+                                    .build())) {
+            log.warn("Refusing prevote with more in it than a vote, from source: {} on: {}", vote.getSource(),
+                     conf.logLabel());
+            return false;
+        }
         var source = vote.getSource();
         if (source < 0 || source >= verifiers.length) {
             log.warn("Invalid prevote source: {} (verifiers length: {}) on: {}", source, verifiers.length,

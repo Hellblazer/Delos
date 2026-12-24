@@ -273,11 +273,11 @@ public class Ethereal {
             public Update gossip(Gossip gossip) {
                 final var builder = Update.newBuilder();
                 final var haves = new HashSet<Integer>();
+                final var answered = new HashMap<Adder, Have>();
                 gossip.getHavesList().forEach(have -> {
                     var epoch = retreiveEpoch(have.getEpoch());
-                    if (epoch != null) {
-                        haves.add(epoch.id());
-                        builder.addMissings(epoch.adder().updateFor(have));
+                    if (epoch != null && haves.add(epoch.id())) {
+                        answered.put(epoch.adder(), have);
                     }
                 });
                 final var current = currentEpoch.get();
@@ -299,20 +299,22 @@ public class Ethereal {
                       .limit(MOST_NAMED)
                       .forEach(far -> builder.addMissings(
                       Missing.newBuilder().setEpoch(far).setHaves(nothingOf(far))));
+                answer(answered, builder);
                 return builder.build();
             }
 
             @Override
             public Update update(Update update) {
                 final var builder = Update.newBuilder();
+                final var haves = new HashMap<Adder, Have>();
                 update.getMissingsList().forEach(missing -> {
                     var epoch = epochFor(missing);
                     if (epoch != null) {
-                        final var adder = epoch.adder();
-                        adder.updateFrom(missing);
-                        builder.addMissings(adder.updateFor(missing.getHaves()));
+                        epoch.adder().updateFrom(missing);
+                        haves.put(epoch.adder(), missing.getHaves());
                     }
                 });
+                answer(haves, builder);
                 return builder.build();
             }
 
@@ -326,6 +328,20 @@ public class Ethereal {
                 });
             }
         };
+    }
+
+    /** Add what the partner lacks of each epoch to a response which has all else in it */
+    private static void answer(Map<Adder, Have> partners, Update.Builder response) {
+        final var room = new Room();
+        room.reserve(response.build());
+        final var own = new HashMap<Adder, Have>();
+        partners.keySet().forEach(adder -> {
+            var mine = adder.have();
+            room.reserve(mine);
+            own.put(adder, mine);
+        });
+        Room.offer(partners.entrySet(), e -> response.addMissings(
+        e.getKey().updateFor(e.getValue(), own.get(e.getKey()), room)));
     }
 
     public void start() {
