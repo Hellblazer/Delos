@@ -12,14 +12,22 @@ import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.proto.FoundationSeal;
 import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.choam.support.GenesisFormation;
+import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.MessageAdapter;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.messaging.proto.AgedMessageOrBuilder;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
@@ -34,6 +42,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.IntFunction;
@@ -85,6 +94,62 @@ public class FoundersTest {
         for (int height : new int[] { 0, 1 }) {
             assertEquals(1, founders.stream().map(f -> hash(f, height)).distinct().count(), "height: " + height);
         }
+    }
+
+    /** A member that is not among those that certify genesis, and takes the block from whoever sends it */
+    @Test
+    public void memberRefusesGenesisWithOtherTransactions() {
+        start(_ -> CHOAM.toGenesisData(List.of(StringValue.of("data"))));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> founders.stream().allMatch(f -> hash(f, 0) != null)),
+                   () -> founders.stream().map(CHOAM::logState).toList().toString());
+        var genesis = founders.getFirst().getBlockStore().getCertifiedBlock(ULong.valueOf(0));
+        after();
+        routers.clear();
+        founders.clear();
+
+        executor = Executors.newVirtualThreadPerTaskExecutor();
+        var outsider = IntStream.range(0, CARDINALITY)
+                                .filter(i -> !Committee.viewFor(ALGO.getOrigin(), context).isMember(members.get(i)))
+                                .findFirst()
+                                .orElseThrow();
+        var prefix = UUID.randomUUID().toString();
+        add(prefix, outsider, _ -> List.of());
+        routers.getFirst().start();
+        var member = founders.getFirst();
+        member.start();
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5,
+                                          () -> member.committeeState().getCommittee() instanceof GenesisFormation));
+        var transactions = genesis.toBuilder();
+        transactions.getBlockBuilder()
+                    .getGenesisBuilder()
+                    .clearInitialize()
+                    .addAllInitialize(CHOAM.toGenesisData(List.of(StringValue.of("forged"))));
+        var foundation = genesis.toBuilder();
+        foundation.getBlockBuilder()
+                  .getGenesisBuilder()
+                  .setFoundation(FoundationSeal.newBuilder().setSignature(Sig.newBuilder().setCode(1)));
+        var sender = members.get((outsider + 1) % CARDINALITY);
+        var router = new LocalServer(prefix, sender).router(ServerConnectionCache.newBuilder().setTarget(30), executor);
+        routers.add(router);
+        var sent = new CopyOnWriteArrayList<CertifiedBlock>(List.of(transactions.build(), foundation.build()));
+        var gossip = new BoundedEpidemicGossip(context, sender, Parameters.newBuilder().getCombine(), router,
+                                               null, new MessageAdapter(_ -> true, any -> ALGO.digest(any),
+                                                                        _ -> List.of(), (_, any) -> any,
+                                                                        AgedMessageOrBuilder::getContent));
+        gossip.register(_ -> sent.forEach(gossip::publish));
+        router.start();
+        gossip.start(Duration.ofMillis(5));
+        try {
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> gossip.recentContacts().size() > 0));
+            var round = gossip.getRound();
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> gossip.getRound() > round + 20));
+            assertNull(hash(member, 0));
+            sent.add(genesis);
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> hash(member, 0) != null), member.logState());
+        } finally {
+            gossip.stop();
+        }
+        assertEquals(new HashedCertifiedBlock(ALGO, genesis).hash, hash(member, 0));
     }
 
     @Test

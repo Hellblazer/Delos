@@ -7,17 +7,23 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.google.protobuf.Message;
 import com.google.protobuf.StringValue;
 import com.hellblazer.delos.archipelago.Router;
+import com.hellblazer.delos.choam.proto.Genesis;
+import com.hellblazer.delos.choam.proto.Header;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.support.ChoamMetrics;
+import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.MicrometerChoamMetrics;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.messaging.beg.BegMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.joou.ULong;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -61,6 +67,14 @@ public class MixedBuildsMember {
                                                                    })
                                                                    .setContext(context)
                                                                    .build()));
+    }
+
+    /** The header that an earlier build makes for a genesis block. It names the hash of the initial view only */
+    public static Header formerHeader(DigestAlgorithm algorithm, Message body, Digest previous, ULong height,
+                                      ULong lastCheckpoint, Digest lastCheckpointHash, ULong lastReconfig,
+                                      Digest lastReconfigHash) {
+        return HashedBlock.buildHeader(algorithm, ((Genesis) body).getInitialView(), previous, height, lastCheckpoint,
+                                       lastCheckpointHash, lastReconfig, lastReconfigHash);
     }
 
     private static String text(Transaction t) {

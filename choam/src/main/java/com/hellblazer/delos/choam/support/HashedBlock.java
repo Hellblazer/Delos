@@ -9,9 +9,11 @@ package com.hellblazer.delos.choam.support;
 import com.google.protobuf.Message;
 import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.proto.Genesis;
 import com.hellblazer.delos.choam.proto.Header;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import org.joou.ULong;
 import org.joou.Unsigned;
 
@@ -60,16 +62,34 @@ public class HashedBlock implements Comparable<HashedBlock> {
         return algo.digest(header.toByteString());
     }
 
-    /** Whether the body of the block is the one that its header names */
+    /**
+     * Whether the body of the block is the one that its header names.
+     * <p>
+     * The header of a genesis block made by an earlier build names the hash of the initial view only. It says nothing of
+     * the initialization transactions, and the chains that have such a block keep it, so this accepts either. Which of
+     * the two a header names is for its founders to say, since they sign it.
+     */
     public static boolean hasOwnBody(Block block, DigestAlgorithm algo) {
         // The name is not parsed: it need not be a digest
-        return hashBody(block, algo).toDigeste().equals(block.getHeader().getBodyHash());
+        var named = block.getHeader().getBodyHash();
+        if (block.hasGenesis()) {
+            var genesis = block.getGenesis();
+            // The bytes of a view can parse as a genesis body, with the hash that an earlier build names for the view.
+            // Such a body has no initial view.
+            return genesis.hasInitialView() && (hashBody(block, algo).toDigeste().equals(named) || hasInitialView(
+            genesis, named, algo));
+        }
+        return hashBody(block, algo).toDigeste().equals(named);
     }
 
-    /**
-     * The hash that the header of the block should name as that of its body. For a genesis block this is the hash of the
-     * initial view only: the header says nothing of the initialization transactions.
-     */
+    private static boolean hasInitialView(Genesis genesis, Digeste named, DigestAlgorithm algo) {
+        var view = genesis.getInitialView();
+        // The bytes of a genesis body can parse as a view, with the hash that a header names for the body. They leave
+        // unknown fields, and the view of an earlier build has none.
+        return view.getUnknownFields().asMap().isEmpty() && algo.digest(view.toByteString()).toDigeste().equals(named);
+    }
+
+    /** The hash that the header of the block names as that of its body. See {@link #hasOwnBody} for genesis blocks */
     public static Digest hashBody(Block block, DigestAlgorithm algo) {
         List<ByteBuffer> buffers = new ArrayList<>();
         switch (block.getBodyCase()) {
@@ -85,7 +105,7 @@ public class HashedBlock implements Comparable<HashedBlock> {
             buffers.addAll(block.getExecutions().toByteString().asReadOnlyByteBufferList());
             break;
         case GENESIS:
-            buffers.addAll(block.getGenesis().getInitialView().toByteString().asReadOnlyByteBufferList());
+            buffers.addAll(block.getGenesis().toByteString().asReadOnlyByteBufferList());
             break;
         case RECONFIGURE:
             buffers.addAll(block.getReconfigure().toByteString().asReadOnlyByteBufferList());

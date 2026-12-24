@@ -136,12 +136,15 @@ public class BlockBuilders {
      */
     public static Block genesis(Digest id, Map<Digest, Join> joins, HashedBlock head, HashedBlock lastViewChange,
                                 Parameters params, HashedBlock lastCheckpoint, Iterable<Transaction> initialization) {
-        var reconfigure = reconfigure(id, joins, params.checkpointBlockDelta());
+        var genesis = Genesis.newBuilder()
+                             .setInitialView(reconfigure(id, joins, params.checkpointBlockDelta()))
+                             .addAllInitialize(initialization)
+                             .build();
         return Block.newBuilder()
-                    .setHeader(buildHeader(params.digestAlgorithm(), reconfigure, head.hash, ULong.valueOf(0),
+                    .setHeader(buildHeader(params.digestAlgorithm(), genesis, head.hash, ULong.valueOf(0),
                                            lastCheckpoint.height(), lastCheckpoint.hash, lastViewChange.height(),
                                            lastViewChange.hash))
-                    .setGenesis(Genesis.newBuilder().setInitialView(reconfigure).addAllInitialize(initialization))
+                    .setGenesis(genesis)
                     .build();
     }
 
