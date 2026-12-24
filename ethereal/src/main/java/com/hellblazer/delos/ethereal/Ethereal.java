@@ -353,16 +353,11 @@ public class Ethereal {
     }
 
     private epochWithNewer getEpoch(int epoch) {
-        final epoch e = epochs.get(epoch);
+        // The current id is read first: an epoch created between the two reads is then answered as newer, and newEpoch
+        // returns it. Read the other way round it is neither there nor newer, and this node's own unit is lost
         final var currentId = currentEpoch.get();
-
-        if (epoch == currentId) {
-            return new epochWithNewer(e, false);
-        }
-        if (epoch > currentId) {
-            return new epochWithNewer(e, true);
-        }
-        return new epochWithNewer(e, false);
+        final epoch e = epochs.get(epoch);
+        return new epochWithNewer(e, epoch > currentId);
     }
 
     /**
@@ -405,7 +400,7 @@ public class Ethereal {
             ep.adder().produce(unit);
             log.debug("Produced: {} {}", unit, config.logLabel());
         } else {
-            log.trace("Unable to retrieve epic for Unit creator: {} epoch: {} height: {} level: {} on: {}",
+            log.warn("Unable to retrieve epoch for own unit, dropped. creator: {} epoch: {} height: {} level: {} on: {}",
                       unit.creator(), unit.epoch(), unit.height(), unit.level(), config.logLabel());
         }
     }
