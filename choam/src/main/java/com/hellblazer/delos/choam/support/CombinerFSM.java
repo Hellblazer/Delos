@@ -14,6 +14,8 @@ import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.membership.Member;
 import org.slf4j.Logger;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
  * FSM Combiner for CHOAM consensus - handles block combination and synchronization
  *
@@ -22,6 +24,8 @@ import org.slf4j.Logger;
 public class CombinerFSM implements Combine {
     private final CHOAM  choam;
     private final Logger log;
+    // whether it has been logged that this member will not form a genesis
+    private final AtomicBoolean refusedGenesis = new AtomicBoolean();
 
     public CombinerFSM(CHOAM choam, Logger log) {
         this.choam = choam;
@@ -36,7 +40,7 @@ public class CombinerFSM implements Combine {
      */
     @Override
     public void anchor() {
-        HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
+        HashedCertifiedBlock anchor = nextAnchor();
         if (anchor == null) {
             return;
         }
@@ -61,7 +65,7 @@ public class CombinerFSM implements Combine {
         if (g != null) {
             return;
         }
-        HashedCertifiedBlock anchor = choam.blockChainState().pollAnchor();
+        HashedCertifiedBlock anchor = nextAnchor();
         if (anchor != null) {
             log.info("Synchronizing from anchor: {} on: {}", anchor.hash, choam.params().member().getId());
             choam.transitionsBootstrap(anchor);
@@ -80,7 +84,7 @@ public class CombinerFSM implements Combine {
         if (!choam.controlState().isStarted()) {
             return;
         }
-        HashedCertifiedBlock anchor = choam.blockChainState().pollAnchor();
+        HashedCertifiedBlock anchor = nextAnchor();
         if (anchor != null) {
             log.info("Synchronizing from anchor: {} on: {}", anchor.hash, choam.params().member().getId());
             choam.asyncOperationState().resetSyncAttempts();  // Reset attempts on successful anchor acquisition
@@ -171,8 +175,26 @@ public class CombinerFSM implements Combine {
         });
     }
 
+    /** The lowest pending block that is not one this member has restored from its store */
+    private HashedCertifiedBlock nextAnchor() {
+        var anchor = choam.blockChainState().pollAnchor();
+        while (anchor != null && choam.storedChain().isPast(anchor)) {
+            anchor = choam.blockChainState().pollPending();
+        }
+        return anchor;
+    }
+
     private void synchronizationFailed() {
         choam.cancelSynchronization();
+        if (choam.storedChain().exists()) {
+            if (refusedGenesis.compareAndSet(false, true)) {
+                log.error(
+                "The block store holds a chain, height: {}. Not forming a genesis, waiting for a block of its committee on: {}",
+                choam.currentHeight(), choam.params().member().getId());
+            }
+            awaitSynchronization();
+            return;
+        }
         if (choam.asyncOperationState().getBootstrapRestarts() > 0 && choam.committeeState().getCommittee() == null) {
             // A chain exists, as a bootstrap from one of its blocks has been abandoned: wait, never form genesis
             awaitSynchronization();

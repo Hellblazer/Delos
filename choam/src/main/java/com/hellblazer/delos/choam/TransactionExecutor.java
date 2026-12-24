@@ -32,4 +32,23 @@ public interface TransactionExecutor {
 
     default void genesis(Digest hash, List<Transaction> initialization) {
     }
+
+    /**
+     * How far this executor has got, by the state it holds. CHOAM asks when it starts on a block store that is not empty,
+     * and executes the stored blocks after it. An executor whose state outlives the process must implement this: without
+     * an answer, CHOAM takes it to have no state and executes the stored chain from the last checkpoint, or the genesis.
+     *
+     * @return the last block this executor began, null if it holds no state
+     */
+    default Executed lastExecuted() {
+        return null;
+    }
+
+    /**
+     * @param height      - of the block
+     * @param block       - the hash of the block
+     * @param transaction - the index of the last transaction of the block that is executed, negative if none is
+     */
+    record Executed(ULong height, Digest block, int transaction) {
+    }
 }
