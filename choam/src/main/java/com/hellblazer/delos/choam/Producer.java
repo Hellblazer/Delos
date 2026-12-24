@@ -169,8 +169,8 @@ public class Producer {
     }
 
     /**
-     * The epoch this member's consensus reported that it does not get past, if it has. It is a record only: nothing here
-     * stops or restarts anything
+     * The epoch this member's consensus reported that it does not get past, if it has. This producer then refuses new
+     * transactions. The next view's producer, with a consensus of its own, takes them again
      */
     public OptionalInt halted() {
         return haltWatch.halted();
@@ -214,6 +214,15 @@ public class Producer {
     public SubmitResult submit(Transaction transaction) {
         if (!started.get()) {
             return SubmitResult.newBuilder().setResult(Result.NO_COMMITTEE).build();
+        }
+        var halted = haltWatch.halted();
+        if (halted.isPresent()) {
+            // Nothing this member takes now would be ordered. UNAVAILABLE has the client try again, with another member or
+            // in the next view, without counting against it
+            return SubmitResult.newBuilder()
+                               .setResult(Result.UNAVAILABLE)
+                               .setErrorMsg("consensus halted in epoch: " + halted.getAsInt())
+                               .build();
         }
 
         if (ds.offer(transaction)) {
