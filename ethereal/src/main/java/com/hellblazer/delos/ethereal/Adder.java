@@ -773,6 +773,8 @@ public class Adder {
             }
         }
         ready.forEach(w -> {
+            // Once only: advanced again, it would look for its parents again and forget the children waiting for it
+            waitingForRound.remove(w.hash());
             log.trace("Advanced: {} clearing round: {} on: {}", w, round, conf.logLabel());
             prevote(w);
         });
