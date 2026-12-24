@@ -91,7 +91,8 @@ public class EtherealConsensusOracleFactory implements ConsensusOracleFactory {
         var etherealConfig = etherealConfigBase.clone().setLabel(label).setSigner(signer);
 
         // Create Ethereal with callbacks and overhead for framing
-        var ethereal = new Ethereal(etherealConfig.build(), maxBatchByteSize + ETHEREAL_OVERHEAD_BYTES, dataSource,
+        var config = etherealConfig.build();
+        var ethereal = new Ethereal(config, maxBatchByteSize + ETHEREAL_OVERHEAD_BYTES, dataSource,
                                     serialCallback, newEpochCallback, label, verifiers);
 
         // Verify processor type before casting (resolves circular dependency)
@@ -104,7 +105,7 @@ public class EtherealConsensusOracleFactory implements ConsensusOracleFactory {
 
         // Create ChRbcGossip using Ethereal's processor
         var gossip = new ChRbcGossip(contextId, member, membership.allMembers().toList(), processor, communications,
-                                     null, scheduler);
+                                     null, scheduler, config);
 
         return new EtherealConsensusOracle(ethereal, gossip);
     }

@@ -111,7 +111,8 @@ public class GenesisAssembly implements Genesis {
                 genesisVerifiers[memberPid] = member;
             }
         });
-        controller = new Ethereal(config.build(), params().producer().maxBatchByteSize(), dataSource(),
+        final var etherealConfig = config.build();
+        controller = new Ethereal(etherealConfig, params().producer().maxBatchByteSize(), dataSource(),
                                   transitions::process, e -> {
             epoch.set(e);
             transitions.nextEpoch(e);
@@ -120,7 +121,7 @@ public class GenesisAssembly implements Genesis {
         coordinator = new ChRbcGossip(reContext.getId(), params().member(), nextAssembly.values(),
                                       controller.processor(), params().communications(),
                                       params().metrics() == null ? null : params().metrics().getGensisMetrics(),
-                                      scheduler);
+                                      scheduler, etherealConfig);
         log.debug("Genesis Assembly: {} recontext: {} next assembly: {} on: {}", view.context().getId(),
                   reContext.getId(), nextAssembly.keySet(), params().member().getId());
     }

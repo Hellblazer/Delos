@@ -137,13 +137,15 @@ public class Producer {
         var producerMetrics = params().metrics() == null ? null : params().metrics().getProducerMetrics();
 
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter
-        var ethereal = new Ethereal(config.build(), params().producer().maxBatchByteSize() + (8 * 1024), ds, this::serial,
+        final var etherealConfig = config.build();
+        var ethereal = new Ethereal(etherealConfig, params().producer().maxBatchByteSize() + (8 * 1024), ds, this::serial,
                                     this::epochOpened, label, view.verifiersByPid(), data -> vouches(data, valid));
         ethereal.whenEpochBegins(this::newEpoch);
         this.finalBlock = FinalBlock.of(ethereal);
         this.haltWatch = HaltWatch.of(ethereal, label);
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
-                                     ethereal.processor(), params().communications(), producerMetrics, scheduler);
+                                     ethereal.processor(), params().communications(), producerMetrics, scheduler,
+                                     etherealConfig);
         this.consensusOracle = new com.hellblazer.delos.choam.consensus.EtherealConsensusOracle(ethereal, gossip);
 
         log.debug("Roster for: {} is: {} on: {}", getViewId(), view.roster(), params().member().getId());

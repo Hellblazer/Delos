@@ -145,9 +145,13 @@ public class TxDataSource implements DataSource {
         return validations.offer(generateValidation);
     }
 
+    /**
+     * A new epoch: the number of units that may carry transactions applies afresh. Transactions accepted and not yet put
+     * into a unit are kept for the new epoch, as their submitters were told they were published.
+     */
     public void reset() {
-        log.debug("Clearing with remaining txns: {}({}:{}) validations: {} assemblies: {} on: {}", processing.size(),
+        log.debug("Resetting with remaining txns: {}({}:{}) validations: {} assemblies: {} on: {}", processing.size(),
                   processing.added(), processing.taken(), validations.size(), assemblies.size(), member.getId());
-        processing.clear();
+        processing.renew();
     }
 }
