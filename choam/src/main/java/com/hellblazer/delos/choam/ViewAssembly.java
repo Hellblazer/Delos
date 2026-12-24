@@ -6,6 +6,7 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.google.protobuf.ByteString;
 import com.chiralbehaviors.tron.Fsm;
 import com.google.common.collect.HashMultiset;
 import com.google.common.collect.Multiset;
@@ -19,7 +20,6 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.proto.PubKey;
-import com.hellblazer.delos.ethereal.Dag;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.MockMember;
 import org.slf4j.Logger;
@@ -50,6 +50,9 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.signature;
 public class ViewAssembly {
 
     private final static Logger                        log           = LoggerFactory.getLogger(ViewAssembly.class);
+    /* By diadem, and views of one diadem by content, so that no choice depends on the order of a hash table */
+    private final static Comparator<View>              ORDER         = Comparator.<View, Digest>comparing(
+    v -> Digest.from(v.getDiadem())).thenComparing(View::toByteString, ByteString.unsignedLexicographicalComparator());
     protected final      Transitions                   transitions;
     private final        Digest                        nextViewId;
     private final        Map<Digest, Views>            viewProposals = new ConcurrentHashMap<>();
@@ -165,9 +168,9 @@ public class ViewAssembly {
             transitions.failed();
             return false;
         }
-        if (proposals.size() < selected.majority) {
+        if (proposals.size() < required()) {
             log.error("Cannot complete view assembly: {} proposed: {} required: {} on: {}", nextViewId,
-                      proposals.keySet().stream().sorted().toList(), selected.majority, params().member().getId());
+                      proposals.keySet().stream().sorted().toList(), required(), params().member().getId());
             transitions.failed();
             return false;
         }
@@ -191,6 +194,14 @@ public class ViewAssembly {
                   slate.keySet().stream().sorted().toList(), params().member().getId());
         transitions.complete();
         return true;
+    }
+
+    /**
+     * The keys the assembly waits for: at least the majority of the view, and at least the quorum of the seats, which is
+     * the larger when the view has more rings than three faults in four need (see {@link Committee#quorumOf(int)})
+     */
+    private int required() {
+        return Math.max(selected.majority, Committee.quorumOf(selected.assembly.size()));
     }
 
     void join(List<SignedViewMember> joins) {
@@ -256,7 +267,10 @@ public class ViewAssembly {
             return;
         }
         awaited = null;
-        selected = new Vue(diadem, assemblyOf(winner, held.context()), winner.getMajority());
+        // The proposal chose the diadem. The committee and majority are those of the view this node holds under it,
+        // which every node holding it computes alike
+        var local = held.getView(nextViewId);
+        selected = new Vue(diadem, assemblyOf(local, held.context()), local.getMajority());
         if (log.isDebugEnabled()) {
             log.debug("Selected: {} on: {}", selected, params().member().getId());
         }
@@ -285,16 +299,14 @@ public class ViewAssembly {
     }
 
     private void propose(Views vs, List<View> majorities, Multiset<View> consensus) {
-        var ordered = vs.getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList();
         var lastIndex = -1;
         View last = null;
         for (var v : majorities) {
-            var i = ordered.indexOf(Digest.from(v.getDiadem()));
-            if (i != -1) {
-                if (i > lastIndex) {
-                    last = v;
-                    lastIndex = i;
-                }
+            // The view as the member listed it: another of the same diadem is another view
+            var i = vs.getViewsList().indexOf(v);
+            if (i > lastIndex) {
+                last = v;
+                lastIndex = i;
             }
         }
         if (last != null) {
@@ -391,7 +403,7 @@ public class ViewAssembly {
                      .stream()
                      .min(Comparator.<Multiset.Entry<View>>comparingInt(e -> e.getCount())
                                     .reversed()
-                                    .thenComparing(e -> Digest.from(e.getElement().getDiadem())))
+                                    .thenComparing(Multiset.Entry::getElement, ORDER))
                      .map(Multiset.Entry::getElement)
                      .orElseThrow();
     }
@@ -405,6 +417,7 @@ public class ViewAssembly {
                                    .stream()
                                    .filter(e -> e.getCount() >= majority)
                                    .map(Multiset.Entry::getElement)
+                                   .sorted(ORDER)
                                    .toList();
         if (majorities.isEmpty()) {
             log.info("No majority views: {} on: {}", candidates.entrySet()
@@ -424,7 +437,7 @@ public class ViewAssembly {
                                     .stream()
                                     .filter(e -> e.getCount() >= majority)
                                     .map(Multiset.Entry::getElement)
-                                    .sorted(Comparator.comparing(view -> Digest.from(view.getDiadem())))
+                                    .sorted(ORDER)
                                     .toList();
         if (consensus.isEmpty()) {
             log.debug("No consensus views on: {}", params().member().getId());
@@ -434,8 +447,6 @@ public class ViewAssembly {
                       params().member().getId());
         }
         var winner = ratification.isEmpty() ? mostProposed(consensus) : ratification.getFirst();
-        assert Dag.validate(winner.getCommitteeCount()) : "Winner committee: %s is not BFT".formatted(
-        winner.getCommitteeList().size());
         select(winner);
     }
 
@@ -465,7 +476,7 @@ public class ViewAssembly {
             if (ViewAssembly.this.checkAssembly()) {
                 return;
             }
-            if (proposals.size() >= selected.majority) {
+            if (proposals.size() >= required()) {
                 transitions.chill();
             } else {
                 log.trace("Check assembly: {} on: {}", proposals.size(), params().member().getId());

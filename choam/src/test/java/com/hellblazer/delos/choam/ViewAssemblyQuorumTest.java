@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
 import java.security.KeyPair;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -38,6 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
@@ -61,15 +63,24 @@ public class ViewAssemblyQuorumTest {
 
     @BeforeEach
     public void before() throws Exception {
+        seats(4, new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2, membersOf(4), 3));
+    }
+
+    private ArrayList<Member> membersOf(int count) throws NoSuchAlgorithmException {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-        members = IntStream.range(0, 4)
+        members = IntStream.range(0, count)
                            .mapToObj(_ -> (SigningMember) new ControlledIdentifierMember(stereotomy.newIdentifier()))
                            .toList();
+        keys.clear();
         members.forEach(m -> keys.put(m, SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)));
-        context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2, new ArrayList<Member>(members),
-                                            3);
+        return new ArrayList<>(members);
+    }
+
+    private void seats(int count, StaticContext<Member> of) {
+        assertEquals(count, of.getRingCount(), "a committee seats every member");
+        context = of;
         params = Parameters.newBuilder()
                            .build(RuntimeParameters.newBuilder()
                                                    .setContext(context)
@@ -107,11 +118,55 @@ public class ViewAssemblyQuorumTest {
         var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context)
                                                            .add(diadem.prefix("later"), later));
 
-        members.subList(0, 3).forEach(m -> deliverKey(assembly, m));
+        members.forEach(m -> deliverKey(assembly, m));
         epochs(assembly, 40);
         assertTrue(completed.get());
 
-        assertEquals(4, reconfigure(assembly).getJoinsCount(), "the selected committee keeps its size");
+        var reconfigure = reconfigure(assembly);
+        assertEquals(4, reconfigure.getJoinsCount(), "the selected committee keeps its size");
+        assertEquals(4, Committee.validatorsOf(reconfigure, context, members.getFirst().getId(),
+                                               LoggerFactory.getLogger(ViewAssemblyQuorumTest.class)).size(),
+                     "the join of a member of the selected view verifies, though the latest view does not have it");
+    }
+
+    /**
+     * With 7 rings and a bias of 2 the majority is 4 and the quorum of 7 seats is 5: keys from a majority are not enough
+     */
+    @Test
+    public void waitsForAQuorumOfKeysWhenTheMajorityIsLess() throws Exception {
+        seats(7, new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), membersOf(7), (short) 7, 2,
+                                           Context.DEFAULT_EPSILON, 0.3, 7));
+        assertEquals(4, context.majority());
+        var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context));
+
+        members.subList(0, 4).forEach(m -> deliverKey(assembly, m));
+        epochs(assembly, 40);
+        assertFalse(completed.get(), "four keys of seven seats are fewer than a committee is formed with");
+
+        deliverKey(assembly, members.get(4));
+        epochs(assembly, 40);
+        assertTrue(completed.get());
+        assertEquals(5, Committee.validatorsOf(reconfigure(assembly), context, members.getFirst().getId(),
+                                               LoggerFactory.getLogger(ViewAssemblyQuorumTest.class)).size());
+    }
+
+    /**
+     * A proposal is a vote for a diadem. The committee and the majority are those of the view this node holds under it,
+     * whatever the proposals say of them.
+     */
+    @Test
+    public void seatsTheViewItHoldsAndNotTheOneProposed() {
+        var genuine = view(diadem);
+        var altered = genuine.toBuilder().setMajority(1).clearCommittee();
+        altered.addCommittee(members.getFirst().getId().toDigeste());
+        var held = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, context));
+        var selected = new CompletableFuture<ViewAssembly.Vue>();
+
+        assembly(() -> held, selected, everyMemberProposes(List.of(altered.build())));
+
+        assertEquals(genuine.getMajority(), selected.join().majority());
+        assertEquals(genuine.getCommitteeList().stream().map(Digest::from).collect(Collectors.toSet()),
+                     selected.join().assembly().keySet());
     }
 
     /** A member's join may not verify, or may arrive when the slate is made: neither disturbs the assembly */
