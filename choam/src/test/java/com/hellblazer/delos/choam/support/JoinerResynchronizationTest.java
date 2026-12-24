@@ -49,6 +49,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 
+import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicLong;
 import java.io.File;
 import java.nio.file.Files;
 import java.security.KeyPair;
@@ -289,6 +291,37 @@ public class JoinerResynchronizationTest {
         assertExhausts(Parameters.newBuilder().getMaxSyncAttempts());
     }
 
+    /**
+     * Anyone can gossip a block of any height, and the newest block heard of is the next anchor. Fabricated ones can use
+     * all the attempts, and then the joiner says so as for any other exhaustion.
+     */
+    @Test
+    public void fabricatedHighBlocksEndInASignalledFailure() {
+        checkpoint();
+        produce(2);
+        var head = chain.getLastBlock();
+        var height = new AtomicLong(10_000);
+        Supplier<HashedCertifiedBlock> fabricated = () -> {
+            var block = head.certifiedBlock.toBuilder();
+            block.getBlockBuilder().getHeaderBuilder().setHeight(height.incrementAndGet());
+            return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, block.build());
+        };
+        var seen = ConcurrentHashMap.<Long>newKeySet();
+        beforeSync = () -> anchorsAsked.forEach(asked -> {
+            if (seen.add(asked)) {
+                gossip(fabricated.get());
+            }
+        });
+        start(fabricated.get());
+
+        assertTrue(Utils.waitForCondition(50_000, 10, joinerFailed::isDone),
+                   "state: %s restarts: %s".formatted(joiner.getCurrentState(),
+                                                      joiner.asyncOperationState().getBootstrapRestarts()));
+        assertEquals(Combine.Mercantile.PROTOCOL_FAILURE, joiner.getCurrentState());
+        assertFalse(joiner.controlState().isStarted(), "an exhausted joiner stops");
+        assertEquals(List.of(), applied);
+    }
+
     /** One member's word is not taken, and an anchor chain which cannot be completed is not the joiner's failure */
     @Test
     public void anAnchorChainThatDoesNotLinkIsTriedAgain() {
@@ -478,6 +511,42 @@ public class JoinerResynchronizationTest {
         && anchor.height().equals(joiner.currentHeight())), "state: " + joiner.getCurrentState());
         assertFalse(joinerFailed.isDone());
         assertEquals(0, joiner.asyncOperationState().getBootstrapRestarts());
+    }
+
+    @Test
+    public void anAbandonedAssemblyLeavesNoCheckpointSegments() throws Exception {
+        produce(2);
+        viewChange();
+        var state = File.createTempFile("checkpoint", ".state");
+        state.deleteOnExit();
+        Files.write(state.toPath(), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+        chain.checkpoint(state, 4);
+        var current = chain.getLastBlock();
+        accept(current);
+        var segments = memberStore.putCheckpoint(current.height(), state, current.block.getCheckpoint());
+        var anchor = produce(3);
+        // one of the two segments is served, so the assembly starts and cannot finish
+        serveSegments = request -> CheckpointSegments.newBuilder()
+                                                     .addAllSegments(new CheckpointState(current.block.getCheckpoint(),
+                                                                                         segments).fetchSegments(
+                                                     BloomFilter.from(request.getCheckpointSegments()), 10)
+                                                                                                 .stream()
+                                                                                                 .filter(
+                                                                                                 slice -> slice.getIndex()
+                                                                                                 == 0)
+                                                                                                 .toList())
+                                                     .build();
+        var written = new AtomicBoolean();
+        serveBlocks = blocks -> {
+            written.compareAndSet(false, !joiner.getBlockStore().createCheckpoint(current.height()).isEmpty());
+            return blocks;
+        };
+        start(anchor);
+
+        assertTrue(Utils.waitForCondition(30_000, 10, () -> joiner.asyncOperationState().getBootstrapRestarts() == 1
+        && joiner.getCurrentState() == Combine.Mercantile.RECOVERING), "state: " + joiner.getCurrentState());
+        assertTrue(joiner.getBlockStore().createCheckpoint(current.height()).isEmpty(),
+                   "the segments of the abandoned attempt are discarded");
     }
 
     /** An anchor two checkpoints old, which the members can no longer complete */

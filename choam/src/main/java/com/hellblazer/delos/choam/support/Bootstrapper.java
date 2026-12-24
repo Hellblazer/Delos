@@ -301,7 +301,8 @@ public class Bootstrapper {
         log.debug("Anchor chain completion reply ({} to {}) blocks: {} from: {} on: {}", start.get(), end,
                   blocks.getBlocksCount(), member.getId(), params.member().getId());
         adoptAnchorChain(blocks, end);
-        if (store.firstGap(start.get(), end).equals(end) && store.containsBlock(end)) {
+        // The block at the end, the checkpoint or genesis, was kept before the chain down to it was asked for
+        if (store.firstGap(start.get(), end).equals(end)) {
             validateAnchor();
             return false;
         }
