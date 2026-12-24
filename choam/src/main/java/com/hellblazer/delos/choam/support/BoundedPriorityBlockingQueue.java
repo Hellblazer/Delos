@@ -11,6 +11,7 @@ import java.util.PriorityQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 /**
  * A thread-safe bounded priority queue implementation.
@@ -89,6 +90,45 @@ public class BoundedPriorityBlockingQueue<T> {
                 notEmpty.signal();
             }
             return result;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Add the element, discarding the least one held to make room when the queue is full and the element is above it.
+     *
+     * @return true if the element was added
+     */
+    public boolean offerDisplacingLeast(T element) {
+        lock.lock();
+        try {
+            if (queue.size() >= capacity) {
+                @SuppressWarnings("unchecked")
+                var least = (Comparable<T>) queue.peek();
+                if (least.compareTo(element) >= 0) {
+                    return false;
+                }
+                queue.poll();
+            }
+            return offer(element);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Add the element, first discarding every element which matches when the queue is full.
+     *
+     * @return true if the element was added
+     */
+    public boolean offerDiscarding(T element, Predicate<? super T> discardable) {
+        lock.lock();
+        try {
+            if (queue.size() >= capacity) {
+                queue.removeIf(discardable);
+            }
+            return offer(element);
         } finally {
             lock.unlock();
         }

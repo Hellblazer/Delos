@@ -178,13 +178,23 @@ public class BlockChainStateHolder {
     }
 
     /**
-     * Add a block to the pending queue (non-blocking).
+     * Add a block to the pending queue (non-blocking). When the queue is full, what it gives up depends on the node. One
+     * which has applied nothing takes its anchor from the queue, and keeps the newest blocks. One which is applying
+     * blocks needs the lowest it holds, and only gives up blocks it already has.
      *
      * @param block the block to add
-     * @return true if added, false if queue is full
+     * @return true if added, false if there is no room for it
      */
     public boolean addPending(HashedCertifiedBlock block) {
-        return pending.offer(block);
+        var applied = head.get();
+        if (applied == null) {
+            return pending.offer(block);
+        }
+        var height = applied.height();
+        if (height == null) {
+            return pending.offerDisplacingLeast(block);
+        }
+        return pending.offerDiscarding(block, b -> b.height().compareTo(height) <= 0);
     }
 
     /**

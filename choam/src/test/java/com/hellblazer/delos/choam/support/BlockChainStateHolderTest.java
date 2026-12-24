@@ -9,6 +9,7 @@
 package com.hellblazer.delos.choam.support;
 
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -127,19 +128,53 @@ public class BlockChainStateHolderTest {
     }
 
     /**
-     * Test pending queue bounds: should reject when full.
+     * Test pending queue bounds: a node which is applying blocks rejects when full.
      */
     @Test
     public void testPendingQueueBounded() {
+        holder.setHead(createBlock(0));
         // Fill queue to capacity
-        for (int i = 0; i < 100; i++) {
+        for (int i = 1; i <= 100; i++) {
             assertTrue(holder.addPending(createBlock(i)), "Should add block " + i);
         }
         assertEquals(100, holder.getPendingSize(), "Should be at capacity");
 
         // Next add should fail (queue full)
-        assertFalse(holder.addPending(createBlock(100)), "Should reject when full");
+        assertFalse(holder.addPending(createBlock(101)), "Should reject when full");
         assertEquals(100, holder.getPendingSize(), "Size should remain at capacity");
+    }
+
+    /** A node which has applied nothing takes its anchor from the queue: the newest blocks are the ones to keep */
+    @Test
+    public void testAJoiningNodeKeepsTheNewestBlocks() {
+        holder.setHead(new HashedCertifiedBlock.NullBlock(DigestAlgorithm.DEFAULT));
+        for (int i = 0; i < 100; i++) {
+            assertTrue(holder.addPending(createBlock(i)));
+        }
+
+        assertTrue(holder.addPending(createBlock(100)), "the newest block is kept");
+        assertEquals(100, holder.getPendingSize());
+        assertEquals(ULong.valueOf(1), holder.pollPending().height(), "the oldest made room");
+        assertTrue(holder.addPending(createBlock(101)));
+        assertFalse(holder.addPending(createBlock(0)), "an older block does not displace a newer one");
+    }
+
+    /** A node which is applying blocks needs the lowest it holds: only blocks it already has make room */
+    @Test
+    public void testAFollowingNodeDropsOnlyBlocksItHas() {
+        holder.setHead(createBlock(50));
+        for (int i = 1; i <= 100; i++) {
+            assertTrue(holder.addPending(createBlock(i)));
+        }
+
+        assertTrue(holder.addPending(createBlock(101)), "blocks at or below the head make room");
+        assertEquals(51, holder.getPendingSize());
+        assertEquals(ULong.valueOf(51), holder.pollPending().height());
+        holder.addPending(createBlock(51));
+        for (int i = 102; holder.getPendingSize() < 100; i++) {
+            holder.addPending(createBlock(i));
+        }
+        assertFalse(holder.addPending(createBlock(1000)), "nothing it has is left to drop");
     }
 
     /**
