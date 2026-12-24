@@ -412,32 +412,29 @@ public class Ethereal {
 
     /**
      * newEpoch creates and returns a new epoch object with the given EpochID. If the epoch already exists, return it.
+     * <p>
+     * A node reaches an epoch by several roads at once, its own unit and its peers' gossip, so the test and the
+     * registration are one step. A second instance would replace the first, and a unit put into the first would never be
+     * sent to anyone.
      */
     private epoch newEpoch(int epoch) {
-        //        var n = config.numberOfEpochs();
-        //        if (epoch >= n) {
-        //            log.trace("Finished, beyond last epoch: {} on: {}", epoch, config.logLabel());
-        //            return null;
-        //        }
-        final var currentId = currentEpoch.get();
-        epoch e = epochs.get(epoch);
-        if (e == null && epoch == currentId + 1) {
+        final epoch e;
+        final epoch prev;
+        synchronized (epochs) {
+            if (epoch != currentEpoch.get() + 1) {
+                return epochs.get(epoch);
+            }
             e = createEpoch(epoch);
             epochs.put(epoch, e);
-            log.trace("new epoch created: {} on: {}", epoch, config.logLabel());
-        }
-
-        if (epoch == currentId + 1) {
-            assert e != null;
-            var prev = epochs.remove(currentId - 1);
-            if (prev != null) {
-                prev.close();
-            }
+            prev = epochs.remove(epoch - 2);
             currentEpoch.set(epoch);
-
-            if (newEpochAction != null) {
-                newEpochAction.accept(epoch);
-            }
+        }
+        log.trace("new epoch created: {} on: {}", epoch, config.logLabel());
+        if (prev != null) {
+            prev.close();
+        }
+        if (newEpochAction != null) {
+            newEpochAction.accept(epoch);
         }
         return e;
     }
