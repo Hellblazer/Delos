@@ -49,6 +49,7 @@ public class GenesisAssembly implements Genesis {
     private static final Logger                        log                = LoggerFactory.getLogger(
     GenesisAssembly.class);
     private final        Ethereal                      controller;
+    private final        HaltWatch                     haltWatch;
     private final        AtomicInteger                 epoch              = new AtomicInteger(); // newest opened
     private final        ChRbcGossip                   coordinator;
     private final        SignedViewMember              genesisMember;
@@ -115,6 +116,7 @@ public class GenesisAssembly implements Genesis {
             epoch.set(e);
             transitions.nextEpoch(e);
         }, label, genesisVerifiers);
+        haltWatch = HaltWatch.of(controller, label);
         coordinator = new ChRbcGossip(reContext.getId(), params().member(), nextAssembly.values(),
                                       controller.processor(), params().communications(),
                                       params().metrics() == null ? null : params().metrics().getGensisMetrics(),
@@ -224,6 +226,11 @@ public class GenesisAssembly implements Genesis {
         controller.completeIt(epoch.get());
         log.info("Genesis block: {} published with {} witnesses for: {} on: {}", reconfiguration.hash, witnesses.size(),
                  view.context().getId(), params().member().getId());
+    }
+
+    /** The epoch this member's consensus did not get past, if it has halted */
+    public OptionalInt halted() {
+        return haltWatch.halted();
     }
 
     public void start() {

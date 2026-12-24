@@ -22,6 +22,7 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.OptionalInt;
 import java.util.Map;
 
 import static io.grpc.Status.INVALID_ARGUMENT;
@@ -64,6 +65,11 @@ class Associate extends Administration {
                                 new ViewContext(context, choam.params(), pv, signer, validators, choam.constructBlock()),
                                 choam.blockChainState().getHead(), choam.getCheckpointManager().currentCheckpoint(), choam.getLabel(), choam.getScheduler());
         producer.start();
+    }
+
+    @Override
+    public OptionalInt halted() {
+        return producer.halted();
     }
 
     @Override

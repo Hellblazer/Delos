@@ -47,6 +47,7 @@ public class Producer {
     private static final int                          MAX_PENDING_VALIDATIONS = 100000;  // Max orphan validations (legacy)
     private final        AtomicReference<HashedBlock> checkpoint         = new AtomicReference<>();
     private final        com.hellblazer.delos.choam.consensus.ConsensusOracle consensusOracle;
+    private final        HaltWatch                    haltWatch;
     private final        TxDataSource                 ds;
     private              Map<Digest, PendingBlock>    pending;  // Either EvictingPendingStore or legacy map
     private              Map<Digest, List<Validate>>  pendingValidations;  // Either EvictingPendingStore or legacy map
@@ -137,6 +138,7 @@ public class Producer {
         var ethereal = new Ethereal(config.build(), params().producer().maxBatchByteSize() + (8 * 1024), ds, this::serial,
                                     this::epochOpened, label, view.verifiersByPid());
         ethereal.whenEpochBegins(this::newEpoch);
+        this.haltWatch = HaltWatch.of(ethereal, label);
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
                                      ethereal.processor(), params().communications(), producerMetrics, scheduler);
         this.consensusOracle = new com.hellblazer.delos.choam.consensus.EtherealConsensusOracle(ethereal, gossip);
@@ -163,6 +165,11 @@ public class Producer {
                 return false;
             }
         };
+    }
+
+    /** The epoch this member's consensus did not get past, if it has halted: it then produces no further block */
+    public OptionalInt halted() {
+        return haltWatch.halted();
     }
 
     public void join(SignedViewMember viewMember) {
