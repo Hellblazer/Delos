@@ -32,7 +32,6 @@ import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
-import com.hellblazer.delos.stereotomy.event.InceptionEvent;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.Validation_;
@@ -784,8 +783,10 @@ public class Gorgoneion implements Closeable {
     }
 
     private Validation_ validate(Credentials credentials) {
-        var event = (InceptionEvent) ProtobufEventFactory.from(
-        credentials.getAttestation().getAttestation().getKerl().getEvents(0)).event();
+        // The validation is of the applicant's current establishment event, the last of its chain: that is the event
+        // the notarization is verified against
+        final var kerl = credentials.getAttestation().getAttestation().getKerl();
+        var event = (EstablishmentEvent) ProtobufEventFactory.from(kerl.getEvents(kerl.getEventsCount() - 1)).event();
         Signer signer = member.getIdentifier().getSigner();
         var johnHancock = signer.sign(event.getSignedBytes());
         log.info("Signed credentials for: {} on: {}", event.getIdentifier(), member.getId());
