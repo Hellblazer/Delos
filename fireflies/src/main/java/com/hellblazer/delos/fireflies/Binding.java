@@ -85,11 +85,11 @@ class Binding {
     }
 
     void seeding() {
-        if (!view.started.get()) {
-            return;
-        }
         if (seeds.isEmpty()) {// This node is the bootstrap seed
             bootstrap();
+            return;
+        }
+        if (!view.started.get()) {
             return;
         }
         Entropy.secureShuffle(seeds);
