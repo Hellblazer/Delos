@@ -359,7 +359,8 @@ public class Bootstrapper {
                                           // Has a genesis
                                           .filter(e -> e.getValue().hasGenesis())
                                           // If restoring from known genesis...
-                                          .filter(e -> genesis == null || genesis.hash.equals(e.getKey()))
+                                          .filter(e -> genesis == null || genesis.hash.equals(
+                                          hashed(e.getValue().getGenesis()).hash))
                                           .filter(e -> {
                                               if (lastCheckpoint != null
                                               && lastCheckpoint.compareTo(ULong.valueOf(0)) > 0) {
