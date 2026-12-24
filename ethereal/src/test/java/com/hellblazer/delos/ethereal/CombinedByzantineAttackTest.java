@@ -116,7 +116,7 @@ public class CombinedByzantineAttackTest {
      * Test combining equivocation with epoch transition race.
      *
      * Scenario:
-     * 1. Byzantine node (creator 1) equivocates at height 5
+     * 1. Byzantine node (creator 1) equivocates at height 2
      * 2. First equivocating unit is detected and creator blacklisted
      * 3. During epoch transition to epoch 1, Byzantine attempts another equivocation
      * 4. Second equivocation should be rejected even during epoch transition
@@ -125,9 +125,9 @@ public class CombinedByzantineAttackTest {
      */
     @Test
     void testEquivocationDuringEpochTransition() {
-        // Phase 1: Byzantine node equivocates at height 5, epoch 0
+        // Phase 1: Byzantine node equivocates at height 2, epoch 0
         var byzantineCreator = (short) 1;
-        var conflictHeight = 5;
+        var conflictHeight = 2;
 
         var unit1 = createTestPreUnit(byzantineCreator, conflictHeight, currentEpoch, "data-A");
         var unit2 = createTestPreUnit(byzantineCreator, conflictHeight, currentEpoch, "data-B");
@@ -183,11 +183,11 @@ public class CombinedByzantineAttackTest {
         var adder0 = adders.get(0);
 
         // Phase 1: Byzantine creates parent but withholds it from gossip
-        var withheldParent = createTestPreUnit(byzantineCreator, 3, currentEpoch, "withheld-parent");
+        var withheldParent = createTestPreUnit(byzantineCreator, 1, currentEpoch, "withheld-parent");
 
         // Byzantine creates child referencing withheld parent
-        var childUnit = createTestPreUnitWithParents(byzantineCreator, 4, currentEpoch,
-            Map.of(byzantineCreator, 3), "child-unit");
+        var childUnit = createTestPreUnitWithParents(byzantineCreator, 2, currentEpoch,
+            Map.of(byzantineCreator, 1), "child-unit");
 
         // Child arrives at honest node but parent missing (Byzantine withholding)
         adder0.propose(childUnit.hash(), childUnit.toPreUnit_s());
@@ -226,7 +226,7 @@ public class CombinedByzantineAttackTest {
         var adder0 = adders.get(0);
 
         // Phase 1: Create and propose first unit (will be voted on)
-        var unit1 = createTestPreUnit(byzantineCreator, 3, currentEpoch, "vote-A");
+        var unit1 = createTestPreUnit(byzantineCreator, 2, currentEpoch, "vote-A");
         adder0.propose(unit1.hash(), unit1.toPreUnit_s());
 
         // Verify first unit in waiting (not necessarily prevoted yet)
@@ -234,7 +234,7 @@ public class CombinedByzantineAttackTest {
         assertNotNull(waiting1, "First unit should be in waiting");
 
         // Phase 2: Byzantine equivocates with second unit
-        var unit2 = createTestPreUnit(byzantineCreator, 3, currentEpoch, "vote-B");
+        var unit2 = createTestPreUnit(byzantineCreator, 2, currentEpoch, "vote-B");
 
         var exception = assertThrows(IllegalStateException.class, () -> {
             adder0.propose(unit2.hash(), unit2.toPreUnit_s());
@@ -296,9 +296,9 @@ public class CombinedByzantineAttackTest {
 
         // Attack 2: Node 2 withholds parent (liveness attack)
         var withholder = (short) 2;
-        var withheldParent = createTestPreUnit(withholder, 5, currentEpoch, "withheld");
-        var childWaiting = createTestPreUnitWithParents(withholder, 6, currentEpoch,
-            Map.of(withholder, 5), "child-waiting");
+        var withheldParent = createTestPreUnit(withholder, 1, currentEpoch, "withheld");
+        var childWaiting = createTestPreUnitWithParents(withholder, 2, currentEpoch,
+            Map.of(withholder, 1), "child-waiting");
 
         adder0.propose(childWaiting.hash(), childWaiting.toPreUnit_s());
 
@@ -348,8 +348,8 @@ public class CombinedByzantineAttackTest {
         var adder0 = adders.get(0);
 
         // Phase 1: Byzantine equivocates and gets blacklisted
-        var unit1 = createTestPreUnit(byzantineCreator, 4, currentEpoch, "flood-A");
-        var unit2 = createTestPreUnit(byzantineCreator, 4, currentEpoch, "flood-B");
+        var unit1 = createTestPreUnit(byzantineCreator, 2, currentEpoch, "flood-A");
+        var unit2 = createTestPreUnit(byzantineCreator, 2, currentEpoch, "flood-B");
 
         adder0.propose(unit1.hash(), unit1.toPreUnit_s());
         assertThrows(IllegalStateException.class, () -> {
@@ -410,8 +410,8 @@ public class CombinedByzantineAttackTest {
         });
 
         // Attack 2: Withholding leaves the child waiting
-        var waitingChild = createTestPreUnitWithParents((short) 2, 5, currentEpoch,
-            Map.of((short) 2, 4), "withheld-recovery");
+        var waitingChild = createTestPreUnitWithParents((short) 2, 2, currentEpoch,
+            Map.of((short) 2, 1), "withheld-recovery");
         adder0.propose(waitingChild.hash(), waitingChild.toPreUnit_s());
 
         // Verify problematic state exists
@@ -421,8 +421,8 @@ public class CombinedByzantineAttackTest {
             "Child of a withheld parent should be waiting");
 
         // Phase 3: System should fully recover - demonstrate voting still works
-        var freshUnit1 = createTestPreUnit((short) 0, 10, currentEpoch, "fresh-1");
-        var freshUnit2 = createTestPreUnit((short) 3, 10, currentEpoch, "fresh-2");
+        var freshUnit1 = createTestPreUnit((short) 0, 2, currentEpoch, "fresh-1");
+        var freshUnit2 = createTestPreUnit((short) 3, 2, currentEpoch, "fresh-2");
 
         adder0.propose(freshUnit1.hash(), freshUnit1.toPreUnit_s());
         adder0.propose(freshUnit2.hash(), freshUnit2.toPreUnit_s());

@@ -74,20 +74,31 @@ public class EpochLeftRoundTest {
         return units;
     }
 
+    /** Gossip offers what was not taken again, until nothing more comes of it */
+    private void deliver(List<Unit> units) {
+        var update = withVotes(units);
+        int[] before;
+        do {
+            before = heights();
+            adder.updateFrom(update);
+        } while (!Arrays.equals(before, heights()));
+    }
+
     private int[] heights() {
         return adder.getDag().maxView().heights();
     }
 
     @Test
     public void waitsForItsOwnUnitsWhileItMakesThem() {
-        adder.updateFrom(withVotes(fourLevels(new Unit[4])));
+        deliver(fourLevels(new Unit[4]));
 
         assertArrayEquals(new int[] { -1, 1, 1, 1 }, heights());
     }
 
     @Test
     public void followsTheOthersOnceItMakesNoMore() {
-        adder.updateFrom(withVotes(fourLevels(new Unit[4])));
+        var units = fourLevels(new Unit[4]);
+        deliver(units);
 
         adder.noMoreOwnUnits();
 
@@ -101,7 +112,7 @@ public class EpochLeftRoundTest {
     @Test
     public void anOwnUnitProducedAfterLeavingDoesNotTakeTheRoundBack() {
         adder.noMoreOwnUnits();
-        adder.updateFrom(withVotes(fourLevels(new Unit[4])));
+        deliver(fourLevels(new Unit[4]));
         assertEquals(3, adder.round());
 
         adder.produce(unit(0, new Unit[4], 0));
@@ -113,7 +124,7 @@ public class EpochLeftRoundTest {
     public void followsAsUnitsArrive() {
         adder.noMoreOwnUnits();
 
-        adder.updateFrom(withVotes(fourLevels(new Unit[4])));
+        deliver(fourLevels(new Unit[4]));
 
         assertArrayEquals(new int[] { -1, 3, 3, 3 }, heights());
     }
@@ -128,7 +139,7 @@ public class EpochLeftRoundTest {
         }
         adder.noMoreOwnUnits();
 
-        adder.updateFrom(withVotes(units));
+        deliver(units);
 
         assertArrayEquals(new int[] { -1, 4, 3, 3 }, heights());
     }

@@ -536,8 +536,8 @@ public class Ethereal {
 
     /**
      * The epoch a peer's message is for. A message for the epoch after the current one opens it only if it, with those
-     * before it, carries the first units of f+1 members; then the whole of it is taken. Until then nothing of it is kept
-     * but who dealt, and nothing is marked failed, so gossip brings it again.
+     * before it, carries the first units of f+1 members; then the epoch takes what its window admits.
+     * Until then nothing of it is kept but who dealt, and nothing is marked failed, so gossip brings it again.
      */
     private epoch epochFor(Missing missing) {
         final var id = missing.getEpoch();

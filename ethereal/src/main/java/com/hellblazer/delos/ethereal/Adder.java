@@ -136,20 +136,14 @@ public class Adder {
     // height that f+1 members have reached in the dag, so an honest one among them has: a member alone moves it no
     // further than one past that
     private              boolean                         noMoreOwnUnits;
-    // One member's share of the room for waiting units. A unit whose parents have not arrived is kept until they do or
-    // the epoch closes, so a member could otherwise take the room every other member's units need. All members' shares
-    // together are no more than the room.
-    // An honest member makes one unit at each height of an epoch: levels 0 to Config.lastLevel(), then as many more as it
-    // takes to decide the last timing unit, which nothing bounds. The heights below alwaysTaken (twice the epoch length,
-    // or the whole share if that is less) are taken whatever else is held: there is one unit per (creator, height), see
-    // unitsByCreatorHeight, so no member can have more than alwaysTaken of them, and whether such a unit is taken does
-    // not depend on what else its creator has sent, or in what order. A unit others have built on is therefore not
-    // refused because its creator flooded this node. From alwaysTaken up, a creator may hold the rest of its share.
-    private final        int                        alwaysTaken;
-    private final        int                        limit;           // of units held at alwaysTaken and above
-    private final        int[]                      heldAbove;       // those units, by creator
-    private final        BitSet                     atLimit         = new BitSet();
-    private              int                        limitReached    = 0;
+    // A creator's units are taken at the WINDOW heights which follow what the dag holds of its chain in this epoch, and no
+    // others. The window moves only as the dag gains the first of them, so the unit it is waiting for always has room,
+    // whatever else the creator sends and in whatever order. A unit further on is deferred: nothing of it is kept, and as
+    // haveUnits() does not name it, it is offered again. There is one unit per (creator, height), see
+    // unitsByCreatorHeight, so no more than WINDOW units of a creator wait. This bounds their number, not their size.
+    private static final int                        WINDOW          = 3;
+    private final        int[]                      firstMissing;    // the lowest height the dag lacks, by creator
+    private final        BitSet                     deferred        = new BitSet(); // creators with a unit deferred
     // A vote may name any digest, so a member could fill the vote maps with digests of units which do not exist. A
     // digest recorded while its unit is not held is charged to the member whose vote first named it, and a member is
     // charged for at most its share of the room. A digest already recorded, or whose unit is held, takes any vote.
@@ -184,9 +178,7 @@ public class Adder {
         this.blacklistStore = blacklistStore;
         this.metrics = metrics;
         var share = MAX_COLLECTION_SIZE / conf.nProc();
-        this.alwaysTaken = (int) Math.min(2L * conf.epochLength(), share - 1);
-        this.limit = share - alwaysTaken;
-        this.heldAbove = new int[conf.nProc()];
+        this.firstMissing = new int[conf.nProc()];
         this.prevoteCharges = new Charges(conf.nProc(), share);
         this.commitCharges = new Charges(conf.nProc(), share);
 
@@ -218,7 +210,6 @@ public class Adder {
         log.trace("Closing adder epoch: {} on: {}", dag.epoch(), conf.logLabel());
         writeLocked(() -> {
             waiting.clear();
-            Arrays.fill(heldAbove, 0);
             waitingById.clear();
             waitingForRound.clear();
             signedCommits.clear();
@@ -539,11 +530,11 @@ public class Adder {
     }
 
     /**
-     * The number of creators which have reached their limit of waiting units in this epoch. Such a creator is sending
-     * units faster than their parents arrive, which is what withholding parents looks like.
+     * The number of creators of which a unit was offered beyond the window in this epoch. Either this node lags, or the
+     * creator's units arrive without those before them, which is what withholding parents looks like.
      */
     int waitingLimitReached() {
-        return limitReached;
+        return deferred.cardinality();
     }
 
     Map<Digest, Set<Short>> getCommits() {
@@ -691,6 +682,13 @@ public class Adder {
             return;
         }
 
+        // Before the signature is verified, as a node which lags is offered these again and again. The window never moves
+        // back, so no unit taken is contradicted by one beyond it. Two forks which are both beyond it are not compared
+        // until it reaches them
+        if (beyondWindow(decoded)) {
+            return;
+        }
+
         // CRITICAL (Delos-rfgm): Verify signature before processing
         // Byzantine nodes may attempt to inject units with forged or missing signatures
         var preunit = PreUnit.from(u, conf.digestAlgorithm());
@@ -747,13 +745,6 @@ public class Adder {
             return;
         }
 
-        if (decoded.height() >= alwaysTaken && heldAbove[decoded.creator()] >= limit) {
-            // not marked failed: it is taken if offered again when one of the creator's units has left
-            log.trace("Creator: {} is at its limit of waiting units, refused: {} on: {}", decoded.creator(), decoded,
-                      conf.logLabel());
-            return;
-        }
-
         // CRITICAL: Bound waiting collection to prevent DoS (Delos-v0k5)
         if (waiting.size() >= MAX_COLLECTION_SIZE) {
             // not marked failed: failed is for good, and there may be room for it later
@@ -782,7 +773,25 @@ public class Adder {
         }
 
         log.trace("Proposed: {} on: {}", wpu, conf.logLabel());
-        prevote(wpu);
+        prevoteThenCatchUp(wpu);
+    }
+
+    /** Whether the unit is too far on to be taken yet. It is not marked failed: it is taken if offered again in time */
+    private boolean beyondWindow(PreUnit.DecodedId unit) {
+        var creator = unit.creator();
+        while (dag.contains(id(firstMissing[creator], creator, epoch))) {
+            firstMissing[creator]++;
+        }
+        if (unit.height() < firstMissing[creator] + WINDOW) {
+            return false;
+        }
+        if (!deferred.get(creator)) {
+            deferred.set(creator);
+            log.info("Deferring units of creator: {} from height: {}, the first missing is: {} in epoch: {} on: {}",
+                     creator, unit.height(), firstMissing[creator], epoch, conf.logLabel());
+        }
+        log.trace("Deferred: {} first missing height: {} on: {}", unit, firstMissing[creator], conf.logLabel());
+        return true;
     }
 
     // Advance the state of the RBC by one round
@@ -801,7 +810,7 @@ public class Adder {
             // Once only: advanced again, it would look for its parents again and forget the children waiting for it
             waitingForRound.remove(w.hash());
             log.trace("Advanced: {} clearing round: {} on: {}", w, round, conf.logLabel());
-            prevote(w);
+            prevoteThenCatchUp(w);
         });
     }
 
@@ -1107,6 +1116,18 @@ public class Adder {
     }
 
     /**
+     * Prevote another member's unit, then act on the commits which came before it did. They are recorded, so none will
+     * come again to move the unit, and the prevotes for it may never reach a quorum here.
+     */
+    private void prevoteThenCatchUp(Waiting wpu) {
+        prevote(wpu);
+        var committed = commits.get(wpu.hash());
+        if (wpu.state() == State.PREVOTED && committed != null && committed.size() > threshold) {
+            linkThenCommit(wpu);
+        }
+    }
+
+    /**
      * Link the unit to its parents, then commit it if they are all output, else leave it waiting for them. A unit
      * committed without being linked is never woken when they arrive, and no later vote moves it.
      */
@@ -1131,19 +1152,9 @@ public class Adder {
     }
 
     private void hold(Digest digest, Waiting wpu) {
-        var present = waiting.put(digest, wpu) != null;
+        waiting.put(digest, wpu);
         prevoteCharges.release(digest); // the unit is here: what names it is bounded with the units
         commitCharges.release(digest);
-        if (present || wpu.height() < alwaysTaken) {
-            return;
-        }
-        var creator = wpu.creator();
-        if (++heldAbove[creator] >= limit && !atLimit.get(creator)) {
-            atLimit.set(creator);
-            limitReached++;
-            log.warn("Creator: {} has reached its limit of waiting units: {} at height: {} and above, in epoch: {} on: {}",
-                     creator, limit, alwaysTaken, epoch, conf.logLabel());
-        }
     }
 
     /** Forget the parents a unit which is gone was missing, so that no record of it outlives it */
@@ -1176,9 +1187,7 @@ public class Adder {
 
     private void remove(Waiting wpu) {
         forgetVotes(wpu.hash());
-        if (waiting.remove(wpu.hash()) != null && wpu.height() >= alwaysTaken) {
-            heldAbove[wpu.creator()]--;
-        }
+        waiting.remove(wpu.hash());
         waitingForRound.remove(wpu.hash());
         waitingById.remove(wpu.id());
     }

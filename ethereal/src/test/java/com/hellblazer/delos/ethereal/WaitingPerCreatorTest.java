@@ -30,16 +30,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * One member's share of the room for waiting units. A unit whose parents have not arrived waits until they do or until
- * its epoch closes, so what one member can make this node hold must leave room for every other member's units.
+ * A receiver can hold only the next three heights of each creator. The window slides on contiguous DAG output.
  *
  * @author hal.hildebrand
  */
 @Timeout(300)
 public class WaitingPerCreatorTest {
-    private static final int ROOM = 100_000;
-    /** Twice the default epoch length: the heights taken whatever else is held */
-    private static final int BAND = 22;
+    private static final int WINDOW = 3;
 
     @Test
     public void twoMembersOfSevenCannotFillTheRoomAnHonestUnitWaitsIn() throws Exception {
@@ -48,7 +45,8 @@ public class WaitingPerCreatorTest {
         Arrays.fill(parents, 0, 3, null); // cites the four members which flood nothing
         var honest = node.unit(3, parents, 1);
         for (var byzantine : new int[] { 1, 2 }) {
-            node.neverParented(byzantine, 1, ROOM / 2).forEach(node::offer);
+            node.neverParented(byzantine, 1, 100).forEach(node::offer);
+            assertEquals(2, node.held(byzantine), "one slot must remain for height zero");
         }
 
         node.offer(honest);
@@ -63,75 +61,104 @@ public class WaitingPerCreatorTest {
     }
 
     @Test
-    public void oneCreatorIsHeldToItsShare() throws Exception {
+    public void futureHeightsLeaveRoomForTheMissingPredecessor() throws Exception {
         var node = new Node(4);
-        var share = ROOM / 4;
-        var sent = node.neverParented(1, 0, share + 100);
+        var chain = node.neverParented(1, 0, 100);
+        chain.reversed().forEach(node::offer);
 
-        sent.forEach(node::offer);
-
-        assertEquals(share, node.held(1));
-        assertTrue(node.failed.isEmpty(), "a unit refused for want of room is refused for good");
+        assertEquals(WINDOW, node.held(1));
+        for (int height = 0; height < WINDOW; height++) {
+            assertTrue(node.adder.getWaiting().containsKey(chain.get(height).hash()));
+        }
+        assertTrue(node.failed.isEmpty());
         assertEquals(1, node.adder.waitingLimitReached());
-
-        var other = node.neverParented(2, 1, 1).getFirst();
-        node.offer(other);
-        assertTrue(node.adder.getWaiting().containsKey(other.hash()));
+        assertTrue(node.awaitingParents().isEmpty());
     }
 
     @Test
-    public void theLowestHeightsAreTakenWhateverElseTheirCreatorSends() throws Exception {
+    public void eachCreatorAdvancesOnlyOnItsOwnOutput() throws Exception {
         var node = new Node(4);
-        var chain = node.neverParented(1, 1, ROOM / 4 + 200);
-        chain.subList(99, chain.size()).forEach(node::offer); // heights 100 and up, first
-        var low = chain.subList(0, BAND - 1); // heights 1 to the top of the band
+        var dag = node.realDag(WINDOW);
+        for (int creator = 1; creator < 4; creator++) {
+            for (int height = 0; height <= WINDOW; height++) {
+                node.offer(dag[height][creator]);
+            }
+            assertEquals(WINDOW, node.held(creator));
+        }
+        node.confirm(dag[0][1]);
+        assertTrue(node.dag.contains(dag[0][1].hash()));
 
-        low.forEach(node::offer);
-
-        for (var unit : low) {
-            assertTrue(node.adder.getWaiting().containsKey(unit.hash()), "refused at height " + unit.height());
+        for (int creator = 1; creator < 4; creator++) {
+            var next = dag[WINDOW][creator];
+            node.offer(next);
+            assertEquals(creator == 1, node.adder.getWaiting().containsKey(next.hash()));
+            assertEquals(WINDOW, node.held(creator));
         }
     }
 
     @Test
-    public void honestLoadUpToTheShareIsNeverRefused() throws Exception {
+    public void votesAndMissingParentsDoNotSlideTheWindow() throws Exception {
         var node = new Node(4);
-        var share = ROOM / 4;
-        var chains = new ArrayList<List<Unit>>();
+        var dag = node.realDag(WINDOW);
+        var child = dag[1][1];
+        var future = dag[WINDOW][1];
+        node.offer(child);
+        node.confirm(child);
+        assertTrue(node.awaitingParents().contains(child.hash()));
+
+        node.offer(future);
+        node.confirm(future);
+        node.offer(future);
+        assertFalse(node.adder.getWaiting().containsKey(future.hash()));
+        assertFalse(node.adder.getWaitingForRound().containsKey(future.hash()));
+        assertFalse(node.awaitingParents().contains(future.hash()));
+        assertFalse(node.failed.contains(future.hash()));
+    }
+
+    /** Nothing checks that a unit is one above its predecessor, so the dag may hold a height without those below it */
+    @Test
+    public void aHeightOutputOutOfSequenceDoesNotSlideTheWindow() throws Exception {
+        var node = new Node(4);
+        var chain = node.neverParented(1, 0, 4);
+        var roots = node.roots();
+        roots[1] = null;
+        for (var member = 2; member < 4; member++) {
+            node.offer(roots[member]);
+            node.confirm(roots[member]);
+        }
+        node.adder.produce(roots[0]);
+        node.adder.produce(node.unit(0, roots, 1));
+
+        var root = node.unit(1, new Unit[4], 0);
+        node.adder.propose(root.hash(), root.toPreUnit_s().toBuilder().setId(PreUnit.id(2, (short) 1, 0)).build());
+        node.confirm(root);
+        assertEquals(2, node.dag.maxView().heights()[1], "setup: the unit was not output");
+
+        node.offer(chain.get(3));
+        assertFalse(node.adder.getWaiting().containsKey(chain.get(3).hash()));
+        node.offer(chain.getFirst());
+        assertTrue(node.adder.getWaiting().containsKey(chain.getFirst().hash()));
+    }
+
+    @Test
+    public void aUnitHeldForTheRoundUsesCommitsWhenItAdvances() throws Exception {
+        var node = new Node(4);
+        var dag = node.realDag(2);
+        node.run(dag, 0, 0);
         for (var creator = 1; creator < 4; creator++) {
-            var chain = node.neverParented(creator, 0, share);
-            chain.subList(0, BAND).forEach(node::offer);
-            chains.add(chain);
+            node.offer(dag[1][creator]);
+            node.confirm(dag[1][creator]);
         }
-        assertEquals(3 * BAND, node.adder.getWaiting().size());
-        assertEquals(0, node.adder.waitingLimitReached(), "an ordinary epoch is nowhere near the limit");
-
-        for (var chain : chains) {
-            chain.subList(BAND, share).forEach(node::offer);
+        var unit = dag[2][1];
+        node.offer(unit);
+        assertTrue(node.adder.getWaitingForRound().containsKey(unit.hash()), "setup: not waiting on round");
+        for (short member = 1; member < 4; member++) {
+            node.adder.commit(unit.hash(), member);
         }
 
-        assertEquals(3 * share, node.adder.getWaiting().size());
-    }
+        node.adder.produce(dag[1][0]);
 
-    @Test
-    public void aRefusedUnitLeavesNothingBehind() throws Exception {
-        var node = new Node(4);
-        var dag = node.realDag(BAND);
-        node.run(dag, 0, BAND - 1); // this node is now at height BAND - 1, so a unit at BAND can be voted on
-        node.neverParented(1, 100, ROOM / 4 - BAND).forEach(node::offer);
-        var parents = dag[BAND - 1].clone();
-        parents[3] = dag[BAND][3]; // not sent: a unit built on it is missing a parent
-        var refused = node.unit(1, parents, BAND);
-        var control = node.unit(2, parents, BAND);
-
-        node.offer(refused);
-        node.confirm(refused);
-        node.offer(control);
-        node.confirm(control);
-
-        assertFalse(node.adder.getWaiting().containsKey(refused.hash()));
-        assertTrue(node.awaitingParents().contains(control.hash()), "setup: a held unit records what it is missing");
-        assertFalse(node.awaitingParents().contains(refused.hash()), "a refused unit is still recorded as waiting");
+        assertTrue(node.dag.contains(unit.hash()), "commits before the round advanced were not acted on");
     }
 
     @Test
@@ -160,40 +187,27 @@ public class WaitingPerCreatorTest {
     }
 
     @Test
-    public void aRefusedUnitIsTakenWhenThereIsRoomAgain() throws Exception {
+    public void aDeferredUnitUsesCommitsReceivedBeforeItsParents() throws Exception {
         var node = new Node(4);
-        var share = ROOM / 4;
-        var dag = node.realDag(BAND + 1);
-        node.run(dag, 0, BAND - 1);
-        var junk = node.neverParented(1, 100, share - BAND);
-        junk.subList(0, junk.size() - 1).forEach(node::offer);
-        var last = dag[BAND][1];
-        var next = dag[BAND + 1][1];
-
-        node.offer(last); // the last place
-        node.offer(next);
-        assertTrue(node.adder.getWaiting().containsKey(last.hash()));
-        assertFalse(node.adder.getWaiting().containsKey(next.hash()));
-        assertFalse(node.failed.contains(next.hash()), "a unit refused for want of room is refused for good");
-
-        node.confirm(last); // output, so its place is free
-        assertTrue(node.dag.contains(last.hash()), "setup: the unit was not output");
-        node.run(dag, BAND, BAND);
-        node.offer(next);
-        assertTrue(node.adder.getWaiting().containsKey(next.hash()), "the unit offered again was not taken");
-        node.confirm(next);
-        assertTrue(node.dag.contains(next.hash()));
-
-        node.offer(junk.getLast()); // the limit is reached a second time
-        assertEquals(1, node.adder.waitingLimitReached(), "reported more than once for one creator in one epoch");
+        var dag = node.realDag(WINDOW);
+        var future = dag[WINDOW][1];
+        node.offer(future);
+        assertFalse(node.adder.getWaiting().containsKey(future.hash()));
+        for (short member = 1; member < 4; member++) {
+            node.adder.commit(future.hash(), member);
+        }
+        node.run(dag, 0, WINDOW - 1);
+        node.offer(future);
+        assertTrue(node.dag.contains(future.hash()), "no vote is sent twice");
+        assertFalse(node.adder.getWaiting().containsKey(future.hash()));
     }
 
     @Test
     public void aForkPutsOneUnitAtAHeightAndNoMore() throws Exception {
         var node = new Node(4, null); // no blacklist: the record of who made what is all there is
-        var chain = node.neverParented(1, 0, BAND);
+        var chain = node.neverParented(1, 0, WINDOW);
         chain.forEach(node::offer);
-        assertEquals(BAND, node.held(1));
+        assertEquals(WINDOW, node.held(1));
 
         for (var genuine : chain) {
             for (var fork = 0; fork < 10; fork++) {
@@ -204,7 +218,7 @@ public class WaitingPerCreatorTest {
             }
         }
 
-        assertEquals(BAND, node.held(1), "forks added to what is held");
+        assertEquals(WINDOW, node.held(1), "forks added to what is held");
         for (var genuine : chain) {
             assertTrue(node.adder.getWaiting().containsKey(genuine.hash()), "a fork displaced the first unit");
         }
