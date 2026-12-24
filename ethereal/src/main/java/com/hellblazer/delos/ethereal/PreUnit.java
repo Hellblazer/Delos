@@ -62,9 +62,6 @@ public interface PreUnit {
         return pus;
     }
 
-    /** The greatest height an id has room for */
-    int MAX_HEIGHT = (1 << 16) - 1;
-
     static DecodedId decode(long id) {
         var height = (int) (id & ((1 << 16) - 1));
         id >>= 16;
