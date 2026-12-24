@@ -357,6 +357,42 @@ public class JoinerResynchronizationTest {
         assertTriedAgain();
     }
 
+    @Test
+    public void aViewChainBlockWithoutItsCertificationsIsTriedAgain() {
+        produce(2);
+        viewChange();
+        var earlier = chain.getLastBlock();
+        produce(2);
+        viewChange();
+        produce(2);
+        checkpoint();
+        var anchor = produce(3);
+        serveViewChain = blocks -> Blocks.newBuilder()
+                                         .addAllBlocks(blocks.getBlocksList()
+                                                             .stream()
+                                                             .map(cb -> uncertified(cb, earlier.height()))
+                                                             .toList())
+                                         .build();
+        start(anchor);
+
+        assertTriedAgain();
+    }
+
+    @Test
+    public void aCheckpointWithoutItsCertificationsIsTriedAgain() {
+        produce(2);
+        viewChange();
+        produce(2);
+        var checkpoint = checkpoint();
+        var anchor = produce(3);
+        serveSync = initial -> initial.toBuilder()
+                                      .setCheckpoint(uncertified(initial.getCheckpoint(), checkpoint.height()))
+                                      .build();
+        start(anchor);
+
+        assertTriedAgain();
+    }
+
     /**
      * A node which stored the genesis block, and stopped before it had joined, ends its bootstrap: it synchronizes, or
      * fails once its attempts are exhausted.

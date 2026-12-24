@@ -9,11 +9,13 @@ package com.hellblazer.delos.choam.support;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.bloomFilters.BloomFilter.ULongBloomFilter;
+import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.comm.Concierge;
 import com.hellblazer.delos.choam.comm.Terminal;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.bls.BLSProvider;
 import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
@@ -677,6 +679,7 @@ public class Bootstrapper {
         if (!viewChainSynchronized.isDone()) {
             try {
                 store.validateViewChain(checkpointView.height());
+                validateCertifications();
                 log.info("View chain synchronized on: {}", params.member().getId());
                 viewChainSynchronized.complete(true);
             } catch (Throwable t) {
@@ -685,6 +688,42 @@ public class Bootstrapper {
                 unobtainable(t);
                 viewChainSynchronized.completeExceptionally(t);
             }
+        }
+    }
+
+    /**
+     * Verify that each view below the checkpoint's was installed by the committee of the view below it, and the
+     * checkpoint by the committee of its view. The chain is hash linked down to the genesis block, whose hash the
+     * members' votes established, so this leaves nothing on it to the word of those members.
+     */
+    private void validateCertifications() {
+        var certified = checkpoint;
+        var view = checkpointView;
+        while (true) {
+            validateCertification(certified, view);
+            if (view.height().equals(ULong.valueOf(0))) {
+                return;
+            }
+            certified = view;
+            view = hashed(store.getCertifiedBlock(ULong.valueOf(view.block.getHeader().getLastReconfig())));
+        }
+    }
+
+    /** As a committee member validates a block: more of the committee certified it than can be faulty */
+    private void validateCertification(HashedCertifiedBlock block, HashedCertifiedBlock view) {
+        var reconfigure = view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
+                                                  : view.block.getReconfigure();
+        var validators = Committee.validatorsOf(reconfigure, params.context(), params.member().getId(), log);
+        var metrics = params.metrics() == null ? BatchVerificationMetrics.NOOP
+                                               : params.metrics().batchVerificationMetrics();
+        var valid = new BatchVerificationHelper(BLSProvider.getDefault(), metrics).verifyCertifications(
+        block.block.getHeader().toByteString().toByteArray(), block.certifiedBlock.getCertificationsList(), validators,
+        params.member().getId());
+        if (valid <= params.context().toleranceLevel()) {
+            throw new IllegalStateException(
+            "Block: %s height: %s has: %s certifications of the committee of view: %s".formatted(block.hash,
+                                                                                               block.height(), valid,
+                                                                                               view.height()));
         }
     }
 
