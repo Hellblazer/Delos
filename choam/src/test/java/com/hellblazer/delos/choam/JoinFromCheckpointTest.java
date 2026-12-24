@@ -32,6 +32,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
@@ -97,6 +98,7 @@ public class JoinFromCheckpointTest {
     private static final int             LATEST      = 10;
     private static final int             LAST        = 13;
     private static final DigestAlgorithm ALGO        = DigestAlgorithm.DEFAULT;
+    private static final Digeste         MALFORMED   = Digeste.newBuilder().setType(99).build();
 
     private final List<String>                     ledger   = new ArrayList<>();
     private final List<String>                     replica  = Collections.synchronizedList(new ArrayList<>());
@@ -267,6 +269,29 @@ public class JoinFromCheckpointTest {
         joinAt(PRECEDING + 1);
         assertReplayedFrom(PRECEDING);
         assertTrue(forger.get());
+    }
+
+    /** A reply names a checkpoint before the one offered, under a digest algorithm that does not exist */
+    @Test
+    public void ignoresOfferThatDoesNotParse() {
+        voters.values().forEach(v -> v.forgery = i -> {
+            var offered = i.toBuilder();
+            offered.getCheckpointBuilder().getBlockBuilder().getHeaderBuilder().setLastCheckpointHash(MALFORMED);
+            return offered.build();
+        });
+        var forger = forgeFirstReply();
+        joinAt(LATEST + 2);
+        assertReplayedFrom(LATEST);
+        assertTrue(forger.get());
+    }
+
+    /** A block that anyone can gossip, and that is the lowest the joiner has */
+    @Test
+    public void failsWhenAnchorDoesNotParse() {
+        var anchor = block(LATEST + 2).certifiedBlock.toBuilder();
+        anchor.getBlockBuilder().getHeaderBuilder().setPrevious(MALFORMED);
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, anchor.build()), block(LAST)));
+        assertFails(List.of());
     }
 
     /** The joiner samples some of the members, so the forger is the first it asks */
