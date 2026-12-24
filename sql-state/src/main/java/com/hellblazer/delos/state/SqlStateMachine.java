@@ -10,6 +10,7 @@ package com.hellblazer.delos.state;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.bloomFilters.Hash.DigestHasher;
 import com.hellblazer.delos.choam.TransactionExecutor;
@@ -695,23 +696,14 @@ public class SqlStateMachine {
                     break;
                 default:
                     log.debug("Invalid statement execution enum: {} on: {}", call.getExecution(), id);
-                    return new CallResult(out, results);
+                    return new CallResult(out, results, executingBlock.get().height, ByteString.EMPTY);
                 }
                 for (int j = 1; j <= call.getOutParametersCount(); j++) {
                     out.add(exec.getObject(j));
                 }
 
-                CachedRowSet rowset = factory.createCachedRowSet();
-
-                rowset.populate(exec.getResultSet());
-                results.add(rowset);
-
-                while (exec.getMoreResults()) {
-                    rowset = factory.createCachedRowSet();
-                    rowset.populate(exec.getResultSet());
-                    results.add(rowset);
-                }
-                return new CallResult(out, results);
+                addResultSets(exec, results);
+                return new CallResult(out, results, executingBlock.get().height, ByteString.EMPTY);
             } finally {
                 try {
                     exec.clearBatch();
@@ -722,6 +714,21 @@ public class SqlStateMachine {
                 }
             }
         });
+    }
+
+    // A statement or call may answer no rows at all, as DML and DDL do
+    private void addResultSets(PreparedStatement exec, List<ResultSet> results) throws SQLException {
+        var rows = exec.getResultSet();
+        if (rows != null) {
+            var rowset = factory.createCachedRowSet();
+            rowset.populate(rows);
+            results.add(rowset);
+        }
+        while (exec.getMoreResults()) {
+            var rowset = factory.createCachedRowSet();
+            rowset.populate(exec.getResultSet());
+            results.add(rowset);
+        }
     }
 
     private Boolean acceptIdempotencyConfig(IdempotencyConfig config) throws SQLException {
@@ -788,16 +795,7 @@ public class SqlStateMachine {
                     log.debug("Invalid statement execution enum: {} on: {}", statement.getExecution(), id);
                     return Collections.emptyList();
                 }
-                CachedRowSet rowset = factory.createCachedRowSet();
-
-                rowset.populate(exec.getResultSet());
-                results.add(rowset);
-
-                while (exec.getMoreResults()) {
-                    rowset = factory.createCachedRowSet();
-                    rowset.populate(exec.getResultSet());
-                    results.add(rowset);
-                }
+                addResultSets(exec, results);
                 return results;
             } finally {
                 try {
@@ -991,7 +989,7 @@ public class SqlStateMachine {
      * @param tx          Transaction to execute
      * @param onCompletion Future to complete with results or exception
      */
-    private void execute(int index, Digest txnHash, Txn tx,
+    private void execute(int index, Digest txnHash, Txn tx, ByteString content,
                          @SuppressWarnings("rawtypes") CompletableFuture onCompletion) {
         log.debug("executing: {} on: {}", tx.getExecutionCase(), id);
         var executing = executingBlock.get();
@@ -1010,9 +1008,9 @@ public class SqlStateMachine {
             }
             var recorded = keyed ? ledger.find(tx.getIdempotencyKey()) : null;
             if (recorded != null) {
-                log.debug("already applied: {} hash: {} on: {}", tx.getExecutionCase(), txnHash, id);
+                log.debug("key already recorded: {} hash: {} on: {}", tx.getExecutionCase(), txnHash, id);
                 if (onCompletion != null) {
-                    onCompletion.completeExceptionally(recorded.alreadyApplied(tx));
+                    onCompletion.completeExceptionally(recorded.refusal(tx, content));
                 }
             } else {
                 swallowed = false;
@@ -1027,8 +1025,11 @@ public class SqlStateMachine {
                     case IDEMPOTENCY -> acceptIdempotencyConfig(tx.getIdempotency());
                     default -> null;
                 };
+                if (results instanceof CallResult call && !tx.getIdempotencyNote().isEmpty()) {
+                    results = new CallResult(call.outValues, call.results, call.height, tx.getIdempotencyNote());
+                }
                 if (keyed && !swallowed && tx.getExecutionCase() != Txn.ExecutionCase.EXECUTION_NOT_SET) {
-                    ledger.record(tx, executing.height, results);
+                    ledger.record(tx, IdempotencyLedger.digestOf(tx, content), executing.height, results);
                 }
                 this.complete(onCompletion, results);
             }
@@ -1260,10 +1261,20 @@ public class SqlStateMachine {
     public static class CallResult {
         public final List<Object>    outValues;
         public final List<ResultSet> results;
+        /** the height of the block that applied the call */
+        public final ULong           height;
+        /** the note of the transaction that applied it, empty if it had none */
+        public final ByteString      note;
 
         public CallResult(List<Object> out, List<ResultSet> results) {
+            this(out, results, null, ByteString.EMPTY);
+        }
+
+        CallResult(List<Object> out, List<ResultSet> results, ULong height, ByteString note) {
             this.outValues = out;
             this.results = results;
+            this.height = height;
+            this.note = note;
         }
 
         public <ValueType> ValueType get(int index) {
@@ -1408,7 +1419,7 @@ public class SqlStateMachine {
                 return;
             }
             withContext(() -> {
-                SqlStateMachine.this.execute(index, txnHash, txn, onComplete);
+                SqlStateMachine.this.execute(index, txnHash, txn, tx.getContent(), onComplete);
             });
         }
 

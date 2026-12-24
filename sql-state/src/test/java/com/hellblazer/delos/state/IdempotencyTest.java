@@ -152,7 +152,7 @@ public class IdempotencyTest {
         keyed(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -7), key));
         assertEquals(7, (int) first.get(0));
 
-        var duplicate = alreadyApplied(keyed(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -9), key));
+        var duplicate = alreadyApplied(keyed(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -7), key));
 
         assertTrue(duplicate.hasResult());
         var kept = (CallResult) duplicate.result();
@@ -172,7 +172,7 @@ public class IdempotencyTest {
     }
 
     @Test
-    public void aStatementIsAppliedOnceAndHasNoKeptResult() throws Exception {
+    public void aQueryStatementIsAppliedOnceAndHasNoKeptResult() throws Exception {
         enable(0);
         var key = key("a");
         succeed(keyed(mutator.statement(EXECUTION.QUERY, "select * from s.log"), key));
@@ -180,6 +180,32 @@ public class IdempotencyTest {
         var duplicate = alreadyApplied(keyed(mutator.statement(EXECUTION.QUERY, "select * from s.log"), key));
 
         assertFalse(duplicate.hasResult());
+    }
+
+    @Test
+    public void aStatementThatAnswersNoRowsKeepsItsResult() throws Exception {
+        enable(0);
+        var update = keyed(mutator.statement(EXECUTION.UPDATE, "update s.t set v = v + 1"), key("a"));
+        assertEquals(List.of(), succeed(update));
+
+        var duplicate = alreadyApplied(update);
+
+        assertTrue(duplicate.hasResult());
+        assertEquals(List.of(), duplicate.result());
+        assertEquals(1, value());
+    }
+
+    @Test
+    public void aStatementThatAnswersNoRowsSucceedsHoweverItIsExecuted() throws Exception {
+        assertEquals(List.of(), succeed(txn(mutator.statement("update s.t set v = v + 1"))));
+        assertEquals(List.of(), succeed(txn(mutator.statement(EXECUTION.UPDATE, "update s.t set v = v + 1"))));
+        assertEquals(List.of(), succeed(txn(mutator.statement("create view s.plain as select * from s.log"))));
+        assertEquals(2, value());
+        assertEquals(1, tables("PLAIN"));
+
+        var called = (CallResult) succeed(txn(mutator.call("update s.t set v = v + 1")));
+        assertTrue(called.results.isEmpty());
+        assertEquals(3, value());
     }
 
     @Test
@@ -204,29 +230,34 @@ public class IdempotencyTest {
 
     @Test
     public void aBatchedTransactionIsAppliedOnce() throws Exception {
-        twiceUnderOneKey(
-        v -> Mutator.batch(log(v), mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -1)));
-        var duplicate = alreadyApplied(
-        keyed(Mutator.batch(log("z"), mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -5)),
-              key("kind")));
+        enable(0);
+        var batched = keyed(Mutator.batch(log("a"), mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER),
+                                                                  -1),
+                                          mutator.statement(EXECUTION.UPDATE, "update s.t set v = v + 1")), key("a"));
+        succeed(batched);
+
+        var duplicate = alreadyApplied(batched);
+
         assertTrue(duplicate.hasResult());
         var elements = (List<?>) duplicate.result();
-        assertEquals(2, elements.size());
+        assertEquals(3, elements.size());
         assertArrayEquals(new int[] { 1 }, (int[]) elements.get(0));
         assertEquals(1, (int) ((CallResult) elements.get(1)).get(0));
+        assertEquals(List.of(), elements.get(2));
+        assertEquals(List.of("a"), logged());
+        assertEquals(1, value());
     }
 
     @Test
     public void aMigrationIsAppliedOnce() throws Exception {
         enable(0);
-        var key = key("a");
-        assertEquals(Boolean.TRUE, succeed(keyed(migrationCreating("FIRST"), key)));
+        var migration = keyed(migrationCreating("FIRST"), key("a"));
+        assertEquals(Boolean.TRUE, succeed(migration));
 
-        var duplicate = alreadyApplied(keyed(migrationCreating("SECOND"), key));
+        var duplicate = alreadyApplied(migration);
 
         assertEquals(Boolean.TRUE, duplicate.result());
         assertEquals(1, tables("FIRST"));
-        assertEquals(0, tables("SECOND"));
     }
 
     @Test
@@ -271,12 +302,109 @@ public class IdempotencyTest {
     }
 
     @Test
-    public void aResultOfAnotherShapeIsNotHandedOut() throws Exception {
+    public void aDifferentWriteUnderARecordedKeyFails() throws Exception {
         enable(0);
         var key = key("a");
         succeed(keyed(log("a"), key));
-        var duplicate = alreadyApplied(keyed(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -7), key));
+
+        var failure = fail(keyed(log("b"), key));
+
+        var conflict = assertInstanceOf(IdempotencyKeyConflictException.class, failure);
+        assertEquals(key, conflict.key());
+        assertEquals(List.of("a"), logged());
+        alreadyApplied(keyed(log("a"), key));
+    }
+
+    /**
+     * The comparison is of replicated values: a second member, and one restored from a checkpoint, fail the same
+     * transaction
+     */
+    @Test
+    public void aDifferentWriteFailsAlikeOnEveryMember() throws Exception {
+        var history = List.of(txn(Mutator.idempotencyConfig(0)), keyed(log("a"), key("a")));
+        var other = keyed(log("b"), key("a"));
+        for (var txn : history) {
+            succeed(txn);
+        }
+        assertInstanceOf(IdempotencyKeyConflictException.class, fail(other));
+        restoreAt(3);
+        newBlock(4);
+        assertInstanceOf(IdempotencyKeyConflictException.class, fail(other));
+        alreadyApplied(history.get(1));
+
+        machine = newMachine();
+        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        newBlock(1);
+        succeed(txn(Mutator.batch("create schema s", "create table s.log(v varchar(20))")));
+        for (var txn : history) {
+            succeed(txn);
+        }
+        assertInstanceOf(IdempotencyKeyConflictException.class, fail(other));
+        assertEquals(List.of("a"), logged());
+    }
+
+    /**
+     * A sender that puts a value into its transaction which differs from call to call says what to compare, and is
+     * handed back the note of the attempt that was applied, with the height it was applied at
+     */
+    @Test
+    public void aDeclaredDigestIsWhatIsComparedAndTheNoteIsTheFirst() throws Exception {
+        enable(0);
+        var key = key("a");
+        var digest = ByteString.copyFromUtf8("the same write");
+        var first = keyed(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -7), key).toBuilder()
+                                                                                                    .setIdempotencyDigest(
+                                                                                                    digest)
+                                                                                                    .setIdempotencyNote(
+                                                                                                    ByteString.copyFromUtf8(
+                                                                                                    "first"))
+                                                                                                    .build();
+        var applied = (CallResult) succeed(first);
+        assertEquals(ULong.valueOf(1), applied.height);
+        assertEquals("first", applied.note.toStringUtf8());
+
+        newBlock(5);
+        var again = keyed(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -9), key).toBuilder()
+                                                                                                    .setIdempotencyDigest(
+                                                                                                    digest)
+                                                                                                    .setIdempotencyNote(
+                                                                                                    ByteString.copyFromUtf8(
+                                                                                                    "second"))
+                                                                                                    .build();
+        var kept = (CallResult) alreadyApplied(again).result();
+
+        assertEquals(7, (int) kept.get(0));
+        assertEquals(ULong.valueOf(1), kept.height);
+        assertEquals("first", kept.note.toStringUtf8());
+
+        assertInstanceOf(IdempotencyKeyConflictException.class,
+                         fail(again.toBuilder().setIdempotencyDigest(ByteString.copyFromUtf8("another")).build()));
+    }
+
+    @Test
+    public void aResultOfAnotherShapeIsNotHandedOut() throws Exception {
+        enable(0);
+        var key = key("a");
+        var digest = ByteString.copyFromUtf8("declared");
+        succeed(keyed(log("a"), key).toBuilder().setIdempotencyDigest(digest).build());
+
+        var duplicate = alreadyApplied(
+        keyed(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -7), key).toBuilder()
+                                                                                          .setIdempotencyDigest(digest)
+                                                                                          .build());
+
         assertFalse(duplicate.hasResult());
+    }
+
+    @Test
+    public void anOverlongDigestOrNoteIsRefused() throws Exception {
+        enable(0);
+        var overlong = ByteString.copyFrom(new byte[65]);
+        assertInstanceOf(IllegalArgumentException.class,
+                         fail(keyed(log("a"), key("a")).toBuilder().setIdempotencyDigest(overlong).build()));
+        assertInstanceOf(IllegalArgumentException.class,
+                         fail(keyed(log("a"), key("a")).toBuilder().setIdempotencyNote(overlong).build()));
+        assertEquals(List.of(), logged());
     }
 
     @Test
@@ -322,7 +450,7 @@ public class IdempotencyTest {
         succeed(keyed(log("a"), key("k")));
 
         newBlock(13);
-        alreadyApplied(keyed(log("b"), key("k")));
+        alreadyApplied(keyed(log("a"), key("k")));
 
         newBlock(14);
         succeed(keyed(log("c"), key("k")));
@@ -336,7 +464,7 @@ public class IdempotencyTest {
         succeed(keyed(log("a"), key("k")));
 
         newBlock(10 + DEFAULT_RETENTION);
-        alreadyApplied(keyed(log("b"), key("k")));
+        alreadyApplied(keyed(log("a"), key("k")));
 
         newBlock(11 + DEFAULT_RETENTION);
         succeed(keyed(log("c"), key("k")));
@@ -514,12 +642,11 @@ public class IdempotencyTest {
                      + "and upper(table_name) = '" + name + "'");
     }
 
-    // The second transaction under a key is different work, so that its absence shows it was not executed
     private void twiceUnderOneKey(Function<String, Message> work) throws Exception {
         enable(0);
-        var key = key("kind");
-        succeed(keyed(work.apply("a"), key));
-        alreadyApplied(keyed(work.apply("b"), key));
+        var once = keyed(work.apply("a"), key("kind"));
+        succeed(once);
+        alreadyApplied(once);
         assertEquals(List.of("a"), logged());
     }
 

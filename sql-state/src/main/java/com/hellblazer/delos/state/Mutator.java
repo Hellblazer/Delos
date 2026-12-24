@@ -9,6 +9,7 @@ package com.hellblazer.delos.state;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.state.proto.*;
 import com.hellblazer.delos.state.proto.ChangeLog.Builder;
 import com.hellblazer.delos.choam.Session;
@@ -398,6 +399,23 @@ public class Mutator {
         return session;
     }
 
+    /**
+     * As {@link #execute(Call, Duration, IdempotencyKey)}, for a call that carries a value its sender reads afresh each
+     * time, such as a clock reading
+     *
+     * @param sameWriteAs the call without that value: a repeat under the key has to match it, not the call itself
+     * @param note        kept with the key, at most 64 bytes. The result's note is the one of the attempt that was
+     *                    applied
+     */
+    public CompletableFuture<CallResult> execute(Call call, Call sameWriteAs, ByteString note, Duration timeout,
+                                                 IdempotencyKey key) throws InvalidTransaction {
+        var digest = DigestAlgorithm.DEFAULT.digest(Txn.newBuilder().setCall(sameWriteAs).build().toByteString());
+        return submit(session, Txn.newBuilder()
+                                  .setCall(call)
+                                  .setIdempotencyDigest(ByteString.copyFrom(digest.getBytes()))
+                                  .setIdempotencyNote(note), 1, timeout, key);
+    }
+
     // One logical write: the key is part of the message, so every resubmission of it carries the key
     private static <T> CompletableFuture<T> submit(Session session, Txn.Builder txn, int retries, Duration timeout,
                                                    IdempotencyKey key) throws InvalidTransaction {
@@ -502,7 +520,7 @@ public class Mutator {
         }
     }
 
-    private record Attempt<T>(T result, AlreadyAppliedException withoutResult) {
+    private record Attempt<T>(T result, RuntimeException refused) {
 
         @SuppressWarnings("unchecked")
         private static <T> Attempt<T> of(T result, Throwable failure) {
@@ -514,12 +532,15 @@ public class Mutator {
             if (cause instanceof AlreadyAppliedException applied) {
                 return applied.hasResult() ? new Attempt<>((T) applied.result(), null) : new Attempt<>(null, applied);
             }
+            if (cause instanceof IdempotencyKeyConflictException conflict) {
+                return new Attempt<>(null, conflict);
+            }
             throw failure instanceof CompletionException completion ? completion : new CompletionException(failure);
         }
 
         private CompletableFuture<T> toFuture() {
-            return withoutResult == null ? CompletableFuture.completedFuture(result)
-                                         : CompletableFuture.failedFuture(withoutResult);
+            return refused == null ? CompletableFuture.completedFuture(result)
+                                   : CompletableFuture.failedFuture(refused);
         }
     }
 

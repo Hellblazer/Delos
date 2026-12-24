@@ -78,6 +78,13 @@ message Txn {
   // is not executed. 1 to 128 bytes, empty means no key. It belongs to the whole transaction, so the elements of a
   // BatchedTransaction must not carry one. Ignored until an IdempotencyConfig transaction has been applied.
   bytes idempotencyKey = 8;
+  // Optional, with a key: what a later transaction under the key must match to be the same write. Empty, the usual case,
+  // means the transaction's own bytes. A sender whose transaction carries a value it reads afresh on each call, such as
+  // a clock reading, sends here a digest of the transaction without that value. At most 64 bytes.
+  bytes idempotencyDigest = 10;
+  // Optional, with a key: the sender's note on this attempt, kept with the key and handed back with the first result.
+  // At most 64 bytes.
+  bytes idempotencyNote = 11;
 }
 
 // Turns idempotency keys on for the replicated state, or changes how long a key is remembered. Ordered like any other

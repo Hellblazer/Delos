@@ -22,17 +22,25 @@ import com.hellblazer.delos.delphinius.Oracle.Assertion;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.model.delphinius.ShardedOracle;
 import com.hellblazer.delos.model.stereotomy.ShardedKERL;
+import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.state.IdempotencyKey;
+import com.hellblazer.delos.state.IdempotencyKeyConflictException;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.state.Mutator;
 import com.hellblazer.delos.state.SqlStateMachine;
 import com.hellblazer.delos.state.proto.Txn;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 import javax.sql.DataSource;
@@ -41,10 +49,14 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
 
@@ -196,6 +208,191 @@ public class ShardedRetryTest {
                      "the current key state moved back");
     }
 
+    @Test
+    public void aWriteReturnsTheHeightThatAppliedIt() throws Exception {
+        chain.newBlock(7);
+        var ns = Oracle.namespace("other-org");
+
+        assertEquals(ULong.valueOf(7), oracle.add(ns).get(10, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void anAddRepeatedUnderTheCallersKeyReturnsTheFirstAnswer() throws Exception {
+        var key = IdempotencyKey.random();
+        var first = oracle.add(grant, key).get(10, TimeUnit.SECONDS);
+        chain.newBlock(5);
+        var again = oracle.add(grant, key).get(10, TimeUnit.SECONDS);
+        var retried = oracle.add(grant, 2, key).get(10, TimeUnit.SECONDS);
+
+        assertTrue(first.added());
+        assertEquals(first, again);
+        assertEquals(first, retried);
+    }
+
+    @Test
+    public void aDeleteRepeatedUnderTheCallersKeyDoesNotRevokeALaterGrant() throws Exception {
+        oracle.add(grant).get(10, TimeUnit.SECONDS);
+        var key = IdempotencyKey.random();
+        var first = oracle.delete(grant, key).get(10, TimeUnit.SECONDS);
+        oracle.add(grant).get(10, TimeUnit.SECONDS);
+
+        assertEquals(first, oracle.delete(grant, key).get(10, TimeUnit.SECONDS));
+        assertTrue(oracle.check(grant));
+    }
+
+    @Test
+    public void everyWriteTakesTheCallersKey() throws Exception {
+        var ns = Oracle.namespace("other-org");
+        var member = ns.relation("member");
+        var view = ns.relation("View");
+        var parentObject = ns.object("parent", view);
+        var childObject = ns.object("child", view);
+        var parentSubject = ns.subject("parent", member);
+        var childSubject = ns.subject("child", member);
+
+        var writes = new LinkedHashMap<String, Function<IdempotencyKey, CompletableFuture<ULong>>>();
+        writes.put("add namespace", k -> oracle.add(ns, k));
+        writes.put("add relation", k -> oracle.add(member, k));
+        writes.put("add object", k -> oracle.add(parentObject, k));
+        writes.put("add subject", k -> oracle.add(parentSubject, k));
+        writes.put("map object", k -> oracle.map(parentObject, childObject, k));
+        writes.put("map relation", k -> oracle.map(member, view, k));
+        writes.put("map subject", k -> oracle.map(parentSubject, childSubject, k));
+        writes.put("remove object", k -> oracle.remove(parentObject, childObject, k));
+        writes.put("remove relation", k -> oracle.remove(member, view, k));
+        writes.put("remove subject", k -> oracle.remove(parentSubject, childSubject, k));
+        writes.put("delete object", k -> oracle.delete(parentObject, k));
+        writes.put("delete subject", k -> oracle.delete(parentSubject, k));
+        writes.put("delete relation", k -> oracle.delete(member, k));
+        writes.put("delete namespace", k -> oracle.delete(ns, k));
+        writes.put("add namespace with retries", k -> oracle.add(ns, 2, k));
+
+        var height = 10L;
+        for (var write : writes.entrySet()) {
+            var key = IdempotencyKey.random();
+            var applied = ULong.valueOf(++height);
+            chain.newBlock(height);
+            assertEquals(applied, write.getValue().apply(key).get(10, TimeUnit.SECONDS), write.getKey());
+            chain.newBlock(++height);
+            assertEquals(applied, write.getValue().apply(key).get(10, TimeUnit.SECONDS), write.getKey() + " again");
+        }
+    }
+
+    @Test
+    public void aCallersKeyNamesOneWrite() throws Exception {
+        var key = IdempotencyKey.random();
+        oracle.add(grant, key).get(10, TimeUnit.SECONDS);
+        var other = Oracle.namespace("my-org").subject("Admins").assertion(grant.object());
+
+        var failure = assertThrows(ExecutionException.class,
+                                   () -> oracle.add(other, key).get(10, TimeUnit.SECONDS));
+        assertInstanceOf(IdempotencyKeyConflictException.class, failure.getCause());
+
+        var before = chain.submissions.get();
+        var retried = assertThrows(ExecutionException.class,
+                                   () -> oracle.add(other, 3, key).get(10, TimeUnit.SECONDS));
+        assertInstanceOf(IdempotencyKeyConflictException.class, retried.getCause());
+        assertEquals(before + 1, chain.submissions.get(), "a conflict is not retried");
+    }
+
+    @Test
+    public void attachmentsAppendedWithKeyEventsAreStored() throws Exception {
+        var identifier = events(1);
+        var kerl = kerl();
+        var event = identifier.getFirst();
+
+        kerl.append(List.of(event), List.of(attachment(event, 1)));
+
+        var stored = kerl.getAttachment(event.getCoordinates());
+        assertEquals(Set.of(1), stored.endorsements().keySet());
+        assertEquals(List.of(seal(1).toSealed()), stored.seals().stream().map(Seal::toSealed).toList());
+    }
+
+    @Test
+    public void theKerlTakesTheCallersKey() throws Exception {
+        var events = events(2);
+        var kerl = kerl();
+        var inception = events.get(0);
+
+        var key = IdempotencyKey.random();
+        var state = kerl.append(inception, key);
+        chain.newBlock(5);
+        assertEquals(state.getSequenceNumber(), kerl.append(inception, key).getSequenceNumber());
+        assertConflict(() -> kerl.append(events.get(1), key));
+
+        var attachments = IdempotencyKey.random();
+        kerl.append(List.of(attachment(inception, 2)), attachments);
+        kerl.append(List.of(attachment(inception, 2)), attachments);
+        assertEquals(Set.of(2), kerl.getAttachment(inception.getCoordinates()).endorsements().keySet());
+        assertConflict(() -> kerl.append(List.of(attachment(inception, 3)), attachments));
+
+        var both = IdempotencyKey.random();
+        var appended = kerl.append(List.of(events.get(1)), List.of(attachment(events.get(1), 4)), both);
+        var again = kerl.append(List.of(events.get(1)), List.of(attachment(events.get(1), 4)), both);
+        assertEquals(appended.getFirst().getSequenceNumber(), again.getFirst().getSequenceNumber());
+        assertEquals(Set.of(4), kerl.getAttachment(events.get(1).getCoordinates()).endorsements().keySet());
+    }
+
+    @Test
+    public void anAttachmentAppendReturnsWhenItIsCommitted() throws Exception {
+        var event = events(1).getFirst();
+        var kerl = kerl();
+        kerl.append(event);
+
+        chain.holding = true;
+        var appended = callers.submit(() -> kerl.append(List.of(attachment(event, 1))));
+        var submission = chain.next();
+        assertThrows(TimeoutException.class, () -> appended.get(1, TimeUnit.SECONDS), "returned before the commit");
+        chain.execute(submission);
+
+        appended.get(10, TimeUnit.SECONDS);
+        assertEquals(Set.of(1), kerl.getAttachment(event.getCoordinates()).endorsements().keySet());
+    }
+
+    private static void assertConflict(Executable append) {
+        Throwable thrown = assertThrows(RuntimeException.class, append);
+        while (thrown != null && !(thrown instanceof IdempotencyKeyConflictException)) {
+            thrown = thrown.getCause();
+        }
+        assertNotNull(thrown, "expected the key to be refused for another write");
+    }
+
+    private ShardedKERL kerl() {
+        return new ShardedKERL(chain.machine.newConnection(), chain.mutator, TIMEOUT, DigestAlgorithm.DEFAULT);
+    }
+
+    // The first n key events of one identifier
+    private List<KeyEvent> events(int n) throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 1 });
+        var local = new MemKERL(DigestAlgorithm.DEFAULT);
+        var identifier = new StereotomyImpl(new MemKeyStore(), local, entropy).newIdentifier();
+        for (int i = 1; i < n; i++) {
+            identifier.rotate();
+        }
+        return local.kerl(identifier.getIdentifier()).stream().map(e -> e.event()).toList();
+    }
+
+    private Seal seal(int n) {
+        return Seal.DigestSeal.construct(DigestAlgorithm.DEFAULT.digest(new byte[] { (byte) n }));
+    }
+
+    private AttachmentEvent attachment(KeyEvent event, int witness) {
+        var signature = JohnHancock.nullSignature(SignatureAlgorithm.DEFAULT);
+        return new AttachmentEventImpl(com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent.newBuilder()
+                                                                                                 .setCoordinates(
+                                                                                                 event.getCoordinates()
+                                                                                                      .toEventCoords())
+                                                                                                 .setAttachment(
+                                                                                                 com.hellblazer.delos.stereotomy.event.proto.Attachment.newBuilder()
+                                                                                                                                                       .addSeals(
+                                                                                                                                                       seal(witness).toSealed())
+                                                                                                                                                       .putEndorsements(
+                                                                                                                                                       witness,
+                                                                                                                                                       signature.toSig()))
+                                                                                                 .build());
+    }
+
     /**
      * A session in front of one state machine. While holding, submissions wait for the test to execute them, in the order
      * it chooses, and {@link #viewChange()} cancels the ones in flight as CHOAM does at a reconfiguration.
@@ -206,6 +403,7 @@ public class ShardedRetryTest {
         private final Mutator                             mutator;
         private final BlockingQueue<SubmittedTransaction> held   = new LinkedBlockingQueue<>();
         private volatile boolean                          holding;
+        private final AtomicInteger                       submissions = new AtomicInteger();
         private       int                                 index;
         private       long                                view   = 1;
 
@@ -233,6 +431,7 @@ public class ShardedRetryTest {
                                                            .setRestorer(RuntimeParameters.NOOP_RESTORER)
                                                            .build());
             session = new Session(params, stx -> {
+                submissions.incrementAndGet();
                 if (holding) {
                     held.add(stx);
                 } else {
@@ -307,6 +506,13 @@ public class ShardedRetryTest {
             var stx = held.poll(10, TimeUnit.SECONDS);
             assertNotNull(stx, "no submission arrived");
             return stx;
+        }
+
+        // Later submissions execute in the block of this height
+        private synchronized void newBlock(long height) {
+            index = 0;
+            machine.getExecutor()
+                   .beginBlock(ULong.valueOf(height), DigestAlgorithm.DEFAULT.getOrigin().prefix(height));
         }
 
         private void viewChange() {

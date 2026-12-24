@@ -7,13 +7,19 @@
  */
 package com.hellblazer.delos.model.delphinius;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.delphinius.AbstractOracle;
 import com.hellblazer.delos.state.IdempotencyKey;
+import com.hellblazer.delos.state.IdempotencyKeyConflictException;
 import com.hellblazer.delos.state.Mutator;
+import com.hellblazer.delos.state.SqlStateMachine.CallResult;
 import com.hellblazer.delos.state.proto.Call;
 import org.joou.ULong;
 
+import java.nio.ByteBuffer;
+import java.util.concurrent.CompletionException;
+import java.util.function.Function;
 import javax.sql.DataSource;
 import java.sql.JDBCType;
 import java.sql.SQLException;
@@ -30,10 +36,19 @@ import static com.hellblazer.delos.choam.Session.retryNesting;
  * <p>
  * Each write operation has one {@link IdempotencyKey}, carried by every attempt at it, so that it is applied at most once
  * while the replicated state has idempotency keys enabled.
+ * <p>
+ * The methods that take no key generate one for that call: it covers the retries made inside the call, the Mutator's and
+ * those of the <code>(x, retries)</code> methods, and calling again is a new write. The methods that take a key cover
+ * the caller's own repeats as well, for as long as the key is remembered. A repeat is answered as the first application
+ * was, and a different write under the key fails with
+ * {@link com.hellblazer.delos.state.IdempotencyKeyConflictException}. A write returns the height of the block that
+ * applied it, and adding or deleting an assertion the time it wrote, so the clock has to count block heights.
  *
  * @author hal.hildebrand
  */
 public class ShardedOracle extends AbstractOracle {
+
+    private static final ULong NO_TIME = ULong.valueOf(0);
 
     private final Mutator         mutator;
     private final Duration        timeout;
@@ -52,49 +67,88 @@ public class ShardedOracle extends AbstractOracle {
 
     @Override
     public CompletableFuture<Asserted> add(Assertion assertion) {
-        return add(assertion, clock.get(), IdempotencyKey.random());
+        return add(assertion, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<Asserted> add(Assertion assertion, IdempotencyKey key) {
+        return add(assertion, clock.get(), key);
+    }
+
+    public CompletableFuture<Asserted> add(Assertion assertion, int retries) {
+        return add(assertion, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<Asserted> add(Assertion assertion, int retries, IdempotencyKey key) {
+        var timestamp = clock.get();
+        return retrying(() -> add(assertion, timestamp, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> add(Namespace namespace) {
-        return write(addCall(namespace), IdempotencyKey.random());
+        return add(namespace, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Namespace namespace, IdempotencyKey key) {
+        return write(addCall(namespace), key);
+    }
+
+    public CompletableFuture<ULong> add(Namespace namespace, int retries) {
+        return add(namespace, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Namespace namespace, int retries, IdempotencyKey key) {
+        return retrying(() -> add(namespace, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> add(Object object) {
-        return write(addCall(object), IdempotencyKey.random());
+        return add(object, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Object object, IdempotencyKey key) {
+        return write(addCall(object), key);
+    }
+
+    public CompletableFuture<ULong> add(Object object, int retries) {
+        return add(object, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Object object, int retries, IdempotencyKey key) {
+        return retrying(() -> add(object, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> add(Relation relation) {
-        return write(addCall(relation), IdempotencyKey.random());
+        return add(relation, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Relation relation, IdempotencyKey key) {
+        return write(addCall(relation), key);
+    }
+
+    public CompletableFuture<ULong> add(Relation relation, int retries) {
+        return add(relation, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Relation relation, int retries, IdempotencyKey key) {
+        return retrying(() -> add(relation, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> add(Subject subject) {
-        return write(addCall(subject), IdempotencyKey.random());
+        return add(subject, IdempotencyKey.random());
     }
 
-    public CompletableFuture<Asserted> add(Assertion assertion, int retries) {
-        var timestamp = clock.get();
-        var key = IdempotencyKey.random();
-        return retryNesting(() -> add(assertion, timestamp, key), retries);
-    }
-
-    public CompletableFuture<ULong> add(Namespace namespace, int retries) {
-        return write(addCall(namespace), retries);
-    }
-
-    public CompletableFuture<ULong> add(Object object, int retries) {
-        return write(addCall(object), retries);
-    }
-
-    public CompletableFuture<ULong> add(Relation relation, int retries) {
-        return write(addCall(relation), retries);
+    public CompletableFuture<ULong> add(Subject subject, IdempotencyKey key) {
+        return write(addCall(subject), key);
     }
 
     public CompletableFuture<ULong> add(Subject subject, int retries) {
-        return write(addCall(subject), retries);
+        return add(subject, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> add(Subject subject, int retries, IdempotencyKey key) {
+        return retrying(() -> add(subject, key), retries);
     }
 
     @Override
@@ -109,118 +163,266 @@ public class ShardedOracle extends AbstractOracle {
 
     @Override
     public CompletableFuture<ULong> delete(Assertion assertion) {
-        return delete(assertion, clock.get(), IdempotencyKey.random());
+        return delete(assertion, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Assertion assertion, IdempotencyKey key) {
+        return delete(assertion, clock.get(), key);
+    }
+
+    public CompletableFuture<ULong> delete(Assertion assertion, int retries) {
+        return delete(assertion, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Assertion assertion, int retries, IdempotencyKey key) {
+        var timestamp = clock.get();
+        return retrying(() -> delete(assertion, timestamp, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> delete(Namespace namespace) {
-        return write(deleteCall(namespace), IdempotencyKey.random());
+        return delete(namespace, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Namespace namespace, IdempotencyKey key) {
+        return write(deleteCall(namespace), key);
+    }
+
+    public CompletableFuture<ULong> delete(Namespace namespace, int retries) {
+        return delete(namespace, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Namespace namespace, int retries, IdempotencyKey key) {
+        return retrying(() -> delete(namespace, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> delete(Object object) {
-        return write(deleteCall(object), IdempotencyKey.random());
+        return delete(object, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Object object, IdempotencyKey key) {
+        return write(deleteCall(object), key);
+    }
+
+    public CompletableFuture<ULong> delete(Object object, int retries) {
+        return delete(object, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Object object, int retries, IdempotencyKey key) {
+        return retrying(() -> delete(object, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> delete(Relation relation) {
-        return write(deleteCall(relation), IdempotencyKey.random());
+        return delete(relation, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Relation relation, IdempotencyKey key) {
+        return write(deleteCall(relation), key);
+    }
+
+    public CompletableFuture<ULong> delete(Relation relation, int retries) {
+        return delete(relation, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Relation relation, int retries, IdempotencyKey key) {
+        return retrying(() -> delete(relation, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> delete(Subject subject) {
-        return write(deleteCall(subject), IdempotencyKey.random());
+        return delete(subject, IdempotencyKey.random());
     }
 
-    public CompletableFuture<ULong> delete(Assertion assertion, int retries) {
-        var timestamp = clock.get();
-        var key = IdempotencyKey.random();
-        return retryNesting(() -> delete(assertion, timestamp, key), retries);
-    }
-
-    public CompletableFuture<ULong> delete(Namespace namespace, int retries) {
-        return write(deleteCall(namespace), retries);
-    }
-
-    public CompletableFuture<ULong> delete(Object object, int retries) {
-        return write(deleteCall(object), retries);
-    }
-
-    public CompletableFuture<ULong> delete(Relation relation, int retries) {
-        return write(deleteCall(relation), retries);
+    public CompletableFuture<ULong> delete(Subject subject, IdempotencyKey key) {
+        return write(deleteCall(subject), key);
     }
 
     public CompletableFuture<ULong> delete(Subject subject, int retries) {
-        return write(deleteCall(subject), retries);
+        return delete(subject, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> delete(Subject subject, int retries, IdempotencyKey key) {
+        return retrying(() -> delete(subject, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> map(Object parent, Object child) {
-        return write(mapCall(parent, child), IdempotencyKey.random());
+        return map(parent, child, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Object parent, Object child, IdempotencyKey key) {
+        return write(mapCall(parent, child), key);
+    }
+
+    public CompletableFuture<ULong> map(Object parent, Object child, int retries) {
+        return map(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Object parent, Object child, int retries, IdempotencyKey key) {
+        return retrying(() -> map(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> map(Relation parent, Relation child) {
-        return write(mapCall(parent, child), IdempotencyKey.random());
+        return map(parent, child, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Relation parent, Relation child, IdempotencyKey key) {
+        return write(mapCall(parent, child), key);
+    }
+
+    public CompletableFuture<ULong> map(Relation parent, Relation child, int retries) {
+        return map(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Relation parent, Relation child, int retries, IdempotencyKey key) {
+        return retrying(() -> map(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> map(Subject parent, Subject child) {
-        return write(mapCall(parent, child), IdempotencyKey.random());
+        return map(parent, child, IdempotencyKey.random());
     }
 
-    public CompletableFuture<ULong> map(Object parent, Object child, int retries) {
-        return write(mapCall(parent, child), retries);
-    }
-
-    public CompletableFuture<ULong> map(Relation parent, Relation child, int retries) {
-        return write(mapCall(parent, child), retries);
+    public CompletableFuture<ULong> map(Subject parent, Subject child, IdempotencyKey key) {
+        return write(mapCall(parent, child), key);
     }
 
     public CompletableFuture<ULong> map(Subject parent, Subject child, int retries) {
-        return write(mapCall(parent, child), retries);
+        return map(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> map(Subject parent, Subject child, int retries, IdempotencyKey key) {
+        return retrying(() -> map(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> remove(Object parent, Object child) {
-        return write(removeCall(parent, child), IdempotencyKey.random());
+        return remove(parent, child, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> remove(Object parent, Object child, IdempotencyKey key) {
+        return write(removeCall(parent, child), key);
+    }
+
+    public CompletableFuture<ULong> remove(Object parent, Object child, int retries) {
+        return remove(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> remove(Object parent, Object child, int retries, IdempotencyKey key) {
+        return retrying(() -> remove(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> remove(Relation parent, Relation child) {
-        return write(removeCall(parent, child), IdempotencyKey.random());
+        return remove(parent, child, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> remove(Relation parent, Relation child, IdempotencyKey key) {
+        return write(removeCall(parent, child), key);
+    }
+
+    public CompletableFuture<ULong> remove(Relation parent, Relation child, int retries) {
+        return remove(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> remove(Relation parent, Relation child, int retries, IdempotencyKey key) {
+        return retrying(() -> remove(parent, child, key), retries);
     }
 
     @Override
     public CompletableFuture<ULong> remove(Subject parent, Subject child) {
-        return write(removeCall(parent, child), IdempotencyKey.random());
+        return remove(parent, child, IdempotencyKey.random());
     }
 
-    public CompletableFuture<ULong> remove(Object parent, Object child, int retries) {
-        return write(removeCall(parent, child), retries);
-    }
-
-    public CompletableFuture<ULong> remove(Relation parent, Relation child, int retries) {
-        return write(removeCall(parent, child), retries);
+    public CompletableFuture<ULong> remove(Subject parent, Subject child, IdempotencyKey key) {
+        return write(removeCall(parent, child), key);
     }
 
     public CompletableFuture<ULong> remove(Subject parent, Subject child, int retries) {
-        return write(removeCall(parent, child), retries);
+        return remove(parent, child, retries, IdempotencyKey.random());
+    }
+
+    public CompletableFuture<ULong> remove(Subject parent, Subject child, int retries, IdempotencyKey key) {
+        return retrying(() -> remove(parent, child, key), retries);
     }
 
     private CompletableFuture<Asserted> add(Assertion assertion, ULong timestamp, IdempotencyKey key) {
-        var call = mutator.call("? = call delphinius.addAssertion(?, ?, ?, ?, ?, ?, ?, ?, ?) ",
-                                Collections.singletonList(JDBCType.BOOLEAN), assertion.subject().namespace().name(),
-                                assertion.subject().name(), assertion.subject().relation().namespace().name(),
-                                assertion.subject().relation().name(), assertion.object().namespace().name(),
-                                assertion.object().name(), assertion.object().relation().namespace().name(),
-                                assertion.object().relation().name(), timestamp.longValue());
         try {
-            return mutator.execute(call, timeout, key)
-                          .thenApply(r -> new Asserted(timestamp, (Boolean) r.outValues.getFirst()));
+            return mutator.execute(addCall(assertion, timestamp), addCall(assertion, NO_TIME), note(timestamp), timeout,
+                                   key)
+                          .thenApply(r -> new Asserted(noted(r, timestamp), (Boolean) r.outValues.getFirst()));
         } catch (InvalidTransaction e) {
             return CompletableFuture.failedFuture(e);
         }
+    }
+
+    private CompletableFuture<ULong> delete(Assertion assertion, ULong timestamp, IdempotencyKey key) {
+        try {
+            return mutator.execute(deleteCall(assertion, timestamp), deleteCall(assertion, NO_TIME), note(timestamp),
+                                   timeout, key)
+                          .thenApply(r -> noted(r, timestamp));
+        } catch (InvalidTransaction e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    // One logical write, under one key however often it is submitted
+    private CompletableFuture<ULong> write(Call call, IdempotencyKey key) {
+        try {
+            return mutator.execute(call, timeout, key).thenApply(this::appliedAt);
+        } catch (InvalidTransaction e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    // The height that applied the write. There is no result where the state machine swallowed an H2 error
+    private ULong appliedAt(CallResult result) {
+        return result == null ? clock.get() : result.height;
+    }
+
+    // The time written by the attempt that was applied
+    private static ULong noted(CallResult result, ULong mine) {
+        return result == null || result.note.isEmpty() ? mine : ULong.valueOf(
+        result.note.asReadOnlyByteBuffer().getLong());
+    }
+
+    private static ByteString note(ULong timestamp) {
+        return ByteString.copyFrom(ByteBuffer.allocate(Long.BYTES).putLong(timestamp.longValue()).array());
+    }
+
+    // As Session.retryNesting, but a key that names another write will do so at every attempt
+    private static <T> CompletableFuture<T> retrying(Supplier<CompletableFuture<T>> attempt, int retries) {
+        return retryNesting(() -> attempt.get().handle((result, failure) -> {
+            if (failure == null) {
+                return CompletableFuture.completedFuture(result);
+            }
+            var cause = failure instanceof CompletionException ? failure.getCause() : failure;
+            if (cause instanceof IdempotencyKeyConflictException conflict) {
+                return CompletableFuture.<T>failedFuture(conflict);
+            }
+            throw failure instanceof CompletionException completion ? completion : new CompletionException(failure);
+        }), retries).thenCompose(Function.identity());
+    }
+
+    private Call addCall(Assertion assertion, ULong timestamp) {
+        return mutator.call("? = call delphinius.addAssertion(?, ?, ?, ?, ?, ?, ?, ?, ?) ",
+                            Collections.singletonList(JDBCType.BOOLEAN), assertion.subject().namespace().name(),
+                            assertion.subject().name(), assertion.subject().relation().namespace().name(),
+                            assertion.subject().relation().name(), assertion.object().namespace().name(),
+                            assertion.object().name(), assertion.object().relation().namespace().name(),
+                            assertion.object().relation().name(), timestamp.longValue());
+    }
+
+    private Call deleteCall(Assertion assertion, ULong timestamp) {
+        return mutator.call("call delphinius.deleteAssertion(?, ?, ?, ?, ?, ?, ?, ?, ?) ",
+                            assertion.subject().namespace().name(), assertion.subject().name(),
+                            assertion.subject().relation().namespace().name(), assertion.subject().relation().name(),
+                            assertion.object().namespace().name(), assertion.object().name(),
+                            assertion.object().relation().namespace().name(), assertion.object().relation().name(),
+                            timestamp.longValue());
     }
 
     private Call addCall(Namespace namespace) {
@@ -296,33 +498,4 @@ public class ShardedOracle extends AbstractOracle {
                             parent.relation().name(), child.namespace().name(), child.name(),
                             child.relation().namespace().name(), child.relation().name());
     }
-
-    private CompletableFuture<ULong> delete(Assertion assertion, ULong timestamp, IdempotencyKey key) {
-        var call = mutator.call("call delphinius.deleteAssertion(?, ?, ?, ?, ?, ?, ?, ?, ?) ",
-                                assertion.subject().namespace().name(), assertion.subject().name(),
-                                assertion.subject().relation().namespace().name(),
-                                assertion.subject().relation().name(), assertion.object().namespace().name(),
-                                assertion.object().name(), assertion.object().relation().namespace().name(),
-                                assertion.object().relation().name(), timestamp.longValue());
-        try {
-            return mutator.execute(call, timeout, key).thenApply(r -> timestamp);
-        } catch (InvalidTransaction e) {
-            return CompletableFuture.failedFuture(e);
-        }
-    }
-
-    // One logical write, under one key however often it is submitted
-    private CompletableFuture<ULong> write(Call call, IdempotencyKey key) {
-        try {
-            return mutator.execute(call, timeout, key).thenApply(r -> clock.get());
-        } catch (InvalidTransaction e) {
-            return CompletableFuture.failedFuture(e);
-        }
-    }
-
-    private CompletableFuture<ULong> write(Call call, int retries) {
-        var key = IdempotencyKey.random();
-        return retryNesting(() -> write(call, key), retries);
-    }
-
 }

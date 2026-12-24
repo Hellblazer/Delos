@@ -50,7 +50,7 @@ public class MutatorIdempotencyTest {
         var key = IdempotencyKey.random();
         var first = mutator.execute(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -7), TIMEOUT, key)
                            .get(10, TimeUnit.SECONDS);
-        var second = mutator.execute(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -9), TIMEOUT, key)
+        var second = mutator.execute(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -7), TIMEOUT, key)
                             .get(10, TimeUnit.SECONDS);
         assertEquals(7, (int) first.get(0));
         assertEquals(7, (int) second.<Integer>get(0));
@@ -78,6 +78,31 @@ public class MutatorIdempotencyTest {
 
         var failure = assertThrows(ExecutionException.class, () -> repeated.get(10, TimeUnit.SECONDS));
         assertInstanceOf(AlreadyAppliedException.class, failure.getCause());
+    }
+
+    @Test
+    public void aRepeatedStatementThatAnswersNoRowsCompletesNormally() throws Exception {
+        var key = IdempotencyKey.random();
+        var insert = mutator.statement(EXECUTION.UPDATE, "insert into s.log values ('a')");
+        var first = mutator.execute(insert, TIMEOUT, key).get(10, TimeUnit.SECONDS);
+        var second = mutator.execute(insert, TIMEOUT, key).get(10, TimeUnit.SECONDS);
+
+        assertEquals(List.of(), first);
+        assertEquals(List.of(), second);
+        assertEquals(1, logged());
+    }
+
+    @Test
+    public void aDifferentWriteUnderTheKeyFails() throws Exception {
+        var key = IdempotencyKey.random();
+        mutator.execute(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -7), TIMEOUT, key)
+               .get(10, TimeUnit.SECONDS);
+
+        var other = mutator.execute(mutator.call("{ ? = call s.negate(?) }", List.of(JDBCType.INTEGER), -9), 3, TIMEOUT,
+                                    key);
+
+        var failure = assertThrows(ExecutionException.class, () -> other.get(10, TimeUnit.SECONDS));
+        assertInstanceOf(IdempotencyKeyConflictException.class, failure.getCause());
     }
 
     private int logged() throws SQLException {

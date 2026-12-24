@@ -406,7 +406,7 @@ abstract public class UniKERL implements DigestKERL {
                        .stream()
                        .map(r -> {
                            try {
-                               return Seal.from(Sealed.parseFrom(decompress(r.value1())));
+                               return Seal.from(Sealed.parseFrom(b64(r.value1())));
                            } catch (InvalidProtocolBufferException e) {
                                log.error("Error deserializing seal: {}", e);
                                return null;
@@ -424,7 +424,7 @@ abstract public class UniKERL implements DigestKERL {
                           .stream()
                           .map(r -> {
                               try {
-                                  return new receipt(r.value1(), Sig.parseFrom(decompress(r.value2())));
+                                  return new receipt(r.value1(), Sig.parseFrom(b64(r.value2())));
                               } catch (InvalidProtocolBufferException e) {
                                   log.error("Error deserializing signature witness: {}", e);
                                   return null;
