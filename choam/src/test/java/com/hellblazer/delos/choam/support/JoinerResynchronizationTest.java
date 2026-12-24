@@ -7,6 +7,12 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.filter.Filter;
+import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.core.spi.FilterReply;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
@@ -60,8 +66,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
 /**
- * A joining node whose anchor the members can no longer complete discards that anchor and synchronizes again from a
- * current one. Only data that does not validate is a protocol failure.
+ * A joining node whose anchor cannot be completed discards that anchor and synchronizes again from a current one.
+ * Nothing that fails before the bootstrap hands over its state is terminal.
  * <p>
  * The joiner is a real CHOAM, which calls the members over in process RPC. The members' side is the real dispatcher,
  * recovery coordinator and store, over a chain whose view carries real consensus keys and whose blocks carry real
@@ -87,11 +93,15 @@ public class JoinerResynchronizationTest {
     private BlockDispatcher       dispatcher;
     private RecoveryCoordinator   recovery;
     private CHOAM                 joiner;
+    private Function<Integer, CHOAM> joining;
+    /* The joiner's bound on its attempts. The default of Parameters when null */
+    private Integer               attempts = 3;
 
     /* What the members do with the joiner's requests */
     private volatile Runnable              beforeSync      = () -> {};
     private volatile UnaryOperator<Blocks> serveBlocks     = blocks -> blocks;
     private volatile UnaryOperator<Blocks> serveViewChain  = blocks -> blocks;
+    private volatile UnaryOperator<Initial> serveSync      = initial -> initial;
     private volatile Function<CheckpointReplication, CheckpointSegments> serveSegments =
     _ -> CheckpointSegments.getDefaultInstance();
 
@@ -121,7 +131,6 @@ public class JoinerResynchronizationTest {
         var builder = Parameters.newBuilder()
                                 .setGenerateGenesis(true)
                                 .setGenesisViewId(origin.prefix("genesis"))
-                                .setMaxSyncAttempts(3)
                                 .setGossipDuration(Duration.ofMillis(5));
         // The joiner's gossip rounds, which drive its timers, run at the producer's rate
         builder.setProducer(Parameters.ProducerParameters.newBuilder().setGossipDuration(Duration.ofMillis(5)).build());
@@ -155,11 +164,20 @@ public class JoinerResynchronizationTest {
                           TerminalClient.getCreate(null), Terminal.getLocalLoopback(m, concierge));
         });
 
-        var runtime = runtime(context, members.getFirst()).setCommunications(
-        routerById.get(members.getFirst().getId())).setProcessor(processor()).build();
-        runtime.onFailure().thenRun(() -> joinerFailed.complete(null));
-        joiner = new CHOAM(builder.build(runtime));
-        routers.forEach(Router::start);
+        var joinerRouter = routerById.get(members.getFirst().getId());
+        joining = bound -> {
+            var runtime = runtime(context, members.getFirst()).setCommunications(joinerRouter)
+                                                              .setProcessor(processor())
+                                                              .build();
+            runtime.onFailure().thenRun(() -> joinerFailed.complete(null));
+            if (bound != null) {
+                builder.setMaxSyncAttempts(bound);
+            }
+            var choam = new CHOAM(builder.build(runtime));
+            joinerRouter.start();
+            return choam;
+        };
+        view.forEach(m -> routerById.get(m.getId()).start());
     }
 
     @AfterEach
@@ -260,29 +278,9 @@ public class JoinerResynchronizationTest {
         assertSynchronized(stale, current);
     }
 
+    /** One member's word is not taken, and an anchor chain which cannot be completed is not the joiner's failure */
     @Test
-    public void stopsTryingAfterTheBoundWithoutFailing() {
-        var stale = staleAnchor();
-        serveBlocks = _ -> Blocks.getDefaultInstance(); // no anchor can be completed
-        var seen = ConcurrentHashMap.<Long>newKeySet();
-        beforeSync = () -> anchorsAsked.forEach(asked -> {
-            if (seen.add(asked)) {
-                gossip(produce(1));
-            }
-        });
-        start(stale);
-
-        assertTrue(Utils.waitForCondition(30_000, 10, () -> joiner.asyncOperationState().getBootstrapRestarts() == 3),
-                   "restarts: " + joiner.asyncOperationState().getBootstrapRestarts());
-        assertFalse(Utils.waitForCondition(2_000, 100, () -> anchorsAsked.size() > 3),
-                    "anchors tried: " + anchorsAsked);
-        assertEquals(Combine.Mercantile.RECOVERING, joiner.getCurrentState());
-        assertFalse(joinerFailed.isDone(), "exhausting the attempts is not a protocol failure");
-        assertEquals(List.of(), applied, "nothing from an abandoned attempt is applied");
-    }
-
-    @Test
-    public void anAnchorChainThatDoesNotValidateFails() {
+    public void anAnchorChainThatDoesNotLinkIsTriedAgain() {
         checkpoint();
         produce(2);
         viewChange();
@@ -292,11 +290,30 @@ public class JoinerResynchronizationTest {
                                        header -> header.setPrevious(DigestAlgorithm.DEFAULT.getOrigin().toDigeste()));
         start(anchor);
 
-        assertFails();
+        assertTriedAgain();
+    }
+
+    /**
+     * The joiner holds a block which does not link into the chain of its anchor. Nothing has been applied, so the chain
+     * which does not validate is discarded, not terminal.
+     */
+    @Test
+    public void anAnchorChainThatDoesNotValidateIsTriedAgain() {
+        checkpoint();
+        produce(2);
+        viewChange();
+        checkpoint();
+        var held = produce(2);
+        var anchor = produce(2);
+        join();
+        joiner.getBlockStore().put(unlinked(held));
+        start(anchor);
+
+        assertTriedAgain();
     }
 
     @Test
-    public void aViewChainThatDoesNotValidateFails() {
+    public void aViewChainThatDoesNotLinkIsTriedAgain() {
         produce(2);
         viewChange();
         var earlier = chain.getLastBlock();
@@ -309,7 +326,24 @@ public class JoinerResynchronizationTest {
                                           header -> header.setPrevious(DigestAlgorithm.DEFAULT.getOrigin().toDigeste()));
         start(anchor);
 
-        assertFails();
+        assertTriedAgain();
+    }
+
+    @Test
+    public void aViewChainThatDoesNotValidateIsTriedAgain() {
+        produce(2);
+        viewChange();
+        var earlier = chain.getLastBlock();
+        produce(2);
+        viewChange();
+        produce(2);
+        checkpoint();
+        var anchor = produce(3);
+        join();
+        joiner.getBlockStore().put(unlinked(earlier));
+        start(anchor);
+
+        assertTriedAgain();
     }
 
     @Test
@@ -386,11 +420,60 @@ public class JoinerResynchronizationTest {
         return stale;
     }
 
-    private void assertFails() {
-        assertTrue(Utils.waitForCondition(30_000, 10, joinerFailed::isDone), "state: " + joiner.getCurrentState());
-        assertEquals(Combine.Mercantile.PROTOCOL_FAILURE, joiner.getCurrentState());
-        assertEquals(0, joiner.asyncOperationState().getBootstrapRestarts(), "invalid data is not tried again");
+    /**
+     * A joiner which cannot complete any anchor tries as many as its bound allows, then fails: it reports the failure
+     * once, completes onFailure and stops.
+     */
+    private void assertExhausts(int bound) {
+        var stale = staleAnchor();
+        serveBlocks = _ -> Blocks.getDefaultInstance(); // no anchor can be completed
+        var seen = ConcurrentHashMap.<Long>newKeySet();
+        beforeSync = () -> anchorsAsked.forEach(asked -> {
+            if (seen.add(asked)) {
+                gossip(produce(1));
+            }
+        });
+        var errors = new ListAppender<ILoggingEvent>();
+        errors.addFilter(new ThresholdFilter());
+        var logger = (Logger) LoggerFactory.getLogger("com.hellblazer.delos.choam.CHOAM");
+        errors.start();
+        logger.addAppender(errors);
+        try {
+            start(stale);
+
+            assertTrue(Utils.waitForCondition(50_000, 10, joinerFailed::isDone),
+                       "state: %s restarts: %s".formatted(joiner.getCurrentState(),
+                                                          joiner.asyncOperationState().getBootstrapRestarts()));
+            assertEquals(bound, joiner.asyncOperationState().getBootstrapRestarts());
+            assertEquals(bound, anchorsAsked.size(), "anchors tried: " + anchorsAsked);
+            assertEquals(Combine.Mercantile.PROTOCOL_FAILURE, joiner.getCurrentState());
+            assertFalse(joiner.controlState().isStarted(), "an exhausted joiner stops");
+            assertEquals(List.of(), applied, "nothing from an abandoned attempt is applied");
+            var reported = List.copyOf(errors.list).stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertEquals(1, reported.size(), "errors: " + reported);
+        } finally {
+            logger.detachAppender(errors);
+        }
+    }
+
+    private void assertTriedAgain() {
+        assertTrue(Utils.waitForCondition(30_000, 10, () -> joinerFailed.isDone()
+        || (joiner.asyncOperationState().getBootstrapRestarts() == 1
+        && joiner.getCurrentState() == Combine.Mercantile.RECOVERING)), "state: " + joiner.getCurrentState());
+        assertFalse(joinerFailed.isDone(), "nothing has been applied, the joiner tries again");
         assertEquals(List.of(), applied);
+    }
+
+    /** The block, carrying a different body hash: nothing above it names it */
+    private HashedCertifiedBlock unlinked(HashedCertifiedBlock block) {
+        var header = block.block.getHeader()
+                                .toBuilder()
+                                .setBodyHash(DigestAlgorithm.DEFAULT.getOrigin().prefix("unlinked").toDigeste());
+        return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, block.certifiedBlock.toBuilder()
+                                                                                     .setBlock(block.block.toBuilder()
+                                                                                                          .setHeader(
+                                                                                                          header))
+                                                                                     .build());
     }
 
     private void assertSynchronized(HashedCertifiedBlock stale, HashedCertifiedBlock current) {
@@ -463,7 +546,7 @@ public class JoinerResynchronizationTest {
                 synchronized (JoinerResynchronizationTest.this) {
                     anchorsAsked.add(request.getHeight());
                     beforeSync.run();
-                    return recovery.buildSyncState(request, from);
+                    return serveSync.apply(recovery.buildSyncState(request, from));
                 }
             }
         };
@@ -493,6 +576,13 @@ public class JoinerResynchronizationTest {
                                                                .setId(member.getId().toDigeste())
                                                                .setConsensusKey(bs(consensusKey.getPublic()))))
                    .build();
+    }
+
+    private static class ThresholdFilter extends Filter<ILoggingEvent> {
+        @Override
+        public FilterReply decide(ILoggingEvent event) {
+            return event.getLevel().isGreaterOrEqual(Level.ERROR) ? FilterReply.NEUTRAL : FilterReply.DENY;
+        }
     }
 
     /** Run once, on the first synchronization request */
@@ -542,8 +632,21 @@ public class JoinerResynchronizationTest {
     }
 
     private void start(HashedCertifiedBlock anchor) {
+        join();
         gossip(anchor);
         joiner.start();
+    }
+
+    private CertifiedBlock uncertified(CertifiedBlock block, ULong height) {
+        return block.getBlock().getHeader().getHeight() == height.longValue() ? block.toBuilder()
+                                                                                    .clearCertifications()
+                                                                                    .build() : block;
+    }
+
+    private void join() {
+        if (joiner == null) {
+            joiner = joining.apply(attempts);
+        }
     }
 
     private Blocks tamper(Blocks blocks, ULong height, UnaryOperator<Header.Builder> change) {

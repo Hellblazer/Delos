@@ -37,9 +37,9 @@ import java.util.stream.Collectors;
 /**
  * One attempt to synchronize a joining node from an anchor block.
  * <p>
- * An attempt ends in one of three ways. It synchronizes. It cannot obtain what it needs within its bounds, and fails
- * with {@link Unobtainable}: the caller may {@link #abandon()} it and try again from a later anchor. Or what it was
- * given does not validate, and it fails with another exception.
+ * An attempt either synchronizes, or fails with {@link Unobtainable}: nothing has been handed over, so the caller may
+ * {@link #abandon()} it and try again from a later anchor. What fails after the state has been handed over, restoring
+ * it or applying the blocks above it, is not an attempt's failure and is terminal.
  *
  * @author hal.hildebrand
  */
@@ -252,7 +252,7 @@ public class Bootstrapper {
         }).thenApply(_ -> checkpointState);
         checkpointAssembled.whenComplete((_, t) -> {
             if (t != null) {
-                sync.completeExceptionally(t);
+                unobtainable(t);
             }
         });
         // reconstruct a chain to genesis
@@ -341,6 +341,15 @@ public class Bootstrapper {
     }
 
     private void computeGenesis(Map<Digest, Initial> votes) {
+        try {
+            resolve(votes);
+        } catch (Throwable e) {
+            log.error("Cannot resolve the sampled state on: {}", params.member().getId(), e);
+            unobtainable(e);
+        }
+    }
+
+    private void resolve(Map<Digest, Initial> votes) {
         log.info("Computing genesis with {} votes, required: {} on: {}", votes.size(),
                  params.context().toleranceLevel() + 1, params.member().getId());
         Map<Digest, Initial> valid = votes.entrySet()
@@ -416,15 +425,26 @@ public class Bootstrapper {
                 log.error("Failed synchronizing to: {} from: {} last view: {} on: {}", genesis.hash,
                           checkpoint == null ? genesis.hash : checkpoint.hash,
                           checkpointView == null ? genesis.hash : checkpoint.hash, params.member().getId(), t);
-                sync.completeExceptionally(t);
+                unobtainable(t);
             }
         }).exceptionally(t -> {
             log.error("Failed synchronizing to: {} from: {} last view: {} on: {}", genesis.hash,
                       checkpoint == null ? genesis.hash : checkpoint.hash,
                       checkpointView == null ? genesis.hash : checkpoint.hash, params.member().getId(), t);
-            sync.completeExceptionally(t);
+            unobtainable(t);
             return null;
         });
+    }
+
+    /**
+     * End the attempt. Nothing has been handed over, so whatever went wrong, the node holds nothing it cannot discard
+     * and the caller may try again from a later anchor.
+     */
+    private void unobtainable(Throwable t) {
+        while (t instanceof CompletionException && t.getCause() != null) {
+            t = t.getCause();
+        }
+        sync.completeExceptionally(t instanceof Unobtainable ? t : new Unobtainable(t));
     }
 
     private synchronized void keep(HashedCertifiedBlock block) {
@@ -528,8 +548,8 @@ public class Bootstrapper {
             try {
                 anchor(start, anchorTo);
             } catch (Throwable e) {
-                log.error("Cannot execute anchor on: {}", params.member().getId());
-                sync.completeExceptionally(e);
+                log.error("Cannot execute anchor on: {}", params.member().getId(), e);
+                unobtainable(e);
             }
         }, log)), params.gossipDuration().toNanos(), TimeUnit.NANOSECONDS);
     }
@@ -562,7 +582,7 @@ public class Bootstrapper {
                 sample();
             } catch (Throwable e) {
                 log.error("Unable to sample sync state on: {}", params.member().getId(), e);
-                sync.completeExceptionally(e);
+                unobtainable(e);
             }
         }, log)), params.gossipDuration().toNanos(), TimeUnit.NANOSECONDS);
     }
@@ -594,8 +614,8 @@ public class Bootstrapper {
             try {
                 completeViewChain(start, to);
             } catch (Throwable e) {
-                log.error("Cannot execute completeViewChain on: {}", params.member().getId());
-                sync.completeExceptionally(e);
+                log.error("Cannot execute completeViewChain on: {}", params.member().getId(), e);
+                unobtainable(e);
             }
         }, log)), params.gossipDuration().toNanos(), TimeUnit.NANOSECONDS);
     }
@@ -644,7 +664,7 @@ public class Bootstrapper {
         } catch (Throwable e) {
             log.error("Anchor chain from: {} to: {} does not validate on: {}", anchor.height(), to,
                       params.member().getId(), e);
-            sync.completeExceptionally(e);
+            unobtainable(e);
             anchorSynchronized.completeExceptionally(e);
         }
     }
@@ -658,7 +678,7 @@ public class Bootstrapper {
             } catch (Throwable t) {
                 log.error("View chain from: {} to: {} does not validate on: {}", checkpointView.height(), 0,
                           params.member().getId(), t);
-                sync.completeExceptionally(t);
+                unobtainable(t);
                 viewChainSynchronized.completeExceptionally(t);
             }
         }
@@ -677,12 +697,20 @@ public class Bootstrapper {
                                     HashedCertifiedBlock lastCheckpoint, CheckpointState checkpoint) {
     }
 
-    /** Something an attempt needs could not be obtained within its bounds. Nothing was found to be invalid. */
+    /**
+     * The attempt could not produce a state to hand over: something could not be obtained within its bounds, or what
+     * was obtained did not validate. The anchor is unverified, as is each member's reply, so neither shows that the
+     * node can never join.
+     */
     public static class Unobtainable extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 
         public Unobtainable(String message) {
             super(message);
+        }
+
+        public Unobtainable(Throwable cause) {
+            super(cause.getMessage(), cause);
         }
     }
 
