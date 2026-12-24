@@ -189,12 +189,17 @@ public class CombinedByzantineAttackTest {
 
         // Child arrives at honest node but parent missing (Byzantine withholding)
         adder0.propose(childUnit.hash(), childUnit.toPreUnit_s());
+        // Its parents are looked for once a quorum has prevoted it. This node's own prevote is not one of those: a test
+        // unit is not sent under the hash which its bytes have.
+        for (short member = 1; member < N_PROC; member++) {
+            adder0.prevote(childUnit.hash(), member);
+        }
 
         // Verify child in waiting state (waiting for parent)
         var waiting = adder0.getWaiting().get(childUnit.hash());
         assertNotNull(waiting, "Child unit should be waiting for parent");
-        assertTrue(adder0.getWaitingForRound().isEmpty(), "The child waits for its round, not for its parents");
-        assertEquals(N_PROC - 1, waiting.missingParents(), "The child should lack every parent but this node's own");
+        assertTrue(adder0.getWaitingForRound().isEmpty(), "The child waits for its parents, not for its round");
+        assertEquals(N_PROC - 1, waiting.missingParents(), "The child should lack every parent but this node's own: " + waiting);
 
         // Phase 2: the child is kept, waiting, and honest nodes proceed
         var honestUnit1 = createTestPreUnit((short) 2, 1, currentEpoch, "honest-2");

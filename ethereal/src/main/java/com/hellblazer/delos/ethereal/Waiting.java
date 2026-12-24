@@ -130,6 +130,10 @@ public class Waiting implements Comparable<Waiting> {
         prevoteWithheld = true;
     }
 
+    void allowPrevote() {
+        prevoteWithheld = false;
+    }
+
     public synchronized int missingParents() {
         return missingParents;
     }

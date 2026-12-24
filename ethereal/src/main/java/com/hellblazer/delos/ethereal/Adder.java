@@ -8,7 +8,6 @@
 package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
-import com.google.protobuf.ByteString;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
@@ -141,6 +140,8 @@ public class Adder {
     private final        int                        quorum;
     private final        Verifier[]                 verifiers;
     private final        Predicate<ByteString>      vouches;
+    // The units held whose data this process does not vouch for, see vouchedLater()
+    private final        Map<Digest, Unvouched>     unvouched       = new HashMap<>();
     private final        Map<Digest, Waiting>       waiting         = new TreeMap<>();
     private final        Map<Long, Waiting>         waitingById     = new TreeMap<>();
     private final        Map<Digest, Waiting>       waitingForRound = new TreeMap<>();
@@ -158,6 +159,9 @@ public class Adder {
 
     /** The most that a filter naming the votes held may take. A response has two of them for each epoch */
     static final int VOTE_FILTER_BYTES = 128 * 1024;
+
+    /** The most updates that go by before this process asks again whether it vouches for a unit */
+    private static final int                        MAX_UPDATES_UNASKED = 64;
     private final        int[]                      firstMissing;    // the lowest height the dag lacks, by creator
     private final        BitSet                     deferred        = new BitSet(); // creators with a unit deferred
     // A vote may name any digest, so a member could fill the vote maps with digests of units which do not exist. A
@@ -192,8 +196,10 @@ public class Adder {
      * @param vouches - whether this process vouches for the data of a unit another process created. It withholds its
      *                prevote from a unit it does not vouch for. A unit needs the prevotes of a quorum, so data that no
      *                correct process vouches for never enters the DAG of any of them. When a quorum prevotes for a unit
-     *                this process does not vouch for, this process commits to it like the others: the answer may differ
-     *                between processes without their DAGs differing. Called without the lock held.
+     *                this process does not vouch for, this process commits to it like the others, so a different answer
+     *                does not make the DAGs differ. It can keep the quorum from being reached, and with it every later
+     *                unit of that creator in the epoch. The answer is therefore asked for again while the prevote is
+     *                withheld, and must come to be the same at all correct processes. Called without the lock held.
      */
     public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
                  BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches) {
@@ -423,18 +429,20 @@ public class Adder {
         assert update.getEpoch() == epoch : "Update from incorrect epoch: " + update.getEpoch() + " expected: " + epoch
         + " on: " + conf.logLabel();
         final var proposals = proposals(update);
+        final var vouchedLater = vouchedLater();
         writeLocked(() -> {
             proposals.forEach(p -> {
                 if (!failed.contains(p.hash)) {
                     log.trace("propose: {} : {} on: {}", p.hash, PreUnit.decode(p.unit.getId()), conf.logLabel());
                     try {
-                        propose(p.hash, p.unit, p.vouched);
+                        propose(p.hash, p.unit, p.verified, p.vouched);
                     } catch (Equivocation e) {
                         // logged where it is found. The rest of the message is another matter, and is taken
                         log.trace("Continuing past: {} on: {}", e.getMessage(), conf.logLabel());
                     }
                 }
             });
+            vouchedLater.forEach(this::vouchLater);
 
             // CRITICAL: Sort prevotes by (unit_hash, source) for deterministic processing order.
             // This ensures Byzantine consensus safety by guaranteeing all honest nodes process
@@ -698,10 +706,10 @@ public class Adder {
      * @param u      - the serialized preUnit
      */
     void propose(Digest digest, PreUnit_s u) {
-        propose(digest, u, vouches.test(u.getData()));
+        propose(digest, u, false, vouches.test(u.getData()));
     }
 
-    private void propose(Digest digest, PreUnit_s u, boolean vouched) {
+    private void propose(Digest digest, PreUnit_s u, boolean verified, boolean vouched) {
         if (failed.contains(digest)) {
             log.trace("Failed preunit: {} on: {}", digest, conf.logLabel());
             return;
@@ -754,7 +762,7 @@ public class Adder {
                      conf.logLabel());
             return;
         }
-        if (verifiers != null && !preunit.verify(verifiers)) {
+        if (!verified && verifiers != null && !preunit.verify(verifiers)) {
             log.error("Signature verification failed for unit: {} from creator: {} on: {}", decoded, decoded.creator(),
                       conf.logLabel());
             return;
@@ -825,6 +833,9 @@ public class Adder {
             wpu.withholdPrevote();
         }
         hold(digest, wpu);
+        if (!vouched) {
+            unvouched.put(digest, new Unvouched(wpu));
+        }
 
         // CRITICAL (Delos-wfz7): Track this unit by (creator, height) for equivocation detection
         heights.put(decoded.height(), digest);
@@ -875,7 +886,9 @@ public class Adder {
     /**
      * The units of the update which can be taken now, and whether this process vouches for the data of each. Checking the
      * data can take a signature verification per transaction, so that is done without the lock, and not for units which
-     * {@link #propose} refuses by their id: a node which lags is offered those again and again.
+     * {@link #propose} refuses by their id: a node which lags is offered those again and again. Nor is it done for units
+     * not signed by their creator, or named twice, so only a committee member can make this process check data, and once
+     * for each unit.
      */
     private List<Proposal> proposals(Missing update) {
         final var candidates = new ArrayList<Signed<PreUnit_s>>();
@@ -884,13 +897,50 @@ public class Adder {
             final var decoded = PreUnit.decode(u.getId());
             if (!failed.contains(digest) && !waiting.containsKey(digest) && !dag.contains(digest)
             && decoded.epoch() == epoch && decoded.creator() >= 0 && decoded.creator() < conf.nProc()
-            && decoded.creator() != conf.pid() && !beyondWindow(decoded)) {
+            && decoded.creator() != conf.pid() && !beyondWindow(decoded)
+            && (blacklistStore == null || !blacklistStore.isBlacklisted(decoded.creator())
+                || committedByAnHonestMember(digest))) {
                 candidates.add(new Signed<>(digest, u));
             }
         }));
-        return candidates.stream()
-                         .map(c -> new Proposal(c.hash, c.signed, vouches.test(c.signed.getData())))
-                         .toList();
+        final var proposals = new ArrayList<Proposal>();
+        final var checked = new HashSet<Digest>();
+        for (var c : candidates) {
+            var preunit = (PreUnit.preUnit) PreUnit.from(c.signed, conf.digestAlgorithm());
+            if (!wellFormed(preunit) || verifiers != null && !preunit.verify(verifiers)) {
+                proposals.add(new Proposal(c.hash, c.signed, false, false)); // refused, and logged, by propose
+            } else if (checked.add(c.hash)) {
+                proposals.add(new Proposal(c.hash, c.signed, true, vouches.test(c.signed.getData())));
+            }
+        }
+        return proposals;
+    }
+
+    /**
+     * The units held whose data this process did not vouch for, and does now. What it knows of the sources of the data
+     * can lag behind that of the others. Asking can take a signature verification per transaction, so a unit is asked
+     * about after 1, 2, 4 updates and so on, and then after every MAX_UPDATES_UNASKED.
+     */
+    private List<Waiting> vouchedLater() {
+        final var due = new ArrayList<Waiting>();
+        writeLocked(() -> {
+            unvouched.values().removeIf(u -> waiting.get(u.unit.hash()) != u.unit || !u.unit.prevoteWithheld());
+            unvouched.values().stream().filter(Unvouched::isDue).map(u -> u.unit).forEach(due::add);
+        });
+        return due.stream().filter(wpu -> vouches.test(wpu.serialized().getData())).toList();
+    }
+
+    /** Prevote a unit whose data this process has come to vouch for, unless a quorum did without it */
+    private void vouchLater(Waiting wpu) {
+        if (waiting.get(wpu.hash()) != wpu || unvouched.remove(wpu.hash()) == null
+        || blacklistStore != null && blacklistStore.isBlacklisted(wpu.creator())) {
+            return;
+        }
+        log.debug("Vouching after all for: {} on: {}", wpu, conf.logLabel());
+        wpu.allowPrevote();
+        if (wpu.state() == State.PROPOSED) {
+            prevoteThenCatchUp(wpu);
+        }
     }
 
     /** Digests of different sizes can not be compared: one held among those of units would fail every later look-up */
@@ -1627,7 +1677,27 @@ public class Adder {
     public record Signed<T>(Digest hash, T signed) {
     }
 
-    private record Proposal(Digest hash, PreUnit_s unit, boolean vouched) {
+    /** A unit whose prevote is withheld, and when to ask again whether this process vouches for its data */
+    private static final class Unvouched {
+        private final Waiting unit;
+        private       int     interval = 1;
+        private       int     left     = 1;
+
+        private Unvouched(Waiting unit) {
+            this.unit = unit;
+        }
+
+        private boolean isDue() {
+            if (--left > 0) {
+                return false;
+            }
+            interval = Math.min(interval * 2, MAX_UPDATES_UNASKED);
+            left = interval;
+            return true;
+        }
+    }
+
+    private record Proposal(Digest hash, PreUnit_s unit, boolean verified, boolean vouched) {
     }
 
     /** The digests charged to each member, of at most its share */

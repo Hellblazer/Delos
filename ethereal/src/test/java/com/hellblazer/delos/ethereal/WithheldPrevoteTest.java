@@ -34,15 +34,18 @@ public class WithheldPrevoteTest {
                                                            ULong.MIN);
     private       Dag              dag;
     private       Adder            adder;
+    private       boolean          known;
+
+    private final BlacklistStore blacklist = new BlacklistStore.InMemoryBlacklistStore();
 
     @BeforeEach
     public void before() {
         var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setSigner(signer).build();
         dag = new DagImpl(config, 0);
         adder = new Adder(0, dag, 1024 * 1024, config, new ConcurrentSkipListSet<>(), null,
-                          new BlacklistStore.InMemoryBlacklistStore(), null, data -> {
+                          blacklist, null, data -> {
             asked.add(data);
-            return !BAD.equals(data);
+            return known || !BAD.equals(data);
         });
     }
 
@@ -129,13 +132,53 @@ public class WithheldPrevoteTest {
     }
 
     @Test
-    public void dataOfAUnitAlreadyHeldIsNotCheckedAgain() {
-        var update = Missing.newBuilder().setEpoch(0).addUnits(unit(1, BAD).toPreUnit_s()).build();
+    public void dataVouchedForIsNotCheckedAgain() {
+        var good = ByteString.copyFromUtf8("good");
+        var unit = unit(1, good).toPreUnit_s();
+        var update = Missing.newBuilder().setEpoch(0).addUnits(unit).addUnits(unit).build();
 
         adder.updateFrom(update);
         adder.updateFrom(update);
 
-        assertEquals(List.of(BAD), asked);
+        assertEquals(List.of(good), asked);
+    }
+
+    @Test
+    public void unitIsPrevotedOnceItsDataIsVouchedFor() {
+        var unit = unit(1, BAD);
+        adder.updateFrom(Missing.newBuilder().setEpoch(0).addUnits(unit.toPreUnit_s()).build());
+        adder.prevote(unit.hash(), (short) 1);
+        adder.prevote(unit.hash(), (short) 2);
+        assertNull(adder.getCommits().get(unit.hash()));
+
+        known = true;
+        adder.updateFrom(Missing.newBuilder().setEpoch(0).build());
+
+        assertEquals(3, adder.getPrevotes().get(unit.hash()).size());
+        assertEquals(1, adder.getCommits().get(unit.hash()).size());
+    }
+
+    @Test
+    public void unvouchedDataIsAskedAboutLessAndLess() {
+        adder.updateFrom(Missing.newBuilder().setEpoch(0).addUnits(unit(1, BAD).toPreUnit_s()).build());
+
+        for (int i = 0; i < 31; i++) {
+            adder.updateFrom(Missing.newBuilder().setEpoch(0).build());
+        }
+
+        assertEquals(1 + 5, asked.size(), "after 1, 3, 7, 15 and 31 updates");
+    }
+
+    @Test
+    public void unitOfACreatorBlacklistedSinceIsNotPrevoted() {
+        var unit = unit(1, BAD);
+        adder.updateFrom(Missing.newBuilder().setEpoch(0).addUnits(unit.toPreUnit_s()).build());
+
+        blacklist.blacklist((short) 1);
+        known = true;
+        adder.updateFrom(Missing.newBuilder().setEpoch(0).build());
+
+        assertNull(adder.getPrevotes().get(unit.hash()));
     }
 
     private Unit child(short creator, int level, Unit[] parents, ByteString data) {

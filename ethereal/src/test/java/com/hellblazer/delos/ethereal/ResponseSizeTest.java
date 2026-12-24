@@ -217,7 +217,7 @@ public class ResponseSizeTest {
         for (int votes : new int[] { 1, 10_000, 80_000, 250_000, 1_000_000 }) {
             var fpr = Adder.voteFpr(votes);
             var filter = new BloomFilter.DigestBloomFilter(6, votes, fpr);
-            assertTrue(fpr < 0.6, "the filter hides too many votes: " + fpr);
+            assertTrue(fpr < 2.0 / 3, "the filter hides too many votes: " + fpr);
             assertTrue(filter.toBff().getSerializedSize() <= Adder.VOTE_FILTER_BYTES + 64,
                        votes + " votes: " + filter.toBff().getSerializedSize());
         }

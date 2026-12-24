@@ -18,6 +18,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.proto.Sig;
+import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -160,6 +161,33 @@ public class TransactionVerificationTest {
         assertEquals(Result.INVALID_SUBMIT, submit(valid.toBuilder().clearSource().build(), 1));
         assertEquals(Result.INVALID_SUBMIT,
                      submit(valid.toBuilder().setSignature(Sig.newBuilder().setCode(-1)).build(), 1));
+    }
+
+    /**
+     * The other members may have taken a unit with its transaction, or be about to: their views change at other times.
+     */
+    @Test
+    public void aSourceThatLeftIsKnownUntilTheReconfigurationAfterTheNext() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 7, 7, 7 });
+        var visitor = new ControlledIdentifierMember(
+        new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
+        var transaction = Session.transactionOf(visitor.getId(), 0, message(0), visitor);
+        var choam = choams.get(0);
+        var views = choam.viewStateHolder();
+        var without = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getLast(), 0.2, new ArrayList<>(members), 3);
+        assertFalse(choam.isValid(transaction));
+
+        views.addPendingView(DigestAlgorithm.DEFAULT.digest("with"),
+                             new StaticContext<Member>(DigestAlgorithm.DEFAULT.getLast(), 0.2, List.of(visitor), 3));
+        views.addPendingView(DigestAlgorithm.DEFAULT.digest("without"), without);
+        assertTrue(choam.isValid(transaction));
+
+        views.advancePendingViews();
+        assertTrue(choam.isValid(transaction));
+
+        views.advancePendingViews();
+        assertFalse(choam.isValid(transaction));
     }
 
     /**

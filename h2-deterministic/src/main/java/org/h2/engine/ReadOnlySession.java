@@ -33,7 +33,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * whatever path it is made, including from inside a function.
  * <p>
  * H2's rights do not cover COMMIT or local temporary tables, so this class refuses statements of those kinds; nor
- * advancing a sequence, which {@link SessionLocal#getNextValueFor} refuses for this session.
+ * advancing a sequence, which {@link SessionLocal#getNextValueFor} refuses for this session; nor locking rows, as SELECT
+ * ... FOR UPDATE does, which {@link SessionLocal#checkCanLock} refuses.
  *
  * @author hal.hildebrand
  */
@@ -56,7 +57,7 @@ public class ReadOnlySession extends Session {
         // neither the user nor its rights are added to the database, so they are not part of the replicated state
         var user = new User(database, 0, USER, false);
         var session = new SessionLocal(database, user, IDS.getAndIncrement());
-        session.refuseSequenceAdvance();
+        session.setReadOnly();
         session.setServices(writer.getServices());
         session.setCurrentSchemaName(writer.getCurrentSchemaName());
         session.setSchemaSearchPath(writer.getSchemaSearchPath());
