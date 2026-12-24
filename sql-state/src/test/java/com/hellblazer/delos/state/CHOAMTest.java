@@ -61,7 +61,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class CHOAMTest {
     private static final int               CARDINALITY;
-    private static final List<Transaction> GENESIS_DATA;
     private static final Digest            GENESIS_VIEW_ID = DigestAlgorithm.DEFAULT.digest(
     "Give me food or give me slack or kill me".getBytes());
     private static final boolean           LARGE_TESTS     = Boolean.getBoolean("large_tests");
@@ -71,9 +70,6 @@ public class CHOAMTest {
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
             LoggerFactory.getLogger(CHOAMTest.class).error("Error on thread: {}", t.getName(), e);
         });
-        var txns = MigrationTest.initializeBookSchema();
-        txns.add(initialInsert());
-        GENESIS_DATA = CHOAM.toGenesisData(txns);
         CARDINALITY = LARGE_TESTS ? 20 : 5;
     }
 
@@ -86,6 +82,13 @@ public class CHOAMTest {
     private       Map<Digest, Router>          routers;
     private       ScheduledExecutorService     scheduler;
     private       ExecutorService              executor;
+
+    /** Made by every member for itself, as members in separate processes do */
+    private static List<Transaction> genesisData() {
+        var txns = MigrationTest.initializeBookSchema();
+        txns.add(initialInsert());
+        return CHOAM.toGenesisData(txns);
+    }
 
     private static Txn initialInsert() {
         return Txn.newBuilder()
@@ -289,7 +292,7 @@ public class CHOAMTest {
         params.getProducer().ethereal().setSigner(m);
         return new CHOAM(params.build(RuntimeParameters.newBuilder()
                                                        .setContext(context)
-                                                       .setGenesisData(view -> GENESIS_DATA)
+                                                       .setGenesisData(_ -> genesisData())
                                                        .setMember(m)
                                                        .setCommunications(routers.get(m.getId()))
                                                        .setCheckpointer(up.getCheckpointer())

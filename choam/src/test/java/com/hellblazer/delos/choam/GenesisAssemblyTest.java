@@ -7,6 +7,7 @@
 package com.hellblazer.delos.choam;
 
 import com.google.protobuf.Empty;
+import com.google.protobuf.StringValue;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
@@ -31,6 +32,7 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 import org.mockito.stubbing.Answer;
@@ -40,13 +42,16 @@ import java.security.KeyPair;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -62,7 +67,22 @@ public class GenesisAssemblyTest {
     }
 
     @Test
-    public void genesis() throws Exception {
+    public void everyFounderPublishesTheSame() throws Exception {
+        var messages = List.of(StringValue.of("schema"), StringValue.of("data"));
+        // each makes the transactions for itself, as separate processes do
+        var published = form(_ -> CHOAM.toGenesisData(messages), p -> p.size() == 4);
+        assertEquals(4, published.size());
+        assertEquals(1, new HashSet<>(published.values()).size(), published.toString());
+    }
+
+    /**
+     * @param genesisData the transactions that a founder makes. Called once by each
+     * @param until       ends the formation, given the blocks published
+     * @return the hash of the block that each founder has published
+     */
+    private Map<Digest, Digest> form(Function<Member, List<Transaction>> genesisData,
+                                     Predicate<Map<Digest, Digest>> until) throws Exception {
+        var published = new ConcurrentHashMap<Digest, Digest>();
         Digest viewId = DigestAlgorithm.DEFAULT.getOrigin().prefix(2);
         int cardinality = 5;
         var entropy = SecureRandom.getInstance("SHA1PRNG");
@@ -102,7 +122,6 @@ public class GenesisAssemblyTest {
                                                     .collect(Collectors.toMap(m -> m,
                                                                               m -> new LocalServer(prefix, m).router(
                                                                               ServerConnectionCache.newBuilder())));
-        CountDownLatch complete = new CountDownLatch(committee.memberCount());
         var comms = members.stream()
                            .collect(Collectors.toMap(m -> m, m -> communications.get(m)
                                                                                 .create(m, base.getId(), servers.get(m),
@@ -132,7 +151,8 @@ public class GenesisAssemblyTest {
 
                 @Override
                 public Block genesis(Map<Digest, Join> joining, Digest nextViewId, HashedBlock previous) {
-                    return CHOAM.genesis(viewId, joining, previous, previous, built, previous, Collections.emptyList());
+                    return CHOAM.genesis(viewId, joining, previous, previous, built, previous,
+                                         genesisData.apply(m));
                 }
 
                 @Override
@@ -152,7 +172,7 @@ public class GenesisAssemblyTest {
 
                 @Override
                 public void publish(Digest hash, CertifiedBlock cb, boolean beacon) {
-                    complete.countDown();
+                    published.put(m.getId(), HashedBlock.hash(cb.getBlock(), DigestAlgorithm.DEFAULT));
                 }
 
                 @Override
@@ -184,10 +204,11 @@ public class GenesisAssemblyTest {
         try {
             communications.values().forEach(Router::start);
             genii.values().forEach(GenesisAssembly::start);
-            complete.await(15, TimeUnit.SECONDS);
+            assertTrue(Utils.waitForCondition(60_000, 5, () -> until.test(published)), "published: " + published);
         } finally {
             communications.values().forEach(r -> r.close(Duration.ofSeconds(0)));
             genii.values().forEach(GenesisAssembly::stop);
         }
+        return Map.copyOf(published);
     }
 }
