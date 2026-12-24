@@ -16,8 +16,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
 
 /**
- * Records that a member's Ethereal has halted, see {@link Ethereal#whenHalted}. It only says so: the member goes on as
- * before, producing no further blocks from that consensus.
+ * Records that a member's Ethereal has halted, see {@link Ethereal#whenHalted}. It only says so: nothing is stopped or
+ * restarted.
  *
  * @author hal.hildebrand
  */
