@@ -82,17 +82,15 @@ public class ReconfigurationCoordinator {
     }
 
     /**
-     * Execute view reconfiguration with memory pressure check and atomic committee transition.
+     * Execute view reconfiguration with atomic committee transition.
      *
      * @param hash        view identifier hash
      * @param reconfigure reconfiguration proto
      */
     public void reconfigure(Digest hash, Reconfigure reconfigure) {
-        // Check memory pressure before proceeding with reconfiguration
-        if (isMemoryPressureHigh()) {
-            log.error("Rejecting reconfiguration due to high memory pressure on: {}", params.runtime().member().getId());
-            throw new IllegalStateException("Memory pressure too high for reconfiguration - heap usage exceeds threshold");
-        }
+        // Reported only. The members have agreed on this block, and a member that does not execute it can execute no later
+        // one. The heap in use also counts what has yet to be collected.
+        isMemoryPressureHigh();
 
         // Phase 1 (locked): Collect callbacks for deterministic computation
         List<Runnable> callbacks;
@@ -136,7 +134,7 @@ public class ReconfigurationCoordinator {
     }
 
     /**
-     * Check if memory pressure is too high for safe reconfiguration.
+     * Whether little of the heap is free, which is logged.
      * Uses MemoryMXBean to check heap usage against configured threshold.
      *
      * @return true if heap usage exceeds (1.0 - minFreeMemoryRatio), false otherwise

@@ -53,6 +53,7 @@ public class DynamicTest {
     private Map<Member, CHOAM>                  choams;
     private Map<Member, DynamicContext<Member>> contexts;
     private ExecutorService                     executor;
+    private Parameters.Builder                  template;
     private volatile BiConsumer<Member, ULong>  onBlock = (_, _) -> {
     };
 
@@ -76,7 +77,7 @@ public class DynamicTest {
                          .collect(Collectors.toMap(m -> m, m -> new LocalServer(prefix, m).router(
                          ServerConnectionCache.newBuilder().setTarget(cardinality * 2), executor)));
 
-        var template = Parameters.newBuilder()
+        template = Parameters.newBuilder()
                                  .setGenerateGenesis(true)
                                  .setBootstrap(Parameters.BootstrapParameters.newBuilder()
                                                                              .setGossipDuration(Duration.ofMillis(20))
@@ -209,6 +210,26 @@ public class DynamicTest {
         System.out.println("**");
         System.out.println("** Remaining active: " + remaining.stream().map(Member::getId).toList());
         System.out.println("**");
+    }
+
+    /** The members agreed on the reconfiguration, so each of them executes it, whatever the state of its heap */
+    @Test
+    public void aFullHeapDoesNotStopAReconfiguration() throws Exception {
+        var bootstrap = members.subList(0, 4);
+        bootstrap.forEach(m -> choams.put(m, constructCHOAM((SigningMember) m, template.clone()
+                                                                                        .setGenerateGenesis(true)
+                                                                                        .setMinFreeMemoryRatio(1.0),
+                                                            contexts.get(m))));
+        bootstrap.forEach(member -> bootstrap.forEach(m -> contexts.get(member).activate(m)));
+        bootstrap.parallelStream().forEach(member -> {
+            routers.get(member).start();
+            choams.get(member).start();
+        });
+        assertTrue(Utils.waitForCondition(60_000, 100, () -> bootstrap.stream()
+                                                                      .map(m -> choams.get(m).currentHeight())
+                                                                      .allMatch(h -> h != null && h.compareTo(
+                                                                      ULong.valueOf(5)) >= 0)),
+                   "The chain stopped: " + bootstrap.stream().map(m -> choams.get(m).logState()).toList());
     }
 
     /**

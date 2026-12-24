@@ -961,7 +961,7 @@ public class CHOAM implements ConsensusEngine {
      */
 
     /**
-     * Check if memory pressure is too high for safe reconfiguration.
+     * Whether little of the heap is free, which is logged.
      * Delegates to ReconfigurationCoordinator.
      *
      * @return true if heap usage exceeds (1.0 - minFreeMemoryRatio), false otherwise
