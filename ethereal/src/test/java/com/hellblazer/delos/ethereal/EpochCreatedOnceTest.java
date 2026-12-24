@@ -5,7 +5,6 @@ import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.proto.EpochProof;
 import com.hellblazer.delos.ethereal.proto.Gossip;
-import com.hellblazer.delos.ethereal.proto.Have;
 import com.hellblazer.delos.ethereal.proto.Proof;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -15,8 +14,10 @@ import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.lang.management.ManagementFactory;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,17 +49,20 @@ public class EpochCreatedOnceTest {
         var ethereal = new Ethereal(config, 1024 * 1024, mock(DataSource.class),
                                     (_, _) -> {
                                     }, opened::add, "epoch", new Verifier[4]);
-        var gossip = Gossip.newBuilder().addHaves(Have.newBuilder().setEpoch(0)).build();
-        holdTheFirstEpochRegistered(ethereal, held, creating, release);
+        var gossip = gossip(config, 0);
+        var epochs = holdTheFirstEpochRegistered(ethereal, held, creating, release);
+        var thrown = new CopyOnWriteArrayList<Throwable>();
+        var threads = Thread.ofPlatform().uncaughtExceptionHandler((_, t) -> thrown.add(t));
 
-        var first = Thread.ofPlatform().start(() -> ethereal.processor().gossip(gossip));
+        var first = threads.start(() -> ethereal.processor().gossip(gossip));
         assertTrue(creating.await(30, TimeUnit.SECONDS));
-        var second = Thread.ofPlatform().start(() -> ethereal.processor().gossip(gossip));
-        second.join(2_000); // the second either makes an epoch of its own here or waits for the first
+        var second = threads.start(() -> ethereal.processor().gossip(gossip));
+        awaitDoneOrBlockedOn(second, epochs); // it either makes an epoch of its own or waits for the first
         release.countDown();
         first.join(30_000);
         second.join(30_000);
 
+        assertEquals(List.of(), thrown);
         assertEquals(List.of(0), opened);
     }
 
@@ -79,13 +83,13 @@ public class EpochCreatedOnceTest {
                 var found = super.get(key);
                 if (Thread.currentThread() == victim && found == null && Integer.valueOf(1).equals(key)
                 && armed.compareAndSet(true, false)) {
-                    gossipAndWait(ethereal, 1);
+                    gossipAndWait(ethereal, gossip(config, 1));
                 }
                 return found;
             }
         };
         replaceEpochs(ethereal, epochs);
-        gossipAndWait(ethereal, 0);
+        gossipAndWait(ethereal, gossip(config, 0));
         armed.set(true);
 
         var proof = EpochProof.newBuilder()
@@ -112,19 +116,22 @@ public class EpochCreatedOnceTest {
         ethereal.start();
         ethereal.stop();
 
-        gossipAndWait(ethereal, 1); // a peer's message which was on its way
+        gossipAndWait(ethereal, gossip(config, 1)); // a peer's message which was on its way
 
         assertEquals(List.of(0), opened);
     }
 
-    private static void gossipAndWait(Ethereal ethereal, int epoch) {
-        var gossip = Gossip.newBuilder().addHaves(Have.newBuilder().setEpoch(epoch)).build();
-        var thread = Thread.ofPlatform().start(() -> ethereal.processor().gossip(gossip));
+    private static void gossipAndWait(Ethereal ethereal, Gossip gossip) {
+        var thrown = new CopyOnWriteArrayList<Throwable>();
+        var thread = Thread.ofPlatform()
+                           .uncaughtExceptionHandler((_, t) -> thrown.add(t))
+                           .start(() -> ethereal.processor().gossip(gossip));
         try {
             thread.join(30_000);
         } catch (InterruptedException e) {
             throw new IllegalStateException(e);
         }
+        assertEquals(List.of(), thrown);
     }
 
     private static List<SigningMember> members() throws NoSuchAlgorithmException {
@@ -144,12 +151,30 @@ public class EpochCreatedOnceTest {
         field.set(ethereal, epochs);
     }
 
+    private static void awaitDoneOrBlockedOn(Thread thread, Object monitor) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (thread.isAlive()) {
+            var info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.threadId());
+            if (info != null && info.getThreadState() == Thread.State.BLOCKED && info.getLockInfo() != null
+            && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(monitor)) {
+                return;
+            }
+            assertTrue(System.nanoTime() < deadline, "the thread neither finishes nor waits: " + info);
+            Thread.sleep(10);
+        }
+    }
+
+    /** A peer's message about one epoch, well formed: it holds nothing */
+    private static Gossip gossip(Config config, int epoch) {
+        var peer = new Adder(epoch, new Dag.DagImpl(config, epoch), 1024 * 1024, config, new HashSet<>(), null,
+                             new BlacklistStore.InMemoryBlacklistStore());
+        return Gossip.newBuilder().addHaves(peer.have()).build();
+    }
+
     /** Holds the first thread to register an epoch, after it has made it and before anything else can see it */
-    private void holdTheFirstEpochRegistered(Ethereal ethereal, AtomicBoolean held, CountDownLatch creating,
-                                             CountDownLatch release) throws ReflectiveOperationException {
-        var field = Ethereal.class.getDeclaredField("epochs");
-        field.setAccessible(true);
-        field.set(ethereal, new ConcurrentHashMap<Integer, Object>() {
+    private Object holdTheFirstEpochRegistered(Ethereal ethereal, AtomicBoolean held, CountDownLatch creating,
+                                               CountDownLatch release) throws ReflectiveOperationException {
+        var epochs = new ConcurrentHashMap<Integer, Object>() {
             @Override
             public Object put(Integer key, Object value) {
                 if (held.compareAndSet(false, true)) {
@@ -162,6 +187,8 @@ public class EpochCreatedOnceTest {
                 }
                 return super.put(key, value);
             }
-        });
+        };
+        replaceEpochs(ethereal, epochs);
+        return epochs;
     }
 }
