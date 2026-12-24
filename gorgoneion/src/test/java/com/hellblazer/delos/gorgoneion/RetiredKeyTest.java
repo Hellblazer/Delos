@@ -36,6 +36,7 @@ import org.mockito.Mockito;
 
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -119,6 +120,48 @@ public class RetiredKeyTest {
 
             assertThrows(StatusRuntimeException.class, () -> admissions.apply(superseded, TIMEOUT));
             assertNotNull(admissions.apply(client.kerl(), TIMEOUT));
+        }
+    }
+
+    /**
+     * Whoever has a key that was rotated out can build a chain from it that is valid in itself, and longer than the log
+     */
+    @Test
+    public void aLongerForkOfAKnownKerlIsRefused() throws Exception {
+        try (var harness = new GorgoneionHarness(1, 7)) {
+            var fork = new MemKERL(DigestAlgorithm.DEFAULT);
+            var clients = new ArrayList<ControlledIdentifierMember>();
+            for (var log : List.of(harness.kerl, fork)) {
+                // the same entropy, and so the same identifier and the same next key
+                var entropy = SecureRandom.getInstance("SHA1PRNG");
+                entropy.setSeed(new byte[] { 8, 8, 8 });
+                clients.add(new ControlledIdentifierMember(
+                new StereotomyImpl(new MemKeyStore(), log, entropy).newIdentifier()));
+                entropy.nextBytes(new byte[log == fork ? 1 : 7]);
+                for (int i = 0; i < (log == fork ? 3 : 2); i++) {
+                    clients.getLast().getIdentifier().rotate();
+                }
+            }
+            var known = clients.getFirst();
+            var forked = clients.getLast();
+            assertEquals(known.getIdentifier().getIdentifier(), forked.getIdentifier().getIdentifier());
+            assertEquals(4, forked.kerl().getEventsCount());
+
+            var admissions = harness.admissionsFor(known);
+            assertThrows(StatusRuntimeException.class, () -> admissions.apply(forked.kerl(), TIMEOUT));
+            assertNotNull(admissions.apply(known.kerl(), TIMEOUT));
+
+            // a log that goes on from what is known is newer, not a fork
+            var ahead = new MemKERL(DigestAlgorithm.DEFAULT);
+            var entropy = SecureRandom.getInstance("SHA1PRNG");
+            entropy.setSeed(new byte[] { 8, 8, 8 });
+            var newer = new ControlledIdentifierMember(
+            new StereotomyImpl(new MemKeyStore(), ahead, entropy).newIdentifier());
+            entropy.nextBytes(new byte[7]);
+            for (int i = 0; i < 3; i++) {
+                newer.getIdentifier().rotate();
+            }
+            assertNotNull(admissions.apply(newer.kerl(), TIMEOUT));
         }
     }
 

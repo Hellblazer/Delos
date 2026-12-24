@@ -296,32 +296,31 @@ public class KerlSpace {
         log.trace("Events to update: {}", events.size());
         final var digestAlgorithm = kerl.getDigestAlgorithm();
 
+        // before taking a connection, as appending to the key log takes another
+        updating.lock();
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
             // Each on its own and before the transaction, as the key log registers identifiers too
             identifiersOf(events).forEach(identifier -> UniKERL.register(dsl, identifier));
-            updating.lock();
-            try {
-                dsl.transaction(ctx -> {
-                    var context = DSL.using(ctx);
-                    for (var evente_ : events) {
-                        final var event = ProtobufEventFactory.from(evente_.getEvent());
-                        if (!evente_.getValidations().equals(Validations.getDefaultInstance())) {
-                            upsert(context, evente_.getValidations(), member);
-                        }
-                        if (evente_.hasAttachment()) {
-                            upsert(context, event.getCoordinates().toEventCoords(), evente_.getAttachment(), member);
-                        }
-                        upsert(context, event, digestAlgorithm, member);
+            dsl.transaction(ctx -> {
+                var context = DSL.using(ctx);
+                for (var evente_ : events) {
+                    final var event = ProtobufEventFactory.from(evente_.getEvent());
+                    if (!evente_.getValidations().equals(Validations.getDefaultInstance())) {
+                        upsert(context, evente_.getValidations(), member);
                     }
-                });
-                commitPending(dsl, kerl);
-            } finally {
-                updating.unlock();
-            }
+                    if (evente_.hasAttachment()) {
+                        upsert(context, event.getCoordinates().toEventCoords(), evente_.getAttachment(), member);
+                    }
+                    upsert(context, event, digestAlgorithm, member);
+                }
+            });
+            commitPending(dsl, kerl);
         } catch (SQLException e) {
             log.error("Unable to update events, cannot acquire JDBC connection on: {}", member, e);
             throw new IllegalStateException("Unable to update events, cannot acquire JDBC connection on: " + member, e);
+        } finally {
+            updating.unlock();
         }
     }
 

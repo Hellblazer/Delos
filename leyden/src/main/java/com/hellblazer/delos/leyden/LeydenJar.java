@@ -79,6 +79,8 @@ public class LeydenJar {
     private final Duration                                                                     operationsFrequency;
     private final OpValidator                                                                  validator;
     private final Object                                                                       schedulerLock = new Object();
+    // the members still to reconcile with before starting over
+    private final Queue<Member>                                                                partners      = new ConcurrentLinkedQueue<>();
     private volatile ScheduledExecutorService                                                  scheduler;
 
     public LeydenJar(OpValidator validator, TemporalAmount operationTimeout, SigningMember member,
@@ -275,25 +277,23 @@ public class LeydenJar {
         }
     }
 
+    /**
+     * The members that share a key are placed by its hash on each ring, so they may be anywhere in the context. Each of
+     * the other members gets its turn, in random order, before any of them gets another.
+     */
+    private Member nextPartner() {
+        if (partners.isEmpty()) {
+            var others = new ArrayList<>(context.allMembers().filter(m -> !member.equals(m)).toList());
+            Collections.shuffle(others);
+            partners.addAll(others);
+        }
+        return partners.poll();
+    }
+
     private void failedMajority(CompletableFuture<?> result, int maxAgree) {
         result.completeExceptionally(new NoSuchElementException(
         "Unable to achieve majority read, max: %s required: %s on: %s".formatted(maxAgree, context.majority(),
                                                                                  member.getId())));
-    }
-
-    private boolean invalid(Digest from, int ring) {
-        if (ring >= context.getRingCount() || ring < 0) {
-            log.warn("invalid ring: {} from: {} on: {}", ring, from, member.getId());
-            return true;
-        }
-
-        Member predecessor = context.predecessor(ring, member);
-        if (predecessor == null || !from.equals(predecessor.getId())) {
-            log.warn("Invalid, not predecessor: {}, ring: {} expected: {} on: {}", from, ring, predecessor == null ? null : predecessor.getId(),
-                     member.getId());
-            return true;
-        }
-        return false;
     }
 
     /**
@@ -409,14 +409,9 @@ public class LeydenJar {
         return !isTimedOut.get();
     }
 
-    private Update reconcile(ReconciliationClient link, Integer ring) {
-        if (member.equals(link.getMember())) {
-            log.debug("Reconciliation on ring: {} with self on: {} ", ring, member.getId());
-            return null;
-        }
-        log.debug("Reconciliation on ring: {} with: {} on: {} ", ring, link.getMember().getId(), member.getId());
-        return link.reconcile(
-        Intervals.newBuilder().setRing(ring).setHave(populate(Entropy.nextBitsStreamLong())).build());
+    private Update reconcile(ReconciliationClient link) {
+        log.debug("Reconciliation with: {} on: {} ", link.getMember().getId(), member.getId());
+        return link.reconcile(Intervals.newBuilder().setHave(populate(Entropy.nextBitsStreamLong())).build());
     }
 
     private void reconcile(Update update, ReconciliationClient link) {
@@ -445,22 +440,19 @@ public class LeydenJar {
 
         try {
             purgeTombstones();
-            var successors = context.successors(member.getId(), m -> true, member);
-            Collections.shuffle(successors);
-            successors.forEach(i -> {
-                try (var link = reconComms.connect(i.m())) {
-                    if (link != null) {
-                        reconcile(reconcile(link, i.ring()), link);
-                    }
-                } catch (IOException e) {
-                    log.debug("Error closing link to: {} on: {}", i.m().getId(), member.getId(), e);
+            var partner = nextPartner();
+            if (partner == null) {
+                return;
+            }
+            try (var link = reconComms.connect(partner)) {
+                if (link != null) {
+                    reconcile(reconcile(link), link);
                 }
-                try {
-                    Thread.sleep(duration.toMillis());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            });
+            } catch (IOException e) {
+                log.debug("Error closing link to: {} on: {}", partner.getId(), member.getId(), e);
+            } catch (StatusRuntimeException e) {
+                log.debug("Cannot reconcile with: {} on: {}", partner.getId(), member.getId(), e);
+            }
         } finally {
             schedule(duration, scheduler);
         }
@@ -527,8 +519,9 @@ public class LeydenJar {
         log.trace("Events to update: {} on: {}", bindings.size(), member.getId());
         for (var bound : bindings) {
             var hash = algorithm.digest(bound.getKey());
-            // Only the members that bind() gives a binding to take it, as those are the ones that unbind() reaches
-            if (!holds(member.getId(), hash)) {
+            // Only the members that bind() gives a binding to take it, as those are the ones that unbind() reaches, and
+            // only what they say of it counts
+            if (!holds(member.getId(), hash) || !holds(from, hash)) {
                 continue;
             }
             if (!validator.validateBind(bound)) {
@@ -613,26 +606,18 @@ public class LeydenJar {
 
         @Override
         public Update reconcile(Intervals intervals, Digest from) {
-            var ring = intervals.getRing();
-            if (invalid(from, ring)) {
-                log.warn("Invalid reconcile from: {} ring: {} on: {}", from, ring, member.getId());
+            if (!context.isMember(from)) {
+                log.warn("Invalid reconcile, not a member: {} on: {}", from, member.getId());
                 return Update.getDefaultInstance();
             }
-            log.trace("Reconcile from: {} ring: {} on: {}", from, ring, member.getId());
             var builder = LeydenJar.this.reconcile(intervals.getHave(), from);
             builder.setHave(populate(Entropy.nextBitsStreamLong()));
-            log.trace("Reconcile for: {} ring: {} count: {} on: {}", from, ring, builder.getBindingsCount(),
-                      member.getId());
+            log.trace("Reconcile for: {} count: {} on: {}", from, builder.getBindingsCount(), member.getId());
             return builder.build();
         }
 
         @Override
         public void update(Updating update, Digest from) {
-            var ring = update.getRing();
-            if (invalid(from, ring)) {
-                log.warn("Invalid update from: {} ring: {} on: {}", from, ring, member.getId());
-                return;
-            }
             LeydenJar.this.update(update.getBindingsList(), from);
         }
     }
@@ -650,6 +635,7 @@ public class LeydenJar {
             log.debug("Bind: {} on: {}", hash, member.getId());
             synchronized (mvMapLock) {
                 tombstones.remove(hash);
+                forgetPending(hash);
                 bottled.put(hash, bound);
                 var digest = algorithm.digest(bound.toByteString());
                 digests.put(hash, digest);

@@ -27,6 +27,8 @@ import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification.Builder;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
+import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -251,7 +253,7 @@ public class StereotomyImpl implements Stereotomy {
         }
         try {
             return Optional.of(append(attempt));
-        } catch (InvalidKeyEventException e) {
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
             log.info("Rotation: {} is refused", attempt.rotation.getCoordinates(), e);
             return Optional.empty();
         }
@@ -275,7 +277,7 @@ public class StereotomyImpl implements Stereotomy {
                 }
                 state = states.getFirst();
             }
-        } catch (InvalidKeyEventException e) {
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
             attempts.remove(identifier, attempt);
             throw e;
         }

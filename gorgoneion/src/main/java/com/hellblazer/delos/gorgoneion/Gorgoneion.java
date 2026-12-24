@@ -52,6 +52,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.io.Closeable;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -823,7 +824,7 @@ public class Gorgoneion implements Closeable {
         try {
             var validator = new KerlValidator(parameters.kerl());
             var presented = validator.validateChain(kerl);
-            refuseSuperseded(presented);
+            refuseConflicting(kerl, presented);
             return presented;
         } catch (KerlValidationException e) {
             log.warn("KERL validation failed: {} (type: {})", e.getMessage(), e.getFailureType());
@@ -838,15 +839,24 @@ public class Gorgoneion implements Closeable {
         }
     }
 
-    private void refuseSuperseded(KeyState presented) {
+    /**
+     * The presented chain is valid in itself, but whoever holds a retired key can make such a chain, and of any length.
+     * If the identifier is known here, the chain has to include the establishment event whose keys are current here.
+     */
+    private void refuseConflicting(KERL_ kerl, KeyState presented) {
         var known = parameters.kerl().getKeyState(presented.getIdentifier());
         if (known == null || known.getKeys().isEmpty()) {
             return; // unknown here: a KERL service answers a state without keys rather than null
         }
-        var newer = known.getLastEstablishmentEvent()
-                         .getSequenceNumber()
-                         .compareTo(presented.getLastEstablishmentEvent().getSequenceNumber());
-        if (newer > 0 || (newer == 0 && !known.getKeys().equals(presented.getKeys()))) {
+        // conflicting events can share coordinates, so compare the events themselves
+        var current = parameters.kerl().getKeyEvent(known.getLastEstablishmentEvent());
+        var index = known.getLastEstablishmentEvent().getSequenceNumber().intValue();
+        var same = current != null && index < kerl.getEventsCount() && Arrays.equals(current.getSignedBytes(),
+                                                                                     ProtobufEventFactory.from(
+                                                                                     kerl.getEvents(index))
+                                                                                                         .event()
+                                                                                                         .getSignedBytes());
+        if (!same) {
             throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription(
             "KERL has been superseded for: %s".formatted(presented.getIdentifier())));
         }

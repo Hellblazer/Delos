@@ -255,6 +255,21 @@ public class LeydenJarTest {
         assertTrue(holds(holders.get(2), key), "a member that holds the key did not take it");
     }
 
+    /** However many other members offer a binding, only those that hold the key are counted */
+    @Test
+    public void onlyWhatHoldersSayCounts() throws Exception {
+        var key = key("offered");
+        var bound = binding(key, "v").getBound();
+        var holders = holders(key);
+        for (var other : dhts.keySet()) {
+            if (!holders.contains(other)) {
+                replicate(dhts.get(holders.getFirst()), bound, other);
+            }
+        }
+        replicate(dhts.get(holders.getFirst()), bound, holders.get(1));
+        assertFalse(holds(holders.getFirst(), key));
+    }
+
     /**
      * A holder that a binding did not reach gets it from the others, and gets only what it holds and lacks
      */
