@@ -59,10 +59,11 @@ public class Ethereal {
     private final        EtherealMetrics                 metrics;
     private final        Consumer<Integer>               newEpochAction;
     private final        AtomicBoolean                   started      = new AtomicBoolean();
+    private final        EpochOrder                      order;
     private final        BiConsumer<Boolean, List<Unit>> toPreblock;
     private final        Verifier[]                      verifiers;
-    private volatile     boolean                         completeIt   = false;
     private volatile     int                             overtaken    = -1; // the epoch a peer was last heard past
+    private volatile     int                             completedAt  = Integer.MAX_VALUE; // the last epoch or before
     private              boolean                         closed       = false; // guarded by epochs
 
     public Ethereal(Config config, int maxSerializedSize, DataSource ds, BiConsumer<List<ByteString>, Boolean> blocker,
@@ -97,6 +98,8 @@ public class Ethereal {
         this.maxSerializedSize = maxSerializedSize;
         this.metrics = metrics;
         this.verifiers = verifiers;
+        this.order = new EpochOrder(conf.lastLevel(), conf.logLabel(),
+                                    round -> this.toPreblock.accept(round.getLast().epoch() >= completedAt, round));
         this.consumer = consumer(label, conf.consumerThreadCount());
 
         creator = new Creator(config, ds, lastTiming, u -> {
@@ -164,8 +167,12 @@ public class Ethereal {
         };
     }
 
-    public void completeIt() {
-        completeIt = true;
+    /**
+     * The epoch now current, or a later one, is the last: its last preblock says so. An earlier one, whose preblocks a
+     * member which lags may still be producing, is not.
+     */
+    public synchronized void completeIt() {
+        completedAt = Math.min(completedAt, currentEpoch.get());
     }
 
     public String dump() {
@@ -297,7 +304,7 @@ public class Ethereal {
 
     private epoch createEpoch(int epoch) {
         Dag dg = new DagImpl(config, epoch);
-        final var handleTimingRounds = handleTimingRounds();
+        final Consumer<List<Unit>> handleTimingRounds = this::handleTimingRound;
         Extender ext = new Extender(dg, config);
         final var lastTU = new AtomicReference<TimingRound>();
         // Per-epoch lock to prevent TOCTOU race in timing round selection.
@@ -352,28 +359,19 @@ public class Ethereal {
     }
 
     /**
-     * Waits for ordered round of units produced by Extenders and produces Preblocks based on them. Since Extenders in
-     * multiple epochs can supply ordered rounds simultaneously, handleTimingRounds needs to ensure that Preblocks are
-     * produced in ascending order with respect to epochs. For the last ordered round of the epoch, the timing unit
-     * defining it is sent to the creator (to produce signature shares.)
+     * An ordered round of units from the Extender of some epoch. The last round of an epoch gives its timing unit to the
+     * creator at once (to produce signature shares); the preblocks are produced in the order of the epochs, by
+     * {@link EpochOrder}.
      */
-    private Consumer<List<Unit>> handleTimingRounds() {
-        AtomicInteger current = new AtomicInteger(0);
-        return round -> {
-            var timingUnit = round.getLast();
-            var epoch = timingUnit.epoch();
+    private void handleTimingRound(List<Unit> round) {
+        var timingUnit = round.getLast();
 
-            if (timingUnit.level() >= config.lastLevel()) {
-                log.trace("Last Timing: {}  on: {}", timingUnit, config.logLabel());
-                lastTiming.add(timingUnit);
-                finishEpoch(epoch);
-            }
-            if (epoch >= current.get() && timingUnit.level() <= config.lastLevel()) {
-                toPreblock.accept(completeIt, round);
-                log.trace("Preblock produced: {} on: {}", timingUnit, config.logLabel());
-            }
-            current.set(epoch);
-        };
+        if (timingUnit.level() >= config.lastLevel()) {
+            log.trace("Last Timing: {}  on: {}", timingUnit, config.logLabel());
+            lastTiming.add(timingUnit);
+            finishEpoch(timingUnit.epoch());
+        }
+        order.offer(round);
     }
 
     /**
@@ -433,6 +431,7 @@ public class Ethereal {
         log.trace("new epoch created: {} on: {}", epoch, config.logLabel());
         if (prev != null) {
             prev.close();
+            order.closed(prev.id());
         }
         if (newEpochAction != null) {
             newEpochAction.accept(epoch);
