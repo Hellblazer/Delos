@@ -415,19 +415,19 @@ public class EdDSAOperations {
 
     public JohnHancock sign(PrivateKey[] privateKeys, InputStream is, ULong sequenceNumber) {
         byte[][] signatures = new byte[privateKeys.length][];
+        byte[] message;
+        try {
+            // every key signs the whole message, and the stream can be read only once
+            message = is.readAllBytes();
+        } catch (IOException e) {
+            throw new IllegalStateException("Io error", e);
+        }
         try {
             int i = 0;
             var sig = SIGNATURE_CACHE.get();
             for (PrivateKey privateKey : privateKeys) {
                 sig.initSign(privateKey);
-                byte[] buf = new byte[1024];
-                try {
-                    for (int read = is.read(buf); read > 0; read = is.read(buf)) {
-                        sig.update(buf, 0, read);
-                    }
-                } catch (IOException e) {
-                    throw new IllegalStateException("Io error", e);
-                }
+                sig.update(message);
                 signatures[i] = sig.sign();
                 i++;
             }

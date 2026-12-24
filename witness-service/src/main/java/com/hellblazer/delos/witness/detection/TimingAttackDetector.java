@@ -11,6 +11,7 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.witness.aggregation.ValidationResult;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -78,6 +79,7 @@ public class TimingAttackDetector implements ByzantineDetector {
     private final ConcurrentHashMap<Identifier, Deque<ReceiptTiming>> receiptWindows = new ConcurrentHashMap<>();
     private final ByzantineDetectorConfig config;
     private final ByzantineDetectionMetrics metrics;
+    private final Clock clock;
 
     /**
      * Per-member timing state.
@@ -110,8 +112,13 @@ public class TimingAttackDetector implements ByzantineDetector {
     ) {}
 
     public TimingAttackDetector(ByzantineDetectorConfig config, ByzantineDetectionMetrics metrics) {
+        this(config, metrics, Clock.systemUTC());
+    }
+
+    public TimingAttackDetector(ByzantineDetectorConfig config, ByzantineDetectionMetrics metrics, Clock clock) {
         this.config = Objects.requireNonNull(config, "config cannot be null");
         this.metrics = Objects.requireNonNull(metrics, "metrics cannot be null");
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     @Override
@@ -125,7 +132,7 @@ public class TimingAttackDetector implements ByzantineDetector {
         Objects.requireNonNull(receiptCoordinates, "receiptCoordinates cannot be null");
         Objects.requireNonNull(result, "result cannot be null");
 
-        var now = Instant.now();
+        var now = clock.instant();
         var latency = validationTimeMs;
 
         // Update member state with EMA
@@ -214,7 +221,7 @@ public class TimingAttackDetector implements ByzantineDetector {
         var totalScore = Math.min(1.0, individualScore + cohortBonus);
 
         // Apply decay (0.5 per hour)
-        var hoursSinceUpdate = Duration.between(state.lastUpdateTime(), Instant.now()).toHours();
+        var hoursSinceUpdate = Duration.between(state.lastUpdateTime(), clock.instant()).toHours();
         if (hoursSinceUpdate > 0) {
             totalScore *= Math.pow(config.scoreDecayRate(), hoursSinceUpdate);
         }
@@ -269,7 +276,7 @@ public class TimingAttackDetector implements ByzantineDetector {
                     score,
                     description,
                     anomalyType,
-                    Instant.now(),
+                    clock.instant(),
                     evidence
                 ));
             }

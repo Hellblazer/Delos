@@ -163,9 +163,9 @@ public class CheckpointManagerImpl implements CheckpointManager {
         }
 
         // Validation passed, proceed with restore
+        params.restorer().accept(checkpointBlock, state);
         cachedCheckpoints.put(checkpointBlock.height(), state);
         evictOldCheckpoints();
-        params.restorer().accept(checkpointBlock, state);
         checkpoint.set(checkpointBlock);
         log.info("Restored from checkpoint: {} height: {} on: {}", checkpointBlock.hash, checkpointBlock.height(),
                  params.member().getId());

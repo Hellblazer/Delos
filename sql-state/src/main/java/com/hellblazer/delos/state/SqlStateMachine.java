@@ -450,36 +450,34 @@ public class SqlStateMachine {
         trampoline.deregister();
     }
 
+    /**
+     * @return the function that restores the state of a checkpoint. It throws IllegalStateException if the whole of the
+     * state was not restored: this member then has a part of the state, or none, and must not execute the blocks after
+     * the checkpoint
+     */
     public BiConsumer<HashedBlock, CheckpointState> getBootstrapper() {
         return (block, state) -> {
             begin(block.height(), block.hash);
             withContext(() -> {
-                String rndm = UUID.randomUUID().toString();
+                var temp = new File(checkpointDirectory,
+                                    String.format("checkpoint-%s--%s.sql", block.height(), UUID.randomUUID()));
                 try (java.sql.Statement statement = connection().createStatement()) {
-                    File temp = new File(checkpointDirectory,
-                                         String.format("checkpoint-%s--%s.sql", block.height(), rndm));
-                    try {
-                        state.assemble(temp);
-                    } catch (IOException e) {
-                        log.error("unable to assemble checkpoint: {} into: {} on: {}", block.height(), temp, id, e);
-                        return;
-                    }
-                    try {
-                        log.info("Restoring checkpoint: {} on: {}", block.height(), id);
-                        statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath()));
-                        log.info("Restored from checkpoint: {}", block.height());
-                        statement.close();
-                        initializeStatements();
-                        // the script has the block the checkpoint was made of
-                        updateCurrent(block.height(), block.hash, -1, Digest.NONE);
-                        commit();
-                        endBlock(block.height(), block.hash);
-                    } catch (SQLException e) {
-                        log.error("unable to restore checkpoint: {} on: {}", block.height(), id, e);
-                    }
-                } catch (SQLException e) {
-                    log.error("unable to restore from checkpoint: {} on: {}", block.height(), id, e);
+                    state.assemble(temp);
+                    log.info("Restoring checkpoint: {} on: {}", block.height(), id);
+                    statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath()));
+                    log.info("Restored from checkpoint: {}", block.height());
+                    initializeStatements();
+                    // the script has the block the checkpoint was made of
+                    updateCurrent(block.height(), block.hash, -1, Digest.NONE);
+                    commit();
+                } catch (IOException | SQLException e) {
+                    throw new IllegalStateException(
+                    "Unable to restore checkpoint: %s on: %s".formatted(block.height(), id), e);
+                } finally {
+                    temp.delete();
                 }
+                endBlock(block.height(), block.hash);
+                return null;
             });
         };
     }
@@ -890,9 +888,9 @@ public class SqlStateMachine {
         // Seed secure entropy for RANDOM_UUID() and crypto operations
         entropy.set(seededWith(blkHash));
         // The clock of a member that starts at a later block than the genesis has the height of those that did not
-        do {
+        while (clock.getHeight() <= height.longValue()) {
             clock.incrementHeight();
-        } while (clock.getHeight() <= height.longValue());
+        }
     }
 
     private static SecureRandom seededWith(Digest hash) {

@@ -28,6 +28,7 @@ import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -450,6 +451,14 @@ public class BoundedEpidemicGossip {
         }
     }
 
+    private void close(Gossip link) {
+        try {
+            link.close();
+        } catch (IOException e) {
+            log.debug("Error closing link to: {} on: {}", link.getMember().getId(), member.getId(), e);
+        }
+    }
+
     private void oneRound(Duration duration, ScheduledExecutorService scheduler) {
         if (!started.get()) {
             return;
@@ -467,13 +476,20 @@ public class BoundedEpidemicGossip {
                     .map(i -> CompletableFuture.supplyAsync(() -> {
                         var link = comm.connect(i.m());
                         if (link == null) return null;
-                        var g = gossipRound(link, i.ring());
+                        Reconcile g = null;
+                        try {
+                            g = gossipRound(link, i.ring());
+                        } finally {
+                            if (g == null) {
+                                close(link);
+                            }
+                        }
                         return g != null ? new GossipResult(g, link, i.ring()) : null;
                     }, executor))
                     .toList();
 
-                // Wait for all gossips to complete
-                CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+                // Wait for all gossips to complete. One that failed must not keep the others from being handled
+                CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).exceptionally(_ -> null).join();
 
                 // Handle all results and track health metrics (Delos-2xfp)
                 int successCount = 0;
@@ -486,7 +502,11 @@ public class BoundedEpidemicGossip {
                             exchanged(successors.get(i).m(), result != null && result.reconcile.hasDigests());
                         }
                         if (result != null) {
-                            handle(result.reconcile, result.link, result.ring, startNanos);
+                            try {
+                                handle(result.reconcile, result.link, result.ring, startNanos);
+                            } finally {
+                                close(result.link);
+                            }
                             successCount++;
                         } else {
                             failCount++;

@@ -183,6 +183,9 @@ public interface Validator {
             var countOfWeights = SigningThreshold.countWeights(weightedThreshold.getWeights());
             validate(ee.getKeys().size() == countOfWeights,
                      "weighted signing threshold must specify a weight for each key");
+            validate(SigningThreshold.satisfiable(weightedThreshold),
+                     "weighted signing threshold must have positive weights with denominators of at most "
+                     + SigningThreshold.MAX_DENOMINATOR + ", and each group of them must sum to at least 1");
         }
     }
 

@@ -311,6 +311,11 @@ public class StereotomyImpl implements Stereotomy {
                      .setNextKeys(List.of(newNextKeyPair.getPublic()))
                      .setSigner(new SignerImpl(nextKeyPair.getPrivate(), state.getCoordinates().getSequenceNumber()));
 
+        if (specification.getWitnessThreshold() == 0) {
+            // not specified: the witnesses stay, and so does the number of them that must witness an event
+            specification.setWitnessThreshold(state.getWitnessThreshold());
+        }
+
         RotationEvent event = eventFactory.rotation(specification.build(), delegated);
         KeyCoordinates nextKeyCoordinates = KeyCoordinates.of(event, 0);
 

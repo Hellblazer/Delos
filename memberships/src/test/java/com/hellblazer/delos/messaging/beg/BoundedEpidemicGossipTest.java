@@ -24,6 +24,7 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.test.proto.ByteMessage;
+import com.hellblazer.delos.utils.Utils;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -98,6 +99,72 @@ class BoundedEpidemicGossipUnitTest {
         if (executor != null) {
             executor.shutdown();
         }
+    }
+
+    @Test
+    void connectionsAreReleased() {
+        connectionsAreReleased(false);
+    }
+
+    @Test
+    void connectionsAreReleasedWhenOneFails() {
+        connectionsAreReleased(true);
+    }
+
+    /**
+     * @return the router, but making a client for the member fails
+     */
+    private static Router failing(Router router, Member unreachable) {
+        return (Router) java.lang.reflect.Proxy.newProxyInstance(Router.class.getClassLoader(),
+                                                                 new Class<?>[] { Router.class }, (_, method, args) -> {
+            for (int i = 0; args != null && i < args.length; i++) {
+                if (args[i] instanceof ServerConnectionCache.CreateClientCommunications<?> create) {
+                    args[i] = (ServerConnectionCache.CreateClientCommunications<Object>) channel -> {
+                        if (channel.getMember().equals(unreachable)) {
+                            channel.release();
+                            throw new UnsupportedOperationException("unreachable");
+                        }
+                        return create.create(channel);
+                    };
+                }
+            }
+            return method.invoke(router, args);
+        });
+    }
+
+    private void connectionsAreReleased(boolean oneFails) {
+        var borrowed = new AtomicInteger();
+        var released = new AtomicInteger();
+        var type = ServerConnectionCache.ServerConnectionCacheMetrics.class;
+        var counting = (ServerConnectionCache.ServerConnectionCacheMetrics) java.lang.reflect.Proxy.newProxyInstance(
+        type.getClassLoader(), new Class<?>[] { type }, (proxy, method, args) -> {
+            switch (method.getName()) {
+            case "recordBorrow" -> borrowed.incrementAndGet();
+            case "recordRelease" -> released.incrementAndGet();
+            }
+            return null;
+        });
+        var prefix = UUID.randomUUID().toString();
+        for (var member : members) {
+            var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setMetrics(counting),
+                                                                executor);
+            // the last of the members does not answer
+            if (!member.equals(members.getLast())) {
+                router.start();
+            }
+            routers.add(router);
+            var communications = oneFails ? failing(router, members.getLast()) : router;
+            broadcasters.add(new BoundedEpidemicGossip(context, member, Parameters.newBuilder().build(),
+                                                       communications, null,
+                                                       BoundedEpidemicGossip.defaultMessageAdapter(context,
+                                                                                                   DigestAlgorithm.DEFAULT)));
+        }
+        broadcasters.subList(0, members.size() - 1).forEach(b -> b.start(Duration.ofMillis(10)));
+        assertTrue(Utils.waitForCondition(30_000, () -> borrowed.get() > 100),
+                   "a connection that is not released is borrowed once: " + borrowed.get());
+        broadcasters.forEach(BoundedEpidemicGossip::stop);
+        assertTrue(Utils.waitForCondition(10_000, () -> borrowed.get() == released.get()),
+                   "borrowed: " + borrowed + " released: " + released);
     }
 
     // === Parameter Validation Tests ===
