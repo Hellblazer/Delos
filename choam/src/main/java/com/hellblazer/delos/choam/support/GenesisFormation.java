@@ -25,6 +25,8 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import org.joou.ULong;
 import org.slf4j.Logger;
 
+import java.util.OptionalInt;
+
 /**
  * Genesis formation committee for bootstrapping the CHOAM consensus
  *
@@ -80,6 +82,11 @@ public class GenesisFormation implements Committee {
     public void accept(HashedCertifiedBlock hb) {
         assert hb.height().equals(ULong.valueOf(0));
         choam.acceptGenesis(hb);
+    }
+
+    @Override
+    public OptionalInt halted() {
+        return assembly == null ? OptionalInt.empty() : assembly.halted();
     }
 
     @Override

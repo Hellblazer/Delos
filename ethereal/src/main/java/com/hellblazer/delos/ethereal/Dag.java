@@ -35,20 +35,20 @@ import static com.hellblazer.delos.ethereal.PreUnit.decode;
 public interface Dag {
     Logger log = LoggerFactory.getLogger(Dag.class);
 
-    static short threshold(int np) {
-        var nProcesses = (double) np;
-        short minimalTrusted = (short) ((nProcesses - 1.0) / 3.0);
-        return minimalTrusted;
+    /**
+     * Is this a size for a committee that tolerates Byzantine members, one with a bias of 3?
+     */
+    static boolean validate(int nProc) {
+        return validate(nProc, 3);
     }
 
-    static boolean validate(int nProc) {
-        if (nProc < 4) {
-            return false;
-        }
-        var threshold = Math.max(1, threshold(nProc));
-        var calc = threshold * 3 + 1;
-        var result = calc == nProc || calc == nProc - 1;
-        return result;
+    /**
+     * Is this a size for a committee with the bias? The size is bias*f+1, or one more, and tolerates at least one fault.
+     */
+    static boolean validate(int nProc, double bias) {
+        var f = Config.toleranceLevel(nProc, bias);
+        var least = f * (int) bias + 1;
+        return f >= 1 && (nProc == least || nProc == least + 1);
     }
 
     void addCheck(BiFunction<Unit, Dag, Correctness> checker);
@@ -331,32 +331,21 @@ public interface Dag {
         }
 
         /**
-         * RBC Delivery Guarantee (Aleph-BFT §2.2):
+         * Is this many enough that at most f others, all of whom may be faulty, are missing? See {@link Config#quorum()}.
          * <p>
-         * With f Byzantine nodes in n = 3f+1 nodes:
-         * - Byzantine quorum requires > 2n/3 nodes (equivalent to >= 2f+1 when n=3f+1)
-         * - Any quorum of 2f+1 nodes contains at least f+1 honest nodes (majority)
-         * - If 2f+1 nodes receive a unit, all honest nodes eventually receive it via gossip
+         * RBC Delivery Guarantee (Aleph-BFT §2.2), with f Byzantine nodes and a bias of 3:
+         * - Any quorum contains at least f+1 honest nodes
+         * - If a quorum receives a unit, all honest nodes eventually receive it via gossip
          * - Byzantine nodes cannot prevent delivery (liveness guarantee)
          * <p>
-         * Quorum calculation: floor(2n/3) + 1
-         * <p>
-         * Examples:
-         * - n=4, f=1: quorum=3 (any 3 of 4 has ≥2 honest)
-         * - n=7, f=2: quorum=5 (any 5 of 7 has ≥3 honest)
-         * - n=10, f=3: quorum=7 (any 7 of 10 has ≥4 honest)
-         * <p>
-         * This ensures Byzantine safety: any two quorums intersect in at least f+1 nodes,
-         * guaranteeing at least one honest node in the intersection.
+         * Examples: 3 of 4, 4 of 5, 5 of 7, 6 of 8, 7 of 10
          *
          * @param cardinality the number of nodes
-         * @return true if cardinality forms a Byzantine quorum (> 2n/3)
+         * @return true if cardinality forms a quorum
          */
         @Override
         public boolean isQuorum(short cardinality) {
-            // Byzantine quorum: > 2/3 of nodes
-            // Equivalent to: cardinality >= floor(2n/3) + 1
-            return cardinality > nProc() * 2 / 3;
+            return cardinality >= config.quorum();
         }
 
         @Override

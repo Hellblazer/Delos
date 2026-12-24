@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.ethereal;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
@@ -15,6 +16,7 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.proto.Biff;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
 import com.hellblazer.delos.ethereal.proto.*;
 import com.hellblazer.delos.utils.Entropy;
@@ -49,8 +51,8 @@ import static com.hellblazer.delos.ethereal.PreUnit.id;
  *       (creator, height) pairs. If a Byzantine node produces multiple different units with the
  *       same (creator, height), equivocation is detected and the creator is blacklisted.</li>
  *   <li><b>Byzantine Blacklisting</b>: The {@code blacklistStore} persistently records equivocating
- *       creators across epochs. Once blacklisted, all future units, votes, and messages from that
- *       creator are rejected immediately without signature verification.</li>
+ *       creators across epochs. The votes of one blacklisted are ignored from then on, and
+ *       a unit of its is taken only once an honest member has committed it.</li>
  *   <li><b>Bloom Filters</b>: Efficient probabilistic data structures check if units have been
  *       previously processed without requiring expensive map lookups. Reduces replay check overhead
  *       from O(n) to O(1) expected time.</li>
@@ -109,6 +111,13 @@ import static com.hellblazer.delos.ethereal.PreUnit.id;
  */
 public class Adder {
 
+    /**
+     * What a member signs for a vote begins with these. A prevote and a commit are otherwise the same bytes, so that one could be
+     * passed off as the other. Members which do not agree on them refuse each other's votes.
+     */
+    private static final ByteString PREVOTE = ByteString.copyFromUtf8("ethereal.prevote:");
+    private static final ByteString COMMIT  = ByteString.copyFromUtf8("ethereal.commit:");
+
     private static final Logger                     log                = LoggerFactory.getLogger(Adder.class);
     private static final int                        MAX_COLLECTION_SIZE = 100_000; // Prevent DoS via collection exhaustion
     private static final int                        DEFAULT_CACHE_SIZE = 10_000;  // CRITICAL (Delos-0s4b): Bound signature caches
@@ -126,18 +135,38 @@ public class Adder {
     // CRITICAL (Delos-0s4b): Bounded LRU caches prevent Byzantine DoS via signature flooding
     private final        Map<Digest, SignedCommit>  signedCommits;
     private final        Map<Digest, SignedPreVote> signedPrevotes;
-    private final        int                        threshold;
+    private final        int                        toleranceLevel;
+    private final        int                        quorum;
     private final        Verifier[]                 verifiers;
     private final        Map<Digest, Waiting>       waiting         = new TreeMap<>();
     private final        Map<Long, Waiting>         waitingById     = new TreeMap<>();
     private final        Map<Digest, Waiting>       waitingForRound = new TreeMap<>();
     private volatile     int                        round           = 0;
+    // Set once this member makes no more units of this epoch. The round, which its own units advanced, then follows the
+    // height that f+1 members have reached in the dag, so an honest one among them has: a member alone moves it no
+    // further than one past that
+    private              boolean                         noMoreOwnUnits;
+    // A creator's units are taken at the WINDOW heights which follow what the dag holds of its chain in this epoch, and no
+    // others. The window moves only as the dag gains the first of them, so the unit it is waiting for always has room,
+    // whatever else the creator sends and in whatever order. A unit further on is deferred: nothing of it is kept, and as
+    // haveUnits() does not name it, it is offered again. There is one unit per (creator, height), see
+    // unitsByCreatorHeight, so no more than WINDOW units of a creator wait. This bounds their number, not their size.
+    private static final int                        WINDOW          = 3;
+    private final        int[]                      firstMissing;    // the lowest height the dag lacks, by creator
+    private final        BitSet                     deferred        = new BitSet(); // creators with a unit deferred
+    // A vote may name any digest, so a member could fill the vote maps with digests of units which do not exist. A
+    // digest recorded while its unit is not held is charged to the member whose vote first named it, and a member is
+    // charged for at most its share of the room. A digest already recorded, or whose unit is held, takes any vote.
+    // What the maps hold is therefore bounded by the units waiting plus one share of the room for each member.
+    private final        Charges                    prevoteCharges;
+    private final        Charges                    commitCharges;
 
     // CRITICAL (Delos-wfz7): Track units by (creator, height) to detect equivocation
     // Byzantine nodes may produce multiple units with same (creator, height) but different content
-    private final        Map<Short, Map<Integer, Waiting>> unitsByCreatorHeight = new HashMap<>();
+    private final        Map<Short, Map<Integer, Digest>>  unitsByCreatorHeight = new HashMap<>();
     // CRITICAL (Delos-d1gy): Blacklist store is shared across epochs and persisted
-    // Once equivocation detected, all future units/votes from that creator are rejected
+    // Once equivocation is detected, votes from that creator are rejected, and a unit of its is taken only once an honest
+    // member has committed it
     private final        BlacklistStore             blacklistStore;
     // CASCADE FAILURE RECOVERY (Delos-7p41): Track units with transient failures to retry before cascading
     // Maps hash -> Waiting for units experiencing transient failures (missing parents, network issues)
@@ -155,22 +184,29 @@ public class Adder {
         this.conf = conf;
         this.failed = failed;
         this.verifiers = verifiers;
-        this.threshold = Dag.threshold(conf.nProc());
+        this.toleranceLevel = conf.toleranceLevel();
+        this.quorum = conf.quorum();
         this.maxSize = maxSize;
         this.blacklistStore = blacklistStore;
         this.metrics = metrics;
+        var share = MAX_COLLECTION_SIZE / conf.nProc();
+        this.firstMissing = new int[conf.nProc()];
+        this.prevoteCharges = new Charges(conf.nProc(), share);
+        this.commitCharges = new Charges(conf.nProc(), share);
 
         // CRITICAL (Delos-0s4b): Initialize bounded LRU caches to prevent Byzantine DoS
         // Use configurable cache size (Delos-9piy) - allows tuning for deployment scenarios
-        this.signedCommits = new BoundedLRUCache<>(conf.replayCacheSize());
-        this.signedPrevotes = new BoundedLRUCache<>(conf.replayCacheSize());
+        // This member's own votes are never evicted: they are made once, and no one else need have them to offer
+        this.signedCommits = new BoundedLRUCache<>(conf.replayCacheSize(),
+                                                   c -> c.getCommit().getSource() == conf.pid());
+        this.signedPrevotes = new BoundedLRUCache<>(conf.replayCacheSize(),
+                                                    p -> p.getVote().getSource() == conf.pid());
     }
 
     public static Signed<SignedCommit> commit(final Long id, final Digest hash, final short pid, Signer signer,
                                               DigestAlgorithm algo) {
         final var commit = Commit.newBuilder().setUnit(id).setSource(pid).setHash(hash.toDigeste()).build();
-        signer.sign(commit.toByteString());
-        JohnHancock signature = signer.sign(commit.toByteString());
+        JohnHancock signature = signer.sign(COMMIT, commit.toByteString());
         return new Signed<>(signature.toDigest(algo),
                             SignedCommit.newBuilder().setCommit(commit).setSignature(signature.toSig()).build());
     }
@@ -178,8 +214,7 @@ public class Adder {
     public static Signed<SignedPreVote> prevote(final Long id, final Digest hash, final short pid, Signer signer,
                                                 DigestAlgorithm algo) {
         final var prevote = PreVote.newBuilder().setUnit(id).setSource(pid).setHash(hash.toDigeste()).build();
-        signer.sign(prevote.toByteString());
-        JohnHancock signature = signer.sign(prevote.toByteString());
+        JohnHancock signature = signer.sign(PREVOTE, prevote.toByteString());
         return new Signed<>(signature.toDigest(algo),
                             SignedPreVote.newBuilder().setVote(prevote).setSignature(signature.toSig()).build());
     }
@@ -193,7 +228,12 @@ public class Adder {
             signedCommits.clear();
             signedPrevotes.clear();
             prevotes.clear();
+            commits.clear();
+            prevoteCharges.clear();
+            commitCharges.clear();
             missing.clear();
+            // Only a unit which was held is marked failed
+            unitsByCreatorHeight.values().forEach(heights -> heights.values().forEach(failed::remove));
             unitsByCreatorHeight.clear();
             transientFailures.clear();
             // CRITICAL (Delos-d1gy): Do NOT clear blacklist - it persists across epochs
@@ -228,7 +268,7 @@ public class Adder {
                 .append("commits: ")
                 .append(commits.entrySet()
                                .stream()
-                               .filter(e -> e.getValue().size() < 2 * threshold + 1)
+                               .filter(e -> e.getValue().size() < quorum)
                                .map(e -> e.getKey() + ":" + e.getValue())
                                .toList())
                 .append('\n')
@@ -236,7 +276,7 @@ public class Adder {
                 .append("prevotes: ")
                 .append(prevotes.entrySet()
                                 .stream()
-                                .filter(e -> e.getValue().size() < 2 * threshold + 1)
+                                .filter(e -> e.getValue().size() < quorum)
                                 .map(e -> e.getKey() + ":" + e.getValue())
                                 .toList());
             var units = new ArrayList<Unit>();
@@ -289,16 +329,43 @@ public class Adder {
         }
         writeLocked(() -> {
             assert u.creator() == conf.pid();
-            round = u.height();
+            round = u.height(); // follow() raises it again where this member has left the epoch
             log.trace("Producing unit: {}:{} on: {}", u.hash(), u, conf.logLabel());
             final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
-            waiting.put(wpu.hash(), wpu);
+            hold(wpu.hash(), wpu);
             checkIfMissing(wpu);
             prevote(wpu);
             commit(wpu);
             output(wpu);
             advance();
+            follow();
         });
+    }
+
+    /** This member makes no more units of this epoch, but takes and votes on the units of others as before */
+    void noMoreOwnUnits() {
+        writeLocked(() -> {
+            noMoreOwnUnits = true;
+            follow();
+        });
+    }
+
+    int round() {
+        return round;
+    }
+
+    // Loops, as the units which a higher round admits may be output and so raise it again
+    private void follow() {
+        while (noMoreOwnUnits) {
+            var heights = dag.maxView().heights().clone();
+            Arrays.sort(heights);
+            var reached = heights[heights.length - 1 - toleranceLevel];
+            if (reached <= round) {
+                return;
+            }
+            round = reached;
+            advance();
+        }
     }
 
     /**
@@ -308,13 +375,21 @@ public class Adder {
      * @return Missing based on the current state and the haves of the receiver
      */
     public Missing updateFor(Have haves) {
+        var room = new Room();
+        var mine = have();
+        room.reserve(mine);
+        return updateFor(haves, mine, room);
+    }
+
+    /** What the partner lacks, as far as there is room for it in the response, which already counts what is asked of it */
+    Missing updateFor(Have haves, Have mine, Room room) {
         assert haves.getEpoch() == epoch : "Have from incorrect epoch: " + haves.getEpoch() + " expected: " + epoch
         + " on: " + conf.logLabel();
         return readLocked(() -> {
             final var builder = Missing.newBuilder();
             builder.setEpoch(epoch);
-            Adder.this.update(haves, builder);
-            return builder.setHaves(have()).build();
+            Adder.this.update(haves, builder, room);
+            return builder.setHaves(mine).build();
         });
     }
 
@@ -334,7 +409,12 @@ public class Adder {
                 final var digest = signature.toDigest(conf.digestAlgorithm());
                 if (!failed.contains(digest)) {
                     log.trace("propose: {} : {} on: {}", digest, PreUnit.decode(u.getId()), conf.logLabel());
-                    propose(digest, u);
+                    try {
+                        propose(digest, u);
+                    } catch (Equivocation e) {
+                        // logged where it is found. The rest of the message is another matter, and is taken
+                        log.trace("Continuing past: {} on: {}", e.getMessage(), conf.logLabel());
+                    }
                 }
             });
 
@@ -342,6 +422,7 @@ public class Adder {
             // This ensures Byzantine consensus safety by guaranteeing all honest nodes process
             // votes in the same order, preventing divergence from adversarial message ordering.
             update.getPrevotesList().stream()
+                .filter(pv -> namesAUnit(pv.getVote().getHash()))
                 .sorted((pv1, pv2) -> {
                     var hash1 = Digest.from(pv1.getVote().getHash());
                     var hash2 = Digest.from(pv2.getVote().getHash());
@@ -353,7 +434,7 @@ public class Adder {
                 })
                 .forEach(pv -> {
                     final var hash = Digest.from(pv.getVote().getHash());
-                    if (failed.contains(hash)) {
+                    if (failed.contains(hash) || ofAnotherEpoch(pv.getVote().getUnit())) {
                         return;
                     }
                     final var signature = JohnHancock.from(pv.getSignature());
@@ -366,8 +447,9 @@ public class Adder {
                             return null;
                         }
                     });
-                    if (validated.get()) {
-                        prevote(Digest.from(pv.getVote().getHash()), (short) pv.getVote().getSource());
+                    if (validated.get() && !prevote(hash, (short) pv.getVote().getSource())) {
+                        // not had, so that it is offered again
+                        signedPrevotes.remove(signature.toDigest(conf.digestAlgorithm()));
                     }
                 });
 
@@ -375,6 +457,7 @@ public class Adder {
             // This ensures Byzantine consensus safety by guaranteeing all honest nodes process
             // commits in the same order, preventing divergence from adversarial message ordering.
             update.getCommitsList().stream()
+                .filter(c -> namesAUnit(c.getCommit().getHash()))
                 .sorted((c1, c2) -> {
                     var hash1 = Digest.from(c1.getCommit().getHash());
                     var hash2 = Digest.from(c2.getCommit().getHash());
@@ -386,7 +469,7 @@ public class Adder {
                 })
                 .forEach(c -> {
                     final var hash = Digest.from(c.getCommit().getHash());
-                    if (failed.contains(hash)) {
+                    if (failed.contains(hash) || ofAnotherEpoch(c.getCommit().getUnit())) {
                         return;
                     }
                     final var signature = JohnHancock.from(c.getSignature());
@@ -400,10 +483,11 @@ public class Adder {
                             return null;
                         }
                     });
-                    if (validated.get()) {
-                        commit(Digest.from(c.getCommit().getHash()), (short) c.getCommit().getSource());
+                    if (validated.get() && !commit(hash, (short) c.getCommit().getSource())) {
+                        signedCommits.remove(digest); // not had, so that it is offered again
                     }
                 });
+            follow();
         });
     }
 
@@ -412,55 +496,58 @@ public class Adder {
      *
      * @param digest - the digest of the unit
      * @param member - the index of the member
+     * @return false if the commit was refused for want of room, and so should be taken as not received
      */
-    void commit(Digest digest, short member) {
+    boolean commit(Digest digest, short member) {
         // CRITICAL (Delos-wfz7): Reject commits from blacklisted creators
         if (blacklistStore != null && blacklistStore.isBlacklisted(member)) {
             log.trace("Ignoring commit from blacklisted creator: {} on: {}", member, conf.logLabel());
-            return;
+            return true;
         }
 
         if (failed.contains(digest)) {
-            return;
+            return true;
         }
         if (dag.contains(digest)) {
-            return; // already output
+            return true; // already output
         }
 
-        // CRITICAL: Bound commits collection (Delos-v0k5)
-        if (commits.size() >= MAX_COLLECTION_SIZE) {
-            log.warn("Commits collection exhausted ({} entries) - possible DoS attack on: {}", MAX_COLLECTION_SIZE,
-                     conf.logLabel());
-            return;
+        var committed = commits.get(digest);
+        if (committed == null) {
+            if (!waiting.containsKey(digest) && !commitCharges.charge(digest, member)) {
+                log.trace("Member: {} is at its share of commits, refused: {} on: {}", member, digest, conf.logLabel());
+                return false;
+            }
+            committed = new HashSet<>();
+            commits.put(digest, committed);
         }
-        final Set<Short> committed = commits.computeIfAbsent(digest, h -> new HashSet<>());
         var wpu = waiting.get(digest);
 
         if (!committed.add(member)) {
             log.trace("Already committed: {} count: {} on: {}", wpu, committed.size(), conf.logLabel());
-            return;
+            return true;
         }
         log.trace("Committed: {} count: {} on: {}", wpu == null ? digest : wpu, committed.size(), conf.logLabel());
 
-        if (committed.size() <= threshold) {
-            return;
+        if (committed.size() <= toleranceLevel) {
+            return true;
         }
 
         // Check for an existing proposal
         if (wpu == null) {
             log.trace("Committed, but no proposal: {} count: {} on: {}", digest, committed.size(), conf.logLabel());
-            return;
+            return true;
         }
 
         switch (wpu.state()) {
         case PREVOTED:
-            if (committed.size() > threshold) {
+            if (committed.size() > toleranceLevel) {
                 log.trace("Committing: {} on: {}", wpu, conf.logLabel());
-                commit(wpu);
+                linkThenCommit(wpu);
             }
             break;
         case COMMITTED:
-            if (committed.size() > 2 * threshold) {
+            if (committed.size() >= quorum) {
                 log.trace("Outputting: {} on: {}", wpu, conf.logLabel());
                 output(wpu);
             }
@@ -469,6 +556,15 @@ public class Adder {
             log.trace("No commit action: {} count: {} on: {}", wpu, committed.size(), conf.logLabel());
             break;
         }
+        return true;
+    }
+
+    /**
+     * The number of creators of which a unit was offered beyond the window in this epoch. Either this node lags, or the
+     * creator's units arrive without those before them, which is what withholding parents looks like.
+     */
+    int waitingLimitReached() {
+        return deferred.cardinality();
     }
 
     Map<Digest, Set<Short>> getCommits() {
@@ -516,57 +612,52 @@ public class Adder {
      *
      * @param digest - the digest of the unit
      * @param member - the index of the member
+     * @return false if the prevote was refused for want of room, and so should be taken as not received
      */
-    void prevote(Digest digest, short member) {
+    boolean prevote(Digest digest, short member) {
         // CRITICAL (Delos-wfz7): Reject prevotes from blacklisted creators
         if (blacklistStore != null && blacklistStore.isBlacklisted(member)) {
             log.trace("Ignoring prevote from blacklisted creator: {} on: {}", member, conf.logLabel());
-            return;
+            return true;
         }
 
         if (failed.contains(digest)) {
-            return;
+            return true;
         }
         if (dag.contains(digest)) {
-            return; // already output
+            return true; // already output
         }
 
-        // CRITICAL: Bound prevotes collection (Delos-v0k5)
-        if (prevotes.size() >= MAX_COLLECTION_SIZE) {
-            log.warn("Prevotes collection exhausted ({} entries) - possible DoS attack on: {}", MAX_COLLECTION_SIZE,
-                     conf.logLabel());
-            return;
+        var prepared = prevotes.get(digest);
+        if (prepared == null) {
+            if (!waiting.containsKey(digest) && !prevoteCharges.charge(digest, member)) {
+                log.trace("Member: {} is at its share of prevotes, refused: {} on: {}", member, digest, conf.logLabel());
+                return false;
+            }
+            prepared = new HashSet<>();
+            prevotes.put(digest, prepared);
         }
-        final Set<Short> prepared = prevotes.computeIfAbsent(digest, h -> new HashSet<>());
         if (!prepared.add(member)) {
-            return;
+            return true;
         }
         var wpu = waiting.get(digest);
 
         // We only care if we've gotten the proposal
         if (wpu == null) {
             log.trace("Prevoted, but no proposal: {} count: {} on: {}", digest, prepared.size(), conf.logLabel());
-            return;
+            return true;
         }
 
-        // We only care if the # of prevotes is >= 2*f + 1
-        if (prepared.size() <= 2 * threshold) {
-            return;
+        // We only care if the prevotes are a quorum
+        if (prepared.size() < quorum) {
+            return true;
         }
 
         log.trace("Prevoting: {} wpu: {} count: {} on: {}", digest, wpu, prepared.size(), conf.logLabel());
 
         switch (wpu.state()) {
         case PREVOTED:
-            waitingById.put(wpu.id(), wpu);
-            checkParents(wpu);
-            checkIfMissing(wpu);
-            if (wpu.parentsOutput()) {
-                commit(wpu);
-            } else {
-                wpu.setState(State.WAITING_FOR_PARENTS);
-                log.trace("Waiting for parents: {} on: {}", wpu, conf.logLabel());
-            }
+            linkThenCommit(wpu);
             break;
         case WAITING_FOR_PARENTS:
             if (wpu.parentsOutput()) {
@@ -577,6 +668,7 @@ public class Adder {
             log.trace("No prevote action: {} prevote count: {} on: {}", wpu, prepared.size(), conf.logLabel());
             break;
         }
+        return true;
     }
 
     /**
@@ -609,154 +701,194 @@ public class Adder {
         }
 
         if (decoded.creator() >= conf.nProc() || decoded.creator() < 0) {
-            failed.add(digest);
             log.debug("Invalid creator: {} on: {}", decoded, conf.nProc() - 1, conf.logLabel());
             return;
         }
 
-        // CRITICAL (Delos-wfz7): Check if creator is blacklisted for equivocation
-        if (blacklistStore != null && blacklistStore.isBlacklisted(decoded.creator())) {
+        // CRITICAL (Delos-wfz7): Check if creator is blacklisted for equivocation. Its units are still taken once an
+        // honest member has committed them: the others output such a unit, and build on it
+        var blacklisted = blacklistStore != null && blacklistStore.isBlacklisted(decoded.creator());
+        if (blacklisted && !committedByAnHonestMember(digest)) {
             log.debug("Rejecting unit from blacklisted creator: {} on: {}", decoded, conf.logLabel());
+            return;
+        }
+
+        // Before the signature is verified, as a node which lags is offered these again and again. The window never moves
+        // back, so no unit taken is contradicted by one beyond it. Two forks which are both beyond it are not compared
+        // until it reaches them
+        if (beyondWindow(decoded)) {
             return;
         }
 
         // CRITICAL (Delos-rfgm): Verify signature before processing
         // Byzantine nodes may attempt to inject units with forged or missing signatures
-        var preunit = PreUnit.from(u, conf.digestAlgorithm());
+        // Nothing refused here is marked failed. The digest is that of the signature alone, so this may be an altered
+        // copy of a unit which is good, and the copy must not stand in the way of the unit
+        var preunit = (PreUnit.preUnit) PreUnit.from(u, conf.digestAlgorithm());
+        if (!wellFormed(preunit)) {
+            log.warn("Malformed unit: {} heights: {} on: {}", decoded, preunit.view().heights().length,
+                     conf.logLabel());
+            return;
+        }
         if (verifiers != null && !preunit.verify(verifiers)) {
-            failed.add(digest);
             log.error("Signature verification failed for unit: {} from creator: {} on: {}", decoded, decoded.creator(),
                       conf.logLabel());
             return;
         }
 
-        if (u.toByteString().size() > maxSize) {
-            failed.add(digest);
-            log.trace("Invalid size: {} > {} id: {} on: {}", u.toByteString().size(), maxSize, decoded,
+        // What was signed, without whatever else a relay may have added to the message
+        final var signed = preunit.toPreUnit_s();
+        if (signed.getSerializedSize() > maxSize) {
+            // The signature carries a number which is not signed. Where that is what makes this too large, it may be a
+            // copy of a unit which is not, and votes forgotten here would not be sent again
+            var unnumbered = signed.toBuilder();
+            unnumbered.getSignatureBuilder().clearSequenceNumber();
+            if (unnumbered.build().getSerializedSize() > maxSize) {
+                forgetVotes(digest);
+            }
+            log.trace("Invalid size: {} > {} id: {} on: {}", signed.getSerializedSize(), maxSize, decoded,
                       conf.logLabel());
             return;
         }
 
-        wpu = new Waiting(preunit, u);
+        wpu = new Waiting(preunit, signed);
 
         if (!validateParents(wpu)) {
-            failed.add(digest);
+            forgetVotes(digest); // what was signed is bad, and so is every copy
             log.warn("Invalid parents: {} on: {}", decoded, conf.nProc() - 1, conf.logLabel());
             return;
         }
 
         // CRITICAL (Delos-wfz7): Detect equivocation - same (creator, height) with different content
-        var existingAtHeight = unitsByCreatorHeight.computeIfAbsent(decoded.creator(), k -> new HashMap<>())
-                                                   .get(decoded.height());
+        var heights = unitsByCreatorHeight.computeIfAbsent(decoded.creator(), k -> new HashMap<>());
+        var existingAtHeight = heights.get(decoded.height());
         if (existingAtHeight != null) {
             // Same (creator, height) already seen - check if it's the same unit
-            if (!existingAtHeight.hash().equals(digest)) {
+            if (!existingAtHeight.equals(digest)) {
                 // EQUIVOCATION DETECTED: Different unit at same (creator, height)
                 // This is definitive proof of Byzantine behavior
                 // CRITICAL (Delos-d1gy): Persist blacklist entry immediately (write-through)
                 if (blacklistStore != null) {
                     blacklistStore.blacklist(decoded.creator());
                 }
-                failed.add(digest);
-
-                // Cleanup: remove from waiting if it was added (defensive - ensures no partial state)
-                waiting.remove(digest);
 
                 log.error("EQUIVOCATION DETECTED: creator={} height={} existing_hash={} new_hash={} on: {}. "
-                          + "Creator blacklisted.", decoded.creator(), decoded.height(), existingAtHeight.hash(),
+                          + "Creator blacklisted.", decoded.creator(), decoded.height(), existingAtHeight,
                           digest, conf.logLabel());
-                throw new IllegalStateException(
-                String.format("Equivocation detected: creator=%d height=%d produced conflicting units %s and %s",
-                              decoded.creator(), decoded.height(), existingAtHeight.hash(), digest));
+                if (!committedByAnHonestMember(digest) || !giveWay(existingAtHeight)) {
+                    throw new Equivocation(
+                    String.format("Equivocation detected: creator=%d height=%d produced conflicting units %s and %s",
+                                  decoded.creator(), decoded.height(), existingAtHeight, digest));
+                }
+                blacklisted = true;
+            } else {
+                // Same unit proposed twice - idempotent, just return
+                return;
             }
-            // Same unit proposed twice - idempotent, just return
+        } else if (heights.size() >= MAX_COLLECTION_SIZE) {
+            log.warn("Too many heights from creator: {} on: {}", decoded.creator(), conf.logLabel());
             return;
         }
 
         // CRITICAL: Bound waiting collection to prevent DoS (Delos-v0k5)
         if (waiting.size() >= MAX_COLLECTION_SIZE) {
-            failed.add(digest);
+            // not marked failed: failed is for good, and there may be room for it later
             log.warn("Waiting collection exhausted ({} entries) - possible DoS attack on: {}", MAX_COLLECTION_SIZE,
                      conf.logLabel());
             return;
         }
-        waiting.put(digest, wpu);
+        if (blacklisted) {
+            wpu.withholdPrevote();
+        }
+        hold(digest, wpu);
 
         // CRITICAL (Delos-wfz7): Track this unit by (creator, height) for equivocation detection
-        unitsByCreatorHeight.get(decoded.creator()).put(decoded.height(), wpu);
+        heights.put(decoded.height(), digest);
 
         if (preunit.height() - 1 > round) {
             wpu.setState(State.WAITING_ON_ROUND);
             log.trace("Proposed, waiting: {} current round: {} on: {}", wpu, round, conf.logLabel());
-
-            // CRITICAL: Bound waitingForRound collection (Delos-v0k5)
-            if (waitingForRound.size() >= MAX_COLLECTION_SIZE) {
-                failed.add(digest);
-                log.warn("WaitingForRound collection exhausted ({} entries) - possible DoS attack on: {}",
-                         MAX_COLLECTION_SIZE, conf.logLabel());
-                return;
-            }
             waitingForRound.put(digest, wpu);
             return;
         }
 
         log.trace("Proposed: {} on: {}", wpu, conf.logLabel());
-        prevote(wpu);
+        prevoteThenCatchUp(wpu);
     }
 
     /**
-     * LIVENESS (Delos-vyai): Check for and cleanup stale waiting units.
-     *
-     * Byzantine nodes may withhold critical parent units to cause liveness failures.
-     * This method detects units that have been waiting beyond timeout threshold and
-     * removes them from the waiting queue.
-     *
-     * Liveness Guarantee:
-     * - Detects Byzantine withholding: units waiting > configured timeout
-     * - Removes stale units to prevent memory exhaustion
-     * - Logs timeout events for diagnosis
-     *
-     * Byzantine Safety:
-     * - Timeout NEVER compromises safety (signature verification still required)
-     * - Only removes from waiting queue (doesn't mark as valid/committed)
-     * - Conservative timeout (5s) prevents false positives from slow networks
-     *
-     * Should be called periodically (e.g., every 1 second) by consensus loop.
+     * Votes are good for ever, so those of an earlier epoch can be sent again. Taken here they would use up the share of
+     * the honest member which made them, and this member's own would never be evicted.
      */
-    public void runTimeoutCheck() {
-        writeLocked(() -> {
-            var now = System.currentTimeMillis();
-            var staleUnits = new ArrayList<Digest>();
+    private boolean ofAnotherEpoch(long unit) {
+        return PreUnit.decode(unit).epoch() != epoch;
+    }
 
-            // Find stale units
-            for (var entry : waiting.entrySet()) {
-                var waitingUnit = entry.getValue();
-                if (waitingUnit.isStaleAfterMillis(conf.unitTimeoutMillis())) {
-                    staleUnits.add(entry.getKey());
-                    log.warn(
-                    "LIVENESS TIMEOUT: Removing stale waiting unit {} after {}ms - possible Byzantine parent withholding on: {}",
-                    waitingUnit, conf.unitTimeoutMillis(), conf.logLabel());
-                }
-            }
+    /**
+     * Whether more members have committed the unit than can be faulty. An honest one among them saw a quorum prevote it,
+     * or was itself brought to it by one who had, so it is the one unit at its height which any honest member will
+     * output, and every honest member must. Each keeps its own commit to offer, so no one else is needed to get there.
+     */
+    private boolean committedByAnHonestMember(Digest digest) {
+        var committed = commits.get(digest);
+        return committed != null && committed.size() > toleranceLevel;
+    }
 
-            // Remove stale units
-            for (var hash : staleUnits) {
-                var staleUnit = waiting.remove(hash);
-                if (staleUnit != null) {
-                    // Also remove from waitingById if present
-                    waitingById.remove(staleUnit.id());
-                    // Also remove from waitingForRound if present
-                    waitingForRound.remove(hash);
-                    // Also remove from unitsByCreatorHeight
-                    var creatorMap = unitsByCreatorHeight.get(staleUnit.creator());
-                    if (creatorMap != null) {
-                        creatorMap.remove(staleUnit.height());
-                    }
-                }
-            }
+    /**
+     * Drop the unit held at a height where another has been committed. One which got further than this member's prevote
+     * is kept, whether it has since been output or failed: it had a quorum too, so there are more faulty members than this can stand.
+     */
+    private boolean giveWay(Digest held) {
+        var wpu = waiting.get(held);
+        if (wpu == null || (wpu.state() != State.PREVOTED && wpu.state() != State.WAITING_ON_ROUND)) {
+            return false;
+        }
+        remove(wpu);
+        return true;
+    }
 
-            return null;
-        });
+    /** Digests of different sizes can not be compared: one held among those of units would fail every later look-up */
+    private boolean namesAUnit(Digeste hash) {
+        return hash.getType() == conf.digestAlgorithm().digestCode()
+        && hash.getHashCount() == conf.digestAlgorithm().longLength();
+    }
+
+    /**
+     * Whether the unit has the shape every member gives its own. The signature covers the data, the heights, the control
+     * hash and the salt end to end without their lengths, so where these are not fixed the same signature is good for
+     * other contents, the bytes having moved from one to the next.
+     * <p>
+     * A unit names the one before it. If it could skip that, it would be output without it, and a unit citing the one
+     * skipped would be taken to have its parents, fail to find one, and never be tried again.
+     * <p>
+     * Without verifiers, which is for tests, only the heights are looked at.
+     */
+    private boolean wellFormed(PreUnit.preUnit unit) {
+        var heights = unit.crown().heights();
+        if (heights.length != conf.nProc() || Arrays.stream(heights).anyMatch(height -> height < -1)) {
+            return false;
+        }
+        return verifiers == null || heights[unit.creator()] == unit.height() - 1
+        && unit.salt().length == conf.digestAlgorithm().digestLength()
+        && unit.crown().controlHash().getAlgorithm() == conf.digestAlgorithm();
+    }
+
+    /** Whether the unit is too far on to be taken yet. It is not marked failed: it is taken if offered again in time */
+    private boolean beyondWindow(PreUnit.DecodedId unit) {
+        var creator = unit.creator();
+        while (dag.contains(id(firstMissing[creator], creator, epoch))) {
+            firstMissing[creator]++;
+        }
+        if (unit.height() < firstMissing[creator] + WINDOW) {
+            return false;
+        }
+        if (!deferred.get(creator)) {
+            deferred.set(creator);
+            log.info("Deferring units of creator: {} from height: {}, the first missing is: {} in epoch: {} on: {}",
+                     creator, unit.height(), firstMissing[creator], epoch, conf.logLabel());
+        }
+        log.trace("Deferred: {} first missing height: {} on: {}", unit, firstMissing[creator], conf.logLabel());
+        return true;
     }
 
     // Advance the state of the RBC by one round
@@ -772,8 +904,10 @@ public class Adder {
             }
         }
         ready.forEach(w -> {
+            // Once only: advanced again, it would look for its parents again and forget the children waiting for it
+            waitingForRound.remove(w.hash());
             log.trace("Advanced: {} clearing round: {} on: {}", w, round, conf.logLabel());
-            prevote(w);
+            prevoteThenCatchUp(w);
         });
     }
 
@@ -885,11 +1019,16 @@ public class Adder {
         return true;
     }
 
+    /** Room for all of them: a filter which is overfull claims votes this member lacks, and they are never sent */
+    private int votesToName(Map<Digest, ?> votes) {
+        return Math.max(conf.epochLength() * conf.nProc() * 4, votes.size());
+    }
+
     /**
      * Answer the bloom filter with the commits the receiver has
      */
     private Biff haveCommits() {
-        var n = conf.epochLength() * conf.nProc() * 4;
+        var n = votesToName(signedCommits);
         var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, 1.0 / ((double) n * 2.0));
         signedCommits.keySet().forEach(d -> bff.add(d));
         return bff.toBff();
@@ -899,7 +1038,7 @@ public class Adder {
      * Answer the bloom filter with the prevotes the receiver has
      */
     private Biff havePreVotes() {
-        var n = conf.epochLength() * conf.nProc() * 4;
+        var n = votesToName(signedPrevotes);
         var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, 1.0 / ((double) n * 2));
         signedPrevotes.keySet().forEach(d -> bff.add(d));
         return bff.toBff();
@@ -1020,7 +1159,7 @@ public class Adder {
      * Update the gossip builder with the missing units filtered by the supplied bloom filter indicating units already
      * known
      */
-    private void missing(BloomFilter<Digest> have, Missing.Builder builder) {
+    private void missing(BloomFilter<Digest> have, Missing.Builder builder, Room room) {
         var pus = new TreeMap<Digest, PreUnit_s>();
         dag.missing(have, pus);
         waiting.entrySet()
@@ -1028,7 +1167,23 @@ public class Adder {
                .filter(e -> !have.contains(e.getKey()))
                .filter(e -> !failed.contains(e.getKey()))
                .forEach(e -> pus.putIfAbsent(e.getKey(), e.getValue().serialized()));
-        pus.values().forEach(pu -> builder.addUnits(pu));
+        // The partner takes the WINDOW heights which follow what it has of a creator's chain, so of the units it lacks
+        // the others would only be sent again on the next exchange
+        var lowest = new HashMap<Short, TreeSet<Integer>>();
+        pus.values().forEach(pu -> {
+            var id = PreUnit.decode(pu.getId());
+            var heights = lowest.computeIfAbsent(id.creator(), c -> new TreeSet<>());
+            heights.add(id.height());
+            if (heights.size() > WINDOW) {
+                heights.pollLast();
+            }
+        });
+        Room.offer(pus.values(), pu -> {
+            var id = PreUnit.decode(pu.getId());
+            if (lowest.get(id.creator()).contains(id.height()) && room.forUnit(pu)) {
+                builder.addUnits(pu);
+            }
+        });
     }
 
     /**
@@ -1079,6 +1234,38 @@ public class Adder {
     }
 
     /**
+     * Prevote another member's unit, then act on the commits which came before it did. They are recorded, so none will
+     * come again to move the unit, and the prevotes for it may never reach a quorum here.
+     */
+    private void prevoteThenCatchUp(Waiting wpu) {
+        if (wpu.prevoteWithheld()) {
+            linkThenCommit(wpu); // taken only as an honest member had committed it
+            return;
+        }
+        prevote(wpu);
+        var committed = commits.get(wpu.hash());
+        if (wpu.state() == State.PREVOTED && committed != null && committed.size() > toleranceLevel) {
+            linkThenCommit(wpu);
+        }
+    }
+
+    /**
+     * Link the unit to its parents, then commit it if they are all output, else leave it waiting for them. A unit
+     * committed without being linked is never woken when they arrive, and no later vote moves it.
+     */
+    private void linkThenCommit(Waiting wpu) {
+        waitingById.put(wpu.id(), wpu);
+        checkParents(wpu);
+        checkIfMissing(wpu);
+        if (wpu.parentsOutput()) {
+            commit(wpu);
+        } else {
+            wpu.setState(State.WAITING_FOR_PARENTS);
+            log.trace("Waiting for parents: {} on: {}", wpu, conf.logLabel());
+        }
+    }
+
+    /**
      * registerMissing registers the fact that the given WaitingPreUnit needs an unknown unit with the given id.
      */
     private void registerMissing(long id, Waiting wp) {
@@ -1086,12 +1273,39 @@ public class Adder {
         log.trace("missing parent: {} for: {} on: {}", PreUnit.decode(id), wp, conf.logLabel());
     }
 
+    private void hold(Digest digest, Waiting wpu) {
+        waiting.put(digest, wpu);
+        prevoteCharges.release(digest); // the unit is here: what names it is bounded with the units
+        commitCharges.release(digest);
+    }
+
+    /** Forget the parents a unit which is gone was missing, so that no record of it outlives it */
+    private void forgetMissing(Waiting wp) {
+        if (wp.missingParents() == 0) {
+            return;
+        }
+        var heights = wp.pu().view().heights();
+        for (short creator = 0; creator < heights.length; creator++) {
+            var parentID = id(heights[creator], creator, wp.epoch());
+            var neededBy = missing.get(parentID);
+            if (neededBy != null && neededBy.remove(wp) && neededBy.isEmpty()) {
+                missing.remove(parentID);
+            }
+        }
+    }
+
+    private void forgetVotes(Digest digest) {
+        prevotes.remove(digest);
+        commits.remove(digest);
+        prevoteCharges.release(digest);
+        commitCharges.release(digest);
+    }
+
     private void remove(Waiting wpu) {
-        prevotes.remove(wpu.hash());
-        commits.remove(wpu.hash());
+        forgetVotes(wpu.hash());
         waiting.remove(wpu.hash());
         waitingForRound.remove(wpu.hash());
-        waitingById.remove(wpu.id());
+        waitingById.remove(wpu.id(), wpu);
     }
 
     private void removeFailed(Waiting wp) {
@@ -1099,6 +1313,7 @@ public class Adder {
         log.warn("Failed: {} on: {}", wp, conf.logLabel());
         failed.add(wp.hash());
         remove(wp);
+        forgetMissing(wp);
         for (var ch : wp.children()) {
             removeFailed(ch);
         }
@@ -1109,6 +1324,7 @@ public class Adder {
         log.warn("Failed: {} reason: {} on: {}", wp, failure, conf.logLabel());
         failed.add(wp.hash());
         remove(wp);
+        forgetMissing(wp);
         for (var ch : wp.children()) {
             removeFailed(ch);
         }
@@ -1155,7 +1371,7 @@ public class Adder {
      * CASCADE FAILURE RECOVERY (Delos-7p41): Process transient failures and promote
      * timed-out failures to permanent with cascade to children.
      *
-     * Should be called periodically (e.g., by the same mechanism as runTimeoutCheck).
+     * Nothing schedules this.
      *
      * Package-private for testing.
      */
@@ -1188,21 +1404,36 @@ public class Adder {
     /**
      * Provide the missing state from the receiver based on the supplied haves
      */
-    private void update(Have have, Missing.Builder builder) {
+    private void update(Have have, Missing.Builder builder, Room room) {
         final var cbf = BloomFilter.from(have.getHaveCommits());
+        var commits = new ArrayList<SignedCommit>();
         signedCommits.entrySet().forEach(e -> {
             if (!cbf.contains(e.getKey())) {
-                builder.addCommits(e.getValue());
+                commits.add(e.getValue());
             }
         });
         final var pbf = BloomFilter.from(have.getHavePreVotes());
+        var prevotes = new ArrayList<SignedPreVote>();
         signedPrevotes.entrySet().forEach(e1 -> {
             if (!pbf.contains(e1.getKey())) {
-                builder.addPrevotes(e1.getValue());
+                prevotes.add(e1.getValue());
             }
         });
+        // This member's own votes come first: the others' may be a faulty member's, made up to fill the room
+        for (var own : new boolean[] { true, false }) {
+            Room.offer(commits, c -> {
+                if (own == (c.getCommit().getSource() == conf.pid()) && room.forVote(c)) {
+                    builder.addCommits(c);
+                }
+            });
+            Room.offer(prevotes, p -> {
+                if (own == (p.getVote().getSource() == conf.pid()) && room.forVote(p)) {
+                    builder.addPrevotes(p);
+                }
+            });
+        }
         final BloomFilter<Digest> pubf = BloomFilter.from(have.getHaveUnits());
-        missing(pubf, builder);
+        missing(pubf, builder, room);
     }
 
     /**
@@ -1216,6 +1447,17 @@ public class Adder {
             return false;  // CRITICAL FIX: Fail-closed, not fail-open
         }
         var commit = c.getCommit();
+        if (!c.equals(SignedCommit.newBuilder()
+                                  .setCommit(Commit.newBuilder()
+                                                   .setUnit(commit.getUnit())
+                                                   .setSource(commit.getSource())
+                                                   .setHash(Digest.from(commit.getHash()).toDigeste()))
+                                  .setSignature(JohnHancock.from(c.getSignature()).toSig())
+                                  .build())) {
+            log.warn("Refusing commit with more in it than a vote, from source: {} on: {}", commit.getSource(),
+                     conf.logLabel());
+            return false;
+        }
         var source = commit.getSource();
         if (source < 0 || source >= verifiers.length) {
             log.warn("Invalid commit source: {} (verifiers length: {}) on: {}", source, verifiers.length,
@@ -1229,7 +1471,7 @@ public class Adder {
         }
         var signature = JohnHancock.from(c.getSignature());
         final long startVerify = System.nanoTime();
-        var valid = verifier.verify(signature, commit.toByteString());
+        var valid = verifier.verify(signature, COMMIT, commit.toByteString());
         final long verifyTimeUs = (System.nanoTime() - startVerify) / 1000;
         if (!valid) {
             log.warn("Invalid commit signature from source: {} signer algo: {} verifier: {} on: {}",
@@ -1251,6 +1493,17 @@ public class Adder {
             return false;  // CRITICAL FIX: Fail-closed, not fail-open
         }
         var vote = pv.getVote();
+        if (!pv.equals(SignedPreVote.newBuilder()
+                                    .setVote(PreVote.newBuilder()
+                                                    .setUnit(vote.getUnit())
+                                                    .setSource(vote.getSource())
+                                                    .setHash(Digest.from(vote.getHash()).toDigeste()))
+                                    .setSignature(JohnHancock.from(pv.getSignature()).toSig())
+                                    .build())) {
+            log.warn("Refusing prevote with more in it than a vote, from source: {} on: {}", vote.getSource(),
+                     conf.logLabel());
+            return false;
+        }
         var source = vote.getSource();
         if (source < 0 || source >= verifiers.length) {
             log.warn("Invalid prevote source: {} (verifiers length: {}) on: {}", source, verifiers.length,
@@ -1264,7 +1517,7 @@ public class Adder {
         }
         var signature = JohnHancock.from(pv.getSignature());
         final long startVerify = System.nanoTime();
-        var valid = verifier.verify(signature, vote.toByteString());
+        var valid = verifier.verify(signature, PREVOTE, vote.toByteString());
         final long verifyTimeUs = (System.nanoTime() - startVerify) / 1000;
         if (!valid) {
             log.warn("Invalid prevote signature from source: {} signer algo: {} verifier: {} on: {}",
@@ -1275,13 +1528,18 @@ public class Adder {
         return valid;
     }
 
+    /**
+     * A unit has a quorum of parents on the level below it, and no parent above that level. A dealing unit has none at
+     * all. The Creator makes no other unit, and one that has fewer can be built without having heard of a unit that a
+     * quorum voted for.
+     */
     private boolean validateParents(Waiting wp) {
         int count = parentsOnPreviousLevel(wp.pu());
-        int minimumTrusted = 2 * threshold;
-        boolean result = count > minimumTrusted;
+        var heights = wp.pu().view().heights();
+        boolean result = count >= quorum && Arrays.stream(heights).allMatch(h -> h < wp.height());
         if (!result) {
-            log.error("Failed validation: {} expected: {} found: {} heights: {} on: {}", wp, count, minimumTrusted + 1,
-                      wp.pu().view().heights(), conf.logLabel());
+            log.error("Failed validation: {} expected: {} found: {} heights: {} on: {}", wp, quorum, count, heights,
+                      conf.logLabel());
         }
         return result;
     }
@@ -1295,6 +1553,48 @@ public class Adder {
         COMMITTED, FAILED, OUTPUT, PREVOTED, PROPOSED, WAITING_FOR_PARENTS, WAITING_ON_ROUND
     }
 
+    /** A creator was found to have signed two units for one height */
+    private static final class Equivocation extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        private Equivocation(String message) {
+            super(message);
+        }
+    }
+
     public record Signed<T>(Digest hash, T signed) {
+    }
+
+    /** The digests charged to each member, of at most its share */
+    private static final class Charges {
+        private final Map<Digest, Short> charged = new HashMap<>();
+        private final int[]              count;
+        private final int                share;
+
+        private Charges(int members, int share) {
+            this.count = new int[members];
+            this.share = share;
+        }
+
+        private boolean charge(Digest digest, short member) {
+            if (count[member] >= share) {
+                return false;
+            }
+            count[member]++;
+            charged.put(digest, member);
+            return true;
+        }
+
+        private void clear() {
+            charged.clear();
+            Arrays.fill(count, 0);
+        }
+
+        private void release(Digest digest) {
+            var member = charged.remove(digest);
+            if (member != null) {
+                count[member]--;
+            }
+        }
     }
 }

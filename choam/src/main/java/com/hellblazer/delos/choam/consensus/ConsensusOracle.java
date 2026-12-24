@@ -56,7 +56,18 @@ public interface ConsensusOracle {
      * <p>
      * This is typically called when the system is shutting down or transitioning to a new view.
      * Implementations should flush any pending consensus state and ensure clean termination.
+     *
+     * @param epoch the epoch which is the last: its last preblock says so
      */
+    void completeIt(int epoch);
+
+    /**
+     * The current epoch of the consensus, and any after it, is the last.
+     *
+     * @deprecated the next epoch may be open by the time the caller decides: use {@link #completeIt(int)} and name the
+     * one meant
+     */
+    @Deprecated
     void completeIt();
 
     /**

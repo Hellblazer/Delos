@@ -351,6 +351,19 @@ class CredentialValidatorTest {
     }
 
     @Test
+    void testCountValidSignatures_repeatedSignerCountsOnce() {
+        var testData = ByteString.copyFromUtf8("test data for signing");
+        var signature = MemberSignature.newBuilder()
+                                        .setId(localMemberId.toDigeste())
+                                        .setSignature(testMember.sign(testData).toSig())
+                                        .build();
+
+        var count = validator.countValidSignatures(Collections.nCopies(3, signature), Set.of(localMemberId), testData);
+
+        assertEquals(1, count, "A member is counted once, however often its signature is listed");
+    }
+
+    @Test
     void testCountValidSignatures_validSignature() {
         // Create a valid signature using the test member
         var testData = ByteString.copyFromUtf8("test data for signing");

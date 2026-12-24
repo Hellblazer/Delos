@@ -12,34 +12,19 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
           distribution: 'graalvm'
-          cache: 'maven'
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Restore Maven cache from previous builds
-        id: cache-restore
-        uses: actions/cache/restore@v4
+      - uses: ./.github/actions/maven-build
         with:
-          path: |
-            ~/.m2/repository
-          key: delos-maven-${{ github.sha }}
-          restore-keys: |
-            delos-maven-${{ github.ref }}-
-            delos-maven-refs/heads/main-
-            delos-maven-
-      - name: Install h2-deterministic (required shaded dependency)
-        run: ./mvnw -batch-mode install -DskipTests -pl h2-deterministic
-      - name: Compile all modules
-        run: ./mvnw -batch-mode -T4 clean install -DskipTests --file pom.xml
-      - name: Save Maven cache after compile
-        if: steps.cache-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.m2/repository
-          key: delos-maven-${{ github.sha }}
+          compile: 'true'
 
   test-units:
     needs: compile
@@ -47,29 +32,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
           distribution: 'graalvm'
-          cache: 'maven'
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Restore Maven cache from compile job
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.m2/repository
-          key: delos-maven-${{ github.sha }}
-          restore-keys: |
-            delos-maven-${{ github.ref }}-
-            delos-maven-refs/heads/main-
-            delos-maven-
-          fail-on-cache-miss: false
-      - name: Rebuild if cache missed
-        run: |
-          if [ ! -d ~/.m2/repository/com/hellblazer/delos/memberships ]; then
-            echo "Cache miss detected - rebuilding dependencies"
-            ./mvnw -batch-mode -T4 install -DskipTests --file pom.xml
-          fi
+      - uses: ./.github/actions/maven-build
       # VSockTest binds VMADDR_CID_LOCAL, which fails with EADDRNOTAVAIL unless
       # the vsock_loopback transport is loaded. The runner image does not load it.
       - name: Load the vsock loopback transport
@@ -85,29 +58,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
           distribution: 'graalvm'
-          cache: 'maven'
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Restore Maven cache from compile job
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.m2/repository
-          key: delos-maven-${{ github.sha }}
-          restore-keys: |
-            delos-maven-${{ github.ref }}-
-            delos-maven-refs/heads/main-
-            delos-maven-
-          fail-on-cache-miss: false
-      - name: Rebuild if cache missed
-        run: |
-          if [ ! -d ~/.m2/repository/com/hellblazer/delos/ethereal ]; then
-            echo "Cache miss detected - rebuilding dependencies"
-            ./mvnw -batch-mode -T4 install -DskipTests --file pom.xml
-          fi
+      - uses: ./.github/actions/maven-build
       - name: Test CHOAM (excluding stress and performance tests via @Tag)
         run: |
           CI=true ./mvnw -batch-mode test -pl choam -DexcludedTestGroups='stress,performance' --file pom.xml
@@ -119,29 +80,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
           distribution: 'graalvm'
-          cache: 'maven'
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Restore Maven cache from compile job
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.m2/repository
-          key: delos-maven-${{ github.sha }}
-          restore-keys: |
-            delos-maven-${{ github.ref }}-
-            delos-maven-refs/heads/main-
-            delos-maven-
-          fail-on-cache-miss: false
-      - name: Rebuild if cache missed
-        run: |
-          if [ ! -d ~/.m2/repository/com/hellblazer/delos/fireflies ]; then
-            echo "Cache miss detected - rebuilding dependencies"
-            ./mvnw -batch-mode -T4 install -DskipTests --file pom.xml
-          fi
+      - uses: ./.github/actions/maven-build
       - name: Test Consensus (fireflies + ethereal, excluding stress tests via @Tag)
         run: |
           CI=true ./mvnw -batch-mode test -pl fireflies -DexcludedTestGroups='stress,performance' --file pom.xml
@@ -153,29 +102,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - uses: graalvm/setup-graalvm@v1
         with:
           java-version: '25'
           distribution: 'graalvm'
-          cache: 'maven'
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Restore Maven cache from compile job
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.m2/repository
-          key: delos-maven-${{ github.sha }}
-          restore-keys: |
-            delos-maven-${{ github.ref }}-
-            delos-maven-refs/heads/main-
-            delos-maven-
-          fail-on-cache-miss: false
-      - name: Rebuild if cache missed
-        run: |
-          if [ ! -d ~/.m2/repository/com/hellblazer/delos/stereotomy ]; then
-            echo "Cache miss detected - rebuilding dependencies"
-            ./mvnw -batch-mode -T4 install -DskipTests --file pom.xml
-          fi
+      - uses: ./.github/actions/maven-build
       - name: Test Identity (KERI stack + examples, excluding stress/performance tests via @Tag)
         run: |
           CI=true ./mvnw -batch-mode test -pl stereotomy,thoth,gorgoneion,gorgoneion-client,stereotomy-services,delphinius -DexcludedTestGroups='stress,performance' --file pom.xml

@@ -125,8 +125,8 @@ public class PreUnitSignatureVerificationTest {
         // Propose the forged unit - should be rejected
         adder.propose(unit.hash(), forgedPreUnit_s);
 
-        // Verify unit was rejected (it should be in failed set)
-        assertTrue(failedSet.contains(unit.hash()), "Forged unit should be rejected and in failed set");
+        // Verify unit was rejected
+        assertRefusedButNotForGood(unit);
     }
 
     /**
@@ -151,7 +151,7 @@ public class PreUnitSignatureVerificationTest {
         adder.propose(unit.hash(), unsignedPreUnit_s);
 
         // Verify unit was rejected
-        assertTrue(failedSet.contains(unit.hash()), "Unsigned unit should be rejected and in failed set");
+        assertRefusedButNotForGood(unit);
     }
 
     /**
@@ -180,7 +180,7 @@ public class PreUnitSignatureVerificationTest {
         adder.propose(unit.hash(), alteredPreUnit_s);
 
         // Verify unit was rejected (signature verification should fail because content changed)
-        assertTrue(failedSet.contains(unit.hash()), "Replay attack should be detected and rejected");
+        assertRefusedButNotForGood(unit);
     }
 
     /**
@@ -244,7 +244,13 @@ public class PreUnitSignatureVerificationTest {
         adder.propose(fakeUnit.hash(), preUnit_s);
 
         // Verify unit was rejected (invalid creator check happens before signature verification)
-        assertTrue(failedSet.contains(fakeUnit.hash()),
-                   "Unit from unknown creator should be rejected and in failed set");
+        assertFalse(adder.getWaiting().containsKey(fakeUnit.hash()), "Unit from unknown creator should be rejected");
+    }
+
+    /** The hash is that of the genuine signature, so the copy must not keep the genuine unit out */
+    private void assertRefusedButNotForGood(Unit unit) {
+        assertFalse(adder.getWaiting().containsKey(unit.hash()), "the bad copy was taken");
+        adder.propose(unit.hash(), unit.toPreUnit_s());
+        assertTrue(adder.getWaiting().containsKey(unit.hash()), "the genuine unit was refused after the bad copy");
     }
 }

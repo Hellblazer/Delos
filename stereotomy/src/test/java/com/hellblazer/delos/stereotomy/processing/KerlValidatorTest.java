@@ -388,6 +388,55 @@ class KerlValidatorTest {
         assertTrue(result, "With no witnesses, all endorsements are ignored");
     }
 
+    @Test
+    void testValidateWitnessEndorsementsUsesWitnessThreshold() throws Exception {
+        var witnesses = new java.util.ArrayList<java.security.KeyPair>();
+        var specification = com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification.newBuilder()
+                                                                                                    .setWitnessThreshold(
+                                                                                                    2);
+        for (int i = 0; i < 3; i++) {
+            var pair = com.hellblazer.delos.cryptography.SignatureAlgorithm.DEFAULT.generateKeyPair(secureRandom);
+            witnesses.add(pair);
+            specification.getWitnesses()
+                         .add(new com.hellblazer.delos.stereotomy.identifier.BasicIdentifier(pair.getPublic()));
+        }
+        var identifier = new StereotomyImpl(keyStore, kerl, secureRandom).newIdentifier(specification);
+        var state = kerl.getKeyState(identifier.getIdentifier());
+        var inception = kerl.getKeyEvent(identifier.getLastEstablishmentEvent());
+        assertEquals(2, state.getWitnessThreshold());
+
+        var message = inception.toKeyEvent_().toByteString();
+        var wrong = com.google.protobuf.ByteString.copyFromUtf8("some other event");
+        var validator = new KerlValidator(kerl);
+        for (int good = 0; good <= 3; good++) {
+            var endorsements = new HashMap<Integer, JohnHancock>();
+            for (int i = 0; i < good; i++) {
+                endorsements.put(i, sign(witnesses.get(i), message));
+            }
+            assertEquals(good >= 2, validator.validateWitnessEndorsements(state, inception, endorsements),
+                         good + " good, the rest missing");
+            for (int i = good; i < 3; i++) {
+                endorsements.put(i, sign(witnesses.get(i), wrong));
+            }
+            assertEquals(good >= 2, validator.validateWitnessEndorsements(state, inception, endorsements),
+                         good + " good, the rest invalid");
+        }
+
+        // a malformed signature does not stop the good ones from counting
+        var endorsements = new HashMap<Integer, JohnHancock>();
+        endorsements.put(0, new JohnHancock(com.hellblazer.delos.cryptography.SignatureAlgorithm.DEFAULT,
+                                            new byte[] { 1 }, org.joou.ULong.MIN));
+        endorsements.put(1, sign(witnesses.get(1), message));
+        assertFalse(validator.validateWitnessEndorsements(state, inception, endorsements));
+        endorsements.put(2, sign(witnesses.get(2), message));
+        assertTrue(validator.validateWitnessEndorsements(state, inception, endorsements));
+    }
+
+    private static JohnHancock sign(java.security.KeyPair pair, com.google.protobuf.ByteString message) {
+        return new com.hellblazer.delos.cryptography.Signer.SignerImpl(pair.getPrivate(), org.joou.ULong.MIN).sign(
+        message);
+    }
+
     // ==================== Constructor Safety Tests ====================
 
     @Test

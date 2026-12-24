@@ -111,9 +111,9 @@ public class RBCDeliveryGuaranteeTest {
     }
 
     /**
-     * Test threshold calculation for various network sizes.
+     * Test the fault bound for various network sizes.
      *
-     * threshold(n) = floor((n-1)/3) = maximum tolerable Byzantine nodes
+     * toleranceLevel(n, 3) = floor((n-1)/3) = maximum tolerable Byzantine nodes
      */
     @ParameterizedTest
     @CsvSource({
@@ -126,9 +126,9 @@ public class RBCDeliveryGuaranteeTest {
         "16, 5",  // (16-1)/3 = 5
     })
     void testThresholdCalculations(int nProc, int expectedF) {
-        var actualF = Dag.threshold(nProc);
+        var actualF = Config.toleranceLevel(nProc, 3);
         assertEquals(expectedF, actualF,
-            String.format("threshold(%d) should be %d", nProc, expectedF));
+            String.format("toleranceLevel(%d, 3) should be %d", nProc, expectedF));
     }
 
     /**
@@ -143,7 +143,7 @@ public class RBCDeliveryGuaranteeTest {
     void testLargeClusterRBCGuarantees() {
         var nProc = 16;
         var bias = 3;
-        var f = Dag.threshold(nProc); // Should be 5
+        var f = Config.toleranceLevel(nProc, bias); // Should be 5
 
         assertEquals(5, f, "n=16 should tolerate f=5 Byzantine nodes");
 
@@ -181,7 +181,7 @@ public class RBCDeliveryGuaranteeTest {
     void testByzantineCannotBlockDelivery() {
         var nProc = 10;
         var bias = 3;
-        var f = Dag.threshold(nProc); // f=3
+        var f = Config.toleranceLevel(nProc, bias); // f=3
 
         var config = Config.newBuilder()
             .setnProc((short) nProc)
@@ -219,7 +219,7 @@ public class RBCDeliveryGuaranteeTest {
     void testQuorumIntersectionProperty() {
         var nProc = 7;
         var bias = 3;
-        var f = Dag.threshold(nProc); // f=2
+        var f = Config.toleranceLevel(nProc, bias); // f=2
 
         var quorum = 2 * f + 1; // 5
 
@@ -284,7 +284,7 @@ public class RBCDeliveryGuaranteeTest {
     void testMinimumViableNetwork() {
         var nProc = 4;
         var bias = 3;
-        var f = Dag.threshold(nProc); // f=1
+        var f = Config.toleranceLevel(nProc, bias); // f=1
 
         assertEquals(1, f, "n=4 should tolerate f=1");
 

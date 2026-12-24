@@ -21,7 +21,6 @@ import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
 
 import org.junit.jupiter.api.*;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
@@ -42,10 +41,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @Tag("large")
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true")
-public class RegressionTestHarness {
+public class FirefliesRegressionTest {
 
-    private static final int CARDINALITY = 4;  // Reduced from 12 for faster bootstrap
+    private static final int CARDINALITY = 5;
     private static final int BIAS = 2;
     private static final double P_BYZ = 0.1;
     private static final long SEED = 42L;
@@ -323,7 +321,7 @@ public class RegressionTestHarness {
             v.start(() -> countdown.get().countDown(), gossipDuration, seeds));
         assertTrue(countdown.get().await(30, TimeUnit.SECONDS), "Views failed to start");
 
-        // Wait for stabilization (4-node cluster)
+        // Wait for all views to see every member
         var stable = Utils.waitForCondition(20_000, 500, () ->
             views.stream().allMatch(v -> v.getContext().activeCount() == CARDINALITY));
         assertTrue(stable, "Cluster failed to stabilize");

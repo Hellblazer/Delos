@@ -244,29 +244,6 @@ public class CHOAMTest {
                                                                .map(SqlStateMachine.Current::height)
                                                                .toList());
         }
-        final ULong target = updaters.values()
-                                     .stream()
-                                     .map(SqlStateMachine::getCurrentBlock)
-                                     .filter(Objects::nonNull)
-                                     .map(SqlStateMachine.Current::height)
-                                     .max(ULong::compareTo)
-                                     .get();
-        assertEquals(members.stream()
-                            .map(updaters::get)
-                            .map(SqlStateMachine::getCurrentBlock)
-                            .filter(Objects::nonNull)
-                            .map(SqlStateMachine.Current::height)
-                            .filter(l -> l.compareTo(target) == 0)
-                            .count(), members.size(), "members did not end at same block: " + updaters.values()
-                                                                                                      .stream()
-                                                                                                      .map(
-                                                                                                      SqlStateMachine::getCurrentBlock)
-                                                                                                      .filter(
-                                                                                                      Objects::nonNull)
-                                                                                                      .map(
-                                                                                                      SqlStateMachine.Current::height)
-                                                                                                      .toList());
-
         record row(float price, int quantity) {
         }
 

@@ -88,10 +88,19 @@ class EtherealConsensusOracleTest {
 
     @Test
     void testCompleteIt() {
+        oracle.completeIt(3);
+
+        verify(ethereal).completeIt(3);
+        verifyNoInteractions(gossip); // completeIt only affects ethereal
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void testCompleteItWithoutAnEpoch() {
         oracle.completeIt();
 
         verify(ethereal).completeIt();
-        verifyNoInteractions(gossip); // completeIt only affects ethereal
+        verifyNoInteractions(gossip);
     }
 
     @Test

@@ -365,7 +365,7 @@ public class View {
         Participant m = context.getMember(note.getId());
         if (m == null) {
             newMember = true;
-            if (!verify(note.getIdentifier(), note.getSignature(), note.getWrapped().getNote().toByteString())) {
+            if (!verify(note)) {
                 log.trace("invalid participant note from: {} on: {}", note.getId(), node.getId());
                 if (metrics != null) {
                     metrics.recordFilteredNote();
@@ -929,7 +929,7 @@ public class View {
      *
      * @param accusation
      */
-    private boolean add(AccusationWrapper accusation) {
+    boolean add(AccusationWrapper accusation) {
         Participant accuser = context.getMember(accusation.getAccuser());
         Participant accused = context.getMember(accusation.getAccused());
         if (accuser == null || accused == null) {
@@ -952,6 +952,13 @@ public class View {
         if (accused.isDisabled(accusation.getRingNumber())) {
             log.trace("Accusation discarded, Member: {} accused on disabled ring: {} by: {} on: {}", accused.getId(),
                       accusation.getRingNumber(), accuser.getId(), node.getId());
+            return false;
+        }
+
+        if (!verify(accuser.getIdentifier(), accusation.getSignature(),
+                    accusation.getWrapped().getAccusation().toByteString())) {
+            log.debug("Accusation discarded, accusation by: {} accused: {} signature invalid on: {}", accuser.getId(),
+                      accused.getId(), node.getId());
             return false;
         }
 
@@ -981,12 +988,6 @@ public class View {
             if (currentAccuser == null || !currentAccuser.equals(accuser)) {
                 if (currentAccuser == null || context.isBetween(accusation.getRingNumber(), currentAccuser, accuser,
                                                                 accused)) {
-                    if (!accused.verify(accusation.getSignature(),
-                                        accusation.getWrapped().getAccusation().toByteString())) {
-                        log.debug("Accusation discarded, accusation by: {} accused:{} signature invalid on: {}",
-                                  accuser.getId(), accused.getId(), node.getId());
-                        return false;
-                    }
                     accused.addAccusation(accusation);
                     pendingRebuttals.computeIfAbsent(accused.getId(), d -> roundTimers.schedule(() -> gc(accused),
                                                                                                 context.timeToLive()));
@@ -1113,7 +1114,7 @@ public class View {
         }) == svu;
     }
 
-    private boolean addJoin(SignedNote sn) {
+    boolean addJoin(SignedNote sn) {
         final var note = new NoteWrapper(sn, digestAlgo);
 
         if (!currentView().equals(note.currentView())) {
@@ -1136,6 +1137,11 @@ public class View {
 
         if (!validation.validate(note.getIdentifier())) {
             log.trace("Invalid join note from {} on: {}", note.getId(), node.getId());
+            return false;
+        }
+
+        if (!verify(note)) {
+            log.debug("Invalid join note, signature invalid from: {} on: {}", note.getId(), node.getId());
             return false;
         }
 
@@ -1702,6 +1708,13 @@ public class View {
                 metrics.recordShunnedGossip();
             }
         }
+    }
+
+    /**
+     * @return true if the note is signed by the identifier it names
+     */
+    boolean verify(NoteWrapper note) {
+        return verify(note.getIdentifier(), note.getSignature(), note.getWrapped().getNote().toByteString());
     }
 
     private boolean verify(SelfAddressingIdentifier identifier, JohnHancock signature, ByteString byteString) {

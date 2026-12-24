@@ -502,7 +502,12 @@ abstract public class UniKERL implements DigestKERL {
 
     @Override
     public KeyState getKeyState(Identifier identifier, ULong sequenceNumber) {
-        var result = dsl.select(EVENT.CURRENT_STATE)
+        var current = getKeyState(identifier);
+        if (current == null || sequenceNumber.compareTo(current.getSequenceNumber()) > 0) {
+            // anything stored beyond the current state has been superseded
+            return null;
+        }
+        var states = dsl.select(EVENT.CURRENT_STATE)
                         .from(EVENT)
                         .join(COORDINATES)
                         .on(EVENT.COORDINATES.eq(COORDINATES.ID))
@@ -510,19 +515,24 @@ abstract public class UniKERL implements DigestKERL {
                         .on(IDENTIFIER.PREFIX.eq(b64(identifier.toIdent())))
                         .where(COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
                         .and(COORDINATES.SEQUENCE_NUMBER.eq(sequenceNumber.toBigInteger()))
-                        .fetchOptional()
-                        .map(r -> {
-                            try {
-                                return new KeyStateImpl(decompress(r.value1()));
-                            } catch (InvalidProtocolBufferException e) {
-                                log.warn("Cannot decode key state for: {} sequence number: {}", identifier,
-                                         sequenceNumber, e);
-                                return null;
-                            }
-                        })
-                        .orElse(null);
-        log.info("Get key state for: {} sequence number: {} result: {}", identifier, sequenceNumber, result != null);
-        return result;
+                        .fetch();
+        if (states.size() > 1) {
+            // A rotation superseded an interaction at this sequence number: follow the log back from the current state
+            var coordinates = current.getCoordinates();
+            while (sequenceNumber.compareTo(coordinates.getSequenceNumber()) < 0) {
+                coordinates = getKeyEvent(coordinates).getPrevious();
+            }
+            return getKeyState(coordinates);
+        }
+        if (states.isEmpty()) {
+            return null;
+        }
+        try {
+            return new KeyStateImpl(decompress(states.getFirst().value1()));
+        } catch (InvalidProtocolBufferException e) {
+            log.warn("Cannot decode key state for: {} sequence number: {}", identifier, sequenceNumber, e);
+            return null;
+        }
     }
 
     @Override

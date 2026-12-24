@@ -123,6 +123,8 @@ public class EtherealTest {
         var verifiers = members.stream().map(m -> (com.hellblazer.delos.cryptography.Verifier) m).toArray(
         com.hellblazer.delos.cryptography.Verifier[]::new);
         var epochCountDown = new CountDownLatch(NPROC * expectedEpochs);
+        var current = new AtomicInteger[NPROC]; // the newest epoch each has opened
+        Arrays.setAll(current, _ -> new AtomicInteger());
         for (short i = 0; i < (short) NPROC; i++) {
             var level = new AtomicInteger();
             var ds = new SimpleDataSource();
@@ -139,6 +141,7 @@ public class EtherealTest {
                                               }
                                           }, ep -> {
                 epochCountDown.countDown();
+                current[pid].set(ep);
                 if (pid == 0) {
                     System.out.println("new epoch: " + ep);
                 }
@@ -169,7 +172,7 @@ public class EtherealTest {
             // CI: Add 3x multiplier for scheduler delays
             var epochTimeout = LARGE_TESTS ? 160 : (IS_CI ? 420 : 140);
             epochCountDown.await(epochTimeout, TimeUnit.SECONDS);
-            controllers.forEach(Ethereal::completeIt);
+            IntStream.range(0, controllers.size()).forEach(i -> controllers.get(i).completeIt(current[i].get()));
             var finishedTimeout = LARGE_TESTS ? 180 : (IS_CI ? 330 : 110);
             finished.await(finishedTimeout, TimeUnit.SECONDS);
         } finally {

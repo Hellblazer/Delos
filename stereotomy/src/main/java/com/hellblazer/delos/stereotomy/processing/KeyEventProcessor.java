@@ -14,7 +14,9 @@ import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.InceptionEvent;
+import com.hellblazer.delos.stereotomy.event.InteractionEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.RotationEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -22,6 +24,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiFunction;
 
 /**
@@ -55,6 +58,53 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         return verify(state, event, attachmentEvent.attachments());
     }
 
+    /**
+     * Decide whether an event may be appended to the log. An event extends an identifier from the identifier's current
+     * state: the controlling keys of an earlier state may have been rotated out, so an event chained to an earlier state
+     * is a fork, whatever its signature.
+     * <p>
+     * The one exception is recovery. A rotation may also chain to an earlier event if only interactions follow that
+     * event. It then supersedes those interactions, because the pre-committed next key outranks the key that signed
+     * them. An interaction supersedes nothing, and a rotation never supersedes a rotation.
+     *
+     * @param event the event to append
+     * @return the stored key state if this very event is already in the log, or empty if the event is new and may be
+     * processed
+     * @throws InvalidKeyEventException if the event conflicts with the log
+     */
+    public Optional<KeyState> admit(KeyEvent event) throws InvalidKeyEventException {
+        var coordinates = event.getCoordinates();
+        var algorithm = kerl.getDigestAlgorithm();
+        // Coordinates carry the digest of the prior event, so conflicting successors can share them
+        var existing = kerl.getKeyEvent(coordinates);
+        if (existing != null && existing.hash(algorithm).equals(event.hash(algorithm))) {
+            return Optional.of(kerl.getKeyState(coordinates));
+        }
+
+        var current = kerl.getKeyState(event.getIdentifier());
+        if (current == null) {
+            return Optional.empty();
+        }
+        if (event instanceof InceptionEvent) {
+            throw new InvalidKeyEventException("Identifier already has an inception event: " + coordinates);
+        }
+        if (current.getCoordinates().equals(event.getPrevious())) {
+            return Optional.empty();
+        }
+        var previous = kerl.getKeyState(event.getPrevious());
+        if (previous == null) {
+            // process() reports the missing event
+            return Optional.empty();
+        }
+        if (event instanceof RotationEvent && previous.getCoordinates().equals(event.getPrevious())
+        && previous.getLastEstablishmentEvent().equals(current.getLastEstablishmentEvent())) {
+            log.info("Rotation: {} supersedes the interactions up to: {}", coordinates, current.getCoordinates());
+            return Optional.empty();
+        }
+        throw new InvalidKeyEventException(
+        String.format("Event %s does not extend the current state %s", coordinates, current.getCoordinates()));
+    }
+
     public KeyState process(KeyEvent event) throws KeyEventProcessingException {
         KeyState previousState = null;
 
@@ -69,6 +119,23 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
     }
 
     public KeyState process(KeyState previousState, KeyEvent event) throws KeyEventProcessingException {
+        if (!(event instanceof InceptionEvent) && previousState != null && !event.getIdentifier()
+                                                                                 .equals(previousState.getIdentifier())) {
+            throw new InvalidKeyEventException(
+            String.format("Event %s is chained to another identifier: %s", event.getCoordinates(),
+                          previousState.getCoordinates()));
+        }
+        // Conflicting events can share coordinates, so the coordinates do not show which of them an interaction follows.
+        // Rotations are exempt: a replica that holds the wrong one of two interactions must still accept a rotation that
+        // directly follows them, which retires the key. Where another interaction came between, that is refused here, and
+        // the replica cannot take the rotation either.
+        if (event instanceof InteractionEvent && previousState != null && !previousState.getDigest()
+                                                                                        .equals(
+                                                                                        event.getPriorEventDigest())) {
+            throw new InvalidKeyEventException(
+            String.format("Event %s does not follow the stored event at %s", event.getCoordinates(),
+                          previousState.getCoordinates()));
+        }
 
         // Authenticate event signature before processing
         // NOTE: Inception events are authenticated through identifier validation, not signature authentication

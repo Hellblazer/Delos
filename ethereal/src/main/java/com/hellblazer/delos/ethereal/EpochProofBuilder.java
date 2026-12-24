@@ -18,7 +18,6 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.ethereal.proto.EpochProof;
 import com.hellblazer.delos.ethereal.proto.EpochProof.Builder;
 import com.hellblazer.delos.ethereal.proto.Proof;
-import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 
 /**
@@ -100,13 +99,15 @@ public interface EpochProofBuilder {
         }
     }
 
-    record sharesDB(Config conf, ConcurrentMap<Digest, ConcurrentMap<Short, Share>> data) {
+    record sharesDB(Config conf, ConcurrentMap<Proof, ConcurrentMap<Short, Share>> data) {
         /**
          * Add puts the share that signs msg to the storage. If there are enough shares (for that msg), they are
-         * combined and the resulting signature is returned. Otherwise, returns nil.
+         * combined and the resulting signature is returned. Otherwise, returns nil. Shares are counted by all of the
+         * message they sign: the one which completes a threshold supplies the proof put in the next dealing, so it must
+         * not differ from the others in any part.
          */
         JohnHancock add(DecodedShare decoded) {
-            Digest key = new Digest(decoded.proof.getMsg().getHash());
+            var key = decoded.proof.getMsg();
             var shares = data.computeIfAbsent(key, k -> new ConcurrentHashMap<>());
             log.trace("WTK current: {} threshold: {} on: {}", shares.size(), conf.WTKey().threshold(), conf.logLabel());
             if (decoded.share != null) {
@@ -160,6 +161,13 @@ public interface EpochProofBuilder {
             var share = decodeShare(u.data());
             if (share == null) {
                 log.debug("WTK cannot decode: {} data: {} on: {}", u, u.data(), conf.logLabel());
+                return null;
+            }
+            // A share counts for the member which sent it: the key may verify nothing, and one member could otherwise
+            // send as many as the threshold asks for
+            if (share.share() != null && share.share().owner() != u.creator()) {
+                log.warn("WTK share of: {} sent by: {} in: {} on: {}", share.share().owner(), u.creator(), u,
+                         conf.logLabel());
                 return null;
             }
             if (!conf.WTKey().verifyShare(share)) {

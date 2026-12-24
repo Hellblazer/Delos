@@ -21,6 +21,7 @@ import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -97,6 +98,8 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
     public KeyState append(KeyEvent event) {
         try {
             return complete(kel -> kel.append(event));
+        } catch (InvalidKeyEventException e) {
+            throw e;
         } catch (Throwable e) {
             log.error("Cannot complete append", e);
             return null;
@@ -112,6 +115,8 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         }
         try {
             return complete(kel -> kel.append(events));
+        } catch (InvalidKeyEventException e) {
+            throw e;
         } catch (Throwable e) {
             log.error("Cannot complete append", e);
             return null;
@@ -129,6 +134,8 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         }
         try {
             return complete(kel -> kel.append(events, attachments));
+        } catch (InvalidKeyEventException e) {
+            throw e;
         } catch (Throwable e) {
             log.error("Cannot complete append", e);
             return null;
@@ -237,6 +244,9 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
             @SuppressWarnings("unchecked")
             final var result = (T) kelSupplier.apply(func);
             return result;
+        } catch (InvalidKeyEventException e) {
+            // The log refused the event, and the caller has to know
+            throw e;
         } catch (Throwable t) {
             log.error("Error completing cache", t);
             return null;
