@@ -189,23 +189,6 @@ public class CommitteeValidationTest {
     }
 
     @Test
-    public void testValidatorsOf_legacyBehaviorWhenFlagDisabled() {
-        FeatureFlags.VERIFIER_VALIDATION.setEnabled(false);
-        try {
-            var reconfigure = createReconfigureWithoutConsensusKey(members.get(0));
-            var validators = Committee.validatorsOf(reconfigure, context, members.get(1).getId(), log);
-            assertNotNull(validators, "Should return validators map");
-            assertTrue(validators.containsKey(members.get(0)), "Should contain the member");
-            var verifier = validators.get(members.get(0));
-            assertEquals(Verifier.NO_VERIFIER, verifier,
-                        "Legacy behavior should use NO_VERIFIER");
-            log.info("✓ Test 5 passed: Legacy behavior preserved when flag disabled");
-        } finally {
-            FeatureFlags.VERIFIER_VALIDATION.setEnabled(false);
-        }
-    }
-
-    @Test
     public void testValidatorsOf_oneSeatWithoutKeyIsTolerated() {
         FeatureFlags.VERIFIER_VALIDATION.setEnabled(true);
         var reconfigure = createReconfigureWithoutConsensusKey(members.get(0));

@@ -64,7 +64,6 @@ public interface Committee {
         assert Dag.validate(reconfigure.getJoinsCount()) : "Reconfigure joins: %s is not BFT".formatted(
         reconfigure.getJoinsCount());
 
-        final boolean strictValidation = FeatureFlags.VERIFIER_VALIDATION.isEnabled();
         var validators = new HashMap<Member, Verifier>();
         int excluded = 0;
 
@@ -76,13 +75,10 @@ public interface Committee {
 
             if (vm.hasConsensusKey()) {
                 validators.put(memberKey, new DefaultVerifier(publicKey(vm.getConsensusKey())));
-            } else if (strictValidation) {
-                // Exclude validator without consensus key — no NO_VERIFIER bypass
+            } else {
                 log.warn("Validator {} missing consensus key, excluded from committee on: {}",
                          Digest.from(vm.getId()), member);
                 excluded++;
-            } else {
-                validators.put(memberKey, Verifier.NO_VERIFIER);
             }
         }
 

@@ -242,36 +242,23 @@ public class CommitteeIdentityValidationTest {
                      "Path 2 (identityValidatorsOf): must fail BFT check when excluding member");
     }
 
-    /**
-     * Integration test: BOTH NO_VERIFIER bypass paths return NO_VERIFIER when flag is OFF.
-     * Backward compatibility preserved when flag is disabled.
-     */
+    /** With the flag off, a member missing from the context gets NO_VERIFIER */
     @Test
-    public void testBothBypassPathsReturnNoVerifierWhenFlagDisabled() {
+    public void testIdentityPathReturnsNoVerifierWhenFlagDisabled() {
         // Explicitly disable
         FeatureFlags.VERIFIER_VALIDATION.setEnabled(false);
         assertFalse(FeatureFlags.VERIFIER_VALIDATION.isEnabled());
 
-        // Path 1: validatorsOf returns NO_VERIFIER for missing consensus key
-        var reconfigureNoKey = buildReconfigureWithMissingConsensusKey();
-        var validators1 = assertDoesNotThrow(
-                () -> Committee.validatorsOf(reconfigureNoKey, context,
-                                             members.get(0).getId(), log));
-        assertNotNull(validators1);
-        boolean hasNoVerifier1 = validators1.values().stream()
-                .anyMatch(v -> v == Verifier.NO_VERIFIER);
-        assertTrue(hasNoVerifier1, "Path 1: must return NO_VERIFIER when flag disabled");
-
-        // Path 2: identityValidatorsOf returns NO_VERIFIER for missing member
+        // identityValidatorsOf returns NO_VERIFIER for missing member
         var outsider = createMemberNotInContext(new SecureRandom());
         var reconfigureWithOutsider = buildReconfigureWithMember(outsider);
-        var validators2 = assertDoesNotThrow(
+        var validators = assertDoesNotThrow(
                 () -> Committee.identityValidatorsOf(reconfigureWithOutsider, context,
                                                      members.get(0).getId(), log));
-        assertNotNull(validators2);
-        boolean hasNoVerifier2 = validators2.values().stream()
+        assertNotNull(validators);
+        boolean hasNoVerifier = validators.values().stream()
                 .anyMatch(v -> v == Verifier.NO_VERIFIER);
-        assertTrue(hasNoVerifier2, "Path 2: must return NO_VERIFIER when flag disabled");
+        assertTrue(hasNoVerifier, "must return NO_VERIFIER when flag disabled");
     }
 
     // ---- helper methods ----
