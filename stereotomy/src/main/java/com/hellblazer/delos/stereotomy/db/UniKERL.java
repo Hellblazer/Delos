@@ -67,6 +67,7 @@ import static com.hellblazer.delos.utils.Utils.b64;
  */
 abstract public class UniKERL implements DigestKERL {
 
+    public static final String DIGEST_NONE_ENCODED = b64(Digest.NONE.getBytes());
     private static final Logger            log = LoggerFactory.getLogger(UniKERL.class);
     protected final      DigestAlgorithm   digestAlgorithm;
     protected final      DSLContext        dsl;

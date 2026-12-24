@@ -405,7 +405,7 @@ class KerlValidatorTest {
         var inception = kerl.getKeyEvent(identifier.getLastEstablishmentEvent());
         assertEquals(2, state.getWitnessThreshold());
 
-        var message = inception.getSignedBytes();
+        var message = com.google.protobuf.ByteString.copyFrom(inception.getSignedBytes());
         var wrong = com.google.protobuf.ByteString.copyFromUtf8("some other event");
         var validator = new KerlValidator(kerl);
         for (int good = 0; good <= 3; good++) {
