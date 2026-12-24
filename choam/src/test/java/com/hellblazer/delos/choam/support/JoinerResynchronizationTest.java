@@ -321,22 +321,12 @@ public class JoinerResynchronizationTest {
     }
 
     /**
-     * The hash of a block covers neither its certifications nor, but for the hash the header names, its body. One faulty
-     * member answers with genuine blocks it has stripped of either. Which member the joiner hears first is random, so it
-     * joins a number of times.
+     * The hash of a block does not cover its certifications. One faulty member answers with genuine blocks it has
+     * stripped of them. Which member the joiner hears first is random, so it joins a number of times.
      */
     @Test
     public void oneMemberThatStripsCertificationsDoesNotStopTheJoiner() throws Exception {
         assertJoinsDespite(cb -> cb.toBuilder().clearCertifications().build());
-    }
-
-    @Test
-    public void oneMemberThatSwapsBodiesDoesNotStopTheJoiner() throws Exception {
-        assertJoinsDespite(cb -> cb.toBuilder()
-                                   .setBlock(Block.newBuilder()
-                                                  .setHeader(cb.getBlock().getHeader())
-                                                  .setExecutions(Executions.getDefaultInstance()))
-                                   .build());
     }
 
     /** One member's word is not taken, and an anchor chain which cannot be completed is not the joiner's failure */

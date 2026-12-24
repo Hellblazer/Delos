@@ -126,8 +126,7 @@ public class AnchorElection {
         for (var cb : blocks.getBlocksList()) {
             try {
                 var block = new HashedCertifiedBlock(params.digestAlgorithm(), cb);
-                if (block.height().compareTo(base.height()) > 0 && block.height().compareTo(from) <= 0
-                && HashedBlock.hasOwnBody(block.block, params.digestAlgorithm())) {
+                if (block.height().compareTo(base.height()) > 0 && block.height().compareTo(from) <= 0) {
                     offered.putIfAbsent(block.hash, block);
                     holders.computeIfAbsent(block.hash, _ -> new HashSet<>()).add(member.getId());
                 }

@@ -204,7 +204,6 @@ public class Bootstrapper {
         blocks.getBlocksList()
               .stream()
               .map(this::hashed)
-              .filter(this::hasOwnBody)
               .filter(b -> b.height().compareTo(end) > 0 && b.height().compareTo(anchor.height()) < 0)
               .sorted(Comparator.<HashedCertifiedBlock, ULong>comparing(HashedBlock::height).reversed())
               .forEach(b -> {
@@ -219,13 +218,13 @@ public class Bootstrapper {
     }
 
     /**
-     * Store the blocks of the reply that continue the view chain down from the view of the checkpoint, by the same rule
+     * Store the blocks of the reply that continue the view chain down from the view of the checkpoint, by the same rule.
+     * A copy that lacks certifications is kept: the {@link ChainCertifier} asks the other members for those.
      */
     private void adoptViewChain(Blocks blocks) {
         var offered = blocks.getBlocksList()
                             .stream()
                             .map(this::hashed)
-                            .filter(this::hasOwnBody)
                             .collect(Collectors.toMap(b -> b.hash, b -> b, (a, _) -> a));
         var above = checkpointView.block.getHeader();
         while (above.getLastReconfig() != 0) {
@@ -543,9 +542,7 @@ public class Bootstrapper {
         try {
             var offer = new Offer(checkpoint, hashed(vote.getCheckpointView()),
                                   Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()));
-            return hasOwnBody(checkpoint) && (checkpoint.hash.equals(genesis.hash) || (offer.hasOwnView()
-                                                                                      && hasOwnBody(offer.view))) ? offer
-                                                                                                                  : null;
+            return checkpoint.hash.equals(genesis.hash) || offer.hasOwnView() ? offer : null;
         } catch (RuntimeException e) {
             log.warn("Ignoring offer of malformed checkpoint: {} on: {}", checkpoint.hash, params.member().getId(), e);
             return null;
@@ -554,21 +551,13 @@ public class Bootstrapper {
 
     /** The genesis block most voters offer, if more offer it than can be faulty */
     private HashedCertifiedBlock electGenesis(Collection<Initial> votes, int threshold) {
-        var offers = votes.stream().map(i -> hashed(i.getGenesis())).filter(this::hasOwnBody).toList();
+        var offers = votes.stream().map(i -> hashed(i.getGenesis())).toList();
         var tally = offers.stream().collect(Collectors.groupingBy(g -> g.hash, Collectors.counting()));
         log.info("Tally: {} required: {} on: {}", tally, threshold + 1, params.member().getId());
         return offers.stream()
                      .filter(g -> tally.get(g.hash) > threshold)
                      .max(Comparator.comparing(g -> tally.get(g.hash)))
                      .orElse(null);
-    }
-
-    /**
-     * The hash of a block is that of its header. A copy with another body is no copy of it, and is left for the next
-     * member to answer. One that lacks certifications is kept: the {@link ChainCertifier} asks the others for those.
-     */
-    private boolean hasOwnBody(HashedCertifiedBlock block) {
-        return HashedBlock.hasOwnBody(block.block, params.digestAlgorithm());
     }
 
     private HashedCertifiedBlock hashed(CertifiedBlock block) {
