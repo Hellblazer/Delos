@@ -62,7 +62,7 @@ services:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 12
       start_period: 60s
     deploy:
       resources:
@@ -99,7 +99,7 @@ services:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 12
       start_period: 60s
     deploy:
       resources:
@@ -133,7 +133,7 @@ services:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 12
       start_period: 60s
     deploy:
       resources:
@@ -167,7 +167,7 @@ services:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 12
       start_period: 60s
     deploy:
       resources:

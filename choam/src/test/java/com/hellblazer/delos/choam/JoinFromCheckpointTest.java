@@ -358,11 +358,11 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
-    /** The members have accepted a further checkpoint since the joiner picked its anchor */
+    /** The members have accepted a further checkpoint than the block the joiner heard of. It joins from the latest */
     @Test
-    public void anchoredBeforeCheckpointEveryVoterHasReached() {
+    public void heardOfABlockBeforeTheCheckpointEveryVoterHasReached() {
         joinAt(LATEST - 1);
-        assertReplayedFrom(PRECEDING);
+        assertReplayedFrom(LATEST);
     }
 
     @Test
@@ -553,44 +553,26 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
-    /** What is stored of the chain of one anchor must not stand in for the chain of the next */
-    @Test
-    public void forgetsTheChainOfARefusedAnchor() {
-        var below = forgedAnchor(block(LATEST + 1).certifiedBlock);
-        var forged = forgedAnchor(block(LATEST + 2).certifiedBlock).certifiedBlock.toBuilder();
-        forged.getBlockBuilder().getHeaderBuilder().setPrevious(below.hash.toDigeste());
-        var anchor = new HashedCertifiedBlock(ALGO, forged.build());
-        var served = new AtomicBoolean();
-        voters.values().forEach(v -> v.anchorChain = b -> {
-            // to a joiner that has no block below the forged anchor
-            if (!anchor.hash.equals(joiner.getBlockStore().hash(anchor.height()))) {
-                return b;
-            }
-            served.set(true);
-            return Blocks.newBuilder().addBlocks(below.certifiedBlock).build();
-        });
-        joinWith(List.of(anchor, block(LAST)));
-        assertReplayedFrom(LATEST);
-        assertTrue(served.get());
-    }
-
     /**
      * A bootstrap that was cancelled neither goes on to ask the members nor has a say in what becomes of the joiner. No
-     * member has the certifications the first one lacks.
+     * member has the certifications of a block until the first one is cancelled.
      */
     @Test
     public void cancelledBootstrapEnds() {
         gossipEvery(Duration.ofMillis(100));
-        var forged = forgedAnchor(block(LATEST + 1).certifiedBlock);
         var asked = new AtomicInteger();
+        var lacking = new AtomicBoolean(true);
+        voters.values().forEach(v -> v.anchorChain = b -> !lacking.get() ? b : each(b, cb ->
+        cb.getBlock().getHeader().getHeight() == LATEST + 1 ? cb.toBuilder().clearCertifications().build() : cb));
         voters.values().forEach(v -> v.requested = r -> {
             if (r.getFrom() == LATEST + 1 && r.getTo() == LATEST + 1) {
                 asked.incrementAndGet();
             }
         });
-        joinWith(List.of(forged));
+        joinWith(List.of(block(LATEST + 1)));
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() > 0), joiner.logState());
         joiner.recover(block(LAST));
+        lacking.set(false);
         var cancelled = asked.get();
         assertReplayedFrom(LATEST);
         assertTrue(asked.get() <= cancelled + 1, "asked: " + asked.get() + " when cancelled: " + cancelled);
@@ -852,6 +834,15 @@ public class JoinFromCheckpointTest {
     @Test
     public void failsWhenBlockBelowPendingNeverArrives() {
         uncertify(LATEST + 2);
+        // the members have none of the blocks above to join from
+        voters.values().forEach(v -> v.anchorChain = b -> Blocks.newBuilder()
+                                                                .addAllBlocks(b.getBlocksList()
+                                                                               .stream()
+                                                                               .filter(cb -> cb.getBlock()
+                                                                                               .getHeader()
+                                                                                               .getHeight() <= LATEST + 1)
+                                                                               .toList())
+                                                                .build());
         joinAt(LATEST + 1);
         assertFails(List.of(LATEST + 1L));
     }
@@ -1511,6 +1502,10 @@ public class JoinFromCheckpointTest {
         var forged = original.toBuilder();
         forged.getBlockBuilder().getHeaderBuilder().setBodyHash(ALGO.digest("forged").toDigeste());
         return forged.build();
+    }
+
+    private static Blocks each(Blocks original, UnaryOperator<CertifiedBlock> change) {
+        return Blocks.newBuilder().addAllBlocks(original.getBlocksList().stream().map(change).toList()).build();
     }
 
     private static Blocks forged(Blocks original) {

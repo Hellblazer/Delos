@@ -70,11 +70,6 @@ public class BlockChainStateHolder {
     private final BoundedPriorityBlockingQueue<HashedCertifiedBlock> pending;
 
     /**
-     * A block more members hold than can be faulty, for a joiner whose last attempt failed.
-     */
-    private final AtomicReference<HashedCertifiedBlock> electedAnchor = new AtomicReference<>();
-
-    /**
      * Head lock: protects multi-step blockchain operations.
      * Exposed publicly so callers can coordinate complex operations.
      * <p>
@@ -222,21 +217,6 @@ public class BlockChainStateHolder {
      */
     public HashedCertifiedBlock pollPending() {
         return pending.poll();
-    }
-
-    /**
-     * The block to synchronize from: the one the members were found to hold, if there is one, or else the next pending,
-     * which is only the word of whoever gossiped it.
-     *
-     * @return the block, or null if there is none
-     */
-    public HashedCertifiedBlock pollAnchor() {
-        var held = electedAnchor.getAndSet(null);
-        return held != null ? held : pending.poll();
-    }
-
-    public void setElectedAnchor(HashedCertifiedBlock anchor) {
-        electedAnchor.set(anchor);
     }
 
     /**

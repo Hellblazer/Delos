@@ -103,6 +103,7 @@ public class DelosNode {
     private View view;
     private CHOAM choam;
     private DynamicContext<Member> choamContext;
+    private volatile boolean foundersChosen = false;
     private MemKERL kerl;
     private PrometheusMeterRegistry prometheusRegistry;
     private HttpServer prometheusServer;
@@ -387,8 +388,10 @@ public class DelosNode {
                     activated++;
                 }
             }
-            log.info("Activated {} members in CHOAM context (genesis={})", activated, config.isGenesisNode());
+            log.info("Activated {} members in CHOAM context (genesis={}): {}", activated, config.isGenesisNode(),
+                     choamContext.active().map(Member::getId).sorted().toList());
         }
+        foundersChosen = true;
 
         // Start CHOAM
         choam.start();
@@ -642,10 +645,13 @@ public class DelosNode {
                 return;
             }
 
-            var status = running.get() ? "UP" : "DOWN";
-            var bytes = status.getBytes(StandardCharsets.UTF_8);
+            // Member nodes start when the kernel nodes are healthy. Were they in the view before each genesis node has
+            // chosen the members that form the chain, the genesis nodes would not all choose the same ones. The bootstrap
+            // node cannot wait: the kernel nodes start when it is healthy.
+            var up = running.get() && (config.nodeType() != NodeConfig.NodeType.KERNEL || foundersChosen);
+            var bytes = (up ? "UP" : "DOWN").getBytes(StandardCharsets.UTF_8);
 
-            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.sendResponseHeaders(up ? 200 : 503, bytes.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(bytes);
             }

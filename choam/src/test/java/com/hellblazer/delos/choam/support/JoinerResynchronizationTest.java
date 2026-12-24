@@ -32,6 +32,7 @@ import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.membership.Member;
@@ -59,6 +60,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.stream.IntStream;
@@ -274,6 +276,140 @@ public class JoinerResynchronizationTest {
         start(stale);
 
         assertSynchronized(stale, current);
+    }
+
+    /**
+     * Whoever gossips a block chooses its height, and members keep only checkpoints of what is far below. A block of
+     * low height, forged or genuine, must not make a joiner join there: it could never catch up.
+     */
+    @Test
+    public void joinsAtTheHeadWhenAForgedLowBlockIsGossiped() {
+        checkpoint();
+        for (var i = 0; i < 10; i++) {
+            produce(10);
+            checkpoint();
+        }
+        produce(3);
+        var forged = chain.getLastBlock().certifiedBlock.toBuilder();
+        forged.getBlockBuilder().getHeaderBuilder().setHeight(5);
+        assertReachesTheHead(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, forged.build()));
+    }
+
+    @Test
+    public void joinsAtTheHeadWhenAnOldCheckpointIsGossipedAgain() {
+        var old = checkpoint();
+        for (var i = 0; i < 5; i++) {
+            produce(10);
+            checkpoint();
+        }
+        produce(3);
+        assertReachesTheHead(old);
+    }
+
+    /** There are more blocks between checkpoints than a member looks through for one request */
+    @Test
+    public void joinsAtTheHeadWhenCheckpointsAreFarApart() {
+        checkpoint();
+        produce(2);
+        var stale = produce(1);
+        produce(150);
+        checkpoint();
+        produce(150);
+        checkpoint();
+        produce(130);
+        assertReachesTheHead(stale);
+    }
+
+    /** Another joining node would count it as held by this one */
+    @Test
+    public void servesNoBlockItOnlyHeardOf() {
+        var current = checkpoint();
+        produce(2);
+        var head = chain.getLastBlock();
+        var block = head.certifiedBlock.toBuilder();
+        block.getBlockBuilder()
+             .getHeaderBuilder()
+             .setHeight(head.height().longValue() + 3)
+             .setPrevious(DigestAlgorithm.DEFAULT.getOrigin().prefix("forged").toDigeste());
+        var forged = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, block.build());
+        var served = new AtomicBoolean();
+        var looked = new AtomicBoolean();
+        beforeSync = () -> {
+            var none = new BloomFilter.ULongBloomFilter(1L, 100, 0.00001);
+            var reply = joiner.fetchBlocks(BlockReplication.newBuilder()
+                                                           .setBlocksBff(none.toBff())
+                                                           .setFrom(current.height().longValue() + 100)
+                                                           .setTo(current.height().longValue() + 1)
+                                                           .build());
+            if (reply.getBlocksList()
+                     .stream()
+                     .anyMatch(cb -> new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, cb).hash.equals(forged.hash))) {
+                served.set(true);
+            }
+            looked.set(true);
+        };
+        start(forged);
+        assertTrue(Utils.waitForCondition(20_000, 10,
+                                          () -> joiner.getCurrentState() == Combine.Mercantile.OPERATIONAL),
+                   joiner.logState());
+        assertTrue(looked.get(), "asked while it joined");
+        assertFalse(served.get(), "serves a block it only heard of");
+        assertTrue(Utils.waitForCondition(10_000, 10, () -> head.height().equals(joiner.currentHeight())),
+                   "members: " + head.height() + " joiner: " + joiner.currentHeight());
+    }
+
+    /** Silence does not say that there is nothing above the checkpoint */
+    @Test
+    public void joinsAtTheHeadWhenNoMemberAnswersAtFirst() {
+        checkpoint();
+        var heard = produce(110);
+        var unanswered = new AtomicInteger(12);
+        serveBlocks = blocks -> {
+            if (unanswered.getAndDecrement() > 0) {
+                throw new IllegalStateException("not now");
+            }
+            return blocks;
+        };
+        assertReachesTheHead(heard);
+    }
+
+    /** No chain can be followed down from such a block. There can be any number of them */
+    @Test
+    public void blocksThatCannotBeReadDoNotStopTheJoiner() {
+        checkpoint();
+        produce(3);
+        var head = chain.getLastBlock();
+        var next = new AtomicInteger();
+        Runnable forge = () -> {
+            for (var height : new long[] { 2, head.height().longValue() + 10 + next.incrementAndGet() }) {
+                var block = head.certifiedBlock.toBuilder();
+                block.getBlockBuilder()
+                     .getHeaderBuilder()
+                     .setHeight(height)
+                     .setPrevious(Digeste.newBuilder().setType(99));
+                gossip(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, block.build()));
+            }
+        };
+        beforeSync = forge;
+        join();
+        forge.run();
+        joiner.start();
+        assertTrue(Utils.waitForCondition(30_000, 10, () -> head.height().equals(joiner.currentHeight())),
+                   joiner.logState());
+        assertEquals(0, joiner.asyncOperationState().getBootstrapRestarts());
+    }
+
+    private void assertReachesTheHead(HashedCertifiedBlock heard) {
+        start(heard);
+        assertTrue(Utils.waitForCondition(30_000, 10,
+                                          () -> joiner.getCurrentState() == Combine.Mercantile.OPERATIONAL),
+                   joiner.logState());
+        assertEquals(checkpoints.currentCheckpoint().hash, joiner.getCheckpointManager().currentCheckpoint().hash);
+        gossiping.set(true);
+        produce(5);
+        assertTrue(Utils.waitForCondition(10_000, 10,
+                                          () -> chain.getLastBlock().height().equals(joiner.currentHeight())),
+                   "members: " + chain.getLastBlock().height() + " joiner: " + joiner.currentHeight());
     }
 
     @Test
@@ -728,7 +864,9 @@ public class JoinerResynchronizationTest {
             @Override
             public Initial sync(Synchronize request, Digest from) {
                 synchronized (JoinerResynchronizationTest.this) {
-                    anchorsAsked.add(request.getHeight());
+                    if (request.getHeight() != ULong.MAX.longValue()) { // not the vote for the latest checkpoint
+                        anchorsAsked.add(request.getHeight());
+                    }
                     beforeSync.run();
                     var initial = serveSync.apply(recovery.buildSyncState(request, from)).toBuilder();
                     if (faulty) {

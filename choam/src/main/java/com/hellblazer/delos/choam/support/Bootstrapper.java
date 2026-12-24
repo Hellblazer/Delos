@@ -241,9 +241,9 @@ public class Bootstrapper {
         }
     }
 
-    private void checkpointCompletion(int threshold, Offer elected) {
-        checkpoint = elected.checkpoint;
-        checkpointView = elected.view;
+    private void checkpointCompletion(int threshold, Votes.Offer elected) {
+        checkpoint = elected.checkpoint();
+        checkpointView = elected.view();
         // Stored before the state is assembled: the chain below the anchor ends on the checkpoint, and the view chain
         // starts from its view, and either may be complete before the state is. The votes elected the checkpoint, and
         // it names the view by hash, so neither depends on the state.
@@ -414,13 +414,13 @@ public class Bootstrapper {
             scheduleSample();
             return;
         }
-        var winner = genesis != null ? genesis : electGenesis(valid.values(), threshold);
+        var winner = genesis != null ? genesis : votes().electGenesis(valid.values(), threshold);
         if (winner == null) {
             log.debug("No genesis winner on: {}", params.member().getId());
             scheduleSample();
             return;
         }
-        var elected = electCheckpoint(winner, valid.values(), threshold);
+        var elected = votes().electCheckpoint(winner, valid.values(), threshold);
         if (elected == null && valid.values().stream().anyMatch(Initial::hasCheckpoint)) {
             log.info("No checkpoint has more than: {} votes of: {} on: {}", threshold, valid.size(),
                      params.member().getId());
@@ -429,14 +429,14 @@ public class Bootstrapper {
         }
         genesis = winner;
         decided = true;
-        log.info("Winner: {} checkpoint: {} on: {}", genesis.hash, elected == null ? null : elected.checkpoint.height(),
+        log.info("Winner: {} checkpoint: {} on: {}", genesis.hash, elected == null ? null : elected.checkpoint().height(),
                  params.member().getId());
         keep(genesis);
 
         ULong anchorTo;
         // A checkpoint in the genesis view is restored like any other. The members have collected the blocks below it, so
         // the state cannot be replayed from genesis.
-        boolean genesisBootstrap = elected == null || elected.checkpoint.height().equals(ULong.valueOf(0));
+        boolean genesisBootstrap = elected == null || elected.checkpoint().height().equals(ULong.valueOf(0));
         if (!genesisBootstrap) {
             checkpointCompletion(threshold, elected);
             anchorTo = checkpoint.height();
@@ -479,11 +479,6 @@ public class Bootstrapper {
         });
     }
 
-    /** The checkpoint the members have voted for, else the genesis block. Null if they have not, or not yet */
-    public HashedCertifiedBlock established() {
-        return checkpoint != null ? checkpoint : genesis;
-    }
-
     /**
      * End the attempt. Nothing has been handed over, so whatever went wrong, the node holds nothing it cannot discard
      * and the caller may try again from a later anchor.
@@ -509,56 +504,8 @@ public class Bootstrapper {
         store.put(block);
     }
 
-    /**
-     * The latest checkpoint that more voters vouch for than can be faulty, with its view. A voter vouches for the
-     * checkpoint it offers and, since that block names its predecessor by hash, for the one before it. Voters that have
-     * reached different checkpoints, one apart, therefore still agree on the earlier.
-     */
-    private Offer electCheckpoint(HashedCertifiedBlock genesis, Collection<Initial> votes, int threshold) {
-        var offers = votes.stream()
-                          .filter(Initial::hasCheckpoint)
-                          .filter(i -> genesis.hash.equals(hashed(i.getGenesis()).hash))
-                          .map(i -> offer(genesis, i))
-                          .filter(Objects::nonNull)
-                          .toList();
-        var tally = new HashMap<Digest, Integer>();
-        for (var offer : offers) {
-            tally.merge(offer.checkpoint.hash, 1, Integer::sum);
-            if (!offer.checkpoint.hash.equals(genesis.hash)) {
-                tally.merge(offer.preceding, 1, Integer::sum);
-            }
-        }
-        return offers.stream()
-                     .filter(o -> tally.get(o.checkpoint.hash) > threshold)
-                     .max(Comparator.comparing(o -> o.checkpoint.height()))
-                     .orElse(null);
-    }
-
-    /**
-     * What this vote offers, or null if that is not a checkpoint with its view. It is the word of one member, and no
-     * reason to fail.
-     */
-    private Offer offer(HashedCertifiedBlock genesis, Initial vote) {
-        var checkpoint = hashed(vote.getCheckpoint());
-        try {
-            var offer = new Offer(checkpoint, hashed(vote.getCheckpointView()),
-                                  Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()));
-            return checkpoint.hash.equals(genesis.hash) || offer.hasOwnView() ? offer : null;
-        } catch (RuntimeException e) {
-            log.warn("Ignoring offer of malformed checkpoint: {} on: {}", checkpoint.hash, params.member().getId(), e);
-            return null;
-        }
-    }
-
-    /** The genesis block most voters offer, if more offer it than can be faulty */
-    private HashedCertifiedBlock electGenesis(Collection<Initial> votes, int threshold) {
-        var offers = votes.stream().map(i -> hashed(i.getGenesis())).toList();
-        var tally = offers.stream().collect(Collectors.groupingBy(g -> g.hash, Collectors.counting()));
-        log.info("Tally: {} required: {} on: {}", tally, threshold + 1, params.member().getId());
-        return offers.stream()
-                     .filter(g -> tally.get(g.hash) > threshold)
-                     .max(Comparator.comparing(g -> tally.get(g.hash)))
-                     .orElse(null);
+    private Votes votes() {
+        return new Votes(params.digestAlgorithm(), params.member().getId());
     }
 
     private HashedCertifiedBlock hashed(CertifiedBlock block) {
@@ -745,15 +692,6 @@ public class Bootstrapper {
                 unobtainable(t);
                 viewChainSynchronized.completeExceptionally(t);
             }
-        }
-    }
-
-    /** The checkpoint and view one member answers with, and the hash of the checkpoint before it */
-    private record Offer(HashedCertifiedBlock checkpoint, HashedCertifiedBlock view, Digest preceding) {
-        /** Whether this is a checkpoint block, offered with the view its header names */
-        private boolean hasOwnView() {
-            return checkpoint.block.hasCheckpoint() && view.hash.equals(
-            Digest.from(checkpoint.block.getHeader().getLastReconfigHash()));
         }
     }
 

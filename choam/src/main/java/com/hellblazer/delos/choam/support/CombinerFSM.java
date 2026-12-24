@@ -61,7 +61,7 @@ public class CombinerFSM implements Combine {
         if (g != null) {
             return;
         }
-        HashedCertifiedBlock anchor = choam.blockChainState().pollAnchor();
+        HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
         if (anchor != null) {
             log.info("Synchronizing from anchor: {} on: {}", anchor.hash, choam.params().member().getId());
             choam.transitionsBootstrap(anchor);
@@ -80,7 +80,7 @@ public class CombinerFSM implements Combine {
         if (!choam.controlState().isStarted()) {
             return;
         }
-        HashedCertifiedBlock anchor = choam.blockChainState().pollAnchor();
+        HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
         if (anchor != null) {
             log.info("Synchronizing from anchor: {} on: {}", anchor.hash, choam.params().member().getId());
             choam.asyncOperationState().resetSyncAttempts();  // Reset attempts on successful anchor acquisition
