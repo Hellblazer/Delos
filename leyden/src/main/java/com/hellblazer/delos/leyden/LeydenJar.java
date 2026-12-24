@@ -107,16 +107,19 @@ public class LeydenJar {
         recon = new Reconciled();
         this.operationTimeout = operationTimeout;
         this.operationsFrequency = operationsFrequency;
+        // An operation asks its members in turn, so one that does not answer must leave time for the others
+        var answerTimeout = Duration.between(Instant.EPOCH, Instant.EPOCH.plus(operationTimeout))
+                                    .dividedBy(context.getRingCount() + 1);
         reconComms = communications.create(member, context.getId(), recon,
                                            ReconciliationService.class.getCanonicalName(),
                                            r -> new ReconciliationServer(r, communications.getClientIdentityProvider(),
-                                                                         metrics), c -> Reckoning.getCreate(c, metrics),
+                                                                         metrics), c -> Reckoning.getCreate(c, metrics, answerTimeout),
                                            Reckoning.getLocalLoopback(recon, member));
 
         borders = new Borders();
         binderComms = communications.create(member, context.getId(), borders, BinderService.class.getCanonicalName(),
                                             r -> new BinderServer(r, communications.getClientIdentityProvider(),
-                                                                  binderMetrics), c -> Bind.getCreate(c, binderMetrics),
+                                                                  binderMetrics), c -> Bind.getCreate(c, binderMetrics, answerTimeout),
                                             Bind.getLocalLoopback(borders, member));
         this.fpr = fpr;
         bottled = store.openMap(LEYDEN_JAR, new MVMap.Builder<Digest, Bound>().keyType(new DigestDatatype(algorithm))

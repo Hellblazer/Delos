@@ -303,6 +303,60 @@ public class LeydenJarTest {
         }
     }
 
+    /** One member that accepts calls and never answers does not keep the others from repairing and changing bindings */
+    @Test
+    public void aSilentMemberDoesNotStopTheOthers() throws Exception {
+        var silent = dhts.lastKey();
+        var release = new CountDownLatch(1);
+        var held = new CountDownLatch(1);
+        var lock = field(dhts.get(silent), "mvMapLock");
+        var holder = Thread.ofPlatform().daemon().start(() -> {
+            synchronized (lock) {
+                held.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        try {
+            assertTrue(held.await(10, TimeUnit.SECONDS));
+            routers.values().forEach(r -> r.start());
+            dhts.values().forEach(lj -> lj.start(Duration.ofMillis(5)));
+
+            var missed = new HashMap<Key, Member>();
+            for (int i = 0; missed.size() < 4; i++) {
+                var key = key("late-" + i);
+                var holders = holders(key);
+                if (!holders.contains(silent)) {
+                    for (var other : holders.subList(1, holders.size())) {
+                        ((BinderService) field(dhts.get(other), "borders")).bind(binding(key, "v"), other.getId());
+                    }
+                    missed.put(key, holders.getFirst());
+                }
+            }
+            assertTrue(Utils.waitForCondition(60_000, () -> missed.entrySet()
+                                                                  .stream()
+                                                                  .allMatch(e -> holds(e.getValue(), e.getKey()))));
+
+            var jar = dhts.firstEntry().getValue();
+            for (int i = 0, changed = 0; changed < 4; i++) {
+                var key = key("changed-" + i);
+                var holders = holders(key);
+                if (holders.contains(silent)) {
+                    changed++;
+                    jar.bind(binding(key, "v"));
+                    jar.unbind(key);
+                    assertTrue(holders.stream().filter(m -> !silent.equals(m)).noneMatch(m -> holds(m, key)));
+                }
+            }
+        } finally {
+            release.countDown();
+            holder.join(10_000);
+        }
+    }
+
     @Test
     public void onlyValidBindingsAreTakenFromReconciliation() throws Exception {
         var accepts = validator;

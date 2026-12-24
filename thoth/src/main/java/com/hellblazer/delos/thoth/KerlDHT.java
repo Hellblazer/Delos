@@ -29,6 +29,7 @@ import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled.ClosableKERL;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
@@ -71,6 +72,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.PrintStream;
+import java.nio.ByteBuffer;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -82,6 +84,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
 import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
@@ -699,7 +702,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         QuorumResponseTracker<KeyEvent_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
         var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
-        result = iter.voteAsync(link -> link.getKeyEvent(coordinates), this::nameOf,
+        result = iter.voteAsync(link -> link.getKeyEvent(coordinates), event -> nameOf(event, digestAlgorithm()),
                                 context.size() == 1 ? 1 : context.majority(), operationsFrequency, operationTimeout);
         return awaitQuorumRead(result, startNanos, "getKeyEvent", operation,
                                KeyEvent_.getDefaultInstance(), "Get key event failed");
@@ -707,16 +710,29 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
 
     /**
      * Members may hold copies of one event that differ in what its signature does not cover: whoever passed the event on
-     * can have changed that.
+     * can have changed that. The signature itself is part of the name unless it is known to be good, so that a copy
+     * with a bad one does not count as the event.
      */
-    private Object nameOf(KeyEvent_ event) {
-        record Name(EventCoordinates coordinates, EventCoordinates previous, Digest digest) {
+    static Object nameOf(KeyEvent_ event, DigestAlgorithm algorithm) {
+        record Name(EventCoordinates coordinates, EventCoordinates previous, Digest digest,
+                    List<ByteBuffer> signature) {
         }
         try {
             var e = ProtobufEventFactory.from(event);
-            return e == null ? event : new Name(e.getCoordinates(), e.getPrevious(), e.hash(digestAlgorithm()));
+            if (e == null) {
+                return event;
+            }
+            var signature = e.getAuthentication();
+            // the keys that sign an establishment event are its own. A log refuses more signatures than keys
+            var good = e instanceof EstablishmentEvent establishment
+            && signature.getBytes().length <= establishment.getKeys().size() && new Verifier.DefaultVerifier(
+            establishment.getKeys()).verify(establishment.getSigningThreshold(), signature, e.getSignedBytes());
+            return new Name(e.getCoordinates(), e.getPrevious(), e.hash(algorithm),
+                            good ? List.of() : Stream.of(signature.getBytes())
+                                                     .map(b -> ByteBuffer.wrap(b == null ? new byte[0] : b))
+                                                     .toList());
         } catch (RuntimeException e) {
-            log.debug("Unreadable event on: {}", member.getId(), e);
+            log.debug("Unreadable event", e);
             return event;
         }
     }
