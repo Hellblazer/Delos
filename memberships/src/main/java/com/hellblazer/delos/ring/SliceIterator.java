@@ -398,6 +398,12 @@ public class SliceIterator<Comm extends Link> {
                          Runnable onComplete, Duration frequency, Runnable failedMajority) {
         log.trace("Determining continuation for: <{}> final itr: {} allow: {} on: {}", label,
                   !currentIteration.hasNext(), allow, member.getId());
+        if (allow && onMajority != null && !majoritySucceed && tally.get() >= majority) {
+            // Checked before anything else: the last member asked may be the one that completes the majority
+            majoritySucceed = true;
+            log.debug("Obtained: {} majority of: {} tally: {} on: {}", current, label, tally.get(), member.getId());
+            onMajority.run();
+        }
         if (!currentIteration.hasNext() && allow) {
             if (failedMajority != null && !majorityFailed) {
                 if (tally.get() < majority) {
@@ -413,14 +419,6 @@ public class SliceIterator<Comm extends Link> {
                 onComplete.run();
             }
         } else if (allow) {
-            if (onMajority != null && !majoritySucceed) {
-                if (tally.get() >= majority) {
-                    majoritySucceed = true;
-                    log.debug("Obtained: {} majority of: {} tally: {} on: {}", current, label, tally.get(),
-                              member.getId());
-                    onMajority.run();
-                }
-            }
             log.trace("Proceeding for: <{}> on: {}", label, member.getId());
             try {
                 scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(proceed, log)), frequency.toNanos(),

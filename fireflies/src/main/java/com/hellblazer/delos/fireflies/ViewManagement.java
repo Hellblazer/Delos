@@ -700,7 +700,10 @@ public class ViewManagement {
                         view.scheduleViewChange(JOIN_STABILIZATION_ROUNDS);
                     }
                 },
-                t -> t.enjoin(join),
+                t -> {
+                    t.enjoin(join);
+                    return Boolean.TRUE; // enjoin returns nothing, so report that the call was made
+                },
                 (result, tally, _, _) -> {
                     // Count successful enjoin calls (no exception = success)
                     if (result.isPresent()) {

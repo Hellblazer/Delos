@@ -345,6 +345,10 @@ public class View {
      * @param ring
      */
     void accuse(Participant member, int ring, Throwable e) {
+        if (member.getId().equals(node.getId())) {
+            // A member alone in its view is its own successor, and fails to reach itself once its router is closed
+            return;
+        }
         if (member.isAccusedOn(ring) || member.isDisabled(ring)) {
             return; // Don't issue multiple accusations
         }
