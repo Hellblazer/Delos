@@ -185,13 +185,6 @@ abstract public class AbstractLifecycleTest {
 
     protected abstract int checkpointBlockSize();
 
-    /**
-     * @return what CHOAM executes the member's transactions with
-     */
-    protected TransactionExecutor executorFor(SigningMember member, SqlStateMachine machine) {
-        return machine.getExecutor();
-    }
-
     abstract protected byte disc();
 
     protected void post() throws Exception {
@@ -289,6 +282,11 @@ abstract public class AbstractLifecycleTest {
         }
     }
 
+    /** the executor that the member's CHOAM drives */
+    protected TransactionExecutor processor(SigningMember member, SqlStateMachine stateMachine) {
+        return stateMachine.getExecutor();
+    }
+
     protected void pre() throws Exception {
 
         final Duration timeout = Duration.ofSeconds(6);
@@ -367,7 +365,7 @@ abstract public class AbstractLifecycleTest {
                                                        .setCommunications(routers.get(m.getId()))
                                                        .setCheckpointer(wrap(up))
                                                        .setRestorer(up.getBootstrapper())
-                                                       .setProcessor(executorFor(m, up))
+                                                       .setProcessor(processor(m, up))
                                                        .build()));
     }
 

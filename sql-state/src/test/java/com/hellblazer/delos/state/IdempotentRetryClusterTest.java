@@ -125,7 +125,7 @@ public class IdempotentRetryClusterTest extends AbstractLifecycleTest {
     }
 
     @Override
-    protected TransactionExecutor executorFor(SigningMember member, SqlStateMachine machine) {
+    protected TransactionExecutor processor(SigningMember member, SqlStateMachine machine) {
         var executor = new KeyedExecutor(machine.getExecutor());
         executors.put(member, executor);
         return executor;
