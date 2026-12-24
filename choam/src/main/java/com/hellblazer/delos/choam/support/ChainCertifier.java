@@ -48,6 +48,7 @@ public class ChainCertifier {
     private static final Logger log          = LoggerFactory.getLogger(ChainCertifier.class);
     /* Rounds of asking the members, with nothing gained, before giving up */
     private static final int    MAX_ATTEMPTS = 5;
+    private static final int    MAX_RANGE    = 99;
 
     private final HashedCertifiedBlock                         anchor;
     private final Parameters                                   params;
@@ -92,8 +93,12 @@ public class ChainCertifier {
             log.warn("Asking for the certifications of: {} on: {}", lacking.keySet(), params.member().getId());
             fetch();
         }
-        return certified.thenApply(_ -> state.lastCheckpoint() != null ? state : new SynchronizedState(
-        stored(ULong.valueOf(0)), state.lastView(), null, null));
+        // as stored, with the certifications found
+        return certified.thenApply(_ -> state.lastCheckpoint() == null
+                                        ? new SynchronizedState(stored(ULong.valueOf(0)), state.lastView(), null, null)
+                                        : new SynchronizedState(state.genesis(), stored(state.lastView().height()),
+                                                                stored(state.lastCheckpoint().height()),
+                                                                state.checkpoint()));
     }
 
     /** Ask no more, and store nothing more */
@@ -114,6 +119,7 @@ public class ChainCertifier {
             var view = state.lastView().block;
             committee = committees.apply(view.hasGenesis() ? view.getGenesis().getInitialView() : view.getReconfigure());
             height = state.lastCheckpoint().height().add(1);
+            checkViews(state);
         }
         for (; height.compareTo(anchor.height()) <= 0; height = height.add(1)) {
             var next = stored(height);
@@ -121,6 +127,26 @@ public class ChainCertifier {
             if (next.block.hasReconfigure()) {
                 committee = committees.apply(next.block.getReconfigure());
             }
+        }
+    }
+
+    /**
+     * Find which of the checkpoint and the views below it are not certified: each view by the committee of the view below
+     * it, and the checkpoint by that of its view. The chain is hash linked down to the genesis block, whose hash the
+     * votes of the members established, so this leaves nothing on it to the word of those members.
+     */
+    private void checkViews(SynchronizedState state) {
+        var certified = state.lastCheckpoint();
+        var view = state.lastView();
+        while (true) {
+            var committee = committees.apply(
+            view.block.hasGenesis() ? view.block.getGenesis().getInitialView() : view.block.getReconfigure());
+            check(certified, committee::validate);
+            if (view.height().equals(ULong.valueOf(0))) {
+                return;
+            }
+            certified = view;
+            view = stored(ULong.valueOf(view.block.getHeader().getLastReconfig()));
         }
     }
 
@@ -147,6 +173,9 @@ public class ChainCertifier {
         }
         var from = lacking.lastKey();
         var to = lacking.firstKey();
+        if (from.subtract(to).compareTo(ULong.valueOf(MAX_RANGE)) > 0) {
+            to = from.subtract(MAX_RANGE); // views can be far apart, and a member looks through only so many heights
+        }
         var have = new BloomFilter.ULongBloomFilter(Entropy.nextBitsStreamLong(), params.bootstrap().maxViewBlocks() * 2,
                                                     params.combine().falsePositiveRate());
         for (var height = to; height.compareTo(from) < 0; height = height.add(1)) {
