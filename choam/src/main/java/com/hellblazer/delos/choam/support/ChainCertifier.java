@@ -172,7 +172,7 @@ public class ChainCertifier {
             return;
         }
         if (attempts.incrementAndGet() >= MAX_ATTEMPTS) {
-            certified.completeExceptionally(new IllegalStateException(
+            certified.completeExceptionally(new Bootstrapper.Unobtainable(
             "No member has the certifications of: %s below anchor: %s height: %s on: %s".formatted(lacking.keySet(),
                                                                                                    anchor.hash,
                                                                                                    anchor.height(),

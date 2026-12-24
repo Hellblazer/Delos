@@ -123,6 +123,7 @@ public class JoinFromCheckpointTest {
     private       ExecutorService                  executor;
     private       Router                           joinerRouter;
     private       CHOAM                            joiner;
+    private       HashedCertifiedBlock             offered;
 
     @BeforeEach
     public void before() throws Exception {
@@ -139,6 +140,7 @@ public class JoinFromCheckpointTest {
         params = Parameters.newBuilder()
                            .setGenesisViewId(ALGO.getOrigin())
                            .setGossipDuration(Duration.ofMillis(5))
+                           .setMaxSyncAttempts(3)
                            .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                      .setGossipDuration(Duration.ofMillis(5))
                                                                      .build());
@@ -292,7 +294,7 @@ public class JoinFromCheckpointTest {
     public void failsWhenAnchorDoesNotParse() {
         var anchor = block(LATEST + 2).certifiedBlock.toBuilder();
         anchor.getBlockBuilder().getHeaderBuilder().setPrevious(MALFORMED);
-        joinWith(List.of(new HashedCertifiedBlock(ALGO, anchor.build()), block(LAST)));
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, anchor.build())));
         assertFails(List.of());
     }
 
@@ -372,6 +374,36 @@ public class JoinFromCheckpointTest {
         forged.getBlockBuilder().getHeaderBuilder().setLastCheckpoint(PRECEDING);
         joinWith(List.of(new HashedCertifiedBlock(ALGO, forged.build())));
         assertFails(List.of());
+    }
+
+    /**
+     * Anyone can gossip a block, and the lowest the joiner has is its anchor. One that no member certifies, or that is
+     * not in the chain, or that does not parse, is discarded for a later block.
+     */
+    @Test
+    public void joinsFromLaterBlockWhenAnchorIsForged() {
+        var uncertified = block(LATEST + 1).certifiedBlock.toBuilder().clearCertifications();
+        uncertified.getBlockBuilder().getHeaderBuilder().setLastCheckpoint(PRECEDING);
+        joinFromLaterBlockThan(uncertified.build());
+    }
+
+    @Test
+    public void joinsFromLaterBlockWhenAnchorIsNotInTheChain() {
+        var unlinked = block(LATEST + 1).certifiedBlock.toBuilder();
+        unlinked.getBlockBuilder().getHeaderBuilder().setPrevious(ALGO.digest("forged").toDigeste());
+        joinFromLaterBlockThan(unlinked.build());
+    }
+
+    @Test
+    public void joinsFromLaterBlockWhenAnchorDoesNotParse() {
+        var malformed = block(LATEST + 1).certifiedBlock.toBuilder();
+        malformed.getBlockBuilder().getHeaderBuilder().setPrevious(MALFORMED);
+        joinFromLaterBlockThan(malformed.build());
+    }
+
+    private void joinFromLaterBlockThan(CertifiedBlock anchor) {
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, anchor), block(LATEST + 2), block(LAST)));
+        assertReplayedFrom(LATEST);
     }
 
     private void certifyGenesis() {
@@ -526,13 +558,7 @@ public class JoinFromCheckpointTest {
     @Test
     public void failsWhenPersistedGenesisIsNotThatOfTheMembers(@TempDir Path directory) {
         persist(directory, List.of(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock))));
-        params.setMaxSyncAttempts(3);
         joinAt(LATEST + 2);
-        // each abandoned attempt waits for a block to try again from, which the members' gossip keeps offering
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 100, () -> {
-            joiner.blockChainState().addPending(block(LAST));
-            return failed();
-        }), joiner.logState());
         assertFails(List.of());
     }
 
@@ -611,9 +637,8 @@ public class JoinFromCheckpointTest {
     }
 
     @Test
-    public void failsWhenAnchorHasForgedBody() {
-        joinWith(List.of(forgedBody(block(LATEST + 1)), block(LATEST + 2), block(LAST)));
-        assertFails(List.of());
+    public void joinsFromLaterBlockWhenAnchorHasForgedBody() {
+        joinFromLaterBlockThan(forgedBody(block(LATEST + 1)).certifiedBlock);
     }
 
     /** The first member asked for the blocks below the anchor answers with the genuine headers over other bodies */
@@ -710,9 +735,17 @@ public class JoinFromCheckpointTest {
         }
     }
 
+    /**
+     * An attempt which cannot get or verify what it needs is abandoned for another, from a later block. Keep offering the
+     * last block until the joiner has used its attempts.
+     */
     private void assertFails(List<Long> heights) {
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::failed),
-                   "Neither joined nor failed, applied: " + applied + " " + joiner.logState());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 100, () -> {
+            if (!failed()) {
+                joiner.blockChainState().addPending(offered);
+            }
+            return failed();
+        }), "Neither joined nor failed, applied: " + applied + " " + joiner.logState());
         assertEquals(heights, List.copyOf(applied));
     }
 
@@ -748,6 +781,7 @@ public class JoinFromCheckpointTest {
                                                                   .setRestorer(this::restore)
                                                                   .build()));
         blocks.forEach(b -> assertTrue(joiner.blockChainState().addPending(b)));
+        offered = blocks.getLast();
         joiner.start();
     }
 

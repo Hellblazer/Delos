@@ -138,9 +138,10 @@ public class Bootstrapper {
             log.debug("Synchronizing from: {} previous: {} on: {}", anchor.hash, anchor.getPrevious(),
                       params.member().getId());
         } catch (RuntimeException e) {
-            // Anyone can gossip such a block, and no chain can be followed down from it
-            sync.completeExceptionally(
-            new IllegalStateException("Anchor: %s names no previous block".formatted(anchor.hash), e));
+            // Anyone can gossip such a block, and no chain can be followed down from it. Failed from the scheduler, since
+            // the caller is still making the transition after which it can resynchronize
+            var failure = new Unobtainable("Anchor: %s names no previous block".formatted(anchor.hash));
+            scheduler.execute(() -> sync.completeExceptionally(failure));
             return sync;
         }
         scheduleSample();
