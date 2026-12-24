@@ -17,6 +17,7 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
 import com.hellblazer.delos.thoth.metrics.MicrometerKerlDhtMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -294,10 +295,12 @@ public class ByzantineFaultToleranceTest extends AbstractDhtTest {
     /**
      * Test that metrics add <1% latency overhead.
      * <p>
-     * Compares DHT operation latency with and without metrics enabled.
+     * Compares DHT operation latency with and without metrics enabled. The recording is not in the time taken, so what this
+     * measures is how evenly the machine runs the same operation: it fails under load.
      * </p>
      */
     @Test
+    @Tag("performance")
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void testMetricsOverhead() {
         var registry = new SimpleMeterRegistry();
