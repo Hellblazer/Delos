@@ -42,7 +42,7 @@ public class WaitingPerCreatorTest {
     public void twoMembersOfSevenCannotFillTheRoomAnHonestUnitWaitsIn() throws Exception {
         var node = new Node(7);
         var parents = node.roots();
-        Arrays.fill(parents, 0, 3, null); // cites the four members which flood nothing
+        Arrays.fill(parents, 1, 3, null); // cites a quorum: the five members which flood nothing
         var honest = node.unit(3, parents, 1);
         for (var byzantine : new int[] { 1, 2 }) {
             node.neverParented(byzantine, 1, 100).forEach(node::offer);
@@ -57,6 +57,7 @@ public class WaitingPerCreatorTest {
             node.offer(parents[member]);
             node.confirm(parents[member]);
         }
+        node.adder.produce(parents[0]);
         assertTrue(node.dag.contains(honest.hash()), "the honest unit was not output when its parents arrived");
     }
 
@@ -127,11 +128,20 @@ public class WaitingPerCreatorTest {
             node.confirm(roots[member]);
         }
         node.adder.produce(roots[0]);
-        node.adder.produce(node.unit(0, roots, 1));
+        var above = new Unit[4];
+        above[0] = node.unit(0, roots, 1);
+        node.adder.produce(above[0]);
+        for (var member = 2; member < 4; member++) {
+            above[member] = node.unit(member, roots, 1);
+            node.offer(above[member]);
+            node.confirm(above[member]);
+        }
 
-        var root = node.unit(1, new Unit[4], 0);
-        node.adder.propose(root.hash(), root.toPreUnit_s().toBuilder().setId(PreUnit.id(2, (short) 1, 0)).build());
-        node.confirm(root);
+        // at height 2 by its id, on the quorum at height 1 which the others make, with nothing of member 1 below it
+        var skipping = node.unit(1, above, 2);
+        node.adder.propose(skipping.hash(),
+                           skipping.toPreUnit_s().toBuilder().setId(PreUnit.id(2, (short) 1, 0)).build());
+        node.confirm(skipping);
         assertEquals(2, node.dag.maxView().heights()[1], "setup: the unit was not output");
 
         node.offer(chain.get(3));
@@ -266,21 +276,14 @@ public class WaitingPerCreatorTest {
         }
 
         /**
-         * Units of the creator at successive heights from {@code from}. The first of the chain is never sent, so none of
-         * them can be output unless a caller offers it.
+         * The creator's units at successive heights from {@code from}, each on every member's unit of the level below.
+         * The other members' units are never sent, so none above the first level can be output.
          */
         private List<Unit> neverParented(int creator, int from, int count) {
-            var parents = roots();
+            var levels = realDag(from + count - 1);
             var chain = new ArrayList<Unit>(count);
-            var unit = parents[creator];
-            for (var height = 0; height < from + count; height++) {
-                if (height > 0) {
-                    parents[creator] = unit;
-                    unit = unit(creator, parents, height);
-                }
-                if (height >= from) {
-                    chain.add(unit);
-                }
+            for (var height = from; height < from + count; height++) {
+                chain.add(levels[height][creator]);
             }
             return chain;
         }

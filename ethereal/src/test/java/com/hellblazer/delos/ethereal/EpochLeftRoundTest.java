@@ -142,5 +142,6 @@ public class EpochLeftRoundTest {
         deliver(units);
 
         assertArrayEquals(new int[] { -1, 4, 3, 3 }, heights());
+        assertEquals(3, adder.round()); // its units above that lack parents on any quorum, so the heights alone do not say
     }
 }

@@ -186,8 +186,7 @@ public class CombinedByzantineAttackTest {
         var withheldParent = createTestPreUnit(byzantineCreator, 1, currentEpoch, "withheld-parent");
 
         // Byzantine creates child referencing withheld parent
-        var childUnit = createTestPreUnitWithParents(byzantineCreator, 2, currentEpoch,
-            Map.of(byzantineCreator, 1), "child-unit");
+        var childUnit = createTestPreUnit(byzantineCreator, 2, currentEpoch, "child-unit");
 
         // Child arrives at honest node but parent missing (Byzantine withholding)
         adder0.propose(childUnit.hash(), childUnit.toPreUnit_s());
@@ -297,8 +296,7 @@ public class CombinedByzantineAttackTest {
         // Attack 2: Node 2 withholds parent (liveness attack)
         var withholder = (short) 2;
         var withheldParent = createTestPreUnit(withholder, 1, currentEpoch, "withheld");
-        var childWaiting = createTestPreUnitWithParents(withholder, 2, currentEpoch,
-            Map.of(withholder, 1), "child-waiting");
+        var childWaiting = createTestPreUnit(withholder, 2, currentEpoch, "child-waiting");
 
         adder0.propose(childWaiting.hash(), childWaiting.toPreUnit_s());
 
@@ -410,8 +408,7 @@ public class CombinedByzantineAttackTest {
         });
 
         // Attack 2: Withholding leaves the child waiting
-        var waitingChild = createTestPreUnitWithParents((short) 2, 2, currentEpoch,
-            Map.of((short) 2, 1), "withheld-recovery");
+        var waitingChild = createTestPreUnit((short) 2, 2, currentEpoch, "withheld-recovery");
         adder0.propose(waitingChild.hash(), waitingChild.toPreUnit_s());
 
         // Verify problematic state exists
@@ -445,36 +442,16 @@ public class CombinedByzantineAttackTest {
     // ===== Test Helper Methods =====
 
     /**
-     * Create a test PreUnit with specified parameters and unique data.
+     * Create a test PreUnit with specified parameters and unique data. Its parents are every creator's unit one height
+     * below it, its own among them; none of them is sent. A dealing unit has none.
      */
     private PreUnit createTestPreUnit(short creator, int height, int epoch, String data) {
-        var crown = new Crown(new int[N_PROC], Digest.NONE);
-        var signature = new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[64], ULong.MIN);
-
-        // Ensure unique hash by including all parameters in digest
-        var uniqueData = data + "-c" + creator + "-h" + height + "-e" + epoch;
-        var hash = DIGEST_ALGO.digest(uniqueData);
-
-        return new preUnit(creator, epoch, height, hash, crown,
-            ByteString.copyFromUtf8(data), signature, new byte[0]);
-    }
-
-    /**
-     * Create a test PreUnit with specified parent heights (for testing parent relationships).
-     */
-    private PreUnit createTestPreUnitWithParents(short creator, int height, int epoch,
-                                                   Map<Short, Integer> parents, String data) {
         var heights = new int[N_PROC];
-        Arrays.fill(heights, 0);
-
-        // Set parent heights
-        for (var entry : parents.entrySet()) {
-            heights[entry.getKey()] = entry.getValue();
-        }
-
+        Arrays.fill(heights, height - 1);
         var crown = new Crown(heights, Digest.NONE);
         var signature = new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[64], ULong.MIN);
 
+        // Ensure unique hash by including all parameters in digest
         var uniqueData = data + "-c" + creator + "-h" + height + "-e" + epoch;
         var hash = DIGEST_ALGO.digest(uniqueData);
 
