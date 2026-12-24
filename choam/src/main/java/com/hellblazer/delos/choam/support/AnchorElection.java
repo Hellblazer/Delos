@@ -46,7 +46,7 @@ public class AnchorElection {
     /* Rounds of asking the members for their latest checkpoint before giving up */
     private static final int    MAX_ATTEMPTS = 10;
     /* Rounds of asking for higher blocks while too few members answer to tell that there are none */
-    private static final int    MAX_ROUNDS   = 5;
+    private static final int    MAX_ROUNDS   = 10;
     /* The heights a member looks through for one request */
     private static final int    WINDOW       = 100;
     private static final ULong  LATEST       = ULong.MAX;
@@ -142,32 +142,40 @@ public class AnchorElection {
             schedule(this::vote);
             return;
         }
-        climb(checkpoint == null ? origin : checkpoint.checkpoint(), 1);
+        climb(checkpoint == null ? origin : checkpoint.checkpoint(), new HashMap<>(), 1);
     }
 
     /**
      * Look above a block that is held for a higher one that is. That none is found means that there is none only if
-     * enough members answered: a node that joins below the head may find the blocks between collected.
+     * enough members answered: a node that joins below the head may find the blocks between collected. The members are
+     * asked for the held block too, since one that has no chain, as when it is joining as well, also has nothing above.
+     *
+     * @param answers what members with the chain have answered about this block so far
      */
-    private void climb(HashedCertifiedBlock held, int round) {
+    private void climb(HashedCertifiedBlock held, Map<Member, Blocks> answers, int round) {
         var none = new BloomFilter.ULongBloomFilter(Entropy.nextBitsStreamLong(), WINDOW,
                                                     params.combine().falsePositiveRate());
-        var above = BlockReplication.newBuilder()
-                                    .setBlocksBff(none.toBff())
-                                    .setFrom(held.height().add(WINDOW).longValue())
-                                    .setTo(held.height().add(1).longValue())
-                                    .build();
-        ask(link -> link.fetchBlocks(above), (Map<Member, Blocks> answers) -> {
+        var fromHeld = BlockReplication.newBuilder()
+                                       .setBlocksBff(none.toBff())
+                                       .setFrom(held.height().add(WINDOW - 1).longValue())
+                                       .setTo(held.height().longValue())
+                                       .build();
+        ask(link -> link.fetchBlocks(fromHeld), (Map<Member, Blocks> latest) -> {
+            latest.forEach((member, blocks) -> {
+                if (blocks.getBlocksCount() > 0) {
+                    answers.put(member, blocks);
+                }
+            });
             var higher = highestHeld(held.height(), answers);
             var threshold = params.context().toleranceLevel();
             if (higher.isPresent()) {
-                climb(higher.get(), 1);
+                climb(higher.get(), new HashMap<>(), 1);
             } else if (answers.size() < 2 * threshold + 1 && round < MAX_ROUNDS) {
                 // Of 2t + 1 members, more than t are correct, and would have shown a block that all of them hold
-                climb(held, round + 1);
+                climb(held, answers, round + 1);
             } else if (answers.size() <= threshold) {
                 elected.completeExceptionally(new Bootstrapper.Unobtainable(
-                "Only %s members say what they hold above: %s".formatted(answers.size(), held.height())));
+                "Only %s members say what they hold from: %s".formatted(answers.size(), held.height())));
             } else {
                 log.info("Elected anchor: {} height: {} on: {}", held.hash, held.height(), params.member().getId());
                 elected.complete(held);
@@ -180,7 +188,7 @@ public class AnchorElection {
         var holders = new HashMap<Digest, Set<Member>>();
         answers.forEach((member, blocks) -> blocks.getBlocksList().forEach(cb -> {
             var block = new HashedCertifiedBlock(params.digestAlgorithm(), cb);
-            if (block.height().compareTo(floor) > 0 && block.height().compareTo(floor.add(WINDOW)) <= 0) {
+            if (block.height().compareTo(floor) > 0 && block.height().compareTo(floor.add(WINDOW)) < 0) {
                 offered.put(block.hash, block);
                 holders.computeIfAbsent(block.hash, _ -> new HashSet<>()).add(member);
             }

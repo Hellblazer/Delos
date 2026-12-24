@@ -373,6 +373,16 @@ public class JoinerResynchronizationTest {
         assertReachesTheHead(heard);
     }
 
+    /** A member that is joining as well holds no blocks, which does not say that there are none above the checkpoint */
+    @Test
+    public void joinsAtTheHeadWhenOtherJoinersAnswerFirst() {
+        checkpoint();
+        var heard = produce(110);
+        var joining = new AtomicInteger(12);
+        serveBlocks = blocks -> joining.getAndDecrement() > 0 ? Blocks.getDefaultInstance() : blocks;
+        assertReachesTheHead(heard);
+    }
+
     /** No chain can be followed down from such a block. There can be any number of them */
     @Test
     public void blocksThatCannotBeReadDoNotStopTheJoiner() {
