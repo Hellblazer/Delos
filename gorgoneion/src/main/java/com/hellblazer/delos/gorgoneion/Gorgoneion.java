@@ -54,6 +54,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.io.Closeable;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -1154,14 +1155,20 @@ public class Gorgoneion implements Closeable {
                 // 1. They came from credential validation which has its own BFT subset
                 // 2. Notarization just preserves who signed the nonce and validates their signatures
                 // 3. The enrollment phase will separately collect signatures from enrollment BFT members
-                // 4. What matters is: do these validators have valid signatures? Do we have majority?
-                var count = 0;
+                // 4. What matters is: are these validators members with valid signatures? Do we have majority?
+                var validators = new HashSet<Identifier>();
                 for (var validation : request.getValidations().getValidationsList()) {
                     try {
-                        if (new DefaultVerifier(
-                        parameters.kerl().getKeyState(EventCoordinates.from(validation.getValidator())).getKeys()).verify(
+                        var validator = EventCoordinates.from(validation.getValidator());
+                        if (!(validator.getIdentifier() instanceof SelfAddressingIdentifier id) || !context.isMember(
+                        id.getDigest())) {
+                            log.warn("Invalid notarization, validator: {} is not a member, for: {} from: {} on: {}",
+                                     validator.getIdentifier(), identifier, from, member.getId());
+                            continue;
+                        }
+                        if (new DefaultVerifier(parameters.kerl().getKeyState(validator).getKeys()).verify(
                         JohnHancock.from(validation.getSignature()), establishment.toKeyEvent_().toByteString())) {
-                            count++;
+                            validators.add(validator.getIdentifier());
                         } else {
                             log.warn("Invalid notarization, invalid validation signature for: {} from: {} on: {}", identifier, from,
                                      member.getId());
@@ -1171,6 +1178,7 @@ public class Gorgoneion implements Closeable {
                                  member.getId(), e);
                     }
                 }
+                var count = validators.size();
                 // Use CredentialValidator for consistent majority calculation
                 if (!credentialValidator.hasMajority(count)) {
                     log.warn("Invalid notarization, no majority: {} required: {} for: {} from: {} on: {}", count,

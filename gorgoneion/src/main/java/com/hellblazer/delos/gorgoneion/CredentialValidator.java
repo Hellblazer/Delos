@@ -17,6 +17,7 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -174,11 +175,11 @@ public class CredentialValidator {
      * @param signatures      list of member signatures to verify
      * @param expectedSigners set of digest IDs for expected BFT subset members
      * @param signedData      the data that was signed
-     * @return count of valid signatures
+     * @return count of distinct members with a valid signature
      */
     public int countValidSignatures(List<MemberSignature> signatures, Set<Digest> expectedSigners,
                                     ByteString signedData) {
-        int count = 0;
+        var counted = new HashSet<Digest>();
         for (var sig : signatures) {
             var id = Digest.from(sig.getId());
             var member = context.getMember(id);
@@ -191,9 +192,9 @@ public class CredentialValidator {
             if (!member.verify(JohnHancock.from(sig.getSignature()), signedData)) {
                 continue;
             }
-            count++;
+            counted.add(id);
         }
-        return count;
+        return counted.size();
     }
 
     /**
