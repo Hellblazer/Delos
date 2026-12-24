@@ -66,6 +66,12 @@ public class MockConsensusOracle implements ConsensusOracle {
     }
 
     @Override
+    @Deprecated
+    public void completeIt() {
+        completeIt(0);
+    }
+
+    @Override
     public Object processor() {
         return stubProcessor;
     }

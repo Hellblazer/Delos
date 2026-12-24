@@ -62,6 +62,15 @@ public interface ConsensusOracle {
     void completeIt(int epoch);
 
     /**
+     * The current epoch of the consensus, and any after it, is the last.
+     *
+     * @deprecated the next epoch may be open by the time the caller decides: use {@link #completeIt(int)} and name the
+     * one meant
+     */
+    @Deprecated
+    void completeIt();
+
+    /**
      * Get the consensus processor for gossip integration.
      * <p>
      * The returned object is the consensus engine's processor that gossip protocols use to

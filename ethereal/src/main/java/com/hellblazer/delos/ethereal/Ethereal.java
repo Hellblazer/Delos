@@ -188,6 +188,17 @@ public class Ethereal {
     }
 
     /**
+     * The current epoch, and any after it, is the last.
+     *
+     * @deprecated the next epoch may be open by the time the caller decides: use {@link #completeIt(int)} and name the
+     * one meant
+     */
+    @Deprecated
+    public void completeIt() {
+        completeIt(currentEpoch.get());
+    }
+
+    /**
      * Set what is told that an epoch begins, in the sequence of the preblocks: after the last of the epoch before and
      * before the first of this one. The constructor's newEpochAction is told when the epoch is opened, which for a
      * member which lags is sooner. Set before {@link #start}. It is called on a thread of the consensus, as the

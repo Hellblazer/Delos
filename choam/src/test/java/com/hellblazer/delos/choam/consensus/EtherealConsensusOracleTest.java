@@ -95,6 +95,15 @@ class EtherealConsensusOracleTest {
     }
 
     @Test
+    @SuppressWarnings("deprecation")
+    void testCompleteItWithoutAnEpoch() {
+        oracle.completeIt();
+
+        verify(ethereal).completeIt();
+        verifyNoInteractions(gossip);
+    }
+
+    @Test
     void testProcessor() {
         oracle.processor();
 

@@ -104,6 +104,12 @@ public class EtherealConsensusOracle implements ConsensusOracle {
     }
 
     @Override
+    @Deprecated
+    public void completeIt() {
+        ethereal.completeIt();
+    }
+
+    @Override
     public Object processor() {
         return ethereal.processor();
     }

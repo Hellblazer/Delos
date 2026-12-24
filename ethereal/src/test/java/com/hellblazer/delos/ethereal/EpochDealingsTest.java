@@ -408,6 +408,20 @@ public class EpochDealingsTest {
         assertEquals(List.of(0), cut.opened);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    @SuppressWarnings("deprecation")
+    public void completeItWithoutAnEpochNamesTheCurrentOne(int size) throws Exception {
+        var node = new Node(size, 0);
+        node.finishEpoch(0);
+
+        node.ethereal.completeIt();
+
+        var completedAt = Ethereal.class.getDeclaredField("completedAt");
+        completedAt.setAccessible(true);
+        assertEquals(1, completedAt.get(node.ethereal));
+    }
+
     /** Unchanged: a member which reaches the end of an epoch itself deals the next, and needs no one else to */
     @ParameterizedTest
     @ValueSource(ints = { 4, 7 })
