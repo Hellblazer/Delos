@@ -29,11 +29,8 @@ public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, Str
 
     private static final Logger log = LoggerFactory.getLogger(UnanimousVoter.class);
     private static final int DETERMINISTIC_VOTE_PREFIX = 10;
-    /**
-     * The first round, counted from the level of the candidate, whose common vote is UNPOPULAR. A timing unit is
-     * below every unit from this round on, which TimingRound relies on.
-     */
-    static final         int ZERO_VOTE_ROUND           = 3;
+    /** The first round, counted from the level of the candidate, whose common vote is UNPOPULAR */
+    private static final int ZERO_VOTE_ROUND           = 3;
     private static final int MAX_VOTE_MEMO_SIZE = 10_000;
 
     private record R(Vote vote, boolean finished) {}

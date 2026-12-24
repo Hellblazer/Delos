@@ -10,6 +10,7 @@ package com.hellblazer.delos.ethereal.linear;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,55 +22,46 @@ import com.hellblazer.delos.ethereal.Unit;
 /**
  * @param currentTU the timing unit of this round
  * @param level     the level of the timing unit
- * @param lastTUs   the timing units of the preceding rounds, newest first, at most
- *                  {@link UnanimousVoter#ZERO_VOTE_ROUND} of them
+ * @param ordered   the units ordered in this epoch, each with the level of the round that ordered it. The rounds of an
+ *                  epoch share it
  * @author hal.hildebrand
  *
  */
-public record TimingRound(Unit currentTU, int level, List<Unit> lastTUs) {
+public record TimingRound(Unit currentTU, int level, Map<Digest, Integer> ordered) {
 
     private static final Logger log = LoggerFactory.getLogger(TimingRound.class);
 
     @Override
     public String toString() {
-        return String.format("TimingRound [current: %s, level: %s, lastTUs: %s]", currentTU.shortString(), level,
-                             lastTUs.stream().map(Unit::shortString).toList());
+        return String.format("TimingRound [current: %s, level: %s]", currentTU.shortString(), level);
     }
 
     /**
-     * returns all units ordered in this timing round.
-     * 
+     * returns all units ordered in this timing round: the timing unit, and every unit below it that no earlier round
+     * ordered. Asked again, the round has the same answer.
+     * <p>
+     * Members that choose the same timing units order the same units in each round. What a round orders depends only on
+     * its timing unit and those before it: the units below a timing unit are fixed by the hashes in it, and arrive
+     * before it.
+     *
      * @param digestAlgorithm
      **/
     public List<Unit> orderedUnits(DigestAlgorithm digestAlgorithm, String logLabel) {
         var layers = getAntichainLayers(logLabel);
         var sortedUnits = mergeLayers(layers, digestAlgorithm);
+        sortedUnits.forEach(u -> ordered.putIfAbsent(u.hash(), level));
         return sortedUnits;
     }
 
     /**
-     * A unit was ordered in an earlier round if it is below the timing unit of that round. It is enough to look at the
-     * last k timing units, where k is UnanimousVoter.ZERO_VOTE_ROUND, the first round whose common vote is UNPOPULAR.
+     * A round orders everything below its timing unit, so nothing below a unit of an earlier round is left to order.
      * <p>
-     * Write TU(L) for the timing unit of level L; round m has level m. Every unit v at level L+k or above is above
-     * TU(L). Suppose a v at level L+3 is not. Then nothing below v is above TU(L), so the quorum of units at L+2 below
-     * v all vote UNPOPULAR. Every other unit at L+3 has a quorum below it too, which shares a correct process with that
-     * one, so it votes UNPOPULAR or is undecided, and undecided counts as the common vote of round 3, UNPOPULAR. All
-     * votes from L+4 on are then UNPOPULAR. A popular decision at L+2 needs a quorum at L+1 above TU(L), which shares a
-     * correct process with the quorum below any unit at L+2, so v would be above TU(L). None is made at L+3, whose
-     * common vote is UNPOPULAR. TU(L) could not have been decided popular. A unit above level L+3 is above some unit of
-     * level L+3.
-     * <p>
-     * So in round m, for every j <= m-4, TU(j) is below TU(m-1), and so is all that TU(j) ordered. That leaves TU(m-1),
-     * TU(m-2) and TU(m-3) to look at. The newest alone is not enough: it need not be above the two before it.
+     * The timing units before this one do not answer this, however many are looked at. A timing unit need not be above
+     * the ones before it, and how far back the last one that is not can be depends on how many parents a unit has.
      */
     private boolean checkIfAlreadyOrdered(Unit u) {
-        for (var tu : lastTUs) {
-            if (u.level() <= tu.level() && tu.above(u)) {
-                return true;
-            }
-        }
-        return false;
+        var round = ordered.get(u.hash());
+        return round != null && round < level;
     }
 
     /**
