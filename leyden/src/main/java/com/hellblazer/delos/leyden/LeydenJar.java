@@ -31,6 +31,7 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVStore;
+import org.h2.mvstore.type.LongDataType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,6 +43,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -51,9 +53,11 @@ import java.util.stream.StreamSupport;
  * @author hal.hildebrand
  **/
 public class LeydenJar {
-    public static final  String LEYDEN_JAR = "Leyden-Jar";
-    private static final Logger log        = LoggerFactory.getLogger(LeydenJar.class);
-    private static final String DIGESTS    = "Digests";
+    public static final  Duration DEFAULT_TOMBSTONE_RETENTION = Duration.ofHours(1);
+    public static final  String   LEYDEN_JAR                  = "Leyden-Jar";
+    private static final Logger   log                         = LoggerFactory.getLogger(LeydenJar.class);
+    private static final String   DIGESTS                     = "Digests";
+    private static final String   TOMBSTONES                  = "Tombstones";
 
     private final Context<Member>                                                              context;
     private final RouterImpl.CommonCommunications<ReconciliationClient, ReconciliationService> reconComms;
@@ -63,6 +67,9 @@ public class LeydenJar {
     private final SigningMember                                                                member;
     private final MVMap<Digest, Bound>                                                         bottled;
     private final MVMap<Digest, Digest>                                                        digests;
+    /** Removed keys, and the time until which reconciliation may not give them back */
+    private final MVMap<Digest, Long>                                                          tombstones;
+    private final Duration                                                                     tombstoneRetention;
     private final Object                                                                       mvMapLock = new Object();
     private final AtomicBoolean                                                                started   = new AtomicBoolean();
     private final NavigableMap<Digest, List<ConsensusState>>                                   pending   = new ConcurrentSkipListMap<>();
@@ -78,6 +85,19 @@ public class LeydenJar {
                      Context<Member> context, Duration operationsFrequency, Router communications, double fpr,
                      DigestAlgorithm algorithm, MVStore store, ReconciliationMetrics metrics,
                      BinderMetrics binderMetrics) {
+        this(validator, operationTimeout, member, context, operationsFrequency, communications, fpr, algorithm, store,
+             metrics, binderMetrics, DEFAULT_TOMBSTONE_RETENTION);
+    }
+
+    /**
+     * @param tombstoneRetention how long a member that was told to remove a key refuses to take it back through
+     *                           reconciliation
+     */
+    public LeydenJar(OpValidator validator, TemporalAmount operationTimeout, SigningMember member,
+                     Context<Member> context, Duration operationsFrequency, Router communications, double fpr,
+                     DigestAlgorithm algorithm, MVStore store, ReconciliationMetrics metrics,
+                     BinderMetrics binderMetrics, Duration tombstoneRetention) {
+        this.tombstoneRetention = Objects.requireNonNull(tombstoneRetention, "tombstoneRetention");
         this.validator = validator;
         this.context = context;
         this.member = member;
@@ -101,10 +121,14 @@ public class LeydenJar {
                                                                               .valueType(new BoundDatatype()));
         digests = store.openMap(DIGESTS, new MVMap.Builder<Digest, Digest>().keyType(new DigestDatatype(algorithm))
                                                                             .valueType(new DigestDatatype(algorithm)));
+        tombstones = store.openMap(TOMBSTONES,
+                                   new MVMap.Builder<Digest, Long>().keyType(new DigestDatatype(algorithm))
+                                                                    .valueType(LongDataType.INSTANCE));
     }
 
     /**
-     * Bind the key to the value on the members that hold the key
+     * Bind the key to the value on the members that hold the key. Returns once all of them have been asked, or the
+     * operation timeout has passed, provided enough of them accepted.
      *
      * @throws IllegalStateException  if the receiver is not running
      * @throws NoSuchElementException if not enough members accepted the binding within the operation timeout
@@ -112,27 +136,11 @@ public class LeydenJar {
      *                                binding may or may not have been made
      */
     public void bind(Binding bound) {
-        var scheduler = running();
         var key = bound.getBound().getKey();
-        var hex = Hex.hex(key.toByteArray());
-        log.info("Bind: {} on: {}", hex, member.getId());
+        log.info("Bind: {} on: {}", Hex.hex(key.toByteArray()), member.getId());
         var hash = algorithm.digest(key);
-        Instant timedOut = Instant.now().plus(operationTimeout);
-        Supplier<Boolean> isTimedOut = () -> Instant.now().isAfter(timedOut);
-        var result = new CompletableFuture<String>();
-        var gathered = HashMultiset.<String>create();
         var sample = context.bftSubset(hash);
-
-        var iterator = new SliceIterator<>("Bind[%s on: %s]".formatted(hex, member.getId()), member, sample,
-                                           binderComms, scheduler);
-        iterator.iterate(null, link -> {
-                             link.bind(bound);
-                             return "";
-                         }, (r, tally, comm, m) -> write(result, gathered, tally, r, hash, isTimedOut, m),
-                         () -> failedMajority(result, maxCount(gathered)), operationsFrequency,
-                         () -> failedMajority(result, maxCount(gathered)));
-
-        await(result, timedOut);
+        change("Bind", hash, sample, context.toleranceLevel() + 1, link -> link.bind(bound));
     }
 
     /**
@@ -216,7 +224,9 @@ public class LeydenJar {
     }
 
     /**
-     * Remove the binding of the key from the members that hold it
+     * Remove the binding of the key from the members that hold it. Returns once all of them have been asked, or the
+     * operation timeout has passed, provided enough of them removed it. A member that removed the key does not take it
+     * back through reconciliation for the tombstone retention.
      *
      * @throws IllegalStateException  if the receiver is not running
      * @throws NoSuchElementException if not enough members removed it within the operation timeout
@@ -224,26 +234,13 @@ public class LeydenJar {
      *                                binding may or may not have been removed
      */
     public void unbind(Key keyAndToken) {
-        var scheduler = running();
         // The members that bind() gave the binding to are those of the digest of the key alone
         var hash = algorithm.digest(keyAndToken.getKey());
         log.info("Unbind: {} on: {}", hash, member.getId());
-        Instant timedOut = Instant.now().plus(operationTimeout);
-        Supplier<Boolean> isTimedOut = () -> Instant.now().isAfter(timedOut);
-        var result = new CompletableFuture<String>();
-        var gathered = HashMultiset.<String>create();
-
         var sample = context.bftSubset(hash);
-
-        var iterator = new SliceIterator<>("Bind[%s on: %s]".formatted(hash, member.getId()), member, sample,
-                                           binderComms, scheduler);
-        iterator.iterate(null, link -> {
-                             link.unbind(keyAndToken);
-                             return "";
-                         }, (r, tally, comm, m) -> read(result, gathered, tally, r, hash, isTimedOut, m, "Unbind"),
-                         () -> failedMajority(result, maxCount(gathered)), operationsFrequency,
-                         () -> failedMajority(result, maxCount(gathered)));
-        await(result, timedOut);
+        // no more than the tolerated number of members may be left holding the key
+        var required = Math.max(context.toleranceLevel() + 1, sample.size() - context.toleranceLevel());
+        change("Unbind", hash, sample, required, link -> link.unbind(keyAndToken));
     }
 
     private void add(Digest hash, Bound bound, Digest digest) {
@@ -316,6 +313,61 @@ public class LeydenJar {
         return false;
     }
 
+    /**
+     * Forget what was counted towards replicating bindings of the key. The caller holds the mvMapLock
+     */
+    private void forgetPending(Digest hash) {
+        pending.values()
+               .forEach(states -> states.removeIf(cs -> algorithm.digest(cs.binding.getKey()).equals(hash)));
+        pending.values().removeIf(List::isEmpty);
+    }
+
+    /**
+     * @return true if bind() would give this member the binding of the key
+     */
+    private boolean holds(Digest hash) {
+        return context.bftSubset(hash).stream().anyMatch(m -> m.getId().equals(member.getId()));
+    }
+
+    /**
+     * Send a change to every member that holds a key. The change stands if the required number of them accepted it
+     */
+    private void change(String op, Digest hash, SequencedSet<Member> sample, int required,
+                        Consumer<BinderClient> request) {
+        var scheduler = running();
+        Instant timedOut = Instant.now().plus(operationTimeout);
+        var result = new CompletableFuture<Void>();
+        var accepted = new AtomicInteger();
+        Supplier<NoSuchElementException> failed = () -> new NoSuchElementException(
+        "%s not accepted by enough members, accepted: %s required: %s on: %s".formatted(op, accepted.get(), required,
+                                                                                       member.getId()));
+        var iterator = new SliceIterator<>("%s[%s on: %s]".formatted(op, hash, member.getId()), member, sample,
+                                           binderComms, scheduler);
+        iterator.iterate(null, link -> {
+                             request.accept(link);
+                             return "";
+                         }, (r, tally, comm, m) -> {
+                             if (r.isPresent()) {
+                                 tally.set(accepted.incrementAndGet());
+                             }
+                             return Instant.now().isBefore(timedOut);
+                         }, () -> {
+                             if (accepted.get() >= required) {
+                                 result.complete(null);
+                             } else {
+                                 result.completeExceptionally(failed.get());
+                             }
+                         }, operationsFrequency, null);
+        try {
+            await(result, timedOut);
+        } catch (NoSuchElementException e) {
+            // a member that does not answer does not undo what enough others accepted
+            if (accepted.get() < required) {
+                throw failed.get();
+            }
+        }
+    }
+
     private CombinedIntervals keyIntervals() {
         List<KeyInterval> intervals = new ArrayList<>();
         for (int i = 0; i < context.getRingCount(); i++) {
@@ -360,6 +412,23 @@ public class LeydenJar {
                 }
             });
             return bff.toBff();
+        }
+    }
+
+    /**
+     * Drop the tombstones whose retention has passed
+     */
+    private void purgeTombstones() {
+        var now = Instant.now().toEpochMilli();
+        synchronized (mvMapLock) {
+            var lapsed = new ArrayList<Digest>();
+            tombstones.keyIterator(algorithm.getOrigin()).forEachRemaining(d -> {
+                var lapses = tombstones.get(d);
+                if (lapses != null && lapses <= now) {
+                    lapsed.add(d);
+                }
+            });
+            lapsed.forEach(tombstones::remove);
         }
     }
 
@@ -423,6 +492,7 @@ public class LeydenJar {
         }
 
         try {
+            purgeTombstones();
             var successors = context.successors(member.getId(), m -> true, member);
             Collections.shuffle(successors);
             successors.forEach(i -> {
@@ -508,55 +578,40 @@ public class LeydenJar {
         log.trace("Events to update: {} on: {}", bindings.size(), member.getId());
         for (var bound : bindings) {
             var hash = algorithm.digest(bound.getKey());
-            Digest existing;
-            synchronized (mvMapLock) {
-                existing = digests.get(hash);
-            }
-            var digest = algorithm.digest(bound.toByteString());
-            if (existing != null && existing.equals(digest)) {
+            // Only the members that bind() gives a binding to take it, as those are the ones that unbind() reaches
+            if (!holds(hash)) {
                 continue;
             }
-            var states = pending.computeIfAbsent(digest, k -> new CopyOnWriteArrayList<>());
-            var found = false;
-            for (var cs : states) {
-                if (cs.test(bound, from)) {
-                    found = true;
-                    if (cs.count() >= context.majority()) {
-                        add(hash, bound, digest);
-                        pending.remove(digest);
-                    }
-                    break;
-                }
-            }
-            if (!found) {
-                states.add(new ConsensusState(bound, from));
+            synchronized (mvMapLock) {
+                replicate(hash, bound, from);
             }
         }
     }
 
-    private boolean write(CompletableFuture<String> result, HashMultiset<String> gathered, AtomicInteger tally,
-                          Optional<String> futureSailor, Digest hash, Supplier<Boolean> isTimedOut, Member member) {
-        if (futureSailor.isEmpty()) {
-            return !isTimedOut.get();
+    /**
+     * Count the member as holding the binding, and take it once a majority does. The caller holds the mvMapLock
+     */
+    private void replicate(Digest hash, Bound bound, Digest from) {
+        var lapses = tombstones.get(hash);
+        if (lapses != null && lapses > Instant.now().toEpochMilli()) {
+            return; // removed
         }
-        var content = futureSailor.get();
-        if (content != null) {
-            log.debug("Bind: {} from: {}  on: {}", hash, member.getId(), member.getId());
-            gathered.add(content);
-            var max = max(gathered);
-            if (max != null) {
-                tally.set(max.getCount());
-                if (max.getCount() > context.toleranceLevel()) {
-                    result.complete(max.getElement());
-                    log.debug("Majority Bind : {} achieved: {} on: {}", max.getCount(), hash, member.getId());
-                    return true;
+        var existing = digests.get(hash);
+        var digest = algorithm.digest(bound.toByteString());
+        if (existing != null && existing.equals(digest)) {
+            return;
+        }
+        var states = pending.computeIfAbsent(digest, k -> new CopyOnWriteArrayList<>());
+        for (var cs : states) {
+            if (cs.test(bound, from)) {
+                if (cs.count() >= context.majority()) {
+                    add(hash, bound, digest);
+                    pending.remove(digest);
                 }
+                return;
             }
-            return !isTimedOut.get();
-        } else {
-            log.debug("Failed: Bind : {} from: {}  on: {}", hash, member.getId(), member.getId());
-            return !isTimedOut.get();
         }
+        states.add(new ConsensusState(bound, from));
     }
 
     public interface OpValidator {
@@ -643,6 +698,7 @@ public class LeydenJar {
             var hash = algorithm.digest(bound.getKey());
             log.debug("Bind: {} on: {}", hash, member.getId());
             synchronized (mvMapLock) {
+                tombstones.remove(hash);
                 bottled.put(hash, bound);
                 var digest = algorithm.digest(bound.toByteString());
                 digests.put(hash, digest);
@@ -672,8 +728,10 @@ public class LeydenJar {
             var hash = algorithm.digest(request.getKey());
             log.debug("Remove: {} on: {}", hash, member.getId());
             synchronized (mvMapLock) {
+                tombstones.put(hash, Instant.now().plus(tombstoneRetention).toEpochMilli());
                 bottled.remove(hash);
                 digests.remove(hash);
+                forgetPending(hash);
             }
         }
     }
