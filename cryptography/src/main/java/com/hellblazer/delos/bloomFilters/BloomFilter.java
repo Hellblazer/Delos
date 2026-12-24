@@ -59,7 +59,13 @@ abstract public class BloomFilter<T> {
         };
     }
 
+    /**
+     * @throws IllegalArgumentException if this is not a filter another member could have made
+     */
     public static <Q> BloomFilter<Q> from(Biff bff) {
+        if (bff.getBitsCount() > (bff.getM() + 63L) / 64) {
+            throw new IllegalArgumentException("Too many bits: " + bff.getBitsCount() * 64L + " for entries: " + bff.getM());
+        }
         long[] bits = new long[bff.getBitsCount()];
         int i = 0;
         for (long l : bff.getBitsList()) {

@@ -21,6 +21,7 @@ public abstract class Hash<M> {
     //    public static int MISSES = 0;
 
     public static final long MERSENNE_31 = (long) (Math.pow(2, 32) - 1); // 2147483647
+    public static final int  MAX_K       = 30;
     public final int  k;
     public final int  m;
     public final long seed;
@@ -29,13 +30,21 @@ public abstract class Hash<M> {
     public Hash(long seed, int n, double p) {
         m = optimalM(n, p);
         k = optimalK(n, m);
-        assert m > 0 && k <= 30;
+        assert m > 0 && k <= MAX_K;
         this.seed = seed;
         hasher = newHasher();
     }
 
+    /**
+     * These may come from another member, and each look-up allocates and computes k hashes, so they are checked whether
+     * assertions are enabled or not
+     *
+     * @throws IllegalArgumentException if no filter has this many hashes, or entries
+     */
     public Hash(long seed, int k, int m) {
-        assert m > 0 && k <= 30;
+        if (m < 1 || k < 1 || k > MAX_K || k > m) {
+            throw new IllegalArgumentException("Invalid hash count: " + k + " for entries: " + m);
+        }
         this.seed = seed;
         this.k = k;
         this.m = m;
