@@ -283,6 +283,106 @@ public class EpochDealingsTest {
         assertEquals(List.of(0, 1), node.opened);
     }
 
+    /**
+     * A member three or more epochs behind can never open the next: no peer holds it. An epoch number is not evidence,
+     * f+1 signed dealings of such epochs are
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne(int size) throws Exception {
+        var node = new Node(size, 0);
+        var told = new ArrayList<Integer>();
+        node.ethereal.whenHalted(told::add);
+        node.processor().gossip(Gossip.newBuilder().addHaves(have(node.config, 3)).build());
+        assertTrue(requested(node).contains(3), "it does not ask for what was named: " + requested(node));
+
+        node.processor()
+            .updateFrom(carrying(node.config, 3,
+                                 dealings(node.members, 3, IntStream.rangeClosed(1, node.f()).toArray())));
+        assertEquals(List.of(), told);
+
+        // Of a later one still: it counts with those before
+        node.processor().updateFrom(carrying(node.config, 4, dealings(node.members, 4, node.f() + 1)));
+        assertEquals(List.of(0), told);
+
+        node.processor().updateFrom(carrying(node.config, 5, dealings(node.members, 5, node.f() + 2)));
+        assertEquals(List.of(0), told);
+        assertEquals(List.of(0), node.opened);
+    }
+
+    /** Peers two epochs on still hold the next one, so it can still be had */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void dealingsTwoEpochsOnTellNothing(int size) throws Exception {
+        var node = new Node(size, 0);
+        var told = new ArrayList<Integer>();
+        node.ethereal.whenHalted(told::add);
+
+        node.processor()
+            .updateFrom(carrying(node.config, 2,
+                                 dealings(node.members, 2, IntStream.range(1, size).toArray())));
+
+        assertEquals(List.of(), told);
+        assertFalse(requested(node).contains(2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void farDealersAreForgottenWhenThisMemberMovesOn(int size) throws Exception {
+        var node = new Node(size, 0);
+        var told = new ArrayList<Integer>();
+        node.ethereal.whenHalted(told::add);
+        node.processor()
+            .updateFrom(carrying(node.config, 3,
+                                 dealings(node.members, 3, IntStream.rangeClosed(1, node.f()).toArray())));
+
+        node.finishEpoch(0);
+        node.processor().updateFrom(carrying(node.config, 4, dealings(node.members, 4, node.f() + 1)));
+
+        assertEquals(List.of(), told);
+    }
+
+    /** The same through the messages members really send: the one behind hears the number, asks, and is told */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7 })
+    public void aMemberCutOffForThreeEpochsIsToldOnceItHearsAPeer(int size) throws Exception {
+        var nodes = new ArrayList<Node>();
+        for (var pid = 0; pid < size; pid++) {
+            var node = new Node(size, pid);
+            node.ethereal.start();
+            started.add(node.ethereal);
+            nodes.add(node);
+        }
+        var cut = nodes.getFirst();
+        var others = nodes.subList(1, size);
+        var told = new CopyOnWriteArrayList<Integer>();
+        cut.ethereal.whenHalted(told::add);
+        for (var epoch = 0; epoch < 3; epoch++) {
+            for (var node : others) {
+                node.finishEpoch(epoch);
+            }
+            var next = epoch + 1;
+            until(() -> {
+                for (var a : others) {
+                    for (var b : others) {
+                        if (a != b) {
+                            exchange(a, b);
+                        }
+                    }
+                }
+                return others.stream().allMatch(n -> n.firstUnits(next) == size - 1);
+            }, "the others did not all get to epoch " + next);
+        }
+
+        until(() -> {
+            exchange(cut, others.getFirst());
+            return !told.isEmpty();
+        }, "the member left behind was not told");
+
+        assertEquals(List.of(0), told);
+        assertEquals(List.of(0), cut.opened);
+    }
+
     /** Unchanged: a member which reaches the end of an epoch itself deals the next, and needs no one else to */
     @ParameterizedTest
     @ValueSource(ints = { 4, 7 })

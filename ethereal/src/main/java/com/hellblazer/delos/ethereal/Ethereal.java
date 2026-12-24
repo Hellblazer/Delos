@@ -46,6 +46,8 @@ import java.util.function.IntConsumer;
 public class Ethereal {
 
     private static final Logger                          log          = LoggerFactory.getLogger(Ethereal.class);
+    // Members this many epochs on have closed the one after ours: they hold the two newest only
+    private static final int                             OUT_OF_REACH = 3;
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
@@ -55,6 +57,8 @@ public class Ethereal {
     private final        BitSet                          dealers      = new BitSet(); // of current+1; guarded by epochs
     private final        Map<Integer, epoch>             epochs       = new ConcurrentHashMap<>();
     private final        Set<Digest>                     failed       = new ConcurrentSkipListSet<>();
+    private final        BitSet                          farDealers   = new BitSet(); // out of reach; guarded by epochs
+    private final        AtomicBoolean                   signalled    = new AtomicBoolean();
     private final        Queue<Unit>                     lastTiming;
     private final        int                             maxSerializedSize;
     private final        EtherealMetrics                 metrics;
@@ -64,6 +68,7 @@ public class Ethereal {
     private final        BiConsumer<Boolean, List<Unit>> toPreblock;
     private final        Verifier[]                      verifiers;
     private volatile     int                             overtaken    = -1; // the epoch a peer was last heard past
+    private volatile     int                             farNamed     = -1; // the last out of reach a peer named
     private volatile     int                             completedAt  = Integer.MAX_VALUE; // the last epoch or before
     private volatile     IntConsumer                     haltedAction = epoch -> {
     };
@@ -193,9 +198,10 @@ public class Ethereal {
     }
 
     /**
-     * Set what is told that this member has stopped producing preblocks, because an epoch was closed before all of it
-     * was ordered here. It is given that epoch, once at most. The member goes on taking part in consensus, and has to
-     * get the blocks it lacks some other way. It is called on a thread of the consensus, which may hold its locks: it
+     * Set what is told that this member cannot go on producing preblocks, because an epoch was closed before all of it
+     * was ordered here, or because f+1 members are so far on that no one holds the epoch after this member's. It is
+     * given the epoch this member does not get past, once at most. The member goes on taking part in consensus, and has
+     * to get the blocks it lacks some other way. It is called on a thread of the consensus, which may hold its locks: it
      * must not block, or call back into this.
      */
     public void whenHalted(IntConsumer action) {
@@ -203,6 +209,9 @@ public class Ethereal {
     }
 
     private void halted(int epoch) {
+        if (!signalled.compareAndSet(false, true)) {
+            return;
+        }
         try {
             haltedAction.accept(epoch);
         } catch (RuntimeException e) {
@@ -245,6 +254,10 @@ public class Ethereal {
                 if (isOvertaken(current)) {
                     builder.addHaves(nothingOf(current + 1));
                 }
+                final var far = farNamed;
+                if (isOutOfReach(far, current)) {
+                    builder.addHaves(nothingOf(far));
+                }
                 return builder.build();
             }
 
@@ -267,6 +280,10 @@ public class Ethereal {
                       Missing.newBuilder().setEpoch(e.getKey()).setHaves(e.getValue().adder().have())));
                 if (isOvertaken(current)) {
                     builder.addMissings(Missing.newBuilder().setEpoch(current + 1).setHaves(nothingOf(current + 1)));
+                }
+                final var far = farNamed;
+                if (isOutOfReach(far, current)) {
+                    builder.addMissings(Missing.newBuilder().setEpoch(far).setHaves(nothingOf(far)));
                 }
                 return builder.build();
             }
@@ -468,6 +485,7 @@ public class Ethereal {
             prev = epochs.remove(epoch - 2);
             currentEpoch.set(epoch);
             dealers.clear();
+            farDealers.clear();
         }
         log.trace("new epoch created: {} on: {}", epoch, config.logLabel());
         if (prev != null) {
@@ -498,6 +516,9 @@ public class Ethereal {
         }
         if (epoch > currentId) {
             overtaken = currentId;
+            if (epoch >= currentId + OUT_OF_REACH) {
+                farNamed = epoch;
+            }
         }
         return null;
     }
@@ -511,6 +532,9 @@ public class Ethereal {
         final var id = missing.getEpoch();
         final var open = retreiveEpoch(id);
         if (open != null || id != currentEpoch.get() + 1) {
+            if (open == null) {
+                countFarDealers(missing, id);
+            }
             return open;
         }
         final var counted = new BitSet();
@@ -538,6 +562,49 @@ public class Ethereal {
             }
         }
         return newEpoch(id);
+    }
+
+    /** Whether no peer which has reached the far epoch still holds the one after the current */
+    private boolean isOutOfReach(int far, int current) {
+        return current >= 0 && far >= current + OUT_OF_REACH && !signalled.get();
+    }
+
+    /**
+     * The first units of an epoch out of reach. Once f+1 members have dealt such epochs one of them is honest, this
+     * member will not get the next epoch, and it is told that it has halted. Nothing else is done with the units.
+     */
+    private void countFarDealers(Missing missing, int id) {
+        final var current = currentEpoch.get();
+        if (!isOutOfReach(id, current)) {
+            return;
+        }
+        final var counted = new BitSet();
+        synchronized (epochs) {
+            counted.or(farDealers);
+        }
+        for (var u : missing.getUnitsList()) {
+            if (counted.cardinality() > Dag.threshold(config.nProc())) {
+                break;
+            }
+            final var creator = dealerOf(u, id, counted);
+            if (creator >= 0) {
+                counted.set(creator);
+            }
+        }
+        synchronized (epochs) {
+            if (closed || current != currentEpoch.get()) {
+                return;
+            }
+            farDealers.or(counted);
+            if (farDealers.cardinality() <= Dag.threshold(config.nProc())) {
+                return;
+            }
+        }
+        if (!signalled.get()) {
+            log.error("Epoch: {} is as far as this member gets, others have reached: {} on: {}", current, id,
+                      config.logLabel());
+            halted(current);
+        }
     }
 
     /** The member, not among those counted, whose signed first unit of the epoch this is, or -1 */
