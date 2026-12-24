@@ -135,9 +135,15 @@ public class BatchVerificationHelper {
         // Separate BLS-capable from non-BLS
         var blsCerts = new ArrayList<CertificationEntry>();
         var nonBlsCerts = new ArrayList<CertificationEntry>();
+        // a member counts once, however often it is listed
+        var witnesses = new HashSet<Digest>();
 
         for (var cert : certifications) {
             var wid = new Digest(cert.getId());
+            if (!witnesses.add(wid)) {
+                log.debug("Repeated certification of witness: {} on: {}", wid, memberId);
+                continue;
+            }
             var witness = findMember(wid, validators.keySet());
             if (witness == null) {
                 log.debug("Witness not found: {} on: {}", wid, memberId);

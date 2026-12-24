@@ -530,6 +530,27 @@ public class JoinFromCheckpointTest {
         return forged.build();
     }
 
+    /** One member certifies a block of its own making, and lists its certification as often as a quorum needs */
+    @Test
+    public void refusesOneCertificationRepeated() {
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var body = Executions.newBuilder()
+                             .addAllExecutions(CHOAM.toGenesisData(List.of(StringValue.of("forged"))))
+                             .build();
+        var signer = committee.getFirst();
+        var forged = certify(Block.newBuilder().setHeader(header(body)).setExecutions(body).build(),
+                             Map.of(signer, keys.get(signer))).certifiedBlock.toBuilder();
+        for (int i = 0; i < context.toleranceLevel(); i++) {
+            forged.addCertifications(forged.getCertifications(0));
+        }
+        assertTrue(joiner.blockChainState().addPending(new HashedCertifiedBlock(ALGO, forged.build())));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> joiner.blockChainState().getPendingSize() == 0));
+        transaction();
+        assertTrue(joiner.blockChainState().addPending(head));
+        assertAppliesGenuineHead();
+    }
+
     @Test
     public void headerNamesTheBodyOfEveryKindOfBlock() {
         var blocks = new ArrayList<Block>();
