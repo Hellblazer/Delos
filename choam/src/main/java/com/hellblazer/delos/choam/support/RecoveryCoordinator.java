@@ -82,7 +82,8 @@ public class RecoveryCoordinator {
      *
      * @param request synchronization request with target height
      * @param from    digest of requesting node
-     * @return Initial sync state with genesis, checkpoint, and checkpoint view
+     * @return Initial sync state with genesis, checkpoint, and checkpoint view. No checkpoint if this member does not
+     * hold the one the requesting node needs: a member that itself joined from a checkpoint has none before that one.
      */
     public Initial buildSyncState(Synchronize request, Digest from) {
         final HashedCertifiedBlock g = blockChainState.getGenesis();
@@ -93,19 +94,14 @@ public class RecoveryCoordinator {
             if (cp != null) {
                 ULong height = ULong.valueOf(request.getHeight());
 
-                while (cp.height().compareTo(height) > 0) {
-                    cp = new HashedCertifiedBlock(digestAlgorithm, store.getCertifiedBlock(
-                    ULong.valueOf(cp.block.getHeader().getLastCheckpoint())));
+                while (cp != null && cp.height().compareTo(height) > 0) {
+                    cp = stored(cp.block.getHeader().getLastCheckpoint());
                 }
-                final ULong lastReconfig = ULong.valueOf(cp.block.getHeader().getLastReconfig());
-                HashedCertifiedBlock lastView = null;
-
-                var stored = store.getCertifiedBlock(lastReconfig);
-                if (stored != null) {
-                    lastView = new HashedCertifiedBlock(digestAlgorithm, stored);
-                }
+                var lastView = cp == null ? null
+                                          : cp.hash.equals(g.hash) ? g : stored(cp.block.getHeader().getLastReconfig());
                 if (lastView == null) {
-                    lastView = g;
+                    log.debug("No checkpoint at or below: {} for: {} on: {}", height, from, params.member().getId());
+                    return initial.build();
                 }
                 initial.setCheckpoint(cp.certifiedBlock).setCheckpointView(lastView.certifiedBlock);
 
@@ -119,6 +115,11 @@ public class RecoveryCoordinator {
             log.debug("Genesis undefined, returning null sync to: {} on: {}", from, params.member().getId());
             return Initial.getDefaultInstance();
         }
+    }
+
+    private HashedCertifiedBlock stored(long height) {
+        var block = store.getCertifiedBlock(ULong.valueOf(height));
+        return block == null ? null : new HashedCertifiedBlock(digestAlgorithm, block);
     }
 
     /**
