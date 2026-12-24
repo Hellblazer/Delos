@@ -10,11 +10,9 @@ package com.hellblazer.delos.choam.support;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
 import com.hellblazer.delos.choam.Parameters;
-import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.ViewContext;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.*;
-import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.ethereal.Dag;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -23,9 +21,10 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.hellblazer.delos.choam.support.HashedBlock.buildHeader;
@@ -137,12 +136,15 @@ public class BlockBuilders {
      */
     public static Block genesis(Digest id, Map<Digest, Join> joins, HashedBlock head, HashedBlock lastViewChange,
                                 Parameters params, HashedBlock lastCheckpoint, Iterable<Transaction> initialization) {
-        var reconfigure = reconfigure(id, joins, params.checkpointBlockDelta());
+        var genesis = Genesis.newBuilder()
+                             .setInitialView(reconfigure(id, joins, params.checkpointBlockDelta()))
+                             .addAllInitialize(initialization)
+                             .build();
         return Block.newBuilder()
-                    .setHeader(buildHeader(params.digestAlgorithm(), reconfigure, head.hash, ULong.valueOf(0),
+                    .setHeader(buildHeader(params.digestAlgorithm(), genesis, head.hash, ULong.valueOf(0),
                                            lastCheckpoint.height(), lastCheckpoint.hash, lastViewChange.height(),
                                            lastViewChange.hash))
-                    .setGenesis(Genesis.newBuilder().setInitialView(reconfigure).addAllInitialize(initialization))
+                    .setGenesis(genesis)
                     .build();
     }
 
@@ -211,31 +213,55 @@ public class BlockBuilders {
     }
 
     /**
-     * Converts messages to signed genesis transactions using default algorithms.
+     * Converts messages to genesis transactions using default algorithms.
      *
      * @param initializationData messages to convert
-     * @return list of signed transactions
+     * @return list of transactions
      */
     public static List<Transaction> toGenesisData(List<? extends Message> initializationData) {
         return toGenesisData(initializationData, DigestAlgorithm.DEFAULT, SignatureAlgorithm.DEFAULT);
     }
 
     /**
-     * Converts messages to signed genesis transactions.
+     * Converts messages to genesis transactions. Every founder of a chain makes these for itself and they have to be
+     * the same, so they depend on the messages and their order only.
+     * <p>
+     * A genesis transaction has no submitter, and no one can verify it: it is genuine because the founders certify the
+     * genesis block. Its signature serves only to tell it from others, see
+     * {@link #hashOf(Transaction, DigestAlgorithm)}. It is made of digests of the content, and of the length that the
+     * signature algorithm has.
      *
      * @param initializationData messages to convert
      * @param digestAlgo         digest algorithm for transaction IDs
-     * @param sigAlgo            signature algorithm for signing
-     * @return list of signed transactions
+     * @param sigAlgo            signature algorithm whose code and length the signatures have
+     * @return list of transactions
      */
     public static List<Transaction> toGenesisData(List<? extends Message> initializationData,
                                                   DigestAlgorithm digestAlgo, SignatureAlgorithm sigAlgo) {
         var source = digestAlgo.getOrigin();
-        SignerImpl signer = new SignerImpl(sigAlgo.generateKeyPair().getPrivate(), ULong.MIN);
-        AtomicInteger nonce = new AtomicInteger();
-        return initializationData.stream()
-                                 .map(m -> (Message) m)
-                                 .map(m -> Session.transactionOf(source, nonce.incrementAndGet(), m, signer))
-                                 .toList();
+        var transactions = new ArrayList<Transaction>();
+        for (Message message : initializationData) {
+            int nonce = transactions.size() + 1;
+            var content = message.toByteString();
+            transactions.add(Transaction.newBuilder()
+                                        .setSource(source.toDigeste())
+                                        .setNonce(nonce)
+                                        .setContent(content)
+                                        .setSignature(nameOf(nonce, content, digestAlgo, sigAlgo).toSig())
+                                        .build());
+        }
+        return List.copyOf(transactions);
+    }
+
+    /** As many digests as fill a signature, each of the content, the nonce and its own index */
+    private static JohnHancock nameOf(int nonce, ByteString content, DigestAlgorithm digestAlgo,
+                                      SignatureAlgorithm sigAlgo) {
+        var bytes = ByteBuffer.allocate(sigAlgo.signatureLength());
+        for (int i = 0; bytes.hasRemaining(); i++) {
+            var index = ByteBuffer.allocate(2 * Integer.BYTES).putInt(nonce).putInt(i).flip();
+            var digest = digestAlgo.digest(index, content.asReadOnlyByteBuffer()).getBytes();
+            bytes.put(digest, 0, Math.min(digest.length, bytes.remaining()));
+        }
+        return new JohnHancock(sigAlgo, bytes.array(), ULong.MIN);
     }
 }

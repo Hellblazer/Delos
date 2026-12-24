@@ -21,6 +21,7 @@ import liquibase.LabelExpression;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Serial;
 import java.net.URL;
 import java.nio.file.FileVisitOption;
@@ -29,12 +30,15 @@ import java.nio.file.Path;
 import java.sql.ResultSet;
 import java.sql.SQLType;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -49,6 +53,12 @@ import java.util.zip.ZipOutputStream;
  * @author hal.hildebrand
  */
 public class Mutator {
+    /**
+     * The time of every entry of a zip. A zip stores the year, month, day and time of day without a zone. An entry
+     * dated 1980-01-01, the earliest it can say, gets a second time that depends on the zone.
+     */
+    private static final LocalDateTime ENTRY_TIME = LocalDateTime.of(2000, 1, 1, 0, 0);
+
     private final deterministic.org.h2.engine.Session h2Session;
     private final Session                             session;
 
@@ -133,42 +143,59 @@ public class Mutator {
         return changeLog(resourcesFrom(resources), root, context, labels).setTag(tag).build();
     }
 
+    /**
+     * A zip of the resources. Its bytes depend on their names and content only. They go into the genesis block, which
+     * every founder of a chain makes for itself, so they must not depend on the time, on the order of the map or on the
+     * compression library that a platform has.
+     */
     public static ByteString resourcesFrom(Map<Path, URL> resources) {
-        final var baos = new ByteArrayOutputStream();
-        try (ZipOutputStream zs = new ZipOutputStream(baos)) {
-            resources.forEach((key, value) -> {
-                ZipEntry zipEntry = new ZipEntry(key.toString());
-                try {
-                    zs.putNextEntry(zipEntry);
-                    try (var is = value.openStream()) {
-                        is.transferTo(zs);
-                    }
-                    zs.closeEntry();
-                } catch (IOException e) {
-                    throw new IllegalStateException("error creating entry: " + key, e);
-                }
-            });
-        } catch (IOException e) {
-            throw new IllegalStateException("error creating resources: " + resources, e);
-        }
-        return ByteString.copyFrom(baos.toByteArray());
+        return zip(resources.entrySet()
+                            .stream()
+                            .collect(Collectors.toMap(e -> nameOf(e.getKey()), e -> () -> e.getValue().openStream())));
     }
 
+    /**
+     * The files below a directory, as {@link #resourcesFrom(Map)} has them
+     */
     public static ByteString resourcesFrom(Path sourceDirectory, FileVisitOption... options) {
+        try (var files = Files.walk(sourceDirectory, options)) {
+            return zip(files.filter(path -> !Files.isDirectory(path))
+                            .collect(Collectors.toMap(path -> nameOf(sourceDirectory.relativize(path)),
+                                                      path -> () -> Files.newInputStream(path))));
+        } catch (IOException e) {
+            throw new IllegalStateException("error reading resources: " + sourceDirectory, e);
+        }
+    }
+
+    private interface Resource {
+        InputStream open() throws IOException;
+    }
+
+    private static String nameOf(Path path) {
+        return path.toString().replace(path.getFileSystem().getSeparator(), "/");
+    }
+
+    private static ByteString zip(Map<String, Resource> resources) {
         final var baos = new ByteArrayOutputStream();
         try (ZipOutputStream zs = new ZipOutputStream(baos)) {
-            Files.walk(sourceDirectory, options).filter(path -> !Files.isDirectory(path)).forEach(path -> {
-                ZipEntry zipEntry = new ZipEntry(sourceDirectory.relativize(path).toString());
-                try {
-                    zs.putNextEntry(zipEntry);
-                    Files.copy(path, zs);
-                    zs.closeEntry();
-                } catch (IOException e) {
-                    throw new IllegalStateException("error creating entry: " + path, e);
+            for (var resource : new TreeMap<>(resources).entrySet()) {
+                byte[] content;
+                try (var is = resource.getValue().open()) {
+                    content = is.readAllBytes();
                 }
-            });
+                var crc = new CRC32();
+                crc.update(content);
+                var entry = new ZipEntry(resource.getKey());
+                entry.setTimeLocal(ENTRY_TIME);
+                entry.setMethod(ZipEntry.STORED);
+                entry.setSize(content.length);
+                entry.setCrc(crc.getValue());
+                zs.putNextEntry(entry);
+                zs.write(content);
+                zs.closeEntry();
+            }
         } catch (IOException e) {
-            throw new IllegalStateException("error creating resources: " + sourceDirectory, e);
+            throw new IllegalStateException("error creating resources: " + resources.keySet(), e);
         }
         return ByteString.copyFrom(baos.toByteArray());
     }

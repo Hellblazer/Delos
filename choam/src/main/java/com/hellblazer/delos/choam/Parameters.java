@@ -442,6 +442,12 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 return genesisData;
             }
 
+            /**
+             * @param genesisData the transactions of the genesis block, given the members that form it. Every founder
+             *                    calls this for itself, and the results have to be the same to the byte. No genesis
+             *                    block is published otherwise. So they must not depend on the time, on a random
+             *                    source, on the order of a hash map or on the platform.
+             */
             public Builder setGenesisData(Function<Map<Member, Join>, List<Transaction>> genesisData) {
                 this.genesisData = genesisData;
                 return this;
