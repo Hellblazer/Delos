@@ -337,9 +337,14 @@ Earlier releases shrank some committees which were missing members, and their th
 The genesis block and the latest checkpoint are taken on the word of more members than can be faulty. A node has no
 other source for the genesis block, unless it has stored it. From genesis to the checkpoint, each view block and the
 checkpoint itself must be certified by the committee of the view below, so those are not a matter of the members' word.
-The blocks between the gossiped anchor and the checkpoint are checked for hash links before the checkpoint is restored,
-and for certification only as they are applied: a faulty member which can feed a joiner a forged anchor chain on top of
-the genuine checkpoint can fail that joiner, though it cannot make it accept a forged block.
+The blocks from the checkpoint up to the gossiped anchor are linked by hash and then certified, each by the committee of
+its view, before the checkpoint is restored. A certification a member left out is asked of the others. A block nobody can
+certify, as when the anchor is a forgery, ends that attempt and the joiner tries a later anchor. A forger can use up the
+attempts, `maxSyncAttempts` of them, after which the joiner completes `onFailure` and stops. It cannot make the joiner
+accept a forged block.
+
+A proposal for the next committee is a vote for a view diadem only. The members and majority of the committee are those
+of the view a node holds under that diadem, and a node which does not hold it takes no part.
 
 ### 2.6 Identity Management: Stereotomy / KERI
 

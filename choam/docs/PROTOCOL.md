@@ -493,8 +493,9 @@ attempts it completes `onFailure` and stops. Once the checkpoint has been restor
 uncertified fails the node at once. Such a node must be restarted with an empty block store. A node restarted with its
 store for any other reason synchronizes in the same way, and takes only votes which name the genesis block it holds.
 
-The blocks between the anchor and the checkpoint are only checked to be linked by hash before the restore; their
-certifications are checked as they are applied, after it.
+Before the restore, the blocks from the checkpoint up to the anchor are also certified, each by the committee of its
+view. A certification the first reply left out is asked of other members; if no member has it, the attempt ends like any
+other which cannot get what it needs.
 
 ---
 
