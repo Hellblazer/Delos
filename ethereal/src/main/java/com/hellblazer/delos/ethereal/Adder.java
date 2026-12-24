@@ -436,7 +436,8 @@ public class Adder {
         final Set<Short> committed = commits.computeIfAbsent(digest, h -> new HashSet<>());
         var wpu = waiting.get(digest);
 
-        if (!committed.add(member)) {
+        // This member's vote is counted again when its unit is proposed again after the timeout check dropped it
+        if (!committed.add(member) && member != conf.pid()) {
             log.trace("Already committed: {} count: {} on: {}", wpu, committed.size(), conf.logLabel());
             return;
         }
@@ -538,7 +539,8 @@ public class Adder {
             return;
         }
         final Set<Short> prepared = prevotes.computeIfAbsent(digest, h -> new HashSet<>());
-        if (!prepared.add(member)) {
+        // This member's vote is counted again when its unit is proposed again after the timeout check dropped it
+        if (!prepared.add(member) && member != conf.pid()) {
             return;
         }
         var wpu = waiting.get(digest);
@@ -1076,6 +1078,11 @@ public class Adder {
             metrics.incrementUnitsProposed();
         }
         prevote(wpu.hash(), conf.pid());
+        // Commits recorded before this proposal are not delivered again, so they are counted here
+        var committed = commits.get(wpu.hash());
+        if (wpu.state() == State.PREVOTED && committed != null && committed.size() > threshold) {
+            commit(wpu);
+        }
     }
 
     /**
