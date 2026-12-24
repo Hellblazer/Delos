@@ -31,6 +31,8 @@ import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
+import com.hellblazer.delos.membership.messaging.beg.MessageBuffer;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -107,6 +109,7 @@ public class JoinFromCheckpointTest {
     private       HashedCertifiedBlock             view;
     private       Parameters.Builder               params;
     private       ExecutorService                  executor;
+    private       Router                           joinerRouter;
     private       CHOAM                            joiner;
 
     @BeforeEach
@@ -171,18 +174,16 @@ public class JoinFromCheckpointTest {
                           TerminalClient.getCreate(null), Terminal.getLocalLoopback(member, voter));
             router.start();
         }
-        var router = router(prefix, members.getLast());
-        joiner = new CHOAM(params.setGenerateGenesis(false)
-                                 .build(runtime(members.getLast()).setCommunications(router)
-                                                                  .setProcessor(new Replica())
-                                                                  .setRestorer(this::restore)
-                                                                  .build()));
-        router.start();
+        params.setGenerateGenesis(false);
+        joinerRouter = router(prefix, members.getLast());
+        joinerRouter.start();
     }
 
     @AfterEach
     public void after() {
-        joiner.stop();
+        if (joiner != null) {
+            joiner.stop();
+        }
         routers.forEach(r -> r.close(Duration.ofSeconds(0)));
         executor.shutdownNow();
     }
@@ -352,6 +353,47 @@ public class JoinFromCheckpointTest {
         assertFails(List.of());
     }
 
+    /**
+     * A member sends the missing block as the joiner finds it missing, and the joiner gets that copy in the last round
+     * that a member still has it
+     */
+    @Test
+    public void waitsAsLongAsMembersKeepTheMissingBlock() {
+        gossipEvery(Duration.ofMillis(100));
+        joinWith(LongStream.of(LATEST + 1, LAST));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> applied.contains(LATEST + 1L)
+        && joiner.getCurrentState() == Mercantile.OPERATIONAL), joiner.logState());
+
+        var rounds = joiner.roundScheduler();
+        var sent = rounds.get();
+        joiner.failUnlessAdvanced(joiner.currentHeight());
+        var held = roundsHeld(block(LATEST + 2));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> rounds.get() >= sent + held));
+        assertTrue(joiner.blockChainState().addPending(block(LATEST + 2)));
+        assertReplayedFrom(LATEST);
+    }
+
+    /** The rounds after which a member still has a block that it has sent */
+    private int roundsHeld(HashedCertifiedBlock block) {
+        var member = members.getFirst();
+        var gossip = params.build(runtime(member).build()).combine();
+        var buffer = new MessageBuffer(10, 0.125, 10, 1024 * 1024, gossip.getMaxAge(context),
+                                       BoundedEpidemicGossip.defaultMessageAdapter(context, ALGO), null,
+                                       member.getId(), context.getId(), _ -> {
+        });
+        buffer.send(block.certifiedBlock.toByteString(), member);
+        int rounds = 0;
+        for (buffer.tick(); buffer.size() > 0; buffer.tick()) {
+            rounds++;
+        }
+        return rounds;
+    }
+
+    private void gossipEvery(Duration duration) {
+        params.setProducer(Parameters.ProducerParameters.newBuilder().setGossipDuration(duration).build());
+        params.getProducer().ethereal().setSigner(members.getLast());
+    }
+
     /** A block is refused while blocks above it wait for it */
     @Test
     public void failsWhenBlockBelowPendingNeverArrives() {
@@ -386,7 +428,19 @@ public class JoinFromCheckpointTest {
 
     /** Queue the blocks the joiner has from gossip, the lowest of which becomes its anchor, and start it */
     private void joinAt(int anchor) {
-        LongStream.rangeClosed(anchor, LAST).forEach(h -> assertTrue(joiner.blockChainState().addPending(block(h))));
+        joinWith(LongStream.rangeClosed(anchor, LAST));
+    }
+
+    private void joinWith(LongStream heights) {
+        joinWith(heights.mapToObj(this::block).toList());
+    }
+
+    private void joinWith(List<HashedCertifiedBlock> blocks) {
+        joiner = new CHOAM(params.build(runtime(members.getLast()).setCommunications(joinerRouter)
+                                                                  .setProcessor(new Replica())
+                                                                  .setRestorer(this::restore)
+                                                                  .build()));
+        blocks.forEach(b -> assertTrue(joiner.blockChainState().addPending(b)));
         joiner.start();
     }
 
