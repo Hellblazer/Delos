@@ -38,6 +38,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -247,14 +248,40 @@ public class DeadlockDetectionTest {
         }
     }
 
-    /**
-     * Test: Concurrent consume() operations should not deadlock
-     * <p>
-     * consume() acquires headLock.writeLock() (CHOAM.java:708)
-     * <p>
-     * This test validates that multiple threads can safely call consume() concurrently
-     * without deadlock. Uses CountDownLatch for deterministic synchronization.
-     */
+    private void runWorkload(String phase, int workersPerMember, int perWorker, int timeoutSeconds)
+    throws InterruptedException {
+        assertEquals(CARDINALITY, choams.size(), "Incomplete stress fixture");
+        var gate = new CountDownLatch(CARDINALITY * workersPerMember);
+        var workers = new ArrayList<Transactioneer>();
+        for (var node : choams.values()) {
+            for (int i = 0; i < workersPerMember; i++) {
+                workers.add(new Transactioneer(scheduler, node.getSession(), Duration.ofSeconds(3), perWorker, gate));
+            }
+        }
+        var initialHeights = heights();
+        workers.forEach(Transactioneer::start);
+        awaitCompletion(gate, workers, perWorker, timeoutSeconds,
+                        () -> phase + " heights " + initialHeights + " -> " + heights());
+        assertNull(threadMXBean.findDeadlockedThreads(), "Deadlock during " + phase);
+    }
+
+    private List<ULong> heights() {
+        return choams.values().stream().map(CHOAM::currentHeight).toList();
+    }
+
+    static void awaitCompletion(CountDownLatch gate, List<Transactioneer> workers, int perWorker, int timeoutSeconds,
+                                Supplier<String> context) throws InterruptedException {
+        // Transactioneer also releases the latch when it runs out of retries.
+        boolean finished = gate.await(timeoutSeconds, TimeUnit.SECONDS);
+        var counts = workers.stream().map(Transactioneer::getCompleted).toList();
+        if (!finished || counts.stream().anyMatch(count -> count != perWorker)) {
+            int completed = counts.stream().mapToInt(Integer::intValue).sum();
+            String reason = finished ? "retries exhausted" : "deadline exceeded after " + timeoutSeconds + "s";
+            fail("%s, %s, completed %d/%d transactions, per worker %s".formatted(
+                context.get(), reason, completed, workers.size() * perWorker, counts));
+        }
+    }
+
     @Test
     @Tag("stress")
     public void testConcurrentConsumeOperations() throws Exception {
@@ -264,42 +291,10 @@ public class DeadlockDetectionTest {
                                                    () -> choams.values().stream().allMatch(c -> c.active()));
         assertTrue(activated, "System did not become active");
 
-        // Deterministic concurrent consume test - simplified approach
-        int transactioneersPerChoam = LARGE_TESTS ? 4 : 2;
-        int txnsPerTransactioneer = LARGE_TESTS ? 15 : 8;
-        CountDownLatch endGate = new CountDownLatch(choams.size() * transactioneersPerChoam);
-        List<Transactioneer> transactioneers = new ArrayList<>();
-
-        // Create transactioneers that will concurrently submit transactions (triggering consume())
-        choams.values().forEach(choam -> {
-            for (int i = 0; i < transactioneersPerChoam; i++) {
-                transactioneers.add(new Transactioneer(scheduler, choam.getSession(),
-                                                       Duration.ofSeconds(3), txnsPerTransactioneer, endGate));
-            }
-        });
-
-        // Start all transactioneers
-        transactioneers.forEach(Transactioneer::start);
-
-        boolean completed = endGate.await(LARGE_TESTS ? 180 : (IS_CI ? 120 : 60), TimeUnit.SECONDS);
-        assertTrue(completed, "Concurrent consume() operations should complete without deadlock");
-
-        // Verify no deadlocks occurred
-        long[] deadlockedThreads = threadMXBean.findDeadlockedThreads();
-        assertNull(deadlockedThreads, "No deadlocks should be detected");
+        runWorkload("Concurrent consume", LARGE_TESTS ? 4 : 2, LARGE_TESTS ? 15 : 8,
+                    LARGE_TESTS ? 180 : (IS_CI ? 120 : 60));
     }
 
-    /**
-     * Test: Mixed consume() and reconfigure() operations should not deadlock
-     * <p>
-     * consume() acquires headLock.writeLock() (CHOAM.java:708)
-     * reconfigure() acquires viewStateLock (CHOAM.java:1082)
-     * <p>
-     * <b>CRITICAL INVARIANT</b>: These locks are DISJOINT (never nested)
-     * <p>
-     * This test validates that concurrent block acceptance and view reconfiguration
-     * do not deadlock, proving the disjoint lock invariant holds under load.
-     */
     @Test
     @Tag("stress")
     public void testMixedConsumeAndReconfigureOperations() throws Exception {
@@ -309,38 +304,14 @@ public class DeadlockDetectionTest {
                                                    () -> choams.values().stream().allMatch(c -> c.active()));
         assertTrue(activated, "System did not become active");
 
-        // Mixed operations test - transactions (consume) + potential reconfigurations
+        // Default workload requires 3 rounds × 5 members × 2 workers × 5 successful transactions.
         int rounds = LARGE_TESTS ? 5 : 3;
-        for (int round = 0; round < rounds; round++) {
-            CountDownLatch roundGate = new CountDownLatch(choams.size() * 2);
-
-            choams.values().forEach(choam -> {
-                // Transactioneers trigger consume() via block acceptance
-                var transactioneer1 = new Transactioneer(scheduler, choam.getSession(),
-                                                        Duration.ofSeconds(3), LARGE_TESTS ? 8 : 5, roundGate);
-                var transactioneer2 = new Transactioneer(scheduler, choam.getSession(),
-                                                        Duration.ofSeconds(3), LARGE_TESTS ? 8 : 5, roundGate);
-                transactioneer1.start();
-                transactioneer2.start();
-            });
-
-            // CI (2-core): large_tests creates more work per round (8 txns vs 5), needs proportionally more time
-            boolean completed = roundGate.await(LARGE_TESTS ? (IS_CI ? 120 : 45) : (IS_CI ? 90 : 25), TimeUnit.SECONDS);
-            assertTrue(completed, "Round " + round + " should complete without deadlock");
-
-            // Check for deadlocks after each round
-            long[] deadlockedThreads = threadMXBean.findDeadlockedThreads();
-            assertNull(deadlockedThreads, "No deadlocks in round " + round);
+        int timeoutSeconds = LARGE_TESTS ? (IS_CI ? 120 : 45) : (IS_CI ? 90 : 25);
+        for (int round = 1; round <= rounds; round++) {
+            runWorkload("Mixed round " + round + "/" + rounds, 2, LARGE_TESTS ? 8 : 5, timeoutSeconds);
         }
     }
 
-    /**
-     * Test: Verify no lock contention under normal load
-     * <p>
-     * This test validates that the disjoint lock design (headLock ⊥ viewStateLock)
-     * minimizes lock contention. Under normal operation, threads should not block
-     * waiting for locks.
-     */
     @Test
     @Tag("stress")
     public void testNoLockContentionUnderNormalLoad() throws Exception {
@@ -353,23 +324,8 @@ public class DeadlockDetectionTest {
         // Normal load test - measure completion time
         long startTime = System.nanoTime();
 
-        CountDownLatch normalLoad = new CountDownLatch(choams.size() * 3);
-        choams.values().forEach(choam -> {
-            for (int i = 0; i < 3; i++) {
-                var transactioneer = new Transactioneer(scheduler, choam.getSession(),
-                                                       Duration.ofSeconds(3), LARGE_TESTS ? 10 : 6, normalLoad);
-                transactioneer.start();
-            }
-        });
-
-        boolean completed = normalLoad.await(LARGE_TESTS ? 60 : (IS_CI ? 60 : 30), TimeUnit.SECONDS);
-        assertTrue(completed, "Normal load should complete without contention");
-
-        long duration = (System.nanoTime() - startTime) / 1_000_000; // Convert to ms
-
-        // Verify no deadlocks
-        long[] deadlockedThreads = threadMXBean.findDeadlockedThreads();
-        assertNull(deadlockedThreads, "No deadlocks under normal load");
+        runWorkload("Normal load", 3, LARGE_TESTS ? 10 : 6, LARGE_TESTS || IS_CI ? 60 : 30);
+        long duration = (System.nanoTime() - startTime) / 1_000_000;
 
         // Log completion time for performance baseline
         System.out.printf("Normal load completed in %d ms (no lock contention)%n", duration);
@@ -395,21 +351,7 @@ public class DeadlockDetectionTest {
                                                        () -> choams.values().stream().allMatch(c -> c.active()));
             assertTrue(activated, "System should activate in iteration " + iter);
 
-            CountDownLatch iterationGate = new CountDownLatch(choams.size());
-            choams.values().forEach(choam -> {
-                var transactioneer = new Transactioneer(scheduler, choam.getSession(),
-                                                       Duration.ofSeconds(3), LARGE_TESTS ? 5 : 3, iterationGate);
-                transactioneer.start();
-            });
-
-            // Extended timeout to account for transaction retries during view changes
-            // Same reasoning as CHOAMFSMErrorPathsTest: 3s timeout × 5 retries + recovery time
-            boolean completed = iterationGate.await(LARGE_TESTS ? 120 : 90, TimeUnit.SECONDS);
-            assertTrue(completed, "Iteration " + iter + " should complete deterministically");
-
-            // Verify no deadlocks
-            long[] deadlockedThreads = threadMXBean.findDeadlockedThreads();
-            assertNull(deadlockedThreads, "No deadlocks in iteration " + iter);
+            runWorkload("Iteration " + iter, 1, LARGE_TESTS ? 5 : 3, LARGE_TESTS ? 120 : 90);
 
             if (iter < iterations - 1) {
                 after();
