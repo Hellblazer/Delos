@@ -15,8 +15,10 @@ import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.FoundationSeal;
+import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.context.DynamicContextImpl;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.delphinius.Oracle;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -122,6 +124,20 @@ public class DomainStopTest {
                 statement.execute("select 1");
             }
         }, "the SQL state is still open");
+    }
+
+    @Test
+    public void aWriteBeforeTheFirstBlockFails() {
+        var namespace = Oracle.namespace("my-org");
+        var assertion = namespace.subject("Users", namespace.relation("member"))
+                                 .assertion(namespace.object("123", namespace.relation("View")));
+        try {
+            // the session refuses it for want of a view, as it does any transaction of a domain which is not active
+            var failure = assertThrows(IllegalStateException.class, () -> domain.getDelphi().add(assertion));
+            assertInstanceOf(InvalidTransaction.class, failure.getCause());
+        } finally {
+            domain.stop();
+        }
     }
 
     private Object get(Class<?> declaring, String name) throws Exception {
