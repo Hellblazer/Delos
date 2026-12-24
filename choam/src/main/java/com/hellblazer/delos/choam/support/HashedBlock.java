@@ -62,7 +62,8 @@ public class HashedBlock implements Comparable<HashedBlock> {
 
     /** Whether the body of the block is the one that its header names */
     public static boolean hasOwnBody(Block block, DigestAlgorithm algo) {
-        return hashBody(block, algo).equals(Digest.from(block.getHeader().getBodyHash()));
+        // The name is not parsed: it need not be a digest
+        return hashBody(block, algo).toDigeste().equals(block.getHeader().getBodyHash());
     }
 
     /**

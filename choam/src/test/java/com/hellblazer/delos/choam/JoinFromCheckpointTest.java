@@ -576,6 +576,14 @@ public class JoinFromCheckpointTest {
         assertAppliesGenuineHead();
     }
 
+    /** Gossip goes on relaying a block when this check throws */
+    @Test
+    public void headerThatNamesNoDigestNamesNoBody() {
+        var block = block(LAST).block.toBuilder();
+        block.getHeaderBuilder().setBodyHash(MALFORMED);
+        assertFalse(HashedBlock.hasOwnBody(block.build(), ALGO));
+    }
+
     @Test
     public void headerNamesTheBodyOfEveryKindOfBlock() {
         var blocks = new ArrayList<Block>();
