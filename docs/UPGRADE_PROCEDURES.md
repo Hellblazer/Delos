@@ -193,6 +193,15 @@ aws s3 cp delos-backup-*.tar.gz s3://company-backups/delos/
 **Prerequisite**: Backward compatible changes
 **Nodes**: Update one at a time
 
+**Exception: builds before and after commit 70bc6b4f** ("Order each Ethereal unit in one timing round only"). They
+order Ethereal units differently.
+- Do not run them in one committee. In tests with 4 members, a committee with members of both builds stopped committing
+  in 6 of 12 runs, and did not recover within the 90 seconds of the run. The members never committed different blocks.
+- Do not stop all members either. In 8 of 8 tests, a committee restarted on its own stores after a full stop formed a new
+  genesis and did not resume its chain.
+
+There is no tested upgrade procedure for an existing chain across this change.
+
 ### Step-by-Step Procedure
 
 **Step 1: Update node 1 (non-critical)**
