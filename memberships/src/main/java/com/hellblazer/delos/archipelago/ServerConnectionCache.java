@@ -203,6 +203,11 @@ public class ServerConnectionCache {
         // share the same future and wake up in sequence.
         lock.lock();
         try {
+            if (!open.get()) {
+                // Closed while we waited: nothing would ever close a channel cached now
+                channel.shutdown();
+                return null;
+            }
             // Double-check: while we waited, another waiter may have already
             // registered this connection.
             var existing = cache.get(to);
@@ -225,24 +230,29 @@ public class ServerConnectionCache {
                 return new ManagedServerChannel(context, existing, credentials);
             }
 
-            // We are the first thread to register this connection.
-            var conn = new ReleasableManagedChannel(to, channel, member);
-            cache.put(to, conn);
-            conn.incrementBorrow();
-            connecting.remove(to); // Cleanup pending entry
+            // We are the first thread to register this connection, unless another waiter on this attempt cached the
+            // channel and it has since been closed. Such a channel is not cached again.
+            if (!channel.isShutdown()) {
+                var conn = new ReleasableManagedChannel(to, channel, member);
+                cache.put(to, conn);
+                conn.incrementBorrow();
+                connecting.remove(to); // Cleanup pending entry
 
-            if (metrics != null) {
-                metrics.incrementCreateConnection();
-                metrics.incrementOpenConnections();
-                metrics.recordBorrow();
+                if (metrics != null) {
+                    metrics.incrementCreateConnection();
+                    metrics.incrementOpenConnections();
+                    metrics.recordBorrow();
+                }
+                circuitBreaker.recordSuccess(to);
+
+                log.debug("New connection cached for: {} on: {}", to.getId(), member);
+                return new ManagedServerChannel(context, conn, credentials);
             }
-            circuitBreaker.recordSuccess(to);
-
-            log.debug("New connection cached for: {} on: {}", to.getId(), member);
-            return new ManagedServerChannel(context, conn, credentials);
+            connecting.remove(to, future);
         } finally {
             lock.unlock();
         }
+        return borrow(context, to); // Connect afresh, without the lock
     }
 
     /**
