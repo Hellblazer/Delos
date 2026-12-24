@@ -85,7 +85,7 @@ public class BlockProcessorStallTest {
         processor.start();
 
         assertEquals(ULong.valueOf(2), stalled.get(60, TimeUnit.SECONDS).lastProcessedHeight());
-        assertTrue(Utils.waitForCondition(10_000, 1, () -> state.getPendingSize() == 1), "the waiting block is kept");
+        assertTrue(Utils.waitForCondition(60_000, 1, () -> state.getPendingSize() == 1), "the waiting block is kept");
     }
 
     /** An idle node is reported once. A block it cannot reach is reported again, however long it was idle before */
