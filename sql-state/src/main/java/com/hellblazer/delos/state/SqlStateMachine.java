@@ -134,6 +134,17 @@ import java.util.zip.GZIPOutputStream;
  * </ul>
  * <p>
  * Related: Delos-hvpj (Transaction isolation and sequential execution documentation)
+ * <p>
+ * <strong>Idempotency keys:</strong> a transaction may carry the key of the logical write it is an attempt at (see
+ * {@link IdempotencyKey}). Once an {@link IdempotencyConfig} transaction has been applied, the key of every applied
+ * transaction is recorded with its block height, in the H2 transaction that commits the work, and a later transaction
+ * with a recorded key is not executed: it completes with {@link AlreadyAppliedException}. A key recorded at height h is
+ * recognised up to and including height h + retention, and forgotten after that. Before the configuration transaction,
+ * keys are ignored.
+ * <p>
+ * The key is recorded only for work that was applied: not for work that failed, nor for a statement whose error this
+ * class swallows. Work that commits on the way (DDL, a migration, a stored procedure that commits) and then fails stays
+ * partly applied with its key unrecorded, so a retry runs it again.
  *
  * @author hal.hildebrand
  * @see TxnExec Single-threaded transaction executor
@@ -219,6 +230,9 @@ public class SqlStateMachine {
      */
     private final SecureRandom                  secureEntropy;
     private final EventTrampoline               trampoline     = new EventTrampoline();
+    private final IdempotencyLedger             ledger         = new IdempotencyLedger();
+    // set when the executing transaction hit an error that was swallowed, so that its work was not applied
+    private       boolean                       swallowed;
     private final String                        url;
     private final Digest                        id;
     private final Map<String, CallService>      services       = new HashMap<>();
@@ -412,6 +426,11 @@ public class SqlStateMachine {
     }
 
     private void closeStatements() {
+        try {
+            ledger.close();
+        } catch (SQLException e) {
+            log.warn("Error closing idempotency statements on: {}", id, e);
+        }
         if (deleteEvents != null) {
             try {
                 deleteEvents.close();
@@ -705,6 +724,11 @@ public class SqlStateMachine {
         });
     }
 
+    private Boolean acceptIdempotencyConfig(IdempotencyConfig config) throws SQLException {
+        ledger.configure(connection(), config.getRetentionBlocks());
+        return Boolean.TRUE;
+    }
+
     private Boolean acceptMigration(Migration migration) throws SQLException {
         try {
             ChangeLogHistoryServiceFactory.getInstance().register(new ReplicatedChangeLogHistoryService());
@@ -858,6 +882,11 @@ public class SqlStateMachine {
     private void beginBlock(ULong height, Digest hash) {
         begin(height, hash);
         withContext(() -> {
+            try {
+                ledger.prune(height);
+            } catch (SQLException e) {
+                throw new IllegalStateException("Cannot prune idempotency keys on: " + id, e);
+            }
             updateCurrent(height, hash, -1, Digest.NONE);
             log.debug("Begin block: {} hash: {} on: {}", height, hash, id);
         });
@@ -974,17 +1003,35 @@ public class SqlStateMachine {
         clock.incrementTxn();
 
         try {
-            Object results = switch (tx.getExecutionCase()) {
-                case BATCH -> SqlStateMachine.this.acceptBatch(tx.getBatch());
-                case CALL -> acceptCall(tx.getCall());
-                case BATCHUPDATE -> SqlStateMachine.this.acceptBatchUpdate(tx.getBatchUpdate());
-                case STATEMENT -> SqlStateMachine.this.acceptPreparedStatement(tx.getStatement());
-                case SCRIPT -> SqlStateMachine.this.acceptScript(tx.getScript());
-                case BATCHED -> acceptBatchTransaction(tx.getBatched());
-                case MIGRATION -> acceptMigration(tx.getMigration());
-                default -> null;
-            };
-            this.complete(onCompletion, results);
+            var keyed = false;
+            if (ledger.enabled()) {
+                ledger.validate(tx);
+                keyed = !tx.getIdempotencyKey().isEmpty();
+            }
+            var recorded = keyed ? ledger.find(tx.getIdempotencyKey()) : null;
+            if (recorded != null) {
+                log.debug("already applied: {} hash: {} on: {}", tx.getExecutionCase(), txnHash, id);
+                if (onCompletion != null) {
+                    onCompletion.completeExceptionally(recorded.alreadyApplied(tx));
+                }
+            } else {
+                swallowed = false;
+                Object results = switch (tx.getExecutionCase()) {
+                    case BATCH -> SqlStateMachine.this.acceptBatch(tx.getBatch());
+                    case CALL -> acceptCall(tx.getCall());
+                    case BATCHUPDATE -> SqlStateMachine.this.acceptBatchUpdate(tx.getBatchUpdate());
+                    case STATEMENT -> SqlStateMachine.this.acceptPreparedStatement(tx.getStatement());
+                    case SCRIPT -> SqlStateMachine.this.acceptScript(tx.getScript());
+                    case BATCHED -> acceptBatchTransaction(tx.getBatched());
+                    case MIGRATION -> acceptMigration(tx.getMigration());
+                    case IDEMPOTENCY -> acceptIdempotencyConfig(tx.getIdempotency());
+                    default -> null;
+                };
+                if (keyed && !swallowed && tx.getExecutionCase() != Txn.ExecutionCase.EXECUTION_NOT_SET) {
+                    ledger.record(tx, executing.height, results);
+                }
+                this.complete(onCompletion, results);
+            }
         } catch (JdbcSQLNonTransientConnectionException e) {
             // ignore
         } catch (Exception e) {
@@ -1006,6 +1053,7 @@ public class SqlStateMachine {
             ps = connection().prepareStatement(sql);
             return execution.apply(ps);
         } catch (JdbcSQLNonTransientException e) {
+            swallowed = true;
             return null;
         } finally {
             if (ps != null) {
@@ -1026,6 +1074,8 @@ public class SqlStateMachine {
             case STATEMENT -> acceptPreparedStatement(txn.getStatement());
             case BATCHED -> acceptBatchTransaction(txn.getBatched());
             case MIGRATION -> acceptMigration(txn.getMigration());
+            case IDEMPOTENCY -> throw new IllegalArgumentException(
+            "Idempotency configuration is not an element of a batched transaction");
             default -> null;
         };
     }
@@ -1035,6 +1085,7 @@ public class SqlStateMachine {
         deleteEvents = connection.prepareStatement(DELETE_FROM_DALOS_INTERNAL_TRAMPOLINE);
         getEvents = connection.prepareStatement(SELECT_FROM_DALOS_INTERNAL_TRAMPOLINE);
         updateCurrent = connection.prepareStatement(UPDATE_CURRENT);
+        ledger.load(connection);
         log.info("Engine statements initialized on: {}", id);
     }
 

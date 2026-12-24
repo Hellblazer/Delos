@@ -96,6 +96,45 @@ This is a batch of any of the types (even recursively), executed in order in a s
 
 A Liquibase Database migration
 
+## Idempotency Keys
+
+A transaction may carry the key of the logical write it is an attempt at (`Txn.idempotencyKey`, 1 to 128 bytes). The
+keyed overloads of `Mutator.execute` and `Mutator.BatchBuilder.submit` take an `IdempotencyKey`, and every resubmission
+they make carries it. `ShardedOracle` and `ShardedKERL` in the model module use one key per operation.
+
+The state machine records the key with the block height in `delos_internal.idempotency`, in the H2 transaction that
+commits the work. A later transaction with a recorded key is not executed. It completes with `AlreadyAppliedException`,
+which carries the first application's result where that was kept: update counts, out parameter values, a migration's
+flag, a script's scalar return value, and a batched transaction made of these. Result sets are not kept, nor is a result
+over 64 KiB. The keyed `Mutator` methods turn a kept result back into a normal completion, so a repeated call returns
+the first call's out values and an empty list of result sets. A key names one write: a different write sent under a
+recorded key is skipped too.
+
+The key is recorded only for work that was applied. Work that fails leaves its key unused, as does a `Statement` or
+`BatchUpdate` whose H2 error the state machine swallows. Keys do not make a transaction atomic: DDL and migrations
+commit as they go, and so do stored procedures that commit (`UniKERL` appends do). If such work fails part way, what
+committed stays, the key is not recorded, and a retry runs the work again.
+
+### Enabling, and the upgrade condition
+
+Keys are ignored until an `IdempotencyConfig` transaction has been applied
+(`mutator.execute(Mutator.idempotencyConfig(0), timeout)`). Until then the state machine behaves, and its checkpoints
+look, as they did before keys existed. New `Domain` groups include that transaction in their genesis, so the members
+that form a new group must run the same version: genesis blocks built with and without it differ.
+
+**Send the configuration transaction only after every member runs a version that knows it.** An older member ignores
+both the transaction and the key, so it executes a duplicate that the others skip, and the replicas diverge. After it,
+no member may be downgraded and no older member may join. There is no way to turn keys off again.
+
+### How long a key is remembered
+
+`IdempotencyConfig.retentionBlocks` (0 means 10,000) is replicated state. A key recorded at block height h is
+recognised up to and including height h + retention, and is deleted when a later block begins. **A retry that arrives
+after that is applied again.** Sending the transaction again changes the retention from the next block on. The session
+bounds its retries in time, not in blocks, and the protocol does not bound how many blocks are produced in a given
+time, so no retention guarantees that every retry is recognised. Every remembered key is a row in the H2 database and
+in each checkpoint.
+
 ## Stored Procedures, Functions, and Triggers
 
 The model provides the definition and execution of user-defined SQL stored procedures, functions, and triggers. These

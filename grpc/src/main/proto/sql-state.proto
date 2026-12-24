@@ -72,6 +72,51 @@ message Txn {
     Script script = 5;
     BatchedTransaction batched = 6;
     Migration migration = 7;
+    IdempotencyConfig idempotency = 9;
+  }
+  // Optional. Names one logical write: once a transaction carrying this key has been applied, a later one carrying it
+  // is not executed. 1 to 128 bytes, empty means no key. It belongs to the whole transaction, so the elements of a
+  // BatchedTransaction must not carry one. Ignored until an IdempotencyConfig transaction has been applied.
+  bytes idempotencyKey = 8;
+}
+
+// Turns idempotency keys on for the replicated state, or changes how long a key is remembered. Ordered like any other
+// transaction, so every member switches at the same point of the log.
+message IdempotencyConfig {
+  // A key recorded at block height h is recognised up to and including height h + retentionBlocks. 0 means the default.
+  int64 retentionBlocks = 1;
+}
+
+// The first application's result of a keyed transaction, as kept in the replicated state. Result sets are not kept.
+message Outcome {
+  oneof result {
+    Values call = 1;           // out parameter values of a Call
+    UpdateCounts counts = 2;   // Batch and BatchUpdate
+    bool flag = 3;             // Migration and IdempotencyConfig
+    Outcomes batched = 4;      // BatchedTransaction, one per element
+    Scalar value = 5;          // return value of a Script
+  }
+}
+
+message Outcomes {
+  repeated Outcome outcomes = 1;
+}
+
+message UpdateCounts {
+  repeated int32 counts = 1;
+}
+
+message Values {
+  repeated Scalar values = 1;
+}
+
+message Scalar {
+  oneof value {               // unset means SQL NULL
+    bool boolean = 1;
+    int32 integer = 2;
+    int64 bigint = 3;
+    bytes binary = 4;
+    string text = 5;
   }
 }
 

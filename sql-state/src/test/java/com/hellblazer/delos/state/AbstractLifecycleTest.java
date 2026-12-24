@@ -18,6 +18,7 @@ import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
 import com.hellblazer.delos.choam.Parameters.Builder;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContextImpl;
@@ -183,6 +184,13 @@ abstract public class AbstractLifecycleTest {
     }
 
     protected abstract int checkpointBlockSize();
+
+    /**
+     * @return what CHOAM executes the member's transactions with
+     */
+    protected TransactionExecutor executorFor(SigningMember member, SqlStateMachine machine) {
+        return machine.getExecutor();
+    }
 
     abstract protected byte disc();
 
@@ -359,7 +367,7 @@ abstract public class AbstractLifecycleTest {
                                                        .setCommunications(routers.get(m.getId()))
                                                        .setCheckpointer(wrap(up))
                                                        .setRestorer(up.getBootstrapper())
-                                                       .setProcessor(up.getExecutor())
+                                                       .setProcessor(executorFor(m, up))
                                                        .build()));
     }
 

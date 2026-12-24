@@ -11,6 +11,7 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.state.IdempotencyKey;
 import com.hellblazer.delos.state.Mutator;
 import com.hellblazer.delos.state.SqlStateMachine.CallResult;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
@@ -34,6 +35,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
 /**
+ * KERL whose writes are stored procedure calls on the replicated sql state. Each write carries its own
+ * {@link IdempotencyKey}, so a resubmission of it is applied at most once while the state has idempotency keys enabled:
+ * a late retry cannot move an identifier's current key state back.
+ *
  * @author hal.hildebrand
  */
 public class ShardedKERL extends UniKERL {
@@ -53,7 +58,7 @@ public class ShardedKERL extends UniKERL {
                                 event.getBytes(), event.getIlk(), DigestAlgorithm.DEFAULT.digestCode());
         CompletableFuture<CallResult> submitted;
         try {
-            submitted = mutator.execute(call, timeout);
+            submitted = mutator.execute(call, timeout, IdempotencyKey.random());
         } catch (InvalidTransaction e) {
             throw new IllegalStateException(e);
         }
@@ -79,7 +84,7 @@ public class ShardedKERL extends UniKERL {
                                 events.stream().map(AttachmentEvent::getBytes).toList());
         CompletableFuture<CallResult> submitted;
         try {
-            submitted = mutator.execute(call, timeout);
+            submitted = mutator.execute(call, timeout, IdempotencyKey.random());
         } catch (InvalidTransaction e) {
             throw new StatusRuntimeException(Status.INVALID_ARGUMENT);
         }
@@ -95,7 +100,7 @@ public class ShardedKERL extends UniKERL {
                          event.getBytes(), event.getIlk(), DigestAlgorithm.DEFAULT.digestCode()));
         }
         try {
-            return batch.submit(timeout)
+            return batch.submit(timeout, IdempotencyKey.random())
                         .thenApply(results -> results.stream()
                                                      .map(result -> (CallResult) result)
                                                      .map(cr -> cr.get(0))
