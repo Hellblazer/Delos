@@ -39,6 +39,8 @@ public class GenesisFormation implements Committee {
     private final CHOAM            choam;
     private final Context<Member>  formation;
     private final Logger           log;
+    // what this member goes over to if another founder has, guarded by this
+    private       GenesisFormation successor;
 
     public GenesisFormation(CHOAM choam, Logger log) {
         this.choam = choam;
@@ -97,18 +99,60 @@ public class GenesisFormation implements Committee {
 
     @Override
     public void complete() {
+        await(null);
         if (assembly != null) {
             assembly.stop();
         }
     }
 
-    /** @return false if this member has certified the genesis of this formation, and has to stay with it */
-    public boolean giveUp() {
-        return assembly == null || assembly.giveUp();
+    /**
+     * @param without whether another founder has gone or given it up
+     * @return false if this member stays with the genesis of this formation
+     * @see GenesisAssembly#giveUp(boolean)
+     */
+    public boolean giveUp(boolean without) {
+        return assembly == null || assembly.giveUp(without);
     }
 
     public boolean hasCertified() {
         return assembly != null && assembly.hasCertified();
+    }
+
+    /** Whether one of the founders is no longer in the context */
+    public boolean lacksAFounder() {
+        return formation.allMembers().anyMatch(m -> choam.params().context().getMember(m.getId()) == null);
+    }
+
+    /**
+     * Stay with this formation, and listen for the other founders of it in the next. One that is there has given this up,
+     * so that no genesis can come of it, and this member goes over too unless it has certified this one
+     *
+     * @param next the formation of the present founders, null for none
+     */
+    public synchronized void await(GenesisFormation next) {
+        if (successor != null) {
+            successor.assembly.stop();
+        }
+        successor = next;
+        if (next != null) {
+            next.assembly.listen(founder -> {
+                if (formation.getMember(founder) != null) {
+                    Thread.ofVirtual().start(() -> follow(founder, next));
+                }
+            });
+        }
+    }
+
+    private void follow(Digest founder, GenesisFormation next) {
+        synchronized (this) {
+            if (successor != next || !giveUp(true)) {
+                return;
+            }
+            successor = null;
+        }
+        log.info("Founder: {} forms the genesis with others, following on: {}", founder,
+                 choam.params().member().getId());
+        choam.replace(this, next);
     }
 
     @Override
@@ -129,6 +173,7 @@ public class GenesisFormation implements Committee {
         if (founders.equals(idsOf(formation))) {
             log.info("Going on with the formation in the new view, size: {} on: {}", pendingView.size(),
                      choam.params().member().getId());
+            await(null);
             return;
         }
         // The other founders see the same new view, and form the genesis with the same others

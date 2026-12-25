@@ -49,7 +49,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -83,26 +82,23 @@ public class GenesisAssemblyTest {
     public void everyFounderPublishesTheSame() throws Exception {
         var messages = List.of(StringValue.of("schema"), StringValue.of("data"));
         after = founders -> founders.stream().allMatch(GenesisAssembly::hasCertified)
-        && founders.stream().noneMatch(GenesisAssembly::giveUp);
+        && founders.stream().noneMatch(f -> f.giveUp(true));
         // each makes the transactions for itself, as separate processes do
         var published = form(_ -> CHOAM.toGenesisData(messages), (_, block) -> block, p -> p.size() == 4);
         assertEquals(4, published.size());
         assertEquals(1, new HashSet<>(published.values()).size(), published.toString());
     }
 
-    /** It forms another one then, and must have no part in this one */
+    /** The others have no join of it, so none certifies this genesis, and they are free to follow it to another */
     @Test
-    public void aFounderThatHasGivenItUpDoesNotCertifyIt() throws Exception {
-        var certifying = ConcurrentHashMap.<Digest>newKeySet();
-        var since = new AtomicLong();
-        before = GenesisAssembly::giveUp;
-        after = founders -> founders.stream().filter(GenesisAssembly::hasCertified).count() == 3;
-        assertEquals(Map.of(), form(m -> {
-            certifying.add(m.getId());
-            since.set(System.nanoTime());
-            return CHOAM.toGenesisData(List.of(StringValue.of("data")));
-        }, (_, block) -> block, p -> !p.isEmpty()
-        || certifying.size() >= 3 && System.nanoTime() - since.get() > TimeUnit.SECONDS.toNanos(3)));
+    public void noFounderCertifiesWhatOneHasGivenUpBeforeItBegan() throws Exception {
+        var since = System.nanoTime();
+        before = f -> f.giveUp(false);
+        after = founders -> founders.stream().noneMatch(GenesisAssembly::hasCertified)
+        && founders.stream().filter(GenesisAssembly::hasBegun).count() == 3
+        && founders.stream().allMatch(f -> f.giveUp(true));
+        assertEquals(Map.of(), form(_ -> CHOAM.toGenesisData(List.of(StringValue.of("data"))), (_, block) -> block,
+                                    p -> !p.isEmpty() || System.nanoTime() - since > TimeUnit.SECONDS.toNanos(10)));
     }
 
     /** The others would be several epochs on by then, and hold neither the first ones nor the joins in them */

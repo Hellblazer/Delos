@@ -25,6 +25,7 @@ import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -126,6 +127,22 @@ public class ChRbcGossip {
      */
     public void whenHeard(Consumer<Digest> action) {
         heard = Objects.requireNonNull(action);
+    }
+
+    /**
+     * Hear those that ask this member, before the start or without one. They get no answer, and do not hear this member
+     */
+    public void listen() {
+        if (!started.get()) {
+            comm.register(id, terminal, null);
+        }
+    }
+
+    /** Stop hearing, if this has not been started */
+    public void stopListening() {
+        if (!started.get()) {
+            comm.deregister(id);
+        }
     }
 
     /**
@@ -378,6 +395,9 @@ public class ChRbcGossip {
         @Override
         public Update gossip(Gossip request, Digest from) {
             heard.accept(from);
+            if (!started.get()) {
+                throw new StatusRuntimeException(Status.UNAVAILABLE.withDescription("only listening"));
+            }
             final var update = processor.gossip(request);
             log.trace("GossipService received from: {} missing: {} on: {}", from, update.getMissingCount(),
                       member.getId());

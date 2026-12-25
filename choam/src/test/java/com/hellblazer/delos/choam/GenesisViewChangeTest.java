@@ -30,19 +30,22 @@ import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The view changes while the founders form the genesis, and one of them has left. Those of the new view form it.
+ * The view changes while the founders form the genesis. There is one genesis, and all get it.
  *
  * @author hal.hildebrand
  */
@@ -121,11 +124,83 @@ public class GenesisViewChangeTest {
         assertTrue(formation.hasCertified());
     }
 
+    /**
+     * A member joins and takes the place of a founder, that stays. However far the founders are, and whichever of them
+     * sees the new view first, they do not wait for each other in two formations
+     */
+    @ParameterizedTest
+    @CsvSource({ "FORMED, 1", "FORMED, 4", "BEGUN, 1", "BEGUN, 4", "ALL_BEGUN, 1", "ALL_BEGUN, 4", "CERTIFIED, 1",
+                 "CERTIFIED, 4" })
+    public void aMemberJoinsWhileTheGenesisIsFormed(Moment moment, int atOnce) throws Exception {
+        // all but one of those that are the founders once all are there
+        initialize(() -> {
+            var founders = Committee.viewFor(DigestAlgorithm.DEFAULT.getOrigin(), of(members));
+            var newcomer = members.stream().filter(founders::isMember).findFirst().orElseThrow();
+            return members.stream().filter(m -> !m.equals(newcomer)).toList();
+        });
+        var all = of(members);
+        var newcomer = members.stream()
+                              .filter(m -> !choams.getFirst().context().isMember(m))
+                              .findFirst()
+                              .orElseThrow();
+        var founders = choams.stream().filter(c -> !c.params().member().equals(newcomer)).toList();
+        founders.forEach(CHOAM::start);
+        assertTrue(Utils.waitForCondition(120_000, 1, () -> switch (moment) {
+            case FORMED -> founders.stream().allMatch(c -> assembly(c) != null);
+            case BEGUN -> founders.stream().anyMatch(c -> assembly(c) != null && assembly(c).hasBegun());
+            case ALL_BEGUN -> founders.stream().allMatch(c -> assembly(c) != null && !free(assembly(c)));
+            case CERTIFIED -> founders.stream().anyMatch(c -> assembly(c) != null && assembly(c).hasCertified());
+        } || founders.stream().anyMatch(CHOAM::active)), "setup: " + states());
+
+        var change = new ViewChange(all, DigestAlgorithm.DEFAULT.digest("next"), List.of(newcomer.getId()), List.of());
+        founders.subList(0, atOnce).forEach(c -> c.rotateViewKeys(change));
+        Thread.sleep(atOnce == 4 ? 0 : 200);
+        founders.subList(atOnce, 4).forEach(c -> c.rotateViewKeys(change));
+        var last = choams.stream().filter(c -> !founders.contains(c)).findFirst().orElseThrow();
+        last.rotateViewKeys(change);
+        last.start();
+
+        assertTrue(Utils.waitForCondition(60_000, 100, () -> choams.stream()
+                                                                   .allMatch(c -> c.blockChainState().getGenesis()
+                                                                   != null)), "no genesis: " + states());
+        assertEquals(1, choams.stream().map(c -> c.blockChainState().getGenesis().hash).distinct().count());
+    }
+
+    private static boolean free(GenesisAssembly assembly) {
+        return !assembly.hasBegun() && !assembly.hasCertified();
+    }
+
+    /** Null when the member forms no genesis */
+    private static GenesisAssembly assembly(CHOAM choam) {
+        if (!(choam.committeeState().getCommittee() instanceof GenesisFormation formation)) {
+            return null;
+        }
+        try {
+            var field = GenesisFormation.class.getDeclaredField("assembly");
+            field.setAccessible(true);
+            return (GenesisAssembly) field.get(formation);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private enum Moment {
+        FORMED, BEGUN, ALL_BEGUN, CERTIFIED
+    }
+
     private List<Object> states() {
         return choams.stream().map(c -> (Object) c.getCurrentState()).toList();
     }
 
+    private static StaticContext<Member> of(List<Member> members) {
+        return new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2, members, 3);
+    }
+
     private void initialize() throws Exception {
+        initialize(() -> members.subList(0, 4));
+    }
+
+    private void initialize(Supplier<List<Member>> firstMembers) throws Exception {
         var params = Parameters.newBuilder()
                                .setGenerateGenesis(true)
                                .setBootstrap(
@@ -153,7 +228,7 @@ public class GenesisViewChangeTest {
                            .toList();
         var prefix = UUID.randomUUID().toString();
         for (var m : members) {
-            var first = new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2, members.subList(0, 4), 3);
+            var first = of(firstMembers.get());
             var router = new LocalServer(prefix, m).router(ServerConnectionCache.newBuilder().setTarget(CARDINALITY));
             routers.add(router);
             params.getProducer().ethereal().setSigner((SigningMember) m);

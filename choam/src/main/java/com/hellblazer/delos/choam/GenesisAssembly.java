@@ -39,6 +39,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
@@ -70,7 +71,8 @@ public class GenesisAssembly implements Genesis {
     private final        ScheduledExecutorService      scheduler;
     private volatile     HashedBlock                   reconfiguration;
     private final        AtomicReference<Vote>         vote               = new AtomicReference<>(Vote.OPEN);
-    private final        AtomicBoolean                 begun              = new AtomicBoolean();
+    private volatile     Consumer<Digest>              present            = _ -> {
+    };
     private volatile     boolean                       ordering; // once the consensus has started
 
     public GenesisAssembly(ViewContext vc, CommonCommunications<Terminal, ?> comms, SignedViewMember genesisMember,
@@ -147,7 +149,7 @@ public class GenesisAssembly implements Genesis {
                      slate.keySet().stream().sorted().toList(), params().member().getId());
             return;
         }
-        if (!vote.compareAndSet(Vote.OPEN, Vote.CERTIFIED)) {
+        if (!vote.compareAndSet(Vote.BEGUN, Vote.CERTIFIED)) {
             return;
         }
         reconfiguration = new HashedBlock(params().digestAlgorithm(), view.genesis(slate, view.context().getId(),
@@ -277,13 +279,32 @@ public class GenesisAssembly implements Genesis {
     }
 
     /**
-     * Give this genesis up for one with other founders. That cannot be done once this member has certified this one: the
-     * others may complete it without this member, and then there would be two.
+     * Give this genesis up for one with other founders. No founder can certify it without the join of every other, and a
+     * member sends its join once it has begun the consensus. Before, it is free to go, and no genesis comes of this.
+     * After, the others may have certified it and then form no other, so it stays, unless one of them has gone. Once it
+     * has certified this one itself, it can never certify another: there could be two.
      *
-     * @return false if this member has certified it
+     * @param without whether another founder has gone or given it up
+     * @return whether this member has given it up
      */
-    public boolean giveUp() {
-        return vote.compareAndSet(Vote.OPEN, Vote.GIVEN_UP) || vote.get() == Vote.GIVEN_UP;
+    public boolean giveUp(boolean without) {
+        return vote.compareAndSet(Vote.OPEN, Vote.GIVEN_UP)
+        || without && vote.compareAndSet(Vote.BEGUN, Vote.GIVEN_UP) || vote.get() == Vote.GIVEN_UP;
+    }
+
+    /**
+     * Hear which founders form this genesis without taking part in it. {@link #stop} ends it, {@link #start} takes part
+     *
+     * @param action is told of each founder that is heard, every time
+     */
+    public void listen(Consumer<Digest> action) {
+        present = action;
+        coordinator.listen();
+    }
+
+    /** Whether this member has begun the consensus on the genesis, and has gone no further */
+    public boolean hasBegun() {
+        return vote.get() == Vote.BEGUN;
     }
 
     /** Whether this member has certified the genesis */
@@ -292,7 +313,7 @@ public class GenesisAssembly implements Genesis {
     }
 
     private enum Vote {
-        OPEN, CERTIFIED, GIVEN_UP
+        OPEN, BEGUN, CERTIFIED, GIVEN_UP
     }
 
     /** The epoch this member's consensus did not get past, if it has halted */
@@ -309,6 +330,7 @@ public class GenesisAssembly implements Genesis {
 
     public void stop() {
         if (!started.compareAndSet(true, false)) {
+            coordinator.stopListening();
             return;
         }
         log.trace("Stopping genesis assembly: {} on: {}", view.context().getId(), params().member().getId());
@@ -324,6 +346,7 @@ public class GenesisAssembly implements Genesis {
         if (!ordering && absent.isEmpty()) {
             order();
         }
+        present.accept(founder);
     }
 
     /**
@@ -331,7 +354,7 @@ public class GenesisAssembly implements Genesis {
      * in its first epochs. So this waits until every founder has been heard from, or until one of them has started it.
      */
     private void order() {
-        if (!started.get() || !begun.compareAndSet(false, true)) {
+        if (!started.get() || !vote.compareAndSet(Vote.OPEN, Vote.BEGUN)) {
             return;
         }
         log.info("Ordering the genesis: {} on: {}", view.context().getId(), params().member().getId());

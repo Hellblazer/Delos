@@ -488,12 +488,6 @@ public class CHOAM implements ConsensusEngine {
         if (getCurrentState() != Mercantile.REGENERATING) {
             return false;
         }
-        if (formation.hasCertified()) {
-            log.warn(
-            "This member has certified the genesis of the earlier founders, and can form no other: waiting for them. If they do not come back, start all members again on: {}",
-            params.member().getId());
-            return false;
-        }
         final GenesisFormation next;
         try {
             next = new GenesisFormation(this, log);
@@ -501,12 +495,38 @@ public class CHOAM implements ConsensusEngine {
             log.warn("No genesis can be formed in this view, waiting for another on: {}", params.member().getId(), e);
             return false;
         }
-        if (formation.giveUp() && committeeState.compareAndSetCommittee(formation, next)) {
-            formation.complete();
-            next.regenerate();
-            return true;
+        var without = formation.lacksAFounder();
+        if (formation.isMember() && !next.isMember() && !without) {
+            // The others may need this member for the genesis they have begun, and it is not needed for the next
+            log.info("Going on with the genesis of the earlier founders, as all are here on: {}",
+                     params.member().getId());
+            formation.await(null);
+            return false;
         }
+        if (formation.giveUp(without)) {
+            return replace(formation, next);
+        }
+        if (formation.hasCertified()) {
+            log.warn(
+            "This member has certified the genesis of the earlier founders, and can form no other: waiting for them. If they do not come back, start all members again on: {}",
+            params.member().getId());
+            return false;
+        }
+        log.info("The genesis of the earlier founders has begun, going on with it unless one of them does not on: {}",
+                 params.member().getId());
+        formation.await(next);
         return false;
+    }
+
+    /** Go over to another formation, after giving up the one */
+    public boolean replace(GenesisFormation formation, GenesisFormation next) {
+        if (!committeeState.compareAndSetCommittee(formation, next)) {
+            next.complete();
+            return false;
+        }
+        formation.complete();
+        next.regenerate();
+        return true;
     }
 
     public void acceptGenesis(HashedCertifiedBlock hb) {
