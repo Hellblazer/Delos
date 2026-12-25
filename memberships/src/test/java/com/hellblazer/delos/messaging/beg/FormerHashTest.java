@@ -162,6 +162,33 @@ public class FormerHashTest {
         assertEquals(8, held.stream().filter(m -> m.startsWith("3:")).count());
     }
 
+    /** Others still have what a full buffer dropped, and bring it again */
+    @Test
+    public void whatAFullBufferDroppedIsNotDeliveredAgain() {
+        for (var adapter : List.of(present(), new MessageAdapter(_ -> true, WHOLE,
+                                                                 _ -> List.of(ID), (_, any) -> any,
+                                                                 AgedMessageOrBuilder::getContent))) {
+            var delivered = new ArrayList<String>();
+            var buffer = new MessageBuffer(10, 0.0000125, 100, 1024, () -> 3, adapter, null, ID, ID,
+                                           messages -> messages.forEach(m -> delivered.add(m.content().toStringUtf8())));
+            var other = buffer(adapter, 100, 0.0000125);
+            var messages = IntStream.range(0, 15).mapToObj(i -> "m:" + i).toArray(String[]::new);
+            receive(buffer, messages);
+            receive(other, messages);
+            assertEquals(10, buffer.size());
+
+            assertEquals(List.of(), sent(other, buffer), "asks for what it had");
+            receive(buffer, messages);
+            assertEquals(15, delivered.size());
+            assertEquals(10, buffer.size());
+
+            // no longer than any other message
+            IntStream.range(0, 4).forEach(_ -> buffer.tick());
+            receive(buffer, messages);
+            assertEquals(30, delivered.size());
+        }
+    }
+
     private static void receive(MessageBuffer buffer, String... messages) {
         receive(buffer, ID, messages);
     }

@@ -69,6 +69,8 @@ public class MessageBuffer {
     private final Semaphore          garbageCollecting = new Semaphore(1);
     private final AtomicInteger      round             = new AtomicInteger();
     private final Map<Digest, State> state             = new ConcurrentHashMap<>();
+    /** What was dropped before its time, with its age. Others still have it, and it must not be delivered again */
+    private final Map<Digest, Evicted> evicted           = new ConcurrentHashMap<>();
     private final Semaphore          tickGate          = new Semaphore(1);
     // Per-source message count for rate limiting (Delos-d1an Byzantine defense)
     private final Map<Digest, AtomicInteger> sourceMessageCount = new ConcurrentHashMap<>();
@@ -128,6 +130,7 @@ public class MessageBuffer {
 
     public void clear() {
         state.clear();
+        evicted.clear();
         sourceMessageCount.clear();
     }
 
@@ -140,18 +143,25 @@ public class MessageBuffer {
     public BloomFilter<Digest> forReconcilliation() {
         long seed = Entropy.nextBitsStreamLong();
         if (adapter.formerHasher() == null) {
-            var biff = new DigestBloomFilter(seed, bufferSize, falsePositiveRate);
+            var biff = new DigestBloomFilter(seed, bufferSize + evicted.size(), falsePositiveRate);
             // Bloom filter doesn't require ordering - skip shuffle (Delos-2ft7)
             state.keySet().forEach(biff::add);
+            evicted.keySet().forEach(biff::add);
             return biff;
         }
-        var biff = new DigestBloomFilter(seed, 2 * bufferSize + 1, falsePositiveRate);
+        var biff = new DigestBloomFilter(seed, 2 * (bufferSize + evicted.size()) + 1, falsePositiveRate);
         biff.add(PRESENT_HASHES.prefix(seed));
         state.values().forEach(s -> {
             biff.add(s.hash.prefix(seed));
             var former = s.formerHash.get();
             if (former != null) {
                 biff.add(former);
+            }
+        });
+        evicted.forEach((hash, e) -> {
+            biff.add(hash.prefix(seed));
+            if (e.formerHash != null) {
+                biff.add(e.formerHash);
             }
         });
         return biff;
@@ -226,6 +236,14 @@ public class MessageBuffer {
                                 if (incomingAge < previousAge) {
                                     existing.age.updateAndGet(prev -> Math.min(prev, incomingAge));
                                 }
+                                if (metrics != null) {
+                                    metrics.incrementDedupCount();
+                                }
+                                return false;
+                            }
+                            // Looked up after the message is in, as one is in here before it is out of the other
+                            if (evicted.containsKey(s.hash)) {
+                                state.remove(s.hash, s);
                                 if (metrics != null) {
                                     metrics.incrementDedupCount();
                                 }
@@ -400,6 +418,7 @@ public class MessageBuffer {
                     next.age.incrementAndGet();
                 }
             }
+            evicted.values().removeIf(e -> e.age.getAndIncrement() >= maxAge);
             if (gcd != 0)
                 log.trace("GC'ing: {} on: {}", gcd, memberId);
         } finally {
@@ -439,7 +458,8 @@ public class MessageBuffer {
     /**
      * Drop messages until the buffer has its size, each time the oldest of the member that brought the most. The source
      * of a message may not be known, or be made up, so a member that floods another uses up its own share and not that
-     * of the rest. What is dropped has been delivered here; others may no longer get it from this member.
+     * of the rest. What is dropped has been delivered here; others may no longer get it from this member. Its hash is
+     * kept for as long as the message would have been, or another member would bring it and it would be delivered again.
      */
     private void evict() {
         var byMember = new HashMap<Digest, PriorityQueue<Aged>>();
@@ -452,8 +472,23 @@ public class MessageBuffer {
             if (most == null) {
                 return;
             }
-            state.remove(most.state.hash, most.state);
+            var s = most.state;
+            evicted.put(s.hash, new Evicted(s.formerHash.get(), new AtomicInteger(most.age)));
+            state.remove(s.hash, s);
         }
+        var excess = evicted.size() - bufferSize;
+        if (excess > 0) {
+            evicted.entrySet()
+                   .stream()
+                   .map(e -> new AbstractMap.SimpleEntry<>(e.getKey(), e.getValue().age.get()))
+                   .sorted(Map.Entry.<Digest, Integer>comparingByValue().reversed())
+                   .limit(excess)
+                   .forEach(e -> evicted.remove(e.getKey()));
+        }
+    }
+
+    /** What is left of a message that was dropped before its time. At most as many are kept as the buffer has messages */
+    private record Evicted(Digest formerHash, AtomicInteger age) {
     }
 
     /** The age as it was: that of the state changes while they are put in order */
