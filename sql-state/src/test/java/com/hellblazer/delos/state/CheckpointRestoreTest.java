@@ -230,7 +230,8 @@ public class CheckpointRestoreTest {
                                     "create view v as select x from b",
                                     "create table t(a int default (select max(x) from v), n int)",
                                     "create table g(a int as (select max(x) from v), n int)", "create table c(id int)",
-                                    "alter table b add column y int"),
+                                    "create table d(x int)", "insert into d values (7)",
+                                    "create or replace view v as select x from d"),
                             List.of("insert into t(n) values (1)", "insert into g(n) values (1)",
                                     "insert into c select a from t"));
     }
