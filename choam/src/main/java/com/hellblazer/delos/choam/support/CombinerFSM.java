@@ -180,17 +180,12 @@ public class CombinerFSM implements Combine {
         });
     }
 
-    /** The lowest pending block that is not one this member has restored from its store */
+    /**
+     * The lowest pending block, null if there is none, or if this member has restored its chain. It then goes on from that,
+     * and what has come is left for when it does
+     */
     private HashedCertifiedBlock nextAnchor() {
-        if (choam.blockChainState().getHead().height() != null) {
-            // A restored member goes on from its own chain. What has come is left for when it does
-            return null;
-        }
-        var anchor = choam.blockChainState().pollAnchor();
-        while (anchor != null && choam.storedChain().isPast(anchor)) {
-            anchor = choam.blockChainState().pollPending();
-        }
-        return anchor;
+        return choam.blockChainState().getHead().height() != null ? null : choam.blockChainState().pollPending();
     }
 
     private void synchronizationFailed() {
