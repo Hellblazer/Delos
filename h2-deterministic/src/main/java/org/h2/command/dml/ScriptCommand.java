@@ -58,7 +58,9 @@ import org.h2.table.PlanItem;
 import org.h2.table.Table;
 import org.h2.table.TableSynonym;
 import org.h2.table.TableType;
+import org.h2.table.TableView;
 import org.h2.table.ViewOrder;
+import org.h2.table.WithClauses;
 import org.h2.util.HasSQL;
 import org.h2.util.IOUtils;
 import org.h2.util.MathUtils;
@@ -231,7 +233,6 @@ public class ScriptCommand extends ScriptBase {
                 schemas.add(schema);
                 add(schema.getCreateSQL(), false);
             }
-            dumpDomains(schemas);
             for (Schema schema : schemas) {
                 for (Constant constant : sorted(schema.getAllConstants(), Constant.class)) {
                     add(constant.getCreateSQL(), false);
@@ -284,9 +285,13 @@ public class ScriptCommand extends ScriptBase {
                 }
             }
 
+            // Delos: H2 has the domains first, but a default can use a constant, a function or a sequence
+            dumpDomains(schemas);
+
             // Generate CREATE TABLE and INSERT...VALUES
             int count = 0;
             ArrayList<Index> afterConstraints = new ArrayList<>();
+            WithClauses withClauses = new WithClauses(tables);
             for (Table table : tables) {
                 if (excludeSchema(table.getSchema())) {
                     continue;
@@ -304,7 +309,7 @@ public class ScriptCommand extends ScriptBase {
                     continue;
                 }
                 final TableType tableType = table.getTableType();
-                add(createTableSql, false);
+                add(table instanceof TableView ? withClauses.createSQL((TableView) table) : createTableSql, false);
                 final ArrayList<Constraint> constraints = table.getConstraints();
                 if (constraints != null) {
                     for (Constraint constraint : constraints) {
@@ -337,6 +342,9 @@ public class ScriptCommand extends ScriptBase {
                         }
                     }
                 }
+            }
+            for (String sql : withClauses.leftSQL()) {
+                add(sql, false);
             }
             if (tempLobTableCreated) {
                 add("DROP TABLE IF EXISTS SYSTEM_LOB_STREAM", true);

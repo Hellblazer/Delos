@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import java.util.zip.GZIPInputStream;
@@ -406,6 +407,69 @@ public class CheckpointRestoreTest {
             }
         }
         assertEquals(picked.getLast(), picked.getFirst());
+    }
+
+    /** H2 keeps the queries of a WITH clause as hidden views, and leaves the clause and those views out of a script */
+    @Test
+    public void aViewWithAWithClauseIsRestored() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int, p int)", "insert into t values (1, null), (2, 1)",
+                                    "create view plain as with c as (select id from t), d(x) as (select id + 1 from c) "
+                                    + "select c.id, d.x from c, d",
+                                    "create view deep as with recursive r(id) as (select id from t where p is null "
+                                    + "union all select t.id from r, t where t.p = r.id) select * from r",
+                                    "create view above as with e as (select id from plain) "
+                                    + "select * from e where id in (select id from deep)",
+                                    "create table seen(id int)"),
+                            List.of("insert into t values (3, 2)", "insert into seen select id from above order by id",
+                                    "insert into seen select x from plain order by x", "drop view above"));
+    }
+
+    /** The hidden view of a clause stays, and takes its name, when what reads it is replaced or never did */
+    @Test
+    public void whatIsLeftOfAWithClauseStillTakesItsName() throws Exception {
+        var create = List.of("create table t(id int)",
+                             "create view v as with c as (select id from t), d as (select id from t) select * from c",
+                             "create or replace view v as select id from t");
+        checkpointsAreEqual(create, List.of("insert into t values (1)"));
+        for (var name : List.of("c", "d")) {
+            var table = "create table %s(id int)".formatted(name);
+            assertThrows(ExecutionException.class, () -> checkpointsAreEqual(create, List.of(table)), name);
+            assertThrows(ExecutionException.class, () -> execute(restored(create), 2, table), name);
+        }
+    }
+
+    @Test
+    public void aDomainThatUsesASequenceAConstantOrAFunctionIsRestored() throws Exception {
+        checkpointsAreEqual(List.of("create sequence q", "create constant k value 3",
+                                    "create alias next as 'int next(int a) { return a + 1; }'",
+                                    "create domain base as int default next(next value for q) on update k "
+                                    + "check value > 0",
+                                    "create domain heir as base", "create table t(id int, n base, m heir)",
+                                    "insert into t(id) values (1)"),
+                            List.of("insert into t(id) values (2)", "update t set id = 5 where id = 1"));
+    }
+
+    /** One of these in the state would mean that no member can restore a checkpoint again */
+    @Test
+    public void whatCannotBeRestoredIsRefused() throws Exception {
+        execute(member, 1, "create table t(id int)", "create domain fine as int");
+        for (var refused : List.of("create materialized view m as select id from t",
+                                   "create domain d as int default (select max(id) from t)",
+                                   "alter domain fine set default (select max(id) from t)",
+                                   "alter domain fine set on update (select max(id) from t)")) {
+            assertThrows(ExecutionException.class, () -> execute(member, 2, refused), refused);
+        }
+        assertNotNull(script(member, 2));
+    }
+
+    private SqlStateMachine restored(List<String> statements) throws Exception {
+        var full = stateMachine();
+        full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+        execute(full, 1, statements.toArray(String[]::new));
+        var restored = stateMachine();
+        restored.getBootstrapper()
+                .accept(block(1), checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
+        return restored;
     }
 
     /** The checkpoint of one that has executed everything, and of one restored between the statements */
