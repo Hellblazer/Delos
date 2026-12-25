@@ -57,7 +57,7 @@ Committee selection uses **consistent hashing** on the view ID to deterministica
 The **Genesis** block is the first block in a CHOAM chain, bootstrapping the initial view and membership. Genesis blocks contain:
 - Founding members and their identifiers
 - Initial configuration parameters
-- Genesis view ID (typically a well-known digest)
+- Genesis view ID (the digest of the founding, which names the founders)
 - Foundation seal (cryptographic proof of genesis)
 
 All subsequent blocks trace their provenance back to genesis through the view reconfiguration chain.

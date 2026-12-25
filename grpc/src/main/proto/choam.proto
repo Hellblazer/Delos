@@ -25,6 +25,9 @@ service Terminal {
   rpc fetchBlocks(BlockReplication) returns (Blocks) {}
   rpc fetchViewChain(BlockReplication) returns (Blocks) {}
   rpc fetch(CheckpointReplication) returns (CheckpointSegments) {}
+
+  /* founding */
+  rpc found(FoundingQuery) returns (FoundingAnswer) {}
 }
 
 message SubmitResult {
@@ -68,6 +71,17 @@ message Genesis {
   FoundationSeal foundation = 1;
   Reconfigure initialView = 2;
   repeated Transaction initialize = 3;
+  Founding founding = 4;
+}
+
+/* Who forms the genesis, and from what. The id of the genesis view is the digest of this */
+message Founding {
+  /* the ids of the founders, sorted */
+  repeated crypto.Digeste founders = 1;
+  /* of the settings and the genesis data that the block is made from */
+  crypto.Digeste settings = 2;
+  /* tells it from another founding by the same members */
+  crypto.Digeste nonce = 3;
 }
 
 message Reconfigure {
@@ -235,9 +249,46 @@ message Slice {
   bytes block = 2;
 }
 
-message Bootstrapping_ {
-  repeated Validate validations = 1;
-  repeated Join joins = 2;
+/* What a founder signs for a join, by which it takes no other of that founder */
+message Countersigned {
+  string purpose = 1;
+  crypto.Digeste founding = 2;
+  crypto.Digeste founder = 3;
+  /* of the whole join */
+  crypto.Digeste join = 4;
+}
+
+message FoundingJoin {
+  Join join = 1;
+  repeated Certification countersignatures = 2;
+}
+
+/* What a founder keeps of a founding that it takes part in */
+message FoundingRecord {
+  repeated FoundingJoin joins = 1;
+  /* the genesis it has made, with its own certification only */
+  CertifiedBlock vote = 2;
+}
+
+message FoundingQuery {
+  /* the digest of the founding */
+  crypto.Digeste founding = 1;
+  /* the founders whose join is fixed for the one that asks */
+  repeated crypto.Digeste fixed = 2;
+  /* the hash of the genesis, if the one that asks has accepted it */
+  crypto.Digeste genesis = 3;
+}
+
+message FoundingAnswer {
+  repeated FoundingJoin joins = 1;
+  /* of the genesis that the member has made itself */
+  Certification vote = 2;
+  /* the genesis, only once the member has accepted it */
+  CertifiedBlock accepted = 3;
+  /* the height of the latest checkpoint of the member */
+  uint64 checkpoint = 4;
+  /* its hash and not the block, if the one that asks has the same */
+  crypto.Digeste genesis = 5;
 }
 
 /* What a member keeps to take up its seat in a committee again after a restart. Holds a private key */

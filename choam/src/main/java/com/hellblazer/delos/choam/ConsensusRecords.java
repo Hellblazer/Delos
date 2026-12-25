@@ -10,6 +10,7 @@ package com.hellblazer.delos.choam;
 import com.hellblazer.delos.choam.proto.ConsensusKey;
 import com.hellblazer.delos.choam.proto.ConsensusKeys;
 import com.hellblazer.delos.choam.proto.ConsensusNote;
+import com.hellblazer.delos.choam.proto.FoundingRecord;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.proto.PubKey;
@@ -37,7 +38,9 @@ import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
@@ -57,13 +60,15 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
  * @author hal.hildebrand
  */
 public class ConsensusRecords {
-    private static final String KEYS   = "keys";
+    private static final String KEYS     = "keys";
+    private static final String FOUNDING = ".founding";
     private static final Logger log    = LoggerFactory.getLogger(ConsensusRecords.class);
     private static final String SUFFIX = ".log";
 
     private final Path           directory; // null if in memory
     private final boolean        posix;     // whether the file system protects files by their modes
     private final List<NextView> keys = new ArrayList<>(); // guarded by this, those not yet used, the newest last
+    private final Map<Digest, FoundingRecord> foundings = new HashMap<>(); // guarded by this, only if in memory
 
     /**
      * @param blocks - the file of the block store, null if it has none
@@ -82,7 +87,11 @@ public class ConsensusRecords {
         var file = blocks.toPath().toAbsolutePath();
         directory = file.resolveSibling(file.getFileName() + ".consensus");
         try {
+            var isNew = !Files.exists(directory);
             Files.createDirectories(directory, ownerOnly("rwx------"));
+            if (posix && isNew) {
+                force(directory.getParent());
+            }
             var kept = directory.resolve(KEYS);
             if (posix) {
                 Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
@@ -149,6 +158,43 @@ public class ConsensusRecords {
             keys.removeLast();
             throw e;
         }
+    }
+
+    /**
+     * What this member has kept of the founding with the digest
+     *
+     * @throws UncheckedIOException if there is a record, and it cannot be read. This member may have signed what it no
+     *                              longer knows of, and must not take part in that founding again
+     */
+    synchronized Optional<FoundingRecord> founding(Digest founding) {
+        if (directory == null) {
+            return Optional.ofNullable(foundings.get(founding));
+        }
+        try {
+            return Optional.of(FoundingRecord.parseFrom(Files.readAllBytes(recordOf(founding))));
+        } catch (NoSuchFileException e) {
+            return Optional.empty();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read the record of founding: " + founding + " in: " + directory, e);
+        }
+    }
+
+    /**
+     * Keep what this member says in a founding, before it says it
+     *
+     * @throws UncheckedIOException if it cannot be kept. It must then not be said
+     */
+    synchronized void keep(Digest founding, FoundingRecord record) {
+        if (directory == null) {
+            foundings.put(founding, record);
+            return;
+        }
+        write(recordOf(founding), record.toByteArray());
+    }
+
+    /** Whether what is kept is there after a restart */
+    boolean outlastThis() {
+        return directory != null;
     }
 
     /** The newest key which has not been used in a committee */
@@ -250,6 +296,10 @@ public class ConsensusRecords {
         return directory.resolve(java.util.HexFormat.of().formatHex(view.getBytes()) + SUFFIX);
     }
 
+    private Path recordOf(Digest founding) {
+        return directory.resolve(java.util.HexFormat.of().formatHex(founding.getBytes()) + FOUNDING);
+    }
+
     private FileAttribute<?>[] ownerOnly(String permissions) {
         return posix ? new FileAttribute<?>[] { PosixFilePermissions.asFileAttribute(
         PosixFilePermissions.fromString(permissions)) } : new FileAttribute<?>[0];
@@ -261,26 +311,36 @@ public class ConsensusRecords {
         }
         var encoded = ConsensusKeys.newBuilder();
         keys.forEach(k -> encoded.addKeys(encode(k)));
-        var written = directory.resolve(KEYS + ".new");
+        write(directory.resolve(KEYS), encoded.build().toByteArray());
+    }
+
+    /** The entries of a directory outlast a power failure */
+    private static void force(Path directory) throws IOException {
+        try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        }
+    }
+
+    /** The file has the old content or the new, whenever this member stops, and the new one once this is done */
+    private void write(Path file, byte[] content) {
+        var written = file.resolveSibling(file.getFileName() + ".new");
         try {
             Files.deleteIfExists(written);
             Files.createFile(written, ownerOnly("rw-------"));
             try (var channel = FileChannel.open(written, StandardOpenOption.WRITE)) {
-                var bytes = ByteBuffer.wrap(encoded.build().toByteArray());
+                var bytes = ByteBuffer.wrap(content);
                 while (bytes.hasRemaining()) {
                     channel.write(bytes);
                 }
                 channel.force(true);
             }
-            Files.move(written, directory.resolve(KEYS), StandardCopyOption.ATOMIC_MOVE,
+            Files.move(written, file, StandardCopyOption.ATOMIC_MOVE,
                        StandardCopyOption.REPLACE_EXISTING);
             if (posix) {
-                try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-                    channel.force(true);
-                }
+                force(directory);
             }
         } catch (IOException e) {
-            throw new UncheckedIOException("Cannot keep the consensus keys in: " + directory, e);
+            throw new UncheckedIOException("Cannot keep: " + file.getFileName() + " in: " + directory, e);
         }
     }
 

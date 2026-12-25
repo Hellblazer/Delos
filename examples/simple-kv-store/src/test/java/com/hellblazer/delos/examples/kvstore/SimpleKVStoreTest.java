@@ -11,6 +11,7 @@ import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import java.util.concurrent.Executors;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
@@ -56,7 +57,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class SimpleKVStoreTest {
     private static final int                CARDINALITY     = 4;  // Minimum BFT cluster size
-    private static final Digest             GENESIS_VIEW_ID = DigestAlgorithm.DEFAULT.digest(
+    private static final Digest             GENESIS_NONCE = DigestAlgorithm.DEFAULT.digest(
                                                               "SimpleKVStore Example".getBytes());
     private static final List<Transaction>  GENESIS_DATA;
 
@@ -110,8 +111,6 @@ public class SimpleKVStoreTest {
         var metrics = new MicrometerChoamMetrics(context.getId(), registry);
 
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
-                               .setGenesisViewId(GENESIS_VIEW_ID)
                                .setGossipDuration(Duration.ofMillis(10))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(10))
@@ -132,6 +131,8 @@ public class SimpleKVStoreTest {
                           .toList();
 
         members.forEach(context::activate);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founding.of(members, params.settings(_ -> GENESIS_DATA), GENESIS_NONCE));
 
         final var prefix = UUID.randomUUID().toString();
         routers = members.stream()

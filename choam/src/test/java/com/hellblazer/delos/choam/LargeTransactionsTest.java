@@ -100,10 +100,8 @@ public class LargeTransactionsTest {
 
     private void initialize() throws Exception {
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
                                .setBootstrap(
                                BootstrapParameters.newBuilder().setGossipDuration(Duration.ofMillis(20)).build())
-                               .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
                                .setGossipDuration(Duration.ofMillis(10))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(20))
@@ -130,6 +128,8 @@ public class LargeTransactionsTest {
                                                                                .setCardinality(CARDINALITY)
                                                                                .build();
         context.activate(members);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
 
         var prefix = UUID.randomUUID().toString();
         final TransactionExecutor processor = (_, _, _, f) -> {

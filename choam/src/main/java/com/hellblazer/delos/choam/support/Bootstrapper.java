@@ -409,6 +409,7 @@ public class Bootstrapper {
                                           .stream()
                                           // Has a genesis
                                           .filter(e -> e.getValue().hasGenesis())
+                                          .filter(e -> params.isGenesis(e.getValue().getGenesis().getBlock()))
                                           // If restoring from known genesis...
                                           .filter(e -> genesis == null || genesis.hash.equals(
                                           hashed(e.getValue().getGenesis()).hash))

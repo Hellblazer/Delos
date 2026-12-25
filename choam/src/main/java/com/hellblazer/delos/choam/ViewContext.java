@@ -131,10 +131,6 @@ public class ViewContext {
         return validation;
     }
 
-    public Block genesis(Map<Digest, Join> slate, Digest nextViewId, HashedBlock previous) {
-        return blockProducer.genesis(slate, nextViewId, previous);
-    }
-
     public Signer getSigner() {
         return signer;
     }

@@ -15,6 +15,7 @@ import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.RouterImpl;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.MvStoreBuilder;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
@@ -85,18 +86,18 @@ class CommitteeProcess implements AutoCloseable {
 
     /**
      * @param directory       - of the stores of the members
-     * @param generateGenesis - whether the members may form a genesis
+     * @param found - whether the members are told that they are the founders
      * @param log             - what the process prints
      */
-    CommitteeProcess(File directory, boolean generateGenesis, File log) throws IOException {
-        this(directory, generateGenesis, log, CARDINALITY);
+    CommitteeProcess(File directory, boolean found, File log) throws IOException {
+        this(directory, found, log, CARDINALITY);
     }
 
-    CommitteeProcess(File directory, boolean generateGenesis, File log, int cardinality) throws IOException {
+    CommitteeProcess(File directory, boolean found, File log, int cardinality) throws IOException {
         var java = new File(System.getProperty("java.home"), "bin/java").getAbsolutePath();
         process = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
                                      CommitteeProcess.class.getName(), directory.getAbsolutePath(),
-                                     Boolean.toString(generateGenesis), Integer.toString(cardinality)).redirectError(
+                                     Boolean.toString(found), Integer.toString(cardinality)).redirectError(
         ProcessBuilder.Redirect.appendTo(log)).start();
         commands = new PrintStream(process.getOutputStream(), true, UTF_8);
         Thread.ofVirtual().start(() -> {
@@ -260,7 +261,7 @@ class CommitteeProcess implements AutoCloseable {
         private final Map<Digest, AtomicInteger>      steps    = new ConcurrentHashMap<>();
         private final List<DynamicContextImpl<Member>> contexts = new ArrayList<>(); // what each member knows
 
-        private Members(File directory, boolean generateGenesis, int cardinality) throws Exception {
+        private Members(File directory, boolean found, int cardinality) throws Exception {
             var entropy = SecureRandom.getInstance("SHA1PRNG");
             entropy.setSeed(new byte[] { 6, 6, 6 });
             var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
@@ -284,14 +285,18 @@ class CommitteeProcess implements AutoCloseable {
                                                 new Properties(), new File(home, "checkpoints"));
                 states.add(state);
                 var params = Parameters.newBuilder()
-                                       .setGenerateGenesis(generateGenesis)
-                                       .setGenesisViewId(DigestAlgorithm.DEFAULT.getLast())
                                        .setGossipDuration(Duration.ofMillis(10))
                                        .setMvBuilder(new MvStoreBuilder().setFileName(new File(home, "blocks")))
                                        .setProducer(ProducerParameters.newBuilder()
                                                                       .setGossipDuration(Duration.ofMillis(10))
                                                                       .setBatchInterval(Duration.ofMillis(15))
                                                                       .build());
+                var founding = Founding.of(members, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getLast());
+                if (found) {
+                    params.setFounding(founding);
+                } else {
+                    params.setGenesisViewId(founding.digest(params.getDigestAlgorithm()));
+                }
                 params.getProducer().ethereal().setSigner(member);
                 choams.add(new CHOAM(params.build(RuntimeParameters.newBuilder()
                                                                    .setContext(context)

@@ -79,8 +79,6 @@ public class DeadlockDetectionTest {
         entropy.setSeed(new byte[] { 16, 17, 18 }); // Deterministic seed
 
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
-                               .setGenesisViewId(origin.prefix(entropy.nextLong()))
                                .setGossipDuration(Duration.ofMillis(LARGE_TESTS ? 10 : 20))
                                .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                           .setMaxBatchCount(1000)
@@ -101,6 +99,8 @@ public class DeadlockDetectionTest {
                            .map(e -> (SigningMember) e)
                            .toList();
         var context = new StaticContext<>(origin, 0.2, members, 3);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
         final var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .collect(Collectors.toMap(m -> m.getId(), m -> new LocalServer(prefix, m).router(

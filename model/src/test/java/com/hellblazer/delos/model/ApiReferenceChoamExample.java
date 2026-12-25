@@ -9,7 +9,9 @@ package com.hellblazer.delos.model;
 
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
+import com.hellblazer.delos.choam.Parameters.MvStoreBuilder;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
@@ -27,11 +29,16 @@ import java.util.List;
  */
 final class ApiReferenceChoamExample {
 
-    static void choam(Digest genesisViewId, SigningMember member, Context<? extends Member> context, View view,
-                      Router router, SqlStateMachine state, List<Transaction> genesis) {
+    static void choam(List<Digest> founders, Digest nonce, SigningMember member, Context<? extends Member> context, View view,
+                      Router router, SqlStateMachine state, List<Transaction> genesis, MvStoreBuilder store) {
         // example:choam
-        var params = Parameters.newBuilder().setGenesisViewId(genesisViewId).setGenerateGenesis(true);
+        var params = Parameters.newBuilder().setMvBuilder(store); // a founder needs a store that outlives it
         params.getProducer().ethereal().setSigner(member); // the key this node signs consensus units with
+
+        // Who forms the first block: at least four members. Set it last, as it names the other settings and the genesis data.
+        // The nonce tells one group of these members from the next. Work this out once for a group that is to last, and give
+        // every node that one: see Founding.toProto and Founding.from
+        params.setFounding(new Founding(founders, params.settings(joins -> genesis), nonce));
 
         var choam = new CHOAM(params.build(Parameters.RuntimeParameters.newBuilder()
                                                                       .setContext(context)   // view.getContext()

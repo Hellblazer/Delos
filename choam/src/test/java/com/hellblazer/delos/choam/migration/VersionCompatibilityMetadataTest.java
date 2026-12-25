@@ -13,6 +13,7 @@ import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import java.util.concurrent.Executors;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.TransactionExecutor;
@@ -122,7 +123,7 @@ public class VersionCompatibilityMetadataTest {
         entropy.setSeed(DETERMINISTIC_SEED);
 
         var origin = DigestAlgorithm.DEFAULT.getOrigin();
-        var genesisViewId = origin.prefix(entropy.nextLong());
+        var nonce = origin.prefix(entropy.nextLong());
 
         // Create members with stereotomy identities
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
@@ -145,7 +146,10 @@ public class VersionCompatibilityMetadataTest {
             var member = members.get(i);
             var version = nodeVersions.get(member.getId());
 
-            var paramsBuilder = createParametersForVersion(version, genesisViewId, entropy);
+            var paramsBuilder = createParametersForVersion(version, entropy);
+            paramsBuilder.setFoundWithoutStore(true)
+                         .setFounding(
+                         Founding.of(members, paramsBuilder.settings(_ -> List.of()), nonce));
             paramsBuilder.getProducer().ethereal().setSigner(member);
 
             var choamDir = new File(baseDir, String.format("node-%d-v%s", i, version));
@@ -527,15 +531,12 @@ public class VersionCompatibilityMetadataTest {
 
     // ========== Helper Methods ==========
 
-    private Parameters.Builder createParametersForVersion(String version, Digest genesisViewId,
-                                                           SecureRandom entropy) {
+    private Parameters.Builder createParametersForVersion(String version, SecureRandom entropy) {
         // Version-specific parameters simulate behavioral differences between versions
         var isOldVersion = version.equals("0.0.6");
         var isNewVersion = version.equals("0.0.8");
 
         return Parameters.newBuilder()
-                         .setGenerateGenesis(true)
-                         .setGenesisViewId(genesisViewId)
                          .setGossipDuration(Duration.ofMillis(LARGE_TESTS ? 30 : 25))
                          .setProducer(Parameters.ProducerParameters.newBuilder()
                                                         .setMaxBatchCount(isOldVersion ? 500 : 1000)

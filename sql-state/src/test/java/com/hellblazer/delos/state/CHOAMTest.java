@@ -13,6 +13,7 @@ import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import java.util.concurrent.Executors;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.FeatureFlagManager;
 import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.choam.Parameters;
@@ -61,7 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class CHOAMTest {
     private static final int               CARDINALITY;
-    private static final Digest            GENESIS_VIEW_ID = DigestAlgorithm.DEFAULT.digest(
+    private static final Digest            GENESIS_NONCE = DigestAlgorithm.DEFAULT.digest(
     "Give me food or give me slack or kill me".getBytes());
     private static final boolean           LARGE_TESTS     = Boolean.getBoolean("large_tests");
     private static final boolean           IS_CI           = Boolean.parseBoolean(System.getenv().getOrDefault("CI", "false"));
@@ -141,8 +142,6 @@ public class CHOAMTest {
         var metrics = new MicrometerChoamMetrics(context.getId(), registry);
 
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
-                               .setGenesisViewId(GENESIS_VIEW_ID)
                                .setGossipDuration(Duration.ofMillis(IS_CI ? 25 : 10))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(IS_CI ? 25 : 10))
@@ -161,6 +160,8 @@ public class CHOAMTest {
             return stereotomy.newIdentifier();
         }).map(ControlledIdentifierMember::new).map(e -> (SigningMember) e).toList();
         members.forEach(context::activate);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founding.of(members, params.settings(_ -> genesisData()), GENESIS_NONCE));
         final var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .collect(Collectors.toMap(Member::getId, m -> new LocalServer(prefix, m).router(

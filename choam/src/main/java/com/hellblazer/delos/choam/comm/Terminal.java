@@ -44,6 +44,11 @@ public interface Terminal extends Link {
             }
 
             @Override
+            public FoundingAnswer found(FoundingQuery query) {
+                return null;
+            }
+
+            @Override
             public Member getMember() {
                 return member;
             }
@@ -68,6 +73,8 @@ public interface Terminal extends Link {
     Blocks fetchBlocks(BlockReplication replication);
 
     Blocks fetchViewChain(BlockReplication replication);
+
+    FoundingAnswer found(FoundingQuery query);
 
     ListenableFuture<Empty> join(SignedViewMember join);
 

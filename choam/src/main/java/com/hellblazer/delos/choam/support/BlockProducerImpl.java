@@ -19,9 +19,7 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 import static com.hellblazer.delos.choam.support.HashedBlock.buildHeader;
 
@@ -70,30 +68,6 @@ public class BlockProducerImpl implements BlockProducer {
     @Override
     public Block checkpoint() {
         return checkpointSupplier.get();
-    }
-
-    @Override
-    public Block genesis(Map<Digest, Join> joining, Digest nextViewId, HashedBlock previous) {
-        final HashedCertifiedBlock cp = checkpointManager.currentCheckpoint();
-        final HashedCertifiedBlock v = blockChainState.getView();
-        log.trace("Genesis cp: {} view: {} previous: {} on: {}", cp.hash, v.hash, previous.hash,
-                  params.member().getId());
-        var g = CHOAM.genesis(nextViewId, joining, previous, v, params, cp, params.genesisData()
-                                                                                  .apply(joining.keySet()
-                                                                                                .stream()
-                                                                                                .map(
-                                                                                                m -> params.context()
-                                                                                                           .getMember(
-                                                                                                           m))
-                                                                                                .filter(
-                                                                                                Objects::nonNull)
-                                                                                                .collect(
-                                                                                                Collectors.toMap(
-                                                                                                m -> m,
-                                                                                                m -> joining.get(
-                                                                                                m.getId())))));
-        log.info("Create genesis: {} on: {}", nextViewId, params.member().getId());
-        return g;
     }
 
     @Override

@@ -136,6 +136,7 @@ Environment variables for node configuration:
 | `DELOS_BOOTSTRAP_PORT` | 9999 | Bootstrap node gRPC port |
 | `DELOS_GRPC_PORT` | 9999 | This node's gRPC port |
 | `DELOS_METRICS_PORT` | 9090 | Prometheus metrics port |
+| `DELOS_FOUNDERS` | bootstrap-0,kernel-1,kernel-2,kernel-3 | Ids of the nodes that form the genesis block, the same on every node. 4, 5, 7, 8, ... of them |
 | `DELOS_CARDINALITY` | 10 | Expected cluster size |
 | `DELOS_BIAS` | 3 | Fireflies ring bias |
 | `DELOS_PBYZ` | 0.1 | Byzantine fault probability |

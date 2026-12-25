@@ -159,8 +159,6 @@ class CheckpointFrequencyIntegrationTest {
 
         var origin = DigestAlgorithm.DEFAULT.getOrigin();
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
-                               .setGenesisViewId(origin.prefix(entropy.nextLong()))
                                .setGossipDuration(Duration.ofMillis(25))
                                .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                          .setMaxBatchCount(1000)
@@ -182,6 +180,8 @@ class CheckpointFrequencyIntegrationTest {
                            .toList();
 
         var context = new StaticContext<>(origin, 0.2, members, 3);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
         final var prefix = UUID.randomUUID().toString();
 
         routers = members.stream()

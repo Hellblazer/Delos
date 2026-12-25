@@ -10,6 +10,7 @@ import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.support.BlockStore;
 import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
@@ -20,6 +21,7 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.security.KeyPair;
 import java.security.SecureRandom;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.Function;
@@ -106,13 +108,38 @@ public class TestChain {
         return this;
     }
 
+    /** Of the members that the first view seats, as its genesis block has it */
+    public Founding founding() {
+        return new Founding(view.getJoinsList().stream().map(j -> Digest.from(j.getMember().getVm().getId())).toList(),
+                            DigestAlgorithm.DEFAULT.getOrigin(), DigestAlgorithm.DEFAULT.getOrigin());
+    }
+
+    private Genesis genesisBody() {
+        if (view.getJoinsCount() == 0) {
+            return Genesis.newBuilder().setInitialView(view).build();
+        }
+        var founding = founding();
+        var id = founding.digest(DigestAlgorithm.DEFAULT).toDigeste();
+        var founders = view.toBuilder().setId(id).clearJoins();
+        view.getJoinsList()
+            .stream()
+            .sorted(Comparator.comparing(j -> Digest.from(j.getMember().getVm().getId())))
+            .forEach(j -> {
+                var join = j.toBuilder();
+                join.getMemberBuilder().getVmBuilder().setView(id);
+                founders.addJoins(join);
+            });
+        return Genesis.newBuilder().setInitialView(founders).setFounding(founding.toProto()).build();
+    }
+
     public TestChain genesis() {
         genesis = certified(Block.newBuilder()
                                  .setHeader(Header.newBuilder()
                                                   .setHeight(0)
+                                                  .setPrevious(DigestAlgorithm.DEFAULT.getOrigin().toDigeste())
                                                   .setLastCheckpoint(-1)
                                                   .setLastReconfig(-1))
-                                 .setGenesis(Genesis.newBuilder().setInitialView(view))
+                                 .setGenesis(genesisBody())
                                  .build());
         store.put(genesis);
         lastBlock = lastView = checkpoint = genesis;

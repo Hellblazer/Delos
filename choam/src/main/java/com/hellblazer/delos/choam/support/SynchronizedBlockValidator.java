@@ -157,8 +157,8 @@ public class SynchronizedBlockValidator {
                 transitions.fail();
                 return;
             }
-            if (!c.validateRegeneration(hcb)) {
-                throw violation("is not certified by the genesis committee", hcb);
+            if (!c.validate(hcb)) {
+                throw violation("is not the genesis that the members have elected", hcb);
             }
         }
         log.info("Deferring block on: {}. Block: {} hash: {} height is {}", params.member().getId(),

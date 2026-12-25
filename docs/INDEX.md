@@ -158,6 +158,7 @@ These documents establish the core concepts, security model, and deployment proc
 - [ADR-0017](adr/0017-member-selection.md): Selection of members on the rings
 - [ADR-0018](adr/0018-key-history-rules.md): Rules for key histories
 - [ADR-0019](adr/0019-restart-of-a-stopped-cluster.md): Restart of a fully stopped cluster
+- [ADR-0020](adr/0020-named-founders.md): The founders of a group are named before it starts
 - [More ADRs available in adr/ directory](../adr/)
 
 ### Contributing Guide

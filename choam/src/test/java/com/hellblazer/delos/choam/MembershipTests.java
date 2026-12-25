@@ -139,10 +139,8 @@ public class MembershipTests {
     public SigningMember initialize(int checkpointBlockSize, int cardinality) throws Exception {
 
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
                                .setBootstrap(
                                BootstrapParameters.newBuilder().setGossipDuration(Duration.ofMillis(20)).build())
-                               .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
                                .setGossipDuration(Duration.ofMillis(10))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(20))
@@ -153,7 +151,6 @@ public class MembershipTests {
                                                                                  .setEpochLength(11)
                                                                                  .setNumberOfEpochs(3))
                                                               .build())
-                               .setGenerateGenesis(true)
                                .setCheckpointBlockDelta(checkpointBlockSize);
         params.getProducer().ethereal().setNumberOfEpochs(2).setEpochLength(20);
 
@@ -168,6 +165,8 @@ public class MembershipTests {
                            .toList();
         context = DynamicContext.newBuilder().setpByz(0.2).setBias(3).setCardinality(cardinality).build();
         context.activate(members);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
 
         SigningMember testSubject = new ControlledIdentifierMember(stereotomy.newIdentifier());
 
@@ -180,25 +179,19 @@ public class MembershipTests {
         ServerConnectionCache.newBuilder().setTarget(cardinality)));
         choams = new HashMap<>();
         for (Member m : members) {
-            choams.put(m.getId(), constructCHOAM((SigningMember) m, params, false));
+            choams.put(m.getId(), constructCHOAM((SigningMember) m, params));
         }
-        choams.put(testSubject.getId(), constructCHOAM(testSubject, params, true));
+        choams.put(testSubject.getId(), constructCHOAM(testSubject, params));
         return testSubject;
     }
 
-    private CHOAM constructCHOAM(SigningMember m, Parameters.Builder params, boolean testSubject) {
+    private CHOAM constructCHOAM(SigningMember m, Parameters.Builder params) {
         final TransactionExecutor processor = (_, _, _, f) -> {
             if (f != null) {
                 f.completeAsync(Object::new);
             }
         };
         params.getProducer().ethereal().setSigner(m);
-        // testSubject is joining an existing cluster, not bootstrapping a new one.
-        // Disable genesis generation so it synchronizes from the existing cluster
-        // instead of attempting to form its own genesis committee.
-        if (testSubject) {
-            params.setGenerateGenesis(false);
-        }
         return new CHOAM(params.build(RuntimeParameters.newBuilder()
                                                        .setMember(m)
                                                        .setCommunications(routers.get(m.getId()))

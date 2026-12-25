@@ -78,11 +78,9 @@ public class DynamicTest {
                          ServerConnectionCache.newBuilder().setTarget(cardinality * 2), executor)));
 
         template = Parameters.newBuilder()
-                                 .setGenerateGenesis(true)
                                  .setBootstrap(Parameters.BootstrapParameters.newBuilder()
                                                                              .setGossipDuration(Duration.ofMillis(20))
                                                                              .build())
-                                 .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
                                  .setGossipDuration(Duration.ofMillis(20))
                                  .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                            .setGossipDuration(Duration.ofMillis(20))
@@ -94,17 +92,20 @@ public class DynamicTest {
                                                                                               .setEpochLength(11))
                                                                            .build())
                                  .setCheckpointBlockDelta(checkpointBlockSize);
+        template.setFoundWithoutStore(true)
+                .setFounding(Founding.of(members.subList(0, 4), template.settings(_ -> List.of()),
+                                         DigestAlgorithm.DEFAULT.getOrigin()));
 
         members.subList(0, 4).forEach(m -> {
             var context = (DynamicContext<Member>) contextBuilder.build();
             contexts.put(m, context);
 
-            choams.put(m, constructCHOAM((SigningMember) m, template.clone().setGenerateGenesis(true), context));
+            choams.put(m, constructCHOAM((SigningMember) m, template.clone(), context));
         });
         members.subList(4, members.size()).forEach(m -> {
             var context = (DynamicContext<Member>) contextBuilder.build();
             contexts.put(m, context);
-            choams.put(m, constructCHOAM((SigningMember) m, template.clone().setGenerateGenesis(false), context));
+            choams.put(m, constructCHOAM((SigningMember) m, template.clone(), context));
         });
     }
 
@@ -217,7 +218,6 @@ public class DynamicTest {
     public void aFullHeapDoesNotStopAReconfiguration() throws Exception {
         var bootstrap = members.subList(0, 4);
         bootstrap.forEach(m -> choams.put(m, constructCHOAM((SigningMember) m, template.clone()
-                                                                                        .setGenerateGenesis(true)
                                                                                         .setMinFreeMemoryRatio(1.0),
                                                             contexts.get(m))));
         bootstrap.forEach(member -> bootstrap.forEach(m -> contexts.get(member).activate(m)));

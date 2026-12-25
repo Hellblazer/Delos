@@ -19,7 +19,6 @@ import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.SignedViewMember;
 import com.hellblazer.delos.choam.proto.ViewMember;
 import com.hellblazer.delos.choam.support.CommitteeSynchronizer;
-import com.hellblazer.delos.choam.support.GenesisFormation;
 import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.context.StaticContext;
@@ -93,9 +92,9 @@ public class CommitteeSeatsTest {
                      IntStream.of(1, 4, 6, 7, 9, 10, 13).mapToObj(Committee::toleranceOf).toList());
     }
 
-    /** A member that joins has checked the chain down to its genesis. That was made when the group was small */
+    /** However the group has grown since. With fewer, the others can have certified another genesis */
     @Test
-    public void genesisOfASmallerGroup() {
+    public void aQuorumOfTheFoundersCertifiesAGenesis() {
         var joins = Reconfigure.newBuilder();
         members.subList(0, 4)
                .forEach(m -> joins.addJoins(Join.newBuilder()
@@ -104,29 +103,16 @@ public class CommitteeSeatsTest {
                                                                                             .setId(
                                                                                             m.getId().toDigeste())))));
         var genesis = Block.newBuilder().setGenesis(Genesis.newBuilder().setInitialView(joins));
-        var choam = choam(13);
-        var formation = new GenesisFormation(choam, LoggerFactory.getLogger(CommitteeSeatsTest.class));
 
-        assertTrue(formation.validateRegeneration(signedBy(2, genesis)));
-        assertFalse(formation.validateRegeneration(signedBy(1, genesis)));
-        assertFalse(formation.validate(signedBy(4, genesis)), "nothing vouches for this one");
+        for (var group : List.of(4, 13)) {
+            assertTrue(isCertified(signedBy(3, genesis), group));
+            assertFalse(isCertified(signedBy(2, genesis), group));
+        }
     }
 
-    /** With fewer, the others can have certified another genesis with other founders */
-    @Test
-    public void allFoundersCertifyAGenesis() {
-        var joins = Reconfigure.newBuilder();
-        members.subList(0, 4)
-               .forEach(m -> joins.addJoins(Join.newBuilder()
-                                                .setMember(SignedViewMember.newBuilder()
-                                                                           .setVm(ViewMember.newBuilder()
-                                                                                            .setId(
-                                                                                            m.getId().toDigeste())))));
-        var genesis = Block.newBuilder().setGenesis(Genesis.newBuilder().setInitialView(joins));
-        var formation = new GenesisFormation(choam(4), LoggerFactory.getLogger(CommitteeSeatsTest.class));
-
-        assertTrue(formation.validate(signedBy(4, genesis)));
-        assertFalse(formation.validate(signedBy(3, genesis)));
+    private boolean isCertified(HashedCertifiedBlock genesis, int group) {
+        return Committee.isCertifiedGenesis(genesis, choam(group).params(),
+                                            LoggerFactory.getLogger(CommitteeSeatsTest.class));
     }
 
     private Committee committee(int seats, int keyed, int group) {

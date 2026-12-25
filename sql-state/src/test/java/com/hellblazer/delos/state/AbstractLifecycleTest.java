@@ -12,6 +12,7 @@ import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import java.util.concurrent.Executors;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.FeatureFlagManager;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
@@ -65,7 +66,7 @@ abstract public class AbstractLifecycleTest {
     protected static final boolean                      IS_CI            = Boolean.parseBoolean(
     System.getenv().getOrDefault("CI", "false"));
     protected static final int                          CARDINALITY      = 5;
-    private static final   Digest                       GENESIS_VIEW_ID  = DigestAlgorithm.DEFAULT.digest(
+    private static final   Digest                       GENESIS_NONCE  = DigestAlgorithm.DEFAULT.digest(
     "Give me food or give me slack or kill me".getBytes());
     protected final        AtomicReference<ULong>       checkpointHeight = new AtomicReference<>();
     protected final        Map<Member, SqlStateMachine> updaters         = new HashMap<>();
@@ -170,6 +171,8 @@ abstract public class AbstractLifecycleTest {
         }).map(ControlledIdentifierMember::new).map(e -> (SigningMember) e).collect(Collectors.toList());
         System.out.println("Members: " + members.stream().map(Member::getId).toList());
         members.forEach(m -> context.activate(m));
+        params.setFoundWithoutStore(true)
+              .setFounding(Founding.of(members, params.settings(_ -> genesisData()), GENESIS_NONCE));
 
         testSubject = new ControlledIdentifierMember(stereotomy.newIdentifier());
 
@@ -365,9 +368,6 @@ abstract public class AbstractLifecycleTest {
         SqlStateMachine up = new SqlStateMachine(m.getId(), url, new Properties(),
                                                  new File(checkpointDirBase, m.getId().toString()));
         updaters.put(m, up);
-        if (testSubject) {
-            params.setGenerateGenesis(false);
-        }
         params.getProducer().ethereal().setSigner(m);
         return new CHOAM(params.setSynchronizationCycles(testSubject ? 100 : 10)
                                .build(RuntimeParameters.newBuilder()
@@ -383,8 +383,6 @@ abstract public class AbstractLifecycleTest {
 
     private Builder parameters(Context<Member> context) {
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
-                               .setGenesisViewId(GENESIS_VIEW_ID)
                                .setBootstrap(BootstrapParameters.newBuilder()
                                                                 .setGossipDuration(Duration.ofMillis(10))
                                                                 .setMaxSyncBlocks(1000)

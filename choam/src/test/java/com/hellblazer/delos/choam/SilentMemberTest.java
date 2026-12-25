@@ -73,8 +73,6 @@ public class SilentMemberTest {
                                                .toList();
         var context = new StaticContext<>(origin, 0.2, members, 3);
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
-                               .setGenesisViewId(origin.prefix(entropy.nextLong()))
                                .setGossipDuration(Duration.ofMillis(5))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(5))
@@ -84,6 +82,8 @@ public class SilentMemberTest {
                                                                                  .setEpochLength(33))
                                                               .build())
                                .setCheckpointBlockDelta(100_000);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
         var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .map(m -> (Router) new LocalServer(prefix, m).router(

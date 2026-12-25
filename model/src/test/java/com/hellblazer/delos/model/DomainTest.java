@@ -8,6 +8,7 @@
 package com.hellblazer.delos.model;
 
 import com.hellblazer.delos.archipelago.*;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.Builder;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
@@ -33,6 +34,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.List;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.UUID;
@@ -53,7 +55,7 @@ public class DomainTest {
     private static final Logger  log             = LoggerFactory.getLogger(DomainTest.class);
     private static final boolean IS_CI           = Boolean.parseBoolean(System.getenv().getOrDefault("CI", "false"));
     private static final int     CARDINALITY     = 5;
-    private static final Digest  GENESIS_VIEW_ID = DigestAlgorithm.DEFAULT.digest(
+    private static final Digest  GENESIS_NONCE = DigestAlgorithm.DEFAULT.digest(
     "Give me food or give me slack or kill me".getBytes());
 
     private final ArrayList<Domain> domains = new ArrayList<>();
@@ -248,6 +250,9 @@ public class DomainTest {
                                   .mapToObj(_ -> stereotomy.newIdentifier())
                                   .collect(Collectors.toMap(controlled -> controlled.getIdentifier().getDigest(),
                                                             controlled -> controlled));
+        params.setFoundWithoutStore(true)
+              .setFounding(
+              new Founding(List.copyOf(identities.keySet()), Domain.settings(params, null), GENESIS_NONCE));
 
         var sealed = FoundationSeal.newBuilder().build();
         final var group = DigestAlgorithm.DEFAULT.getOrigin();
@@ -300,11 +305,8 @@ public class DomainTest {
         int batchMs = IS_CI ? 75 : 50;  // 1.5x longer on CI
 
         return Parameters.newBuilder()
-                         .setGenerateGenesis(true)
-                         .setGenesisViewId(GENESIS_VIEW_ID)
                          .setBootstrap(
                          Parameters.BootstrapParameters.newBuilder().setGossipDuration(Duration.ofMillis(gossipMs)).build())
-                         .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
                          .setGossipDuration(Duration.ofMillis(gossipMs))
                          .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                    .setGossipDuration(Duration.ofMillis(gossipMs))
