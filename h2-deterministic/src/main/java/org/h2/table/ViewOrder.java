@@ -7,85 +7,74 @@
  */
 package org.h2.table;
 
-import org.h2.command.query.Query;
 import org.h2.engine.DbObject;
-import org.h2.expression.ExpressionVisitor;
+import org.h2.util.HasSQL;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * The order in which a script makes tables and views: tables first, in the order they were created, then each view after
- * those it selects from. H2 goes by the ids alone, but altering a table makes another one, with an id after that of the
- * views on it, and a view that is made before its table stays invalid. The order of the views depends only on what they
- * select from and on their names, so that it is the same in a database restored from the script.
+ * The order in which a script makes tables and views: the tables in the order they were created, then the views by name,
+ * but each after those it reads. H2 goes by the ids alone, but altering a table makes another one, with an id after that
+ * of the views on it, and a view that is made before its table stays invalid. The views are not taken by their ids, which
+ * differ in a database restored from the script.
+ * <p>
+ * What a table or view reads is taken from the statement that creates it, where H2 writes each table with its schema and
+ * in quotes. The visitor H2 has for this does not reach all of a query.
  */
 public final class ViewOrder {
 
-    private final Map<Table, Integer> levels = new HashMap<>();
+    private final Map<Table, String> statements = new HashMap<>();
+    private final Map<Table, String> names      = new HashMap<>();
+    private final List<Table>        ordered    = new ArrayList<>();
+    private final Set<Table>         placed     = new LinkedHashSet<>();
 
-    private ViewOrder() {
+    private ViewOrder(List<Table> tables) {
+        for (var table : tables) {
+            var sql = table.getCreateSQL();
+            if (sql != null) { // as it is for the tables of the information schema
+                statements.put(table, sql);
+                names.put(table, table.getSQL(HasSQL.DEFAULT_SQL_FLAGS));
+            }
+        }
+        ordered.addAll(tables);
+        ordered.sort(Comparator.comparing(ViewOrder::isView)
+                               .thenComparingInt(table -> isView(table) ? 0 : table.getId())
+                               .thenComparing(table -> table.getSchema().getName())
+                               .thenComparing(DbObject::getName));
     }
 
     public static void sort(List<Table> tables) {
-        var order = new ViewOrder();
-        tables.sort(Comparator.<Table>comparingInt(order::level)
-                              .thenComparingInt(table -> isView(table) ? 0 : table.getId())
-                              .thenComparing(table -> table.getSchema().getName())
-                              .thenComparing(Table::getName));
+        var order = new ViewOrder(tables);
+        var started = new HashSet<Table>();
+        order.ordered.forEach(table -> order.place(table, started));
+        tables.clear();
+        tables.addAll(order.placed);
     }
 
     private static boolean isView(Table table) {
         return table instanceof TableView || table instanceof MaterializedView;
     }
 
-    /** 0 for a table, and for a view one more than the highest of the views it selects from */
-    private int level(Table table) {
-        if (!isView(table)) {
-            return 0;
+    private void place(Table table, Set<Table> started) {
+        if (!started.add(table)) {
+            return; // placed, or it reads itself
         }
-        var known = levels.get(table);
-        if (known != null) {
-            return known;
-        }
-        levels.put(table, 1); // for one that selects from itself
-        var level = 1;
-        for (var view : selectedFrom(table)) {
-            level = Math.max(level, 1 + level(view));
-        }
-        levels.put(table, level);
-        return level;
-    }
-
-    private static Set<Table> selectedFrom(Table table) {
-        var views = new HashSet<Table>();
-        var seen = new HashSet<DbObject>();
-        seen.add(table);
-        collect(table instanceof MaterializedView view ? view.getSelect() : ((TableView) table).viewQuery, views, seen);
-        return views;
-    }
-
-    private static void collect(Query query, Set<Table> views, Set<DbObject> seen) {
-        if (query == null) {
-            return; // the view is invalid
-        }
-        var found = new HashSet<DbObject>(query.getTables());
-        // those of the queries in its conditions and columns
-        query.isEverything(ExpressionVisitor.getDependenciesVisitor(found));
-        for (var object : new ArrayList<>(found)) {
-            if (!(object instanceof Table table) || !seen.add(table)) {
-                continue;
-            }
-            if (isView(table) && !table.isTableExpression()) {
-                views.add(table);
-            } else if (table instanceof QueryExpressionTable derived) {
-                collect(derived.viewQuery, views, seen);
+        var statement = statements.get(table);
+        if (statement != null) {
+            for (var other : ordered) {
+                var name = names.get(other);
+                if (name != null && !started.contains(other) && statement.contains(name)) {
+                    place(other, started);
+                }
             }
         }
+        placed.add(table);
     }
 }

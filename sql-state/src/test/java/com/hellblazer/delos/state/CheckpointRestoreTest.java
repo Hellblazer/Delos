@@ -205,6 +205,44 @@ public class CheckpointRestoreTest {
                                     "insert into s select * from z"));
     }
 
+    /** The parts of a query that H2 does not look into for what a view depends on */
+    @Test
+    public void aViewComesAfterAllItReads() throws Exception {
+        var max = "(select max(x) from zz)";
+        var queries = List.of("select * from (values (" + max + ")) v(x)",
+                              "select sum(x) over (order by " + max + ") x from t",
+                              "select x from t fetch first " + max + " rows only",
+                              "select * from table(y int = (select x from zz))",
+                              "select * from unnest(array(select x from zz)) u(x)");
+        var before = new java.util.ArrayList<>(List.of("create table t(x int)", "insert into t values (1)",
+                                                       "create view zz as select x from t", "create table s(x int)"));
+        var after = new java.util.ArrayList<String>();
+        for (int i = 0; i < queries.size(); i++) {
+            before.add("create view a" + i + " as " + queries.get(i));
+            after.add("insert into s select * from a" + i);
+        }
+        checkpointsAreEqual(before, after);
+    }
+
+    @Test
+    public void aTableComesAfterTheViewsItReads() throws Exception {
+        checkpointsAreEqual(List.of("create table b(x int)", "insert into b values (5)",
+                                    "create view v as select x from b",
+                                    "create table t(a int default (select max(x) from v), n int)",
+                                    "create table g(a int as (select max(x) from v), n int)", "create table c(id int)",
+                                    "alter table b add column y int"),
+                            List.of("insert into t(n) values (1)", "insert into g(n) values (1)",
+                                    "insert into c select a from t"));
+    }
+
+    /** The mark for the order of the rows goes with those a table has */
+    @Test
+    public void aTableKeepsItsParameters() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int not null) with \"x\"", "insert into t values (3), (1)",
+                                    "alter table t add primary key(id)"),
+                            List.of("create table s as select _rowid_ r, id from t"));
+    }
+
     /** A constraint without an index of its own takes one of the table, which can't be dropped then */
     @Test
     public void constraintsKeepTheirIndexes() throws Exception {
@@ -220,6 +258,16 @@ public class CheckpointRestoreTest {
     public void synonymsAreRestored() throws Exception {
         checkpointsAreEqual(List.of("create schema s", "create table s.t(id int)", "create synonym q for s.t"),
                             List.of("insert into q values (1)", "create view v as select * from q"));
+    }
+
+    /** Another table may have the name by which the synonym was made */
+    @Test
+    public void synonymsFollowTheirTable() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int)", "insert into t values (1)", "create synonym q for t",
+                                    "alter table t rename to o", "create table t(id int)", "insert into t values (2)",
+                                    "create table u(id int)", "create view v as select id from u",
+                                    "create synonym w for v", "alter view v rename to v2"),
+                            List.of("create table s as select * from q", "insert into s select * from w"));
     }
 
     @Test

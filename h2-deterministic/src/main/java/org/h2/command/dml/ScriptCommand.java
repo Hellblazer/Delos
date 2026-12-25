@@ -239,7 +239,7 @@ public class ScriptCommand extends ScriptBase {
             }
 
             final ArrayList<Table> tables = db.getAllTablesAndViews();
-            // Delos: tables by id, then views, each after those it selects from
+            // Delos: tables by id, then views, each after those it reads
             ViewOrder.sort(tables);
 
             // Generate the DROP XXX  ... IF EXISTS
@@ -370,10 +370,13 @@ public class ScriptCommand extends ScriptBase {
             // Delos: H2 leaves the synonyms out
             for (Schema schema : schemas) {
                 for (TableSynonym synonym : sorted(schema.getAllSynonyms(), TableSynonym.class)) {
-                    if (excludeSchema(synonym.getSynonymForSchema()) || excludeTable(synonym.getSynonymFor())) {
+                    // its own statement has the name its table had when the synonym was created
+                    Table table = synonym.getSynonymFor();
+                    if (excludeSchema(table.getSchema()) || excludeTable(table)) {
                         continue;
                     }
-                    add(synonym.getCreateSQL(), false);
+                    add("CREATE SYNONYM " + synonym.getSQL(HasSQL.DEFAULT_SQL_FLAGS) + " FOR "
+                            + table.getSQL(HasSQL.DEFAULT_SQL_FLAGS), false);
                 }
             }
             // Generate CREATE TRIGGER ...

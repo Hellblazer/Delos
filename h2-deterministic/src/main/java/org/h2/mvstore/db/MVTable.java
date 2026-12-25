@@ -124,6 +124,9 @@ public class MVTable extends TableBase {
 
     private boolean rowsAsInserted;
 
+    /** Delos: other than the one above */
+    private final boolean hasEngineParams;
+
     private final MVPrimaryIndex primaryIndex;
     private final ArrayList<Index> indexes = Utils.newSmallArrayList();
     private final AtomicLong lastModificationId = new AtomicLong();
@@ -154,9 +157,10 @@ public class MVTable extends TableBase {
         for (Index index : indexes) {
             if (index.getIndexType().isPrimaryKey()
                     && getMainIndexColumn(index.getIndexType(), index.getIndexColumns()) != SearchRow.ROWID_INDEX) {
-                String with = "\nWITH \"" + ROWS_AS_INSERTED + '"', notPersistent = "\nNOT PERSISTENT";
-                return sql.endsWith(notPersistent)
-                        ? sql.substring(0, sql.length() - notPersistent.length()) + with + notPersistent : sql + with;
+                String after = (!isPersistIndexes() && !isPersistData() ? "\nNOT PERSISTENT" : "")
+                        + (isHidden ? "\nHIDDEN" : "");
+                return sql.substring(0, sql.length() - after.length())
+                        + (hasEngineParams ? ", " : "\nWITH ") + '"' + ROWS_AS_INSERTED + '"' + after;
             }
         }
         return sql;
@@ -165,6 +169,7 @@ public class MVTable extends TableBase {
     public MVTable(CreateTableData data, Store store) {
         super(data);
         rowsAsInserted = data.tableEngineParams != null && data.tableEngineParams.remove(ROWS_AS_INSERTED);
+        hasEngineParams = data.tableEngineParams != null && !data.tableEngineParams.isEmpty();
         this.isHidden = data.isHidden;
         boolean b = false;
         for (Column col : getColumns()) {
