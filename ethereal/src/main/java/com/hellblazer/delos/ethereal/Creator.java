@@ -277,8 +277,15 @@ public class Creator {
         } else {
             log.debug("Created unit: {} on: {}", u, conf.logLabel());
         }
-        update(u);
-        send.accept(u);
+        try {
+            // Before it is taken up: a share which completes the proof of its epoch has the first unit of the next made
+            // when it is taken up. Were that written down first, a member stopped between the two would go on in the
+            // next epoch, and never make the share the others may need
+            send.accept(u);
+        } finally {
+            // also when it was not sent: another unit at this height would be a second one
+            update(u);
+        }
     }
 
     /**
