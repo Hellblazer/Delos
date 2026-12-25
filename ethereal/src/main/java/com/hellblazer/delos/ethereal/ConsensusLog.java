@@ -9,7 +9,9 @@ package com.hellblazer.delos.ethereal;
 
 import com.hellblazer.delos.ethereal.proto.LogEntry;
 
+import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * What a member writes down of its own part in consensus. A member which stops and starts again must not contradict what
@@ -55,6 +57,14 @@ public interface ConsensusLog extends AutoCloseable {
 
     /** The entries that were there when the log was opened, in the order they were written */
     List<LogEntry> entries();
+
+    /**
+     * Have the listener told, once, that a write or a sync of this log has failed, at once if one already has. Closing
+     * the log is not a failure. The listener is called on the thread which found the failure, which may hold locks of
+     * consensus, so it must not wait for any.
+     */
+    default void onFailure(Consumer<UncheckedIOException> listener) {
+    }
 
     /**
      * Have the entries written so far survive a loss of power

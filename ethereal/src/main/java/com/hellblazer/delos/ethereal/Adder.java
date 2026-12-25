@@ -1089,6 +1089,8 @@ public class Adder {
      * gossip. Nothing is written, except what a last entry shows to have been left unfinished.
      *
      * @param entries - of this epoch, in the order they were written
+     * @throws IllegalStateException if a unit of this member cannot be finished. It must then make no more, as the next
+     *                               would be a second unit for that height
      */
     void restore(List<LogEntry> entries) {
         writeLocked(() -> {
@@ -1096,6 +1098,10 @@ public class Adder {
             waiting.values().stream().sorted(Comparator.comparingInt(Waiting::height)).toList().forEach(wpu -> {
                 if (wpu.creator() == conf.pid()) {
                     finish(wpu);
+                    if (wpu.state() != State.OUTPUT) {
+                        throw new IllegalStateException(
+                        "Cannot finish own unit: %s in epoch: %s on: %s".formatted(wpu, epoch, conf.logLabel()));
+                    }
                 } else if (wpu.state() == State.PROPOSED) {
                     // This member stopped before it voted, and is free to vote for another
                     remove(wpu);
@@ -1184,7 +1190,7 @@ public class Adder {
             }
             commit(wpu.hash(), conf.pid());
         } catch (Throwable e) {
-            e.printStackTrace();
+            log.error("Cannot commit unit: {} on: {}", wpu, conf.logLabel(), e);
         }
     }
 

@@ -7,6 +7,10 @@
  */
 package com.hellblazer.delos.ethereal;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
@@ -27,7 +31,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -216,6 +223,54 @@ public class EtherealRestartTest {
             assertNoContradiction(log.written, pid);
             assertPrefix(produced, nodes.get(pid).preblocks, "stopped after: " + count);
         }
+    }
+
+    /** A member does not go on if it cannot finish a unit of its own, lest it make a second at that height */
+    @Test
+    @Timeout(60)
+    public void anOwnUnitWhichCannotBeFinishedIsNotMadeAgain() throws Exception {
+        var pid = (short) 0;
+        var first = new MemoryLog(List.of());
+        var controller = controller(pid, first, new CopyOnWriteArrayList<>());
+        controller.start();
+        controller.stop();
+        var unit = first.written.stream()
+                                .filter(e -> e.getEntryCase() == LogEntry.EntryCase.UNIT)
+                                .findFirst()
+                                .orElseThrow();
+        // as if stopped with the unit written, on a log which then takes no commit
+        MemoryLog log = new MemoryLog(List.of(unit)) {
+            @Override
+            public void append(LogEntry entry) {
+                if (entry.getEntryCase() == LogEntry.EntryCase.COMMIT) {
+                    throw new UncheckedIOException(new IOException("no room"));
+                }
+                super.append(entry);
+            }
+        };
+        var logged = new ListAppender<ILoggingEvent>();
+        logged.start();
+        var adder = (Logger) LoggerFactory.getLogger(Adder.class);
+        adder.addAppender(logged);
+        var restarted = controller(pid, log, new CopyOnWriteArrayList<>());
+        Throwable thrown = null;
+        try {
+            restarted.start();
+        } catch (Throwable t) {
+            thrown = t;
+        } finally {
+            restarted.stop();
+            adder.detachAppender(logged);
+        }
+
+        assertEquals(1, log.written.stream().filter(e -> e.getEntryCase() == LogEntry.EntryCase.UNIT).count(),
+                     "a unit was made though the one before it is not done");
+        assertInstanceOf(IllegalStateException.class, thrown);
+        assertTrue(logged.list.stream()
+                              .anyMatch(e -> e.getLevel() == Level.ERROR && e.getThrowableProxy() != null
+                              && e.getThrowableProxy().getCause() != null
+                              && "no room".equals(e.getThrowableProxy().getCause().getMessage())),
+                   "the failure to commit is not logged: " + logged.list);
     }
 
     private Ethereal controller(short pid, ConsensusLog log, List<String> preblocks) {

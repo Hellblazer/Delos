@@ -14,6 +14,7 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.proto.PubKey;
 import com.hellblazer.delos.ethereal.ConsensusLog;
+import com.hellblazer.delos.ethereal.DamagedLogException;
 import com.hellblazer.delos.ethereal.FileConsensusLog;
 import com.hellblazer.delos.ethereal.proto.LogEntry;
 import org.slf4j.Logger;
@@ -50,8 +51,8 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
  * it, and the member sits out until the next committee.
  * <p>
  * The files hold private keys in the clear. They are in a directory of their own beside the block store, which only
- * their owner can enter. A key is deleted when its committee has been replaced. A member whose block store is not in a
- * file keeps this in memory.
+ * their owner can enter, where the file system has such modes. A key is deleted when its committee has been replaced. A
+ * member whose block store is not in a file keeps this in memory.
  *
  * @author hal.hildebrand
  */
@@ -61,6 +62,7 @@ public class ConsensusRecords {
     private static final String SUFFIX = ".log";
 
     private final Path           directory; // null if in memory
+    private final boolean        posix;     // whether the file system protects files by their modes
     private final List<NextView> keys = new ArrayList<>(); // guarded by this, those not yet used, the newest last
 
     /**
@@ -68,6 +70,11 @@ public class ConsensusRecords {
      * @throws UncheckedIOException if there are records, and they cannot be read
      */
     public ConsensusRecords(File blocks) {
+        this(blocks, blocks != null && blocks.toPath().getFileSystem().supportedFileAttributeViews().contains("posix"));
+    }
+
+    ConsensusRecords(File blocks, boolean posix) {
+        this.posix = posix;
         if (blocks == null) {
             directory = null;
             return;
@@ -76,10 +83,17 @@ public class ConsensusRecords {
         directory = file.resolveSibling(file.getFileName() + ".consensus");
         try {
             Files.createDirectories(directory, ownerOnly("rwx------"));
-            if (isPosix()) {
+            var kept = directory.resolve(KEYS);
+            if (posix) {
                 Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
+                if (Files.exists(kept)) {
+                    Files.setPosixFilePermissions(kept, PosixFilePermissions.fromString("rw-------"));
+                }
+            } else {
+                log.warn("The consensus keys in: {} are not protected by file modes, as the file system is not POSIX",
+                         directory);
             }
-            for (var key : ConsensusKeys.parseFrom(Files.readAllBytes(directory.resolve(KEYS))).getKeysList()) {
+            for (var key : ConsensusKeys.parseFrom(Files.readAllBytes(kept)).getKeysList()) {
                 keys.add(decode(key));
             }
         } catch (NoSuchFileException e) {
@@ -164,7 +178,17 @@ public class ConsensusRecords {
         if (key == null && !Files.exists(file)) {
             return Optional.empty();
         }
-        var journal = new FileConsensusLog(file);
+        final FileConsensusLog journal;
+        try {
+            journal = new FileConsensusLog(file);
+        } catch (DamagedLogException e) {
+            log.error("The consensus log: {} is damaged: taking no part in view: {} on: {}", file, viewChange.hash,
+                      member, e);
+            // The member may have signed what it no longer knows of. Nor may the key start another log, should this one
+            // be removed
+            forget(known);
+            return Optional.empty();
+        }
         try {
             var entries = journal.entries();
             if (!entries.isEmpty()) {
@@ -185,9 +209,7 @@ public class ConsensusRecords {
                 journal.sync();
             }
             // From here on the log has the only copy
-            if (keys.removeIf(k -> k.member().getConsensusKey().equals(known))) {
-                save();
-            }
+            forget(known);
             return Optional.of(new Seat(key, journal));
         } catch (RuntimeException e) {
             journal.close();
@@ -217,8 +239,11 @@ public class ConsensusRecords {
         }
     }
 
-    private boolean isPosix() {
-        return directory.getFileSystem().supportedFileAttributeViews().contains("posix");
+    /** Take the key out of the file of keys, if it is there */
+    private void forget(PubKey known) {
+        if (keys.removeIf(k -> k.member().getConsensusKey().equals(known))) {
+            save();
+        }
     }
 
     private Path logOf(Digest view) {
@@ -226,7 +251,7 @@ public class ConsensusRecords {
     }
 
     private FileAttribute<?>[] ownerOnly(String permissions) {
-        return isPosix() ? new FileAttribute<?>[] { PosixFilePermissions.asFileAttribute(
+        return posix ? new FileAttribute<?>[] { PosixFilePermissions.asFileAttribute(
         PosixFilePermissions.fromString(permissions)) } : new FileAttribute<?>[0];
     }
 
@@ -249,7 +274,7 @@ public class ConsensusRecords {
             }
             Files.move(written, directory.resolve(KEYS), StandardCopyOption.ATOMIC_MOVE,
                        StandardCopyOption.REPLACE_EXISTING);
-            if (isPosix()) {
+            if (posix) {
                 try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
                     channel.force(true);
                 }
