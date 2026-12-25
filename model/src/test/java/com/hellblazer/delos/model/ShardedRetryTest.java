@@ -19,6 +19,7 @@ import com.hellblazer.delos.context.DynamicContextImpl;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.delphinius.Oracle;
 import com.hellblazer.delos.delphinius.Oracle.Assertion;
+import com.hellblazer.delos.delphinius.PastCheckRefusedException;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.model.delphinius.ShardedOracle;
 import com.hellblazer.delos.model.stereotomy.ShardedKERL;
@@ -176,6 +177,36 @@ public class ShardedRetryTest {
         deleted.get(10, TimeUnit.SECONDS);
         assertTrue(added.get(10, TimeUnit.SECONDS).added());
         assertFalse(oracle.check(grant), "no later attempt of the add may undo the delete");
+    }
+
+    @Test
+    public void aCheckForATimeBeforeAMappingChangedIsRefused() throws Exception {
+        var ns = Oracle.namespace("my-org");
+        var user = ns.subject("alice", ns.relation("member"));
+        var users = grant.subject();
+        var throughMapping = user.assertion(grant.object());
+        clock.set(10);
+        oracle.add(grant).get(10, TimeUnit.SECONDS);
+        clock.set(20);
+        oracle.map(user, users).get(10, TimeUnit.SECONDS);
+        clock.set(30);
+
+        assertThrows(PastCheckRefusedException.class, () -> oracle.check(throughMapping, ULong.valueOf(15)));
+        assertTrue(oracle.check(throughMapping, ULong.valueOf(25)));
+        assertTrue(oracle.check(grant, ULong.valueOf(15)), "a grant of its own needs no history");
+
+        clock.set(40);
+        oracle.remove(user, users).get(10, TimeUnit.SECONDS);
+        clock.set(50);
+        assertThrows(PastCheckRefusedException.class, () -> oracle.check(throughMapping, ULong.valueOf(35)));
+        assertFalse(oracle.check(throughMapping, ULong.valueOf(45)));
+
+        clock.set(60);
+        oracle.delete(users).get(10, TimeUnit.SECONDS);
+        clock.set(70);
+        // the grant went with its subject
+        assertThrows(PastCheckRefusedException.class, () -> oracle.check(grant, ULong.valueOf(55)));
+        assertFalse(oracle.check(grant, ULong.valueOf(65)));
     }
 
     @Test

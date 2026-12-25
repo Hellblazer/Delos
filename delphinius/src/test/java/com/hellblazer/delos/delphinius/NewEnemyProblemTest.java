@@ -148,10 +148,5 @@ public class NewEnemyProblemTest {
         // Test 4: At or after deletion time, should not have access
         assertFalse(oracle.check(assertion, t2),
                     "Should NOT have access at deletion time");
-
-        // Note: Single-row temporal model has limitations with re-grant cycles.
-        // After re-grant, the assertion becomes visible from original created_at onward,
-        // which may not match full temporal semantics. The critical security fix
-        // (New Enemy Problem) is tested in shouldNotAccessNewContentWithOldTimestamp.
     }
 }

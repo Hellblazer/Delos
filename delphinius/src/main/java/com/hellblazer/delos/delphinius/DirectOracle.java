@@ -131,6 +131,9 @@ public class DirectOracle extends AbstractOracle {
      * 1. Read zookie is not in the future (invalid token)
      * 2. User had read access at zookie time
      * 3. User has write access at current time
+     * <p>
+     * The read check is a check for a past time: see {@link Oracle#check(Oracle.Assertion, ULong)} for when it is
+     * refused.
      */
     @Override
     public ContentChangeResult checkContentChange(Assertion readAssertion, Assertion writeAssertion,
@@ -180,7 +183,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> delete(Namespace namespace) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            delete(DSL.using(ctx), namespace);
+            delete(DSL.using(ctx), namespace, timestamp.longValue());
         });
         fireEvent(WatchEvent.namespaceDelete(timestamp, namespace));
         return CompletableFuture.completedFuture(timestamp);
@@ -192,7 +195,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> delete(Object object) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            delete(DSL.using(ctx), object);
+            delete(DSL.using(ctx), object, timestamp.longValue());
         });
         fireEvent(WatchEvent.objectDelete(timestamp, object));
         return CompletableFuture.completedFuture(timestamp);
@@ -205,7 +208,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> delete(Relation relation) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            delete(DSL.using(ctx), relation);
+            delete(DSL.using(ctx), relation, timestamp.longValue());
         });
         fireEvent(WatchEvent.relationDelete(timestamp, relation));
         return CompletableFuture.completedFuture(timestamp);
@@ -217,7 +220,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> delete(Subject subject) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            delete(DSL.using(ctx), subject);
+            delete(DSL.using(ctx), subject, timestamp.longValue());
         });
         fireEvent(WatchEvent.subjectDelete(timestamp, subject));
         return CompletableFuture.completedFuture(timestamp);
@@ -229,7 +232,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> map(Object parent, Object child) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            map(parent, DSL.using(ctx), child);
+            map(parent, DSL.using(ctx), child, timestamp.longValue());
         });
         fireEvent(WatchEvent.objectMap(timestamp, parent, child));
         return CompletableFuture.completedFuture(timestamp);
@@ -241,7 +244,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> map(Relation parent, Relation child) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            map(parent, DSL.using(ctx), child);
+            map(parent, DSL.using(ctx), child, timestamp.longValue());
         });
         fireEvent(WatchEvent.relationMap(timestamp, parent, child));
         return CompletableFuture.completedFuture(timestamp);
@@ -253,7 +256,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> map(Subject parent, Subject child) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            map(parent, DSL.using(ctx), child);
+            map(parent, DSL.using(ctx), child, timestamp.longValue());
         });
         fireEvent(WatchEvent.subjectMap(timestamp, parent, child));
         return CompletableFuture.completedFuture(timestamp);
@@ -265,7 +268,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> remove(Object parent, Object child) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            remove(parent, DSL.using(ctx), child);
+            remove(parent, DSL.using(ctx), child, timestamp.longValue());
         });
         fireEvent(WatchEvent.objectUnmap(timestamp, parent, child));
         return CompletableFuture.completedFuture(timestamp);
@@ -277,7 +280,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> remove(Relation parent, Relation child) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            remove(parent, DSL.using(ctx), child);
+            remove(parent, DSL.using(ctx), child, timestamp.longValue());
         });
         fireEvent(WatchEvent.relationUnmap(timestamp, parent, child));
         return CompletableFuture.completedFuture(timestamp);
@@ -289,7 +292,7 @@ public class DirectOracle extends AbstractOracle {
     public CompletableFuture<ULong> remove(Subject parent, Subject child) {
         var timestamp = clock.get();
         dslCtx.transaction(ctx -> {
-            remove(parent, DSL.using(ctx), child);
+            remove(parent, DSL.using(ctx), child, timestamp.longValue());
         });
         fireEvent(WatchEvent.subjectUnmap(timestamp, parent, child));
         return CompletableFuture.completedFuture(timestamp);
@@ -538,7 +541,7 @@ public class DirectOracle extends AbstractOracle {
             var context = DSL.using(ctx);
             for (var subject : subjects) {
                 try {
-                    delete(context, subject);
+                    delete(context, subject, timestamp.longValue());
                 } catch (SQLException e) {
                     throw new RuntimeException("Failed to delete subject: " + subject, e);
                 }
@@ -563,7 +566,7 @@ public class DirectOracle extends AbstractOracle {
             var context = DSL.using(ctx);
             for (var object : objects) {
                 try {
-                    delete(context, object);
+                    delete(context, object, timestamp.longValue());
                 } catch (SQLException e) {
                     throw new RuntimeException("Failed to delete object: " + object, e);
                 }
@@ -588,7 +591,7 @@ public class DirectOracle extends AbstractOracle {
             var context = DSL.using(ctx);
             for (var relation : relations) {
                 try {
-                    delete(context, relation);
+                    delete(context, relation, timestamp.longValue());
                 } catch (SQLException e) {
                     throw new RuntimeException("Failed to delete relation: " + relation, e);
                 }
@@ -637,7 +640,8 @@ public class DirectOracle extends AbstractOracle {
     }
 
     /**
-     * Check multiple assertions at a specific timestamp in a single batch operation.
+     * Check multiple assertions at a specific timestamp in a single batch operation. A list of answers cannot say which
+     * of them is refused, so one that needs history refuses the whole batch.
      */
     @Override
     public java.util.List<Boolean> batchCheck(java.util.List<Assertion> assertions, ULong valid) throws SQLException {
@@ -652,28 +656,8 @@ public class DirectOracle extends AbstractOracle {
         }
 
         var results = new java.util.ArrayList<Boolean>(assertions.size());
-        var timestamp = valid.longValue();
-
-        // Build a map of resolved IDs for efficient lookup
-        var resolvedAssertions = new java.util.HashMap<Assertion, NamespacedId[]>();
         for (var assertion : assertions) {
-            var s = resolve(dslCtx, assertion.subject());
-            var o = resolve(dslCtx, assertion.object());
-            resolvedAssertions.put(assertion, new NamespacedId[]{s, o});
-        }
-
-        // Check each assertion using temporal grants query
-        for (var assertion : assertions) {
-            var resolved = resolvedAssertions.get(assertion);
-            var s = resolved[0];
-            var o = resolved[1];
-
-            if (s == null || o == null) {
-                results.add(false);
-            } else {
-                var exists = dslCtx.fetchExists(dslCtx.selectOne().from(grants(s.id(), dslCtx, o.id(), timestamp)));
-                results.add(exists);
-            }
+            results.add(checkAt(assertion, valid.longValue()));
         }
 
         return results;

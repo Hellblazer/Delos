@@ -26,9 +26,15 @@
             call
             "com.hellblazer.delos.delphinius.DomainMaintenance"
         </sql>
-        
-        
-        
+        <!-- A grant row goes only with its subject or object, and takes what was granted with it -->
+        <sql>create trigger delphinius.delete_assertion
+            after delete on
+            delphinius.assertion for each row
+            call
+            "com.hellblazer.delos.delphinius.DomainMaintenance"
+        </sql>
+
+
         <!-- Add API -->
 
         <sql>create alias delphinius.addAssertion for
