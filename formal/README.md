@@ -25,4 +25,6 @@ The version is fixed in [CheckModels.java](CheckModels.java). 1.7.4 is used sinc
 3. Add at least one control, the same model without the rule under test, that is expected to fail. Without one, a model that passes may be passing because it does nothing. Give a control for a temporal property only that one `PROPERTY`, as TLC does not name the one violated.
 4. Say in the README of the directory which Java each action stands for, at which revision, and what is assumed.
 
-The repository is public. A model that shows a weakness which is not fixed yet stays out of it until it is.
+The repository is public. A model that shows a weakness which is not fixed yet stays out of it until it is. Keep it in `formal/private`, which Git ignores.
+
+A directory with a `models.txt` of its own is left out of the normal check, and is checked by `java formal/CheckModels.java DIRECTORY`. Use this for private models, and for slow ones in `formal/slow`.

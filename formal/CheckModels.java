@@ -31,6 +31,7 @@ import java.util.regex.Pattern;
  * has to fail in the way stated, so a control that stops failing is reported as well.
  * <pre>
  *   java formal/CheckModels.java            check the models
+ *   java formal/CheckModels.java DIRECTORY  check the models of a directory with a models.txt of its own
  *   java formal/CheckModels.java --jar      print where the checker is, after getting it if need be
  * </pre>
  * The checker is the release below. It is kept in ~/.cache/delos/tla, and is not used unless its checksum is right.
@@ -98,7 +99,10 @@ public class CheckModels {
         return file != null ? Path.of(file).toAbsolutePath().getParent() : Path.of("formal");
     }
 
-    /** Lines of: directory/Spec Config expected. Each configuration has to be listed, so that none is left out unseen */
+    /**
+     * Lines of: directory/Spec Config expected. Each configuration has to be listed, so that none is left out unseen. A
+     * directory below with a models.txt of its own is checked by itself: for models that are slow, or not to be published
+     */
     private static List<Model> models(Path root) throws IOException {
         var models = new ArrayList<Model>();
         var listed = new HashSet<Path>();
@@ -125,6 +129,7 @@ public class CheckModels {
             var forgotten = files.filter(f -> f.toString().endsWith(".cfg"))
                                  .filter(f -> !f.startsWith(root.resolve("target")))
                                  .filter(f -> !listed.contains(f))
+                                 .filter(f -> !separate(f, root))
                                  .toList();
             if (!forgotten.isEmpty()) {
                 throw new IllegalArgumentException("Not in models.txt: " + forgotten);
@@ -134,6 +139,15 @@ public class CheckModels {
             throw new IllegalArgumentException("There are no models in " + root);
         }
         return models;
+    }
+
+    private static boolean separate(Path config, Path root) {
+        for (var d = config.getParent(); !d.equals(root); d = d.getParent()) {
+            if (Files.isRegularFile(d.resolve("models.txt"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Result check(Model model, Path jar, Path output) throws Exception {

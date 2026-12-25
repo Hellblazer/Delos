@@ -27,7 +27,7 @@ CatchUp requires eventually reaching 2. Weak fairness of Return excludes permane
 
 ## Replay
 
-`./mvnw -Ptla -pl formal verify` runs both configurations with TLA+ tools 1.7.4 (TLC 2.19) and gets the same results and state counts, see [the guide](../README.md). The commands below are those of the archived runs, which used TLC 2.16.
+`./mvnw -Ptla -pl formal verify` runs both configurations, and Unfair, which has no fairness at all, with TLA+ tools 1.7.4 (TLC 2.19) and gets the same results. The state counts of the two are the same as well, see [the guide](../README.md). The commands below are those of the archived runs, which used TLC 2.16.
 
 Use a JDK and set TLA_JAR to the absolute path of tla2tools.jar. From this directory run each command separately. The historical violation is expected.
 
@@ -57,7 +57,7 @@ TLC 2.16 cdddf55, JDK 25.0.3, jar SHA-256 `d532ba31aafe17afba1130f92410d9257454f
 | Configuration | Without | Result |
 |---|---|---|
 | Notes | | DurableBeforeSend and NoContradiction hold |
-| NotesSendFirst | syncing the log before a reply leaves | NoContradiction is violated |
+| NotesSendFirst, NotesSendFirstDurable | syncing the log before a reply leaves | NoContradiction and DurableBeforeSend are violated |
 | NotesUnchecked | looking at the notes before signing | NoContradiction is violated |
 | NotesDamageAccepted | giving up the seat when synced entries are lost | NoContradiction is violated |
 
@@ -80,6 +80,8 @@ The loss of synced entries is assumed to be noticed. The model has no units or v
 |---|---|---|
 | CommitteeFour | 4 members, any of them ahead, up to 1 without its records or store | OneChain and GoesOn hold |
 | CommitteeFive | 5 members, one of them ahead, up to 1 without its records or store | OneChain and GoesOn hold |
+| CommitteeFiveAny | 5 members, any of them ahead, up to 1 without its records or store | OneChain holds. GoesOn is not checked here, as it takes a minute |
+| CommitteeUnfair | as CommitteeFour, without fairness | GoesOn is violated |
 | CommitteeTwoLost | up to 2 without them, which take no seat | OneChain holds, and progress is not claimed |
 | CommitteeOneReseated | 1 without them votes all the same | OneChain holds |
 | CommitteeTwoReseated | 2 without them vote all the same | OneChain is violated |
@@ -96,7 +98,7 @@ Assumed: members crash and do not lie, all start in the end, a member asks until
 
 [NextCommittee.tla](NextCommittee.tla) has two members of a committee read the same ordered input: proposals of views, ends of epochs, and joins passed on by others. The second may have just restarted, and know fewer views and fewer of the members that join. There are four members, one of them faulty, a majority of three, two views and up to two proposals by each.
 
-**Result.** Both choose the same view and close the same slate, and a forged key is never taken. The choice of the view and the slate are checked apart, as they share only the view chosen.
+**Result.** Both choose the same view and close the same slate, and a forged key is never taken. SameView and SameSlate hold by construction: the rules read nothing that differs between the two, as was found by reading `ViewAssembly`. NextKnownViews and NextOwnJoins show what a rule that does read more would do. The choice of the view and the slate are checked apart, as they share only the view chosen.
 
 | Configuration | Conditions | Result |
 |---|---|---|
