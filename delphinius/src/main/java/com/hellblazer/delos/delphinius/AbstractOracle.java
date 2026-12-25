@@ -9,6 +9,7 @@ package com.hellblazer.delos.delphinius;
 
 import com.hellblazer.delos.delphinius.schema.tables.Edge;
 import org.jooq.*;
+import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,13 +77,16 @@ abstract public class AbstractOracle implements Oracle {
                                 new Relation(new Namespace(objectRelationNamespace), objectRelationName));
         var assertion = subject.assertion(object);
 
-        return add(DSL.using(connection, SQLDialect.H2), assertion, timestamp);
+        return whole(connection, context -> add(context, assertion, timestamp));
     }
 
     public static void addNamespace(Connection connection, String name) throws SQLException {
         var namespace = new Namespace(name);
 
-        add(DSL.using(connection, SQLDialect.H2), namespace);
+        whole(connection, context -> {
+            add(context, namespace);
+            return null;
+        });
     }
 
     public static void addObject(Connection connection, String objectNamespace, String objectName,
@@ -90,14 +94,20 @@ abstract public class AbstractOracle implements Oracle {
         var object = new Object(new Namespace(objectNamespace), objectName,
                                 new Relation(new Namespace(objectRelationNamespace), objectRelationName));
 
-        add(DSL.using(connection, SQLDialect.H2), object);
+        whole(connection, context -> {
+            add(context, object);
+            return null;
+        });
     }
 
     public static void addRelation(Connection connection, String relationNamespace, String relationName)
     throws SQLException {
         var relation = new Relation(new Namespace(relationNamespace), relationName);
 
-        add(DSL.using(connection, SQLDialect.H2), relation);
+        whole(connection, context -> {
+            add(context, relation);
+            return null;
+        });
     }
 
     public static void addSubject(Connection connection, String subjectNamespace, String subjectName,
@@ -105,7 +115,10 @@ abstract public class AbstractOracle implements Oracle {
         var subject = new Subject(new Namespace(subjectNamespace), subjectName,
                                   new Relation(new Namespace(subjectRelationNamespace), subjectRelationName));
 
-        add(DSL.using(connection, SQLDialect.H2), subject);
+        whole(connection, context -> {
+            add(context, subject);
+            return null;
+        });
     }
 
     public static void deleteAssertion(Connection connection, String subjectNamespace, String subjectName,
@@ -159,7 +172,10 @@ abstract public class AbstractOracle implements Oracle {
         var child = new Object(new Namespace(childNamespace), childName,
                                new Relation(new Namespace(childRelationNamespace), childRelationName));
 
-        map(parent, DSL.using(connection, SQLDialect.H2), child);
+        whole(connection, context -> {
+            map(parent, context, child);
+            return null;
+        });
     }
 
     public static void mapRelation(Connection connection, String parentNamespace, String parentName,
@@ -167,7 +183,10 @@ abstract public class AbstractOracle implements Oracle {
         var parent = new Relation(new Namespace(parentNamespace), parentName);
         var child = new Relation(new Namespace(childNamespace), childName);
 
-        map(parent, DSL.using(connection, SQLDialect.H2), child);
+        whole(connection, context -> {
+            map(parent, context, child);
+            return null;
+        });
     }
 
     public static void mapSubject(Connection connection, String parentNamespace, String parentName,
@@ -179,7 +198,10 @@ abstract public class AbstractOracle implements Oracle {
         var child = new Subject(new Namespace(childNamespace), childName,
                                 new Relation(new Namespace(childRelationNamespace), childRelationName));
 
-        map(parent, DSL.using(connection, SQLDialect.H2), child);
+        whole(connection, context -> {
+            map(parent, context, child);
+            return null;
+        });
     }
 
     public static void removeObject(Connection connection, String parentNamespace, String parentName,
@@ -191,7 +213,10 @@ abstract public class AbstractOracle implements Oracle {
         var child = new Object(new Namespace(childNamespace), childName,
                                new Relation(new Namespace(childRelationNamespace), childRelationName));
 
-        remove(parent, DSL.using(connection, SQLDialect.H2), child);
+        whole(connection, context -> {
+            remove(parent, context, child);
+            return null;
+        });
     }
 
     public static void removeRelation(Connection connection, String parentNamespace, String parentName,
@@ -199,7 +224,10 @@ abstract public class AbstractOracle implements Oracle {
         var parent = new Relation(new Namespace(parentNamespace), parentName);
         var child = new Relation(new Namespace(childNamespace), childName);
 
-        remove(parent, DSL.using(connection, SQLDialect.H2), child);
+        whole(connection, context -> {
+            remove(parent, context, child);
+            return null;
+        });
     }
 
     public static void removeSubject(Connection connection, String parentNamespace, String parentName,
@@ -211,7 +239,10 @@ abstract public class AbstractOracle implements Oracle {
         var child = new Subject(new Namespace(childNamespace), childName,
                                 new Relation(new Namespace(childRelationNamespace), childRelationName));
 
-        remove(parent, DSL.using(connection, SQLDialect.H2), child);
+        whole(connection, context -> {
+            remove(parent, context, child);
+            return null;
+        });
     }
 
     public static boolean add(DSLContext context, Assertion assertion, long timestamp) throws SQLException {
@@ -350,6 +381,34 @@ abstract public class AbstractOracle implements Oracle {
                .columns(EDGE.TYPE, EDGE.PARENT, EDGE.CHILD, EDGE.TRANSITIVE)
                .values(DSL.value(type), DSL.value(parent), DSL.value(child), DSL.value(false))
                .execute();
+    }
+
+    // A stored procedure call applies whole or not at all, and never commits its caller's transaction. H2 does not undo
+    // what a failed CALL statement wrote, and reports autocommit off inside it whatever the caller has, so a call through
+    // SQL rolls back to a savepoint of its own. A direct Java call under autocommit takes a transaction
+    private static <T> T whole(Connection connection, ProcedureCall<T> call) throws SQLException {
+        var context = DSL.using(connection, SQLDialect.H2);
+        if (connection.getAutoCommit()) {
+            try {
+                return context.transactionResult(c -> call.apply(DSL.using(c)));
+            } catch (DataAccessException e) {
+                if (e.getCause() instanceof SQLException cause) {
+                    throw cause;
+                }
+                throw e;
+            }
+        }
+        var savepoint = connection.setSavepoint();
+        try {
+            return call.apply(context);
+        } catch (Throwable e) {
+            connection.rollback(savepoint);
+            throw e;
+        }
+    }
+
+    private interface ProcedureCall<T> {
+        T apply(DSLContext context) throws SQLException;
     }
 
     static void delete(DSLContext context, Assertion assertion, long timestamp) throws SQLException {

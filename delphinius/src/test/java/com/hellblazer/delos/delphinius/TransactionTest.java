@@ -130,6 +130,53 @@ public class TransactionTest {
         assertEquals(3, count("delphinius.edge"));
     }
 
+    @Test
+    public void aProcedureCallUnderAutocommitAppliesWholeOrNotAtAll() throws Exception {
+        map("alice", "team");
+        map("team", "org");
+        assertEquals(3, count("delphinius.edge"));
+
+        // each fails after the direct mapping has been written or removed
+        execute("create trigger delphinius.refuse_derived before insert on delphinius.edge for each row call \""
+                + RefuseDerived.class.getName() + "\"");
+        assertThrows(SQLException.class, () -> map("org", "top"));
+        assertEquals(3, count("delphinius.edge"));
+        assertEquals(0, count("delphinius.subject where name = 'top'"), "nothing of the refused call stays");
+
+        execute("create trigger delphinius.refuse_mark before update on delphinius.edge for each row call \""
+                + Refuse.class.getName() + "\"");
+        assertThrows(SQLException.class, () -> remove("alice", "team"));
+        assertEquals(3, count("delphinius.edge"));
+        assertTrue(connection.getAutoCommit());
+    }
+
+    @Test
+    public void aFailedProcedureCallLeavesTheRestOfItsTransaction() throws Exception {
+        execute("create trigger delphinius.refuse_derived before insert on delphinius.edge for each row call \""
+                + RefuseDerived.class.getName() + "\"");
+        connection.setAutoCommit(false);
+        map("alice", "team");
+
+        assertThrows(SQLException.class, () -> map("team", "org"));
+
+        assertEquals(1, count("delphinius.edge"), "the earlier call stands, nothing of the refused one does");
+        connection.rollback();
+        assertEquals(0, count("delphinius.edge"), "the refused call committed nothing");
+    }
+
+    @Test
+    public void aDirectCallUnderAutocommitAppliesWholeOrNotAtAll() throws Exception {
+        map("alice", "team");
+        execute("create trigger delphinius.refuse_derived before insert on delphinius.edge for each row call \""
+                + RefuseDerived.class.getName() + "\"");
+
+        assertThrows(Exception.class,
+                     () -> AbstractOracle.mapSubject(connection, ns.name(), "team", "", "", ns.name(), "org", "", ""));
+
+        assertEquals(1, count("delphinius.edge"));
+        assertEquals(0, count("delphinius.subject where name = 'org'"));
+    }
+
     private int count(String table) throws SQLException {
         try (var statement = connection.createStatement();
              var rows = statement.executeQuery("select count(*) from " + table)) {
