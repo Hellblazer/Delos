@@ -168,6 +168,37 @@ public class ValidationConflictsTest extends AbstractDhtTest {
         assertEquals(events.size(), good(local, events, validator));
     }
 
+    /** The validations are stored for the event they come with. What event they say they are for is up to the peer */
+    @Test
+    public void whatAPeerSaysItsValidationsAreForDoesNotMatter() throws Exception {
+        // the store of a member that is not started
+        var pool = JdbcConnectionPool.create(
+        "jdbc:h2:mem:%s-%s;DB_CLOSE_ON_EXIT=FALSE".formatted(dhts.firstKey().getId(), prefix), "", "");
+        var space = new KerlSpace(pool, ALGORITHM.getOrigin(), ALGORITHM);
+        try (var local = new UniKERLDirectPooled(pool, ALGORITHM).create()) {
+            var validator = stereotomy.newIdentifier();
+            var by = validator.getCoordinates();
+            var event = kerl.getKeyEvent(stereotomy.newIdentifier().getCoordinates());
+            var another = kerl.getKeyEvent(stereotomy.newIdentifier().getCoordinates());
+            local.append(event);
+            var good = Map.of(by, sign(validator, event));
+            local.appendValidations(event.getCoordinates(), good);
+            var junk = sign(stereotomy.newIdentifier(), event);
+
+            var conflicts = new ValidationConflicts(local, kerl, Runnable::run);
+            for (var named : List.of(event, another)) {
+                var item = KeyEventWithAttachmentAndValidations_.newBuilder()
+                                                                .setEvent(event.toKeyEvent_())
+                                                                .setValidations(validations(named, by, junk))
+                                                                .build();
+                space.update(conflicts.settle(List.of(item)), local);
+                assertEquals(good, local.getValidations(event.getCoordinates()));
+            }
+        } finally {
+            pool.dispose();
+        }
+    }
+
     private static long good(KERL local, List<KeyEvent> events,
                              ControlledIdentifier<SelfAddressingIdentifier> validator) {
         return events.stream()

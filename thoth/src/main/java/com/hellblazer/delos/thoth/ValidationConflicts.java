@@ -12,6 +12,7 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.processing.ReceivedSignatures;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndValidations_;
 import org.slf4j.Logger;
@@ -60,7 +61,10 @@ class ValidationConflicts {
      * are good and it is not
      */
     Validations settle(Validations offered) {
-        var coordinates = EventCoordinates.from(offered.getCoordinates());
+        return settle(EventCoordinates.from(offered.getCoordinates()), offered);
+    }
+
+    private Validations settle(EventCoordinates coordinates, Validations offered) {
         var stored = local.getValidations(coordinates);
         if (stored == null || stored.isEmpty()) {
             return offered;
@@ -87,15 +91,24 @@ class ValidationConflicts {
                                                                               .build();
     }
 
-    /** The same for what a peer sends when it reconciles */
+    /**
+     * The same for what a peer sends when it reconciles. The validations are stored for the event they come with, so that
+     * is the one to look at, whatever event they say they are for
+     */
     List<KeyEventWithAttachmentAndValidations_> settle(List<KeyEventWithAttachmentAndValidations_> items) {
-        return items.stream()
-                    .map(item -> item.getValidations().getValidationsCount() == 0 ? item
-                                                                                  : item.toBuilder()
-                                                                                        .setValidations(settle(
-                                                                                        item.getValidations()))
-                                                                                        .build())
-                    .toList();
+        return items.stream().map(item -> {
+            if (item.getValidations().getValidationsCount() == 0) {
+                return item;
+            }
+            EventCoordinates coordinates;
+            try {
+                coordinates = ProtobufEventFactory.from(item.getEvent()).getCoordinates();
+            } catch (RuntimeException e) {
+                log.debug("Without its validations: an event that cannot be read", e);
+                return item.toBuilder().clearValidations().build();
+            }
+            return item.toBuilder().setValidations(settle(coordinates, item.getValidations())).build();
+        }).toList();
     }
 
     private void settle(KeyEvent event, EventCoordinates validator, JohnHancock stored, JohnHancock offered) {
