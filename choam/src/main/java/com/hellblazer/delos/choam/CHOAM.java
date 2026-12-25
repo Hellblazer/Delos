@@ -1166,8 +1166,8 @@ public class CHOAM implements ConsensusEngine {
         // may be one of them
         for (var next = stored(view.height().add(1)); next != null; next = stored(next.height().add(1))) {
             if (next.block.hasAssemble()) {
+                // Not only the first: there is another for each committee chosen
                 committeeState.getCommittee().assemble(next.block.getAssemble());
-                break;
             }
         }
         transitions.combine();

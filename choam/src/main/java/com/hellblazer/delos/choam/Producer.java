@@ -184,15 +184,7 @@ public class Producer {
 
         log.debug("Roster for: {} is: {} on: {}", getViewId(), view.roster(), params().member().getId());
 
-        var onConsensus = new CompletableFuture<ViewAssembly.Vue>();
-        onConsensus.whenComplete((v, throwable) -> {
-            if (throwable == null) {
-                produceAssemble(v);
-            } else {
-                log.warn("Error in view consensus on: {}", params.member().getId(), throwable);
-            }
-        });
-        assembly = new ViewAssembly(nextViewId, view, Producer.this::addAssembly, onConsensus) {
+        assembly = new ViewAssembly(nextViewId, view, Producer.this::addAssembly, this::produceAssemble) {
             @Override
             public boolean complete() {
                 if (super.complete()) {

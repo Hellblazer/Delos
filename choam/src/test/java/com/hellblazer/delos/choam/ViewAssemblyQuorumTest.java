@@ -451,7 +451,7 @@ public class ViewAssemblyQuorumTest {
         keys.forEach((m, kp) -> validators.put(m, new DefaultVerifier(kp.getPublic())));
         var viewContext = new ViewContext(context, params, pendingViews, signer(members.getFirst()), validators,
                                           mock(BlockProducer.class));
-        var assembly = new ViewAssembly(nextViewId, viewContext, offered::add, consensus) {
+        var assembly = new ViewAssembly(nextViewId, viewContext, offered::add, consensus::complete) {
             @Override
             boolean complete() {
                 var result = super.complete();

@@ -176,7 +176,10 @@ abstract class Administration implements Committee {
      */
     private void join(View view) {
         if (!choam.controlState().beginJoin()) {
-            throw new IllegalStateException("Ongoing join should have been cancelled");
+            // This member was chosen before in this view. That join goes on until the next view begins
+            log.info("Already joining view: {} on: {}", choam.viewStateHolder().getNextViewId(),
+                     choam.params().member().getId());
+            return;
         }
         log.trace("Joining view: {} diadem: {} on: {}", choam.viewStateHolder().getNextViewId(),
                   Digest.from(view.getDiadem()), choam.params().member().getId());
