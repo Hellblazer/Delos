@@ -449,6 +449,25 @@ public class CheckpointRestoreTest {
                             List.of("insert into t(id) values (2)", "update t set id = 5 where id = 1"));
     }
 
+    /** Members with the same state certify one checkpoint, however each has configured its own database */
+    @Test
+    public void howAMemberConfiguresItsDatabaseIsNotInTheCheckpoint(@TempDir File databases) throws Exception {
+        var inMemory = stateMachine();
+        var onDisk = new SqlStateMachine(
+        "jdbc:h2:file:%s/other;CACHE_SIZE=4096;WRITE_DELAY=100;RETENTION_TIME=1000;TRACE_MAX_FILE_SIZE=2;DEFAULT_LOCK_TIMEOUT=3000"
+        .formatted(databases.getAbsolutePath()), new Properties(), checkpoints);
+        try {
+            for (var state : List.of(inMemory, onDisk)) {
+                state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+                execute(state, 1, "create table t(id int)", "insert into t values (1)", "set ignorecase true");
+            }
+            same(inMemory, onDisk, 1, "with other settings");
+            assertTrue(script(onDisk, 1).contains("SET IGNORECASE"), "a setting that is part of the state is left out");
+        } finally {
+            onDisk.close();
+        }
+    }
+
     /** One of these in the state would mean that no member can restore a checkpoint again */
     @Test
     public void whatCannotBeRestoredIsRefused() throws Exception {

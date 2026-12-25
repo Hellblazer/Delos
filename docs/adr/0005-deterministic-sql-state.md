@@ -65,7 +65,7 @@ This ADR documents the architecture of the sql-state module, which provides a de
 
 6. **Checkpointing and Bootstrapping**
    - **Checkpoint Creation**: H2 SCRIPT command dumps database state
-   - **Differences from H2's script** (2026-12-25): a view keeps its WITH clause, which H2 stores as hidden views and leaves out; domains come after the constants, functions and sequences their defaults can use
+   - **Differences from H2's script** (2026-12-25): a view keeps its WITH clause, which H2 stores as hidden views and leaves out; domains come after the constants, functions and sequences their defaults can use; settings a member has from its own configuration (such as `DB_CLOSE_DELAY` and `CACHE_SIZE`) and whether a table is `CACHED` or `MEMORY` are left out, so a member in memory and one on disk make the same checkpoint
    - **Refused statements** (2026-12-25): CREATE MATERIALIZED VIEW, and a domain whose default or ON UPDATE reads a table. H2 cannot restore either from a script, so no member could join from a checkpoint again
    - **Compression**: Checkpoint compressed for efficient storage
    - **Restoration**: New node loads checkpoint via bootstrap
