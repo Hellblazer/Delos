@@ -14,7 +14,7 @@ or, without Maven, from any directory:
 java formal/CheckModels.java
 ```
 
-Both need a JDK 25 and nothing else. The first run gets the checker, TLA+ tools 1.7.4, from its GitHub release into `~/.cache/delos/tla` and verifies its SHA-256. The build does not check the models without `-Ptla`. The output of each run is in `formal/target/tla`.
+Both need a JDK 25 and nothing else. The first run gets the checker, TLA+ tools 1.7.4, from its GitHub release into `~/.cache/delos/tla` and verifies its SHA-256. The build does not check the models without `-Ptla`. The output of each run is in `formal/target/tla`. On GitHub, the workflow `formal.yml` checks them after a push that changes `formal` or the build around it.
 
 The version is fixed in [CheckModels.java](CheckModels.java). 1.7.4 is used since the files of the 1.8.0 release are still being replaced, so a checksum for them does not last.
 
