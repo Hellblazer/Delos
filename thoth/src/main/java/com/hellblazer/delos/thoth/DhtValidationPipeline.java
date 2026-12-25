@@ -397,9 +397,8 @@ public class DhtValidationPipeline {
      * Converts proto event to domain object, then validates:
      * <ul>
      *   <li>Structural validity (event type present, identifier set)</li>
-     *   <li>EstablishmentEvent: Ani validation if event is in local KERL</li>
-     *   <li>InceptionEvent: Self-addressing identifier digest check</li>
-     *   <li>Interaction events: accepted (no independent cryptographic check without prior state)</li>
+     *   <li>Inception events: Self-addressing identifier digest check</li>
+     *   <li>Other events: accepted (no independent cryptographic check without prior state)</li>
      * </ul>
      * </p>
      *
@@ -423,66 +422,26 @@ public class DhtValidationPipeline {
                 return false;
             }
 
-            // Establishment events (inception, rotation): attempt Ani validation
-            if (keyEvent instanceof EstablishmentEvent est) {
-                var coords = est.getCoordinates();
-
-                // Check cache first, then KERL — for new events not yet inserted, this returns null
-                var localEvent = eventCache.get(coords, k -> kerl.getKeyEvent(coords));
-                if (localEvent == null) {
-                    // New event not yet in local KERL — acceptable for reconciliation.
-                    // For inception events, check self-addressing identifier integrity.
-                    if (est instanceof InceptionEvent icp) {
-                        var identifier = icp.getIdentifier();
-                        if (identifier instanceof SelfAddressingIdentifier sai) {
-                            var computed = sai.getDigest().getAlgorithm().digest(icp.getInceptionStatement());
-                            if (sai.getDigest().getAlgorithm() == DigestAlgorithm.NONE
-                            || !sai.getDigest().equals(computed)) {
-                                var reason = "Self-addressing identifier digest mismatch for inception event "
-                                             + coords;
-                                recordReconciliationRejection(peerId, reason, startTime);
-                                return false;
-                            }
-                        }
-                    }
-                    // New event accepted — let kerlSpace.update() do full insertion validation
-                    metrics.recordValidationLatency("reconciliation", System.nanoTime() - startTime);
-                    return true;
-                }
-
-                // Event is already in local KERL — validate via Ani
-                if (!(localEvent instanceof EstablishmentEvent localEst)) {
-                    var reason = "Expected EstablishmentEvent in local KERL but got "
-                                 + localEvent.getClass().getSimpleName() + " for " + coords;
+            // An inception names its identifier, and that much can be checked here. Nothing else can without the
+            // identifier's state: the log checks the event as it takes it. Whether the event is held is not asked, as
+            // that is a read from a quorum for every event that arrives.
+            if (keyEvent instanceof InceptionEvent icp
+            && icp.getIdentifier() instanceof SelfAddressingIdentifier sai) {
+                if (sai.getDigest().getAlgorithm() == DigestAlgorithm.NONE || !sai.getDigest()
+                                                                                  .equals(sai.getDigest()
+                                                                                             .getAlgorithm()
+                                                                                             .digest(
+                                                                                             icp.getInceptionStatement()))) {
+                    var reason = "Self-addressing identifier digest mismatch for inception event " + icp.getCoordinates();
                     recordReconciliationRejection(peerId, reason, startTime);
                     return false;
                 }
-                var validation = ani.eventValidation(validationTimeout);
-                if (!validation.validate(localEst)) {
-                    var reason = "Establishment event validation failed for " + coords;
-                    recordReconciliationRejection(peerId, reason, startTime);
-                    circuitBreaker.recordSuccess(); // Validation executed — infrastructure is OK
-                    return false;
-                }
-                circuitBreaker.recordSuccess();
-                metrics.recordValidationLatency("reconciliation", System.nanoTime() - startTime);
-                return true;
             }
 
-            // Interaction events: accept without independent cryptographic check
-            // (full validation occurs when kerlSpace.update() processes the event)
             metrics.recordValidationLatency("reconciliation", System.nanoTime() - startTime);
             return true;
 
         } catch (Exception e) {
-            if (isInfrastructureException(e)) {
-                circuitBreaker.recordFailure();
-                log.warn("KERL access failure during reconciliation event validation - accepting event: {}",
-                         e.getMessage());
-                metrics.incrementValidationSkipped("reconciliation", "kerl_access_failure");
-                metrics.recordValidationLatency("reconciliation", System.nanoTime() - startTime);
-                return true; // Fail-open for infrastructure failures
-            }
             var reason = "Unexpected error during reconciliation validation: " + e.getClass().getSimpleName() + ": "
                          + e.getMessage();
             log.error("Rejecting reconciliation event due to unexpected validation error: {}", reason, e);

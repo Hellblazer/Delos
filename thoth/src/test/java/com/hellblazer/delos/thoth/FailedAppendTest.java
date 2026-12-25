@@ -116,7 +116,9 @@ public class FailedAppendTest {
         assertTrue(keys.getKey(key).isEmpty());
     }
 
-    /** Where an identifier belongs is written with its event, or it is never offered to the members that lack it */
+    /**
+     * Waiting for a second connection while holding one would let as many appends as the pool has stop each other
+     */
     @Test
     public void anAppendNeedsOneConnection() throws Exception {
         var source = new MemKERL(DigestAlgorithm.DEFAULT);
@@ -125,10 +127,5 @@ public class FailedAppendTest {
         pool.setLoginTimeout(1);
 
         assertNotNull(dht.asKERL().append(source.getKeyEvent(identifier.getCoordinates())));
-        try (var connection = pool.getConnection(); var statement = connection.createStatement();
-             var located = statement.executeQuery("select count(*) from thoth.identifier_location_hash")) {
-            assertTrue(located.next());
-            assertEquals(1, located.getInt(1));
-        }
     }
 }

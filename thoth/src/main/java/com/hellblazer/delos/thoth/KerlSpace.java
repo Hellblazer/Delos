@@ -7,72 +7,92 @@
  */
 package com.hellblazer.delos.thoth;
 
-import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
-import com.hellblazer.delos.cryptography.proto.Biff;
-import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.stereotomy.DigestKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
-import com.hellblazer.delos.stereotomy.db.UniKERL;
+import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
-import com.hellblazer.delos.stereotomy.identifier.Identifier;
-import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
-import com.hellblazer.delos.stereotomy.processing.KeyEventProcessingException;
-import com.hellblazer.delos.thoth.proto.Intervals;
+import com.hellblazer.delos.thoth.proto.Holdings;
+import com.hellblazer.delos.thoth.proto.Position;
 import com.hellblazer.delos.thoth.proto.Update;
 import org.h2.jdbcx.JdbcConnectionPool;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
-import org.jooq.Record1;
+import org.jooq.Record2;
+import org.jooq.Record4;
 import org.jooq.SQLDialect;
-import org.jooq.exception.DataAccessException;
-import org.jooq.exception.IntegrityConstraintViolationException;
+import org.jooq.Select;
 import org.jooq.impl.DSL;
-import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.math.BigInteger;
 import java.sql.SQLException;
-import java.util.Collection;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TreeSet;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
-import static com.hellblazer.delos.stereotomy.db.UniKERL.compress;
-import static com.hellblazer.delos.stereotomy.db.UniKERL.decompress;
+import static com.hellblazer.delos.stereotomy.schema.tables.Attachment.ATTACHMENT;
 import static com.hellblazer.delos.stereotomy.schema.tables.Coordinates.COORDINATES;
 import static com.hellblazer.delos.stereotomy.schema.tables.Event.EVENT;
 import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
-import static com.hellblazer.delos.thoth.schema.tables.IdentifierLocationHash.IDENTIFIER_LOCATION_HASH;
-import static com.hellblazer.delos.thoth.schema.tables.PendingAttachment.PENDING_ATTACHMENT;
-import static com.hellblazer.delos.thoth.schema.tables.PendingCoordinates.PENDING_COORDINATES;
-import static com.hellblazer.delos.thoth.schema.tables.PendingEvent.PENDING_EVENT;
-import static com.hellblazer.delos.thoth.schema.tables.PendingValidations.PENDING_VALIDATIONS;
+import static com.hellblazer.delos.stereotomy.schema.tables.Receipt.RECEIPT;
+import static com.hellblazer.delos.stereotomy.schema.tables.Validation.VALIDATION;
 import static com.hellblazer.delos.utils.Utils.b64;
 
 /**
  * Represents the replicated KERL logic
+ * <p>
+ * Reconciliation goes over the stored events in one order: by the digest that places the identifier on the rings, then
+ * the sequence number, then the digest that the event's coordinates name. A member asks about one stretch of it at a time, with a filter over
+ * what it holds there, and is answered with what it lacks of that stretch, in order. Where a stretch or an answer ends,
+ * the next request starts, and after the end of the order comes its start.
  *
  * @author hal.hildebrand
  */
 public class KerlSpace {
+    /** The events that one request asks about, at most */
+    static final int PAGE_EVENTS      = 256;
+    /** The identifiers that either side looks at for one request, at most */
+    static final int PAGE_IDENTIFIERS = 1024;
+    /** The events that one request is answered from, at most */
+    static final int MAX_EXAMINED     = 4096;
+    /**
+     * The endorsements, seals and validations of one event that a filter describes, at most: more than one message
+     * carries, so that the rest could not be sent in any case
+     */
+    static final int MAX_PARTS        = 8192;
+    /** A request asks about no further event once its filter has this many elements */
+    static final int PAGE_ELEMENTS    = 2 * MAX_PARTS;
+    /** What an answer carries, at most, unless it is one item that is larger */
+    static final int MAX_REPLY_BYTES  = 2 * 1024 * 1024;
+    /** What one item may be: gRPC takes in 4 MiB in one message */
+    static final int MAX_ITEM_BYTES   = 4 * 1024 * 1024 - 64 * 1024;
+    /** What the event of a position is, at most: the base64 of a digest of any algorithm */
+    static final int MAX_EVENT_TEXT   = 128;
+
+    private static final Pattern BASE64 = Pattern.compile("[A-Za-z0-9_-]*");
+
     private static final Logger             log = LoggerFactory.getLogger(KerlSpace.class);
     private final        JdbcConnectionPool connectionPool;
     private final        Digest             member;
     private final        DigestAlgorithm    algorithm;
-    // Predecessors send updates at any time, and their events often have the same identifiers
+    // one batch at a time: batches often have the same identifiers
     private final        ReentrantLock      updating = new ReentrantLock();
 
     public KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm) {
@@ -81,211 +101,193 @@ public class KerlSpace {
         this.algorithm = algorithm;
     }
 
-    public static void upsert(DSLContext dsl, EventCoords coordinates, Attachment attachment, Digest member) {
-        final var identBytes = b64(coordinates.getIdentifier());
-
-        var ident = dsl.newRecord(IDENTIFIER);
-        ident.setPrefix(identBytes);
-        ident.merge();
-
-        Record1<Long> id;
-        var coords = b64(Digest.from(coordinates.getDigest()).getBytes());
-        try {
-            id = dsl.insertInto(PENDING_COORDINATES)
-                    .set(PENDING_COORDINATES.DIGEST, coords)
-                    .set(PENDING_COORDINATES.IDENTIFIER,
-                         dsl.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(identBytes)))
-                    .set(PENDING_COORDINATES.ILK, coordinates.getIlk())
-                    .set(PENDING_COORDINATES.SEQUENCE_NUMBER,
-                         ULong.valueOf(coordinates.getSequenceNumber()).toBigInteger())
-                    .returningResult(PENDING_COORDINATES.ID)
-                    .fetchOne();
-        } catch (IntegrityConstraintViolationException e) {
-            // Already exists
-            id = dsl.select(PENDING_COORDINATES.ID)
-                    .from(PENDING_COORDINATES)
-                    .join(IDENTIFIER)
-                    .on(IDENTIFIER.PREFIX.eq(identBytes))
-                    .where(PENDING_COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
-                    .and(PENDING_COORDINATES.DIGEST.eq(coords))
-                    .and(PENDING_COORDINATES.SEQUENCE_NUMBER.eq(
-                    ULong.valueOf(coordinates.getSequenceNumber()).toBigInteger()))
-                    .and(PENDING_COORDINATES.ILK.eq(coordinates.getIlk()))
-                    .fetchOne();
+    /**
+     * An answer is believed only in what it says of the stretch that was asked about, and only with a position that a
+     * request can repeat without growing.
+     *
+     * @return where the request after this one starts: where the answer stopped, if it did not get to the end of the
+     * stretch that was asked for, else the end of that stretch, or the start of the order after its end
+     */
+    static Position next(Holdings asked, Update answer, DigestAlgorithm algorithm) {
+        var end = asked.hasThrough() ? asked.getThrough() : null;
+        var reached = answer.hasReached() ? bounded(answer.getReached(), algorithm) : null;
+        if (reached != null && !precedes(reached, asked.getAfter()) && (end == null || !precedes(end, reached))) {
+            return reached;
         }
-        var vRec = dsl.newRecord(PENDING_ATTACHMENT);
-        vRec.setCoordinates(id.value1());
-        vRec.setAttachment(b64(attachment.toByteArray()));
-        vRec.insert();
+        return end == null ? Position.getDefaultInstance() : end;
     }
 
-    public static void upsert(DSLContext context, KeyEvent event, DigestAlgorithm digestAlgorithm, Digest member) {
-        final EventCoordinates prevCoords = event.getPrevious();
-
-        final var identBytes = b64(event.getIdentifier().toIdent());
-
-        context.mergeInto(IDENTIFIER)
-               .using(context.selectOne())
-               .on(IDENTIFIER.PREFIX.eq(identBytes))
-               .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
-               .values(identBytes)
-               .execute();
-        long id;
-        var prev = b64(prevCoords.getDigest().getBytes());
-        try {
-            id = context.insertInto(PENDING_COORDINATES)
-                        .set(PENDING_COORDINATES.DIGEST, prev)
-                        .set(PENDING_COORDINATES.IDENTIFIER,
-                             context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(identBytes)))
-                        .set(PENDING_COORDINATES.ILK, event.getIlk())
-                        .set(PENDING_COORDINATES.SEQUENCE_NUMBER, event.getSequenceNumber().toBigInteger())
-                        .returningResult(PENDING_COORDINATES.ID)
-                        .fetchOne()
-                        .value1();
-        } catch (IntegrityConstraintViolationException e) {
-            // Already exists
-            var coordinates = event.getCoordinates();
-            var result = context.select(PENDING_COORDINATES.ID)
-                                .from(PENDING_COORDINATES)
-                                .join(IDENTIFIER)
-                                .on(IDENTIFIER.PREFIX.eq(identBytes))
-                                .where(PENDING_COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
-                                .and(PENDING_COORDINATES.DIGEST.eq(prev))
-                                .and(
-                                PENDING_COORDINATES.SEQUENCE_NUMBER.eq(coordinates.getSequenceNumber().toBigInteger()))
-                                .and(PENDING_COORDINATES.ILK.eq(coordinates.getIlk()))
-                                .fetchOne();
-            if (result == null) {
-                throw new IllegalStateException("upsert failed", e);
-            }
-            id = result.value1();
-        }
-
-        // Nothing has checked the event yet, so a copy with a bad signature must not pass for the event itself
-        final var digest = digestAlgorithm.digest(event.getBytes());
-        try {
-            context.insertInto(PENDING_EVENT)
-                   .set(PENDING_EVENT.COORDINATES, id)
-                   .set(PENDING_EVENT.DIGEST, b64(digest.getBytes()))
-                   .set(PENDING_EVENT.EVENT, compress(event.getBytes()))
-                   .execute();
-        } catch (DataAccessException e) {
-        }
-    }
-
-    public static void upsert(DSLContext dsl, Validations validations, Digest member) {
-        final var coordinates = validations.getCoordinates();
-        final var logCoords = EventCoordinates.from(coordinates);
-        final var logIdentifier = Identifier.from(coordinates.getIdentifier());
-        log.trace("Upserting validations for: {} on: {}", logCoords, member);
-        final var identBytes = b64(coordinates.getIdentifier());
-
-        try {
-            dsl.mergeInto(IDENTIFIER)
-               .using(dsl.selectOne())
-               .on(IDENTIFIER.PREFIX.eq(identBytes))
-               .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
-               .values(identBytes)
-               .execute();
-        } catch (DataAccessException e) {
-            log.trace("Duplicate inserting identifier: {}", logIdentifier);
-        }
-
-        Record1<Long> id;
-        var d = b64(Digest.from(coordinates.getDigest()).getBytes());
-        try {
-            id = dsl.insertInto(PENDING_COORDINATES)
-                    .set(PENDING_COORDINATES.DIGEST, d)
-                    .set(PENDING_COORDINATES.IDENTIFIER,
-                         dsl.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(identBytes)))
-                    .set(PENDING_COORDINATES.ILK, coordinates.getIlk())
-                    .set(PENDING_COORDINATES.SEQUENCE_NUMBER,
-                         ULong.valueOf(coordinates.getSequenceNumber()).toBigInteger())
-                    .returningResult(PENDING_COORDINATES.ID)
-                    .fetchOne();
-            log.trace("Id: {} for: {} on: {}", id.value1(), logCoords, member);
-        } catch (DataAccessException e) {
-            log.trace("access exception for: {} on: {}", logCoords, e, member);
-            // Already exists
-            id = dsl.select(PENDING_COORDINATES.ID)
-                    .from(PENDING_COORDINATES)
-                    .join(IDENTIFIER)
-                    .on(IDENTIFIER.PREFIX.eq(identBytes))
-                    .where(PENDING_COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
-                    .and(PENDING_COORDINATES.DIGEST.eq(d))
-                    .and(PENDING_COORDINATES.SEQUENCE_NUMBER.eq(
-                    ULong.valueOf(coordinates.getSequenceNumber()).toBigInteger()))
-                    .and(PENDING_COORDINATES.ILK.eq(coordinates.getIlk()))
-                    .fetchOne();
-        }
-        if (id == null) {
-            log.trace("Null coordinates ID for: {} on: {}", coordinates, member);
-            return;
-        }
-        var vRec = dsl.newRecord(PENDING_VALIDATIONS);
-        vRec.setCoordinates(id.value1());
-        vRec.setValidations(b64(validations));
-        vRec.insert();
+    /** The query for the next identifiers in the order, between two positions */
+    static Select<Record2<Long, String>> identifiers(DSLContext dsl, Position after, Position through) {
+        return dsl.select(IDENTIFIER.ID, IDENTIFIER.PLACEMENT)
+                  .from(IDENTIFIER)
+                  .where(IDENTIFIER.PLACEMENT.ge(after.getIdentifier()))
+                  .and(through == null ? DSL.noCondition() : IDENTIFIER.PLACEMENT.le(through.getIdentifier()))
+                  .orderBy(IDENTIFIER.PLACEMENT)
+                  .limit(PAGE_IDENTIFIERS);
     }
 
     /**
-     * Answer the bloom filter encoding the key events contained within the combined intervals
+     * The query for the next events of one identifier. It is ordered and bounded by the columns of the index on the
+     * coordinates, so that it reads what it returns and not the whole log.
      *
-     * @param seed      - the seed for the bloom filter's hash generator
-     * @param intervals - the combined intervals containing the identifier location hashes.
-     * @param fpr       - the false positive rate for the bloom filter
-     * @return the bloom filter of Digests bounded by the identifier location hash intervals
+     * @param after   the position that the events follow, or null to start with the identifier's first
+     * @param through the last position, or null to go on to the identifier's last
      */
-    public Biff populate(long seed, CombinedIntervals intervals, double fpr) {
-        DigestBloomFilter bff = new DigestBloomFilter(seed, Math.max(cardinality(), 100), fpr);
+    static Select<Record4<Long, BigInteger, String, String>> page(DSLContext dsl, long identifier, Position after,
+                                                                  Position through, int limit) {
+        return dsl.select(EVENT.COORDINATES, COORDINATES.SEQUENCE_NUMBER, COORDINATES.DIGEST, EVENT.DIGEST)
+                  .from(COORDINATES)
+                  .join(EVENT)
+                  .on(EVENT.COORDINATES.eq(COORDINATES.ID))
+                  .where(COORDINATES.IDENTIFIER.eq(identifier))
+                  .and(after == null ? DSL.noCondition() : follows(after))
+                  .and(through == null ? DSL.noCondition() : reaches(through))
+                  .orderBy(COORDINATES.IDENTIFIER, COORDINATES.SEQUENCE_NUMBER, COORDINATES.DIGEST)
+                  .limit(limit);
+    }
+
+    /**
+     * @return the position with its three fields only, or null if a request that repeated it could be of any size
+     */
+    private static Position bounded(Position position, DigestAlgorithm algorithm) {
+        var identifier = position.getIdentifier();
+        var event = position.getEvent();
+        var placement = (algorithm.digestLength() * 4 + 2) / 3;
+        if (!identifier.isEmpty() && identifier.length() != placement || event.length() > MAX_EVENT_TEXT
+        || !BASE64.matcher(identifier).matches() || !BASE64.matcher(event).matches()) {
+            return null;
+        }
+        return Position.newBuilder()
+                       .setIdentifier(identifier)
+                       .setSequenceNumber(position.getSequenceNumber())
+                       .setEvent(event)
+                       .build();
+    }
+
+    private static boolean precedes(Position a, Position b) {
+        var order = a.getIdentifier().compareTo(b.getIdentifier());
+        if (order == 0) {
+            order = Long.compareUnsigned(a.getSequenceNumber(), b.getSequenceNumber());
+        }
+        if (order == 0) {
+            order = a.getEvent().compareTo(b.getEvent());
+        }
+        return order < 0;
+    }
+
+    // the bound on the sequence number alone is where the index starts and stops
+    private static Condition follows(Position position) {
+        var sequenceNumber = sequenceNumber(position);
+        return COORDINATES.SEQUENCE_NUMBER.ge(sequenceNumber)
+                                          .and(COORDINATES.SEQUENCE_NUMBER.gt(sequenceNumber)
+                                                                          .or(COORDINATES.DIGEST.gt(
+                                                                          position.getEvent())));
+    }
+
+    private static Condition reaches(Position position) {
+        var sequenceNumber = sequenceNumber(position);
+        return COORDINATES.SEQUENCE_NUMBER.le(sequenceNumber)
+                                          .and(COORDINATES.SEQUENCE_NUMBER.lt(sequenceNumber)
+                                                                          .or(COORDINATES.DIGEST.le(
+                                                                          position.getEvent())));
+    }
+
+    private static BigInteger sequenceNumber(Position position) {
+        return new BigInteger(Long.toUnsignedString(position.getSequenceNumber()));
+    }
+
+    /**
+     * Describe what is held of the next stretch of the wanted identifiers: the events, and each endorsement, seal and
+     * validation of them
+     *
+     * @param seed   the seed for the bloom filter's hash generator
+     * @param after  where the stretch starts
+     * @param wanted whether an identifier is wanted, by the digest that places it on the rings
+     * @param fpr    the false positive rate for the bloom filter
+     * @return the filter and the stretch that it covers
+     */
+    public Holdings populate(long seed, Position after, Predicate<Digest> wanted, double fpr) {
+        var holdings = Holdings.newBuilder().setAfter(after);
+        var elements = new ArrayList<Digest>();
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
-            eventDigestsIn(intervals, dsl).forEach(d -> {
-                log.trace("Adding reconcile digest: {} on: {}", d, member);
-                bff.add(d);
+            var events = new int[1];
+            var through = walk(dsl, after, null, wanted, stored -> {
+                if (events[0] == PAGE_EVENTS || elements.size() >= PAGE_ELEMENTS) {
+                    return false;
+                }
+                events[0]++;
+                elements.addAll(elements(dsl, stored));
+                return true;
             });
+            if (through != null) {
+                holdings.setThrough(through);
+            }
         } catch (SQLException e) {
-            log.error("Unable populate bloom filter, cannot acquire JDBC connection on: {}", member, e);
+            throw new IllegalStateException("Unable to populate, cannot acquire JDBC connection on: " + member, e);
         }
-        return bff.toBff();
+        DigestBloomFilter bff = new DigestBloomFilter(seed, Math.max(elements.size(), 100), fpr);
+        elements.forEach(bff::add);
+        return holdings.setHave(bff.toBff()).build();
     }
 
     /**
-     * Reconcile the intervals for our partner
+     * Answer what a partner lacks of one stretch of the identifiers that it wants
      *
-     * @param intervals - the relevant intervals of identifiers and the event digests of these identifiers the partner
-     *                  already have
-     * @param kerl
-     * @return the Update.Builder of missing key events, based on the supplied intervals
+     * @param holdings what the partner already holds, and of which stretch
+     * @param wanted   whether the partner wants an identifier, by the digest that places it on the rings
+     * @return the events that the partner lacks something of, in order, as many as fit in one message, and where the
+     * answer stops if it is not at the end of the stretch
      */
-    public Update.Builder reconcile(Intervals intervals, DigestKERL kerl) {
-        var biff = BloomFilter.from(intervals.getHave());
+    public Update reconcile(Holdings holdings, Predicate<Digest> wanted) {
+        BloomFilter<Digest> have = BloomFilter.from(holdings.getHave());
         var update = Update.newBuilder();
+        // one connection for all of it: a request that holds one and waits for another can starve the pool
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
-            intervals.getIntervalsList()
-                     .stream()
-                     .map(KeyInterval::new)
-                     .flatMap(i -> eventDigestsIn(i, dsl))
-                     .peek(d -> log.trace("reconcile digest: {} on: {}", d, member))
-                     .filter(d -> !biff.contains(d))
-                     .peek(d -> log.trace("filtered reconcile digest: {} on: {}", d, member))
-                     .map(d -> event(d, dsl, kerl))
-                     .filter(Objects::nonNull)
-                     .forEach(update::addEvents);
+            var kerl = new UniKERLDirect(connection, algorithm);
+            var size = new int[1];
+            // the identifier whose log the partner stops short in
+            var lacking = new long[] { -1 };
+            var reached = walk(dsl, holdings.getAfter(), holdings.hasThrough() ? holdings.getThrough() : null, wanted,
+                               stored -> {
+                                   var elements = elements(dsl, stored);
+                                   // A log is not held past an event that is not held, whatever the filter says of
+                                   // what follows: it may claim anything, and one wrong claim would cut a log short
+                                   var held = stored.identifier() != lacking[0] && have.contains(elements.getFirst());
+                                   if (held && elements.stream().allMatch(have::contains)) {
+                                       return true;
+                                   }
+                                   if (!held) {
+                                       lacking[0] = stored.identifier();
+                                   }
+                                   var item = item(stored, held, kerl);
+                                   if (item == null) {
+                                       return true;
+                                   }
+                                   if (size[0] > 0 && size[0] + item.getSerializedSize() > MAX_REPLY_BYTES) {
+                                       return false;
+                                   }
+                                   size[0] += item.getSerializedSize();
+                                   update.addEvents(item);
+                                   return true;
+                               });
+            if (reached != null) {
+                update.setReached(reached);
+            }
         } catch (SQLException e) {
-            log.error("Unable to provide estimated cardinality, cannot acquire JDBC connection on: {}", member, e);
-            throw new IllegalStateException(
-            "Unable to provide estimated cardinality, cannot acquire JDBC connection on:" + member, e);
+            throw new IllegalStateException("Unable to reconcile, cannot acquire JDBC connection on: " + member, e);
         }
-        return update;
+        return update.build();
     }
 
     /**
-     * Update the key events in this space
+     * Take what another member has sent. Each item is checked as an append to the log is, and one that the log does not
+     * take is dropped, on its own. So is one whose predecessor is not there: it is sent again, after its predecessor.
      *
-     * @param events
-     * @param kerl
+     * @param events the events, each with its attachment and validations
+     * @param kerl   the log they are appended to
      */
     public void update(List<KeyEventWithAttachmentAndValidations_> events, KERL.AppendKERL kerl) {
         if (events.isEmpty()) {
@@ -293,120 +295,185 @@ public class KerlSpace {
             return;
         }
 
-        log.trace("Events to update: {}", events.size());
-        final var digestAlgorithm = kerl.getDigestAlgorithm();
+        log.trace("Events to update: {} on: {}", events.size(), member);
 
-        // before taking a connection, as appending to the key log takes another
         updating.lock();
-        try (var connection = connectionPool.getConnection()) {
-            var dsl = DSL.using(connection, SQLDialect.H2);
-            // Each on its own and before the transaction, as the key log registers identifiers too
-            identifiersOf(events).forEach(identifier -> UniKERL.register(dsl, identifier));
-            dsl.transaction(ctx -> {
-                var context = DSL.using(ctx);
-                for (var evente_ : events) {
-                    final var event = ProtobufEventFactory.from(evente_.getEvent());
-                    if (!evente_.getValidations().equals(Validations.getDefaultInstance())) {
-                        upsert(context, evente_.getValidations(), member);
-                    }
-                    if (evente_.hasAttachment()) {
-                        upsert(context, event.getCoordinates().toEventCoords(), evente_.getAttachment(), member);
-                    }
-                    upsert(context, event, digestAlgorithm, member);
-                }
-            });
-            commitPending(dsl, kerl);
-        } catch (SQLException e) {
-            log.error("Unable to update events, cannot acquire JDBC connection on: {}", member, e);
-            throw new IllegalStateException("Unable to update events, cannot acquire JDBC connection on: " + member, e);
+        try {
+            // so that one pass takes a log from where it stands to its end
+            events.stream()
+                  .map(this::read)
+                  .filter(Objects::nonNull)
+                  .sorted(Comparator.comparing(a -> a.event().getSequenceNumber()))
+                  .forEach(arrival -> take(arrival, kerl));
         } finally {
             updating.unlock();
         }
     }
 
-    private static Collection<String> identifiersOf(List<KeyEventWithAttachmentAndValidations_> events) {
-        var identifiers = new TreeSet<String>();
-        for (var event : events) {
-            identifiers.add(b64(ProtobufEventFactory.from(event.getEvent()).getIdentifier().toIdent()));
-            if (!event.getValidations().equals(Validations.getDefaultInstance())) {
-                identifiers.add(b64(event.getValidations().getCoordinates().getIdentifier()));
+    private Arrival read(KeyEventWithAttachmentAndValidations_ item) {
+        try {
+            var event = ProtobufEventFactory.from(item.getEvent());
+            if (event != null && event.getCoordinates() != null) {
+                return new Arrival(item, event);
+            }
+            log.warn("Discarding an item without an event on: {}", member);
+        } catch (RuntimeException e) {
+            log.warn("Discarding an item that cannot be read on: {}", member, e);
+        }
+        return null;
+    }
+
+    private void take(Arrival arrival, KERL.AppendKERL kerl) {
+        var event = arrival.event();
+        try {
+            if (event.getSequenceNumber().longValue() == 0 || kerl.getKeyEvent(event.getPrevious()) != null) {
+                apply(arrival, kerl);
+            }
+        } catch (RuntimeException e) {
+            // Whatever is wrong with it, or with storing it, it must not hold back the others
+            log.warn("Discarding: {} on: {}", event.getCoordinates(), member, e);
+        }
+    }
+
+    private void apply(Arrival arrival, KERL.AppendKERL kerl) {
+        var event = arrival.event();
+        var item = arrival.item();
+        var coordinates = event.getCoordinates();
+        var stored = kerl.getKeyEvent(coordinates);
+        if (stored != null && !stored.hash(algorithm).equals(event.hash(algorithm))) {
+            log.debug("Another event is at: {} on: {}", coordinates, member);
+            return;
+        }
+        // before the event, as the log may need them to accept it
+        var validations = new LinkedHashMap<EventCoordinates, JohnHancock>();
+        item.getValidations()
+            .getValidationsList()
+            .forEach(v -> validations.put(EventCoordinates.from(v.getValidator()),
+                                          JohnHancock.from(v.getSignature())));
+        if (!validations.isEmpty()) {
+            kerl.appendValidations(coordinates, validations);
+        }
+        if (stored == null) {
+            kerl.append(event);
+            if (kerl.getKeyEvent(coordinates) == null) {
+                return;
             }
         }
-        return identifiers;
-    }
-
-    // the estimated cardinality of the number of key events
-    private int cardinality() {
-        try (var connection = connectionPool.getConnection()) {
-            var dsl = DSL.using(connection, SQLDialect.H2);
-            return dsl.fetchCount(dsl.selectFrom(IDENTIFIER));
-        } catch (SQLException e) {
-            log.error("Unable to provide estimated cardinality, cannot acquire JDBC connection on: {}", member, e);
-            return 0;
+        if (item.hasAttachment()) {
+            kerl.append(Collections.singletonList(new AttachmentEventImpl(AttachmentEvent.newBuilder()
+                                                                                         .setCoordinates(
+                                                                                         coordinates.toEventCoords())
+                                                                                         .setAttachment(
+                                                                                         item.getAttachment())
+                                                                                         .build())));
         }
     }
 
-    private void commitPending(DSLContext context, KERL.AppendKERL kerl) {
-        log.trace("Commit pending on: {}", member);
-        context.select(PENDING_COORDINATES.ID, PENDING_EVENT.EVENT, PENDING_COORDINATES.ILK)
-               .from(PENDING_EVENT)
-               .join(PENDING_COORDINATES)
-               .on(PENDING_COORDINATES.ID.eq(PENDING_EVENT.COORDINATES))
-               .join(EVENT)
-               .on(EVENT.DIGEST.eq(PENDING_COORDINATES.DIGEST))
-               .orderBy(PENDING_COORDINATES.SEQUENCE_NUMBER)
-               .fetchStream()
-               .forEach(r -> {
-                   KeyEvent event = ProtobufEventFactory.toKeyEvent(decompress(r.value2()), r.value3());
-                   // one that can't be read is dropped, and does not stop those after it
-                   EventCoordinates coordinates = event == null ? null : event.getCoordinates();
-                   if (coordinates != null) {
-                       context.select(PENDING_ATTACHMENT.ATTACHMENT)
-                              .from(PENDING_ATTACHMENT)
-                              .where(PENDING_ATTACHMENT.COORDINATES.eq(r.value1()))
-                              .stream()
-                              .forEach(bytes -> {
-                                  try {
-                                      Attachment attach = Attachment.parseFrom(b64(bytes.value1()));
-                                      kerl.append(Collections.singletonList(new AttachmentEventImpl(
-                                      AttachmentEvent.newBuilder()
-                                                     .setCoordinates(coordinates.toEventCoords())
-                                                     .setAttachment(attach)
-                                                     .build())));
-                                  } catch (InvalidProtocolBufferException e) {
-                                      log.error("Cannot deserialize attachment on: {}", member, e);
-                                  }
-                              });
-                       context.select(PENDING_VALIDATIONS.VALIDATIONS)
-                              .from(PENDING_VALIDATIONS)
-                              .where(PENDING_VALIDATIONS.COORDINATES.eq(r.value1()))
-                              .stream()
-                              .forEach(bytes -> {
-                                  try {
-                                      Validations attach = Validations.parseFrom(b64(bytes.value1()));
-                                      kerl.appendValidations(coordinates, attach.getValidationsList()
-                                                                                .stream()
-                                                                                .collect(Collectors.toMap(
-                                                                                v -> EventCoordinates.from(
-                                                                                v.getValidator()),
-                                                                                v -> JohnHancock.from(
-                                                                                v.getSignature()))));
-                                  } catch (InvalidProtocolBufferException e) {
-                                      log.error("Cannot deserialize validation on: {}", member, e);
-                                  }
-                              });
-                       try {
-                           kerl.append(event);
-                       } catch (KeyEventProcessingException | InvalidKeyEventException e) {
-                           // One bad event must not hold back the rest of the batch
-                           log.warn("Discarding pending event: {} on: {}", coordinates, member, e);
-                       }
-                   }
-                   context.deleteFrom(PENDING_COORDINATES).where(PENDING_COORDINATES.ID.eq(r.value1())).execute();
-               });
+    /**
+     * Visit the stored events of the wanted identifiers that follow one position and do not follow another, in order
+     *
+     * @param through the last position, or null for the end of the order
+     * @param visit   answers false to stop before the event that it is given
+     * @return null if the walk got to the end of the stretch, else the position up to which it got
+     */
+    private Position walk(DSLContext dsl, Position after, Position through, Predicate<Digest> wanted,
+                          Predicate<Stored> visit) {
+        var identifiers = identifiers(dsl, after, through).fetch();
+        var reached = after;
+        var examined = 0;
+        for (var identifier : identifiers) {
+            var placement = identifier.value2();
+            if (wanted.test(new Digest(algorithm, b64(placement)))) {
+                var from = placement.equals(after.getIdentifier()) ? after : null;
+                var to = through != null && placement.equals(through.getIdentifier()) ? through : null;
+                int asked;
+                int got;
+                do {
+                    // one more than a request asks about, to see that there is more
+                    asked = Math.min(PAGE_EVENTS + 1, MAX_EXAMINED - examined);
+                    var events = page(dsl, identifier.value1(), from, to, asked).fetch();
+                    for (var event : events) {
+                        if (!visit.test(new Stored(identifier.value1(), event.value1(), event.value4()))) {
+                            return reached;
+                        }
+                        from = Position.newBuilder()
+                                       .setIdentifier(placement)
+                                       .setSequenceNumber(event.value2().longValue())
+                                       .setEvent(event.value3())
+                                       .build();
+                        reached = from;
+                        if (++examined == MAX_EXAMINED) {
+                            return reached;
+                        }
+                    }
+                    got = events.size();
+                } while (got == asked);
+            }
+            // past the last of the identifier's events
+            reached = Position.newBuilder().setIdentifier(placement).setSequenceNumber(-1L).build();
+        }
+        if (identifiers.size() < PAGE_IDENTIFIERS || through != null && identifiers.getLast()
+                                                                                  .value2()
+                                                                                  .equals(through.getIdentifier())) {
+            return null;
+        }
+        return reached;
     }
 
-    private KeyEventWithAttachmentAndValidations_ event(Digest d, DSLContext dsl, DigestKERL kerl) {
+    /**
+     * @return what a filter holds of an event: the event, and each endorsement, seal and validation of it
+     */
+    private List<Digest> elements(DSLContext dsl, Stored stored) {
+        var parts = new ArrayList<String>();
+        dsl.select(RECEIPT.WITNESS, RECEIPT.SIGNATURE)
+           .from(RECEIPT)
+           .where(RECEIPT.FOR.eq(stored.coordinates()))
+           .forEach(r -> parts.add("endorsement|%s|%s".formatted(r.value1(), r.value2())));
+        dsl.select(ATTACHMENT.SEAL)
+           .from(ATTACHMENT)
+           .where(ATTACHMENT.FOR.eq(stored.coordinates()))
+           .forEach(r -> parts.add("seal|%s".formatted(r.value1())));
+        dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
+           .from(VALIDATION)
+           .where(VALIDATION.FOR.eq(stored.coordinates()))
+           .forEach(r -> parts.add("validation|%s|%s".formatted(r.value1(), r.value2())));
+        if (parts.size() > MAX_PARTS) {
+            // the same ones for every member that holds them
+            Collections.sort(parts);
+        }
+        var elements = new ArrayList<Digest>();
+        elements.add(element("event", stored.digest()));
+        parts.stream().limit(MAX_PARTS).forEach(part -> elements.add(element(stored.digest(), part)));
+        return elements;
+    }
+
+    /**
+     * @param held whether the partner has the event
+     * @return the event with its attachment and validations, as much of them as one message takes, or null if there is
+     * nothing of it to send
+     */
+    private KeyEventWithAttachmentAndValidations_ item(Stored stored, boolean held, DigestKERL kerl) {
+        try {
+            var item = event(new Digest(algorithm, b64(stored.digest())), kerl);
+            if (item == null || item.getSerializedSize() <= MAX_ITEM_BYTES) {
+                return item;
+            }
+            log.warn("Too large to send whole: {} on: {}", stored.digest(), member);
+            if (held) {
+                return null;
+            }
+            var less = item.toBuilder().clearValidations().build();
+            if (less.getSerializedSize() > MAX_ITEM_BYTES) {
+                less = less.toBuilder().clearAttachment().build();
+            }
+            return less.getSerializedSize() <= MAX_ITEM_BYTES ? less : null;
+        } catch (RuntimeException e) {
+            log.error("Cannot send: {} on: {}", stored.digest(), member, e);
+            return null;
+        }
+    }
+
+    private KeyEventWithAttachmentAndValidations_ event(Digest d, DigestKERL kerl) {
         final var builder = KeyEventWithAttachmentAndValidations_.newBuilder();
         KeyEvent event = kerl.getKeyEvent(d);
         if (event == null) {
@@ -431,44 +498,15 @@ public class KerlSpace {
         return builder.build();
     }
 
-    private Stream<Digest> eventDigestsIn(CombinedIntervals intervals, DSLContext dsl) {
-        return intervals.intervals().flatMap(interval -> eventDigestsIn(interval, dsl));
+    private Digest element(String... parts) {
+        return algorithm.digest(String.join("|", parts));
     }
 
-    private Stream<Digest> eventDigestsIn(KeyInterval interval, DSLContext dsl) {
-        var begin = b64(interval.getBegin().getBytes());
-        var end = b64(interval.getEnd().getBytes());
-        return Stream.concat(dsl.select(EVENT.DIGEST)
-                                .from(EVENT)
-                                .join(COORDINATES)
-                                .on(EVENT.COORDINATES.eq(COORDINATES.ID))
-                                .join(IDENTIFIER)
-                                .on(COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
-                                .join(IDENTIFIER_LOCATION_HASH)
-                                .on(IDENTIFIER.ID.eq(IDENTIFIER_LOCATION_HASH.IDENTIFIER))
-                                .where(IDENTIFIER_LOCATION_HASH.DIGEST.ge(begin))
-                                .and(IDENTIFIER_LOCATION_HASH.DIGEST.le(end))
-                                .stream()
-                                .map(r -> new Digest(algorithm, b64(r.value1())))
-                                .filter(Objects::nonNull), dsl.select(PENDING_EVENT.DIGEST)
-                                                              .from(PENDING_EVENT)
-                                                              .join(PENDING_COORDINATES)
-                                                              .on(PENDING_EVENT.COORDINATES.eq(PENDING_COORDINATES.ID))
-                                                              .join(IDENTIFIER)
-                                                              .on(PENDING_COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
-                                                              .join(IDENTIFIER_LOCATION_HASH)
-                                                              .on(IDENTIFIER.ID.eq(IDENTIFIER_LOCATION_HASH.IDENTIFIER))
-                                                              .where(IDENTIFIER_LOCATION_HASH.DIGEST.ge(begin))
-                                                              .and(IDENTIFIER_LOCATION_HASH.DIGEST.le(end))
-                                                              .stream()
-                                                              .map(r -> {
-                                                                  try {
-                                                                      return Digest.from(
-                                                                      Digeste.parseFrom(b64(r.value1())));
-                                                                  } catch (InvalidProtocolBufferException e) {
-                                                                      return null;
-                                                                  }
-                                                              })
-                                                              .filter(Objects::nonNull));
+    /** A stored event: the rows of its identifier and of its coordinates, and its digest */
+    private record Stored(long identifier, long coordinates, String digest) {
+    }
+
+    /** An item and its event */
+    private record Arrival(KeyEventWithAttachmentAndValidations_ item, KeyEvent event) {
     }
 }

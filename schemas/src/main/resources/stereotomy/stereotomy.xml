@@ -16,7 +16,13 @@
             <column name="prefix" type="VARCHAR(1024)">
                 <constraints nullable="false"/>
             </column>
+            <!-- The digest that places the identifier on the rings. The row of no identifier has none -->
+            <column name="placement" type="VARCHAR(128)"/>
         </createTable>
+
+        <createIndex tableName="identifier" schemaName="stereotomy" indexName="identifier_placement">
+            <column name="placement"/>
+        </createIndex>
 
         <addUniqueConstraint columnNames="prefix"
                              tableName="identifier" schemaName="stereotomy"/>

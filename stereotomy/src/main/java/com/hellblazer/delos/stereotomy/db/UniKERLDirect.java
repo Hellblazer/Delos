@@ -56,7 +56,7 @@ public class UniKERLDirect extends UniKERL {
                   .map(i -> b64(i.toIdent()))
                   .distinct()
                   .sorted()
-                  .forEach(prefix -> lock(context, prefix));
+                  .forEach(prefix -> lock(context, prefix, digestAlgorithm));
             events.forEach(event -> states.add(append(context, event)));
             attachments.forEach(attach -> append(context, this, attach));
         });
@@ -73,7 +73,7 @@ public class UniKERLDirect extends UniKERL {
     KeyState append(DSLContext context, KeyEvent event) {
         // Appends to one identifier are serialized, so that the state an event was checked against is still current
         // when the event is written
-        lock(context, b64(event.getIdentifier().toIdent()));
+        lock(context, b64(event.getIdentifier().toIdent()), digestAlgorithm);
         var stored = processor.admit(event);
         if (stored.isPresent()) {
             return stored.get();
@@ -84,8 +84,8 @@ public class UniKERLDirect extends UniKERL {
     }
 
     /** The identifier's own row, which is there before it has a state: two may bring the first event */
-    static void lock(DSLContext context, String prefix) {
-        register(context, prefix);
+    static void lock(DSLContext context, String prefix, DigestAlgorithm algorithm) {
+        register(context, prefix, algorithm);
         context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(prefix)).forUpdate().fetch();
     }
 }

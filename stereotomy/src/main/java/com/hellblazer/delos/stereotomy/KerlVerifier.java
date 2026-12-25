@@ -21,12 +21,29 @@ public class KerlVerifier<D extends Identifier> extends KeyStateVerifier<D> {
 
     @Override
     public List<PublicKey> getKeys() {
-        var current = kerl.getKeyState(identifier);
+        KeyState current;
+        try {
+            current = kerl.getKeyState(identifier);
+        } catch (RuntimeException e) {
+            // a log that does not answer leaves a signature unverified
+            current = unverified(e);
+        }
         return current == null ? List.of() : current.getKeys();
     }
 
     @Override
     protected KeyState getKeyState(ULong sequenceNumber) {
-        return kerl.getKeyState(identifier, sequenceNumber);
+        try {
+            return kerl.getKeyState(identifier, sequenceNumber);
+        } catch (RuntimeException e) {
+            return unverified(e);
+        }
+    }
+
+    private KeyState unverified(RuntimeException failure) {
+        if (failure instanceof Unanswered) {
+            return null;
+        }
+        throw failure;
     }
 }

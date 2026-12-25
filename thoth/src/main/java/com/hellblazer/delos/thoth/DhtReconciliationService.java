@@ -13,31 +13,48 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
-import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndValidations_;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.thoth.grpc.reconciliation.Reconciliation;
 import com.hellblazer.delos.thoth.grpc.reconciliation.ReconciliationService;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
-import com.hellblazer.delos.thoth.proto.Intervals;
+import com.hellblazer.delos.thoth.proto.Holdings;
+import com.hellblazer.delos.thoth.proto.Position;
 import com.hellblazer.delos.thoth.proto.Update;
-import com.hellblazer.delos.thoth.proto.Updating;
 import com.hellblazer.delos.utils.Entropy;
-import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.sql.SQLException;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.NoSuchElementException;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
- * Manages DHT reconciliation protocol — both server-side (responding to reconcile/update requests)
+ * Manages DHT reconciliation protocol — both server-side (responding to reconcile requests)
  * and client-side (driving periodic reconciliation with peers).
+ * <p>
+ * A member holds an identifier if it is in the BFT subset of the digest of the identifier. Every period it asks one
+ * other member, each in turn, for what it lacks of one stretch of the identifiers that both hold, so that the one asked
+ * can answer for all of the stretch. Where the next request to that member starts is kept for it.
+ * <p>
+ * A member's turn comes every n - 1 periods, n the size of the context. Say that a member holds H events together with
+ * another, of I identifiers stored, and is answered with D bytes: it goes once through them in about
+ * max(H / {@link KerlSpace#PAGE_EVENTS}, I / {@link KerlSpace#PAGE_IDENTIFIERS}) + D / {@link KerlSpace#MAX_REPLY_BYTES}
+ * of that member's turns.
  * <p>
  * Extracted from KerlDHT to isolate reconciliation concerns. Implements the {@link Reconciliation}
  * interface for GRPC server integration.
@@ -46,6 +63,12 @@ import java.util.function.Supplier;
  * @author hal.hildebrand
  */
 class DhtReconciliationService implements Reconciliation {
+    /**
+     * Requests are answered at once for as many members as may be faulty among those of one identifier, and for this many
+     * more. No member has two of its requests answered at once, so those that may be faulty cannot take all. Each
+     * answer holds one connection of the pool while it reads its stretch.
+     */
+    static final int SPARE_ANSWERS = 2;
 
     private static final Logger log          = LoggerFactory.getLogger(DhtReconciliationService.class);
     private static final Logger reconcileLog = LoggerFactory.getLogger(KerlSpace.class);
@@ -53,32 +76,42 @@ class DhtReconciliationService implements Reconciliation {
     private final Supplier<Boolean>                                            isStarted;
     private final SigningMember                                                member;
     private final DelegatedContext<Member>                                     context;
-    private final UniKERLDirectPooled                                          kerlPool;
     private final KerlSpace                                                    kerlSpace;
     private final CachingKERL                                                  kerl;
     private final double                                                       fpr;
     private final DhtValidationPipeline                                        validationPipeline;
     private final KerlDhtMetrics                                               dhtMetrics;
     private final DigestAlgorithm                                              digestAlgorithm;
+    private final ScheduledExecutorService                                     scheduler;
+    // held for as long as a round of reconciliation runs
+    private final ReentrantLock                                                round = new ReentrantLock();
+    // those whose requests are being answered
+    private final Set<Digest>                                                  answering = new HashSet<>();
+    // where the next request to each of the others starts, and who was asked last: used only while a round is held
+    private final Map<Digest, Position>                                        cursors   = new HashMap<>();
+    private       Digest                                                       asked;
+    private volatile Future<?>                                                 next;
 
     // Late-bound: set after construction to break circular dependency with communications.create()
     private CommonCommunications<ReconciliationService, Reconciliation>        reconcileComms;
 
     DhtReconciliationService(Supplier<Boolean> isStarted, SigningMember member,
-                             DelegatedContext<Member> context, UniKERLDirectPooled kerlPool,
-                             KerlSpace kerlSpace, CachingKERL kerl, double fpr,
+                             DelegatedContext<Member> context, KerlSpace kerlSpace, CachingKERL kerl, double fpr,
                              DhtValidationPipeline validationPipeline,
-                             KerlDhtMetrics dhtMetrics, DigestAlgorithm digestAlgorithm) {
+                             KerlDhtMetrics dhtMetrics, DigestAlgorithm digestAlgorithm,
+                             ScheduledExecutorService scheduler) {
         this.isStarted = isStarted;
         this.member = member;
+        // so that the members do not all start with the same one
+        this.asked = member.getId();
         this.context = context;
-        this.kerlPool = kerlPool;
         this.kerlSpace = kerlSpace;
         this.kerl = kerl;
         this.fpr = fpr;
         this.validationPipeline = validationPipeline;
         this.dhtMetrics = dhtMetrics;
         this.digestAlgorithm = digestAlgorithm;
+        this.scheduler = scheduler;
     }
 
     /**
@@ -93,159 +126,172 @@ class DhtReconciliationService implements Reconciliation {
     // ─── Reconciliation interface (server-side) ─────────────────────────────
 
     @Override
-    public Update reconcile(Intervals intervals, Digest from) {
-        var ring = intervals.getRing();
-        if (!valid(from, ring)) {
-            reconcileLog.trace("Invalid reconcile from: {} ring: {} on: {}", from, ring, member.getId());
-            return Update.getDefaultInstance();
+    public Update reconcile(Holdings holdings, Digest from) {
+        // an answer that stops where the request starts: the stretch is still to be asked about
+        var notNow = Update.newBuilder().setReached(holdings.getAfter()).build();
+        var requester = context.getMember(from);
+        if (requester == null) {
+            reconcileLog.warn("Reconcile from unknown member: {} on: {}", from, member.getId());
+            return notNow;
         }
-        reconcileLog.trace("Reconcile from: {} ring: {} on: {}", from, ring, member.getId());
-        try (var k = kerlPool.create()) {
-            final var builder = kerlSpace.reconcile(intervals, k);
-            CombinedIntervals keyIntervals = keyIntervals();
-            builder.addAllIntervals(keyIntervals.toIntervals())
-                   .setHave(kerlSpace.populate(Entropy.nextBitsStreamLong(), keyIntervals, fpr));
-            if (builder.getEventsCount() > 0) {
-                reconcileLog.trace("Reconcile for: {} ring: {} count: {} on: {}", from, ring,
-                                   builder.getEventsCount(), member.getId());
+        if (!admit(from)) {
+            reconcileLog.debug("Not answering now: {} on: {}", from, member.getId());
+            return notNow;
+        }
+        try {
+            reconcileLog.trace("Reconcile from: {} on: {}", from, member.getId());
+            var update = kerlSpace.reconcile(holdings, heldWith(requester));
+            if (update.getEventsCount() > 0) {
+                reconcileLog.trace("Reconcile for: {} count: {} on: {}", from, update.getEventsCount(), member.getId());
+                dhtMetrics.recordReconciliationEventsSent(update.getEventsCount());
             }
-            return builder.build();
-        } catch (IOException | SQLException e) {
-            reconcileLog.error("Cannot acquire KERL for reconciliation on: {}", member.getId(), e);
-            throw new IllegalStateException("Cannot acquire KERL", e);
-        } catch (Exception e) {
+            return update;
+        } catch (RuntimeException e) {
             reconcileLog.error("Error during reconciliation on: {}", member.getId(), e);
+            // whatever is wrong with this stretch, the requester goes on to the next
             return Update.getDefaultInstance();
+        } finally {
+            synchronized (answering) {
+                answering.remove(from);
+            }
         }
     }
 
-    @Override
-    public void update(Updating update, Digest from) {
-        var ring = update.getRing();
-        if (!valid(from, ring)) {
-            return;
+    private boolean admit(Digest from) {
+        synchronized (answering) {
+            return answering.size() < context.toleranceLevel() + SPARE_ANSWERS && answering.add(from);
         }
-
-        // Phase A: Validate reconciliation events before insertion.
-        // A Byzantine peer can inject arbitrary KERI events via single-peer reconciliation;
-        // only validated events proceed to kerlSpace.update().
-        var validatedEvents = validationPipeline.validateReconciliationBatch(update.getEventsList(), from);
-        if (validatedEvents.isEmpty() && !update.getEventsList().isEmpty()) {
-            reconcileLog.warn("All {} reconciliation events rejected from peer: {} ring: {}",
-                              update.getEventsList().size(), from, ring);
-            return;
-        }
-        kerlSpace.update(validatedEvents, kerl);
     }
 
     // ─── Active reconciliation (client-side) ────────────────────────────────
 
-    void reconcile(Duration duration) {
+    /**
+     * Run a round every period, the next one a period after the last has ended, however that one ended
+     */
+    void schedule(Duration period) {
         if (!isStarted.get()) {
             return;
         }
-        var startNanos = System.nanoTime();
         try {
-            var successors = context.successors(member.getId(), m -> true, member);
-            Collections.shuffle(successors);
-            successors.forEach(i -> {
-                try (var link = reconcileComms.connect(i.m())) {
-                    if (link != null) {
-                        reconcile(reconcile(link, i.ring()), link);
-                    }
-                    try {
-                        Thread.sleep(duration.toMillis());
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                    }
-                } catch (IOException e) {
-                    log.debug("Error reconciling with: {} on: {}", i.m(), member.getId(), e);
+            // the round blocks, and the scheduler's one thread also drives the reads and writes of the DHT
+            next = scheduler.schedule(() -> Thread.ofVirtual().start(() -> {
+                try {
+                    reconcile();
+                } catch (Throwable e) {
+                    log.warn("Reconciliation failed on: {}", member.getId(), e);
+                } finally {
+                    schedule(period);
                 }
-            });
-        } finally {
-            dhtMetrics.recordReconciliationLatency(System.nanoTime() - startNanos);
-            schedule(duration);
+            }), period.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException e) {
+            log.trace("Stopped on: {}", member.getId(), e);
         }
     }
 
-    void schedule(Duration duration) {
-        Thread.ofVirtual().start(() -> Utils.wrapped(() -> reconcile(duration), log));
+    /**
+     * Ask for no more rounds, and wait for one that is running
+     */
+    void stop(Duration timeout) {
+        var scheduled = next;
+        if (scheduled != null) {
+            scheduled.cancel(false);
+        }
+        try {
+            if (round.tryLock(timeout.toNanos(), TimeUnit.NANOSECONDS)) {
+                round.unlock();
+            } else {
+                log.warn("Reconciliation is still running on: {}", member.getId());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void reconcile() {
+        round.lock();
+        try {
+            if (!isStarted.get()) {
+                return;
+            }
+            // the members of the view as it is now
+            var others = context.allMembers()
+                                .filter(m -> !m.getId().equals(member.getId()))
+                                .sorted(Comparator.comparing(Member::getId))
+                                .toList();
+            if (others.isEmpty()) {
+                return;
+            }
+            var peer = others.stream()
+                             .filter(m -> m.getId().compareTo(asked) > 0)
+                             .findFirst()
+                             .orElse(others.getFirst());
+            asked = peer.getId();
+            cursors.keySet().retainAll(others.stream().map(Member::getId).collect(Collectors.toSet()));
+            var startNanos = System.nanoTime();
+            try (var link = reconcileComms.connect(peer)) {
+                if (link != null) {
+                    pull(link, peer);
+                }
+            } catch (IOException e) {
+                log.debug("Error reconciling with: {} on: {}", peer.getId(), member.getId(), e);
+            } finally {
+                dhtMetrics.recordReconciliationLatency(System.nanoTime() - startNanos);
+            }
+        } finally {
+            round.unlock();
+        }
+    }
+
+    private void pull(ReconciliationService link, Member peer) {
+        var holdings = kerlSpace.populate(Entropy.nextBitsStreamLong(),
+                                          cursors.getOrDefault(peer.getId(), Position.getDefaultInstance()),
+                                          heldWith(peer), fpr);
+        // past this stretch unless an answer says where in it to go on: nothing keeps the requests where they are
+        cursors.put(peer.getId(), KerlSpace.next(holdings, Update.getDefaultInstance(), digestAlgorithm));
+        var update = link.reconcile(holdings);
+        if (update == null || !isStarted.get()) {
+            return;
+        }
+        // on to the next stretch whatever becomes of this one's events: what is not taken is found again next time round
+        cursors.put(peer.getId(), KerlSpace.next(holdings, update, digestAlgorithm));
+        if (update.getEventsCount() == 0) {
+            return;
+        }
+        reconcileLog.trace("Received: {} events in reconciliation from: {} on: {}", update.getEventsCount(),
+                           link.getMember().getId(), member.getId());
+        dhtMetrics.recordReconciliationEventsReceived(update.getEventsCount());
+        take(update.getEventsList(), link.getMember().getId());
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────────
 
-    CombinedIntervals keyIntervals() {
-        List<KeyInterval> intervals = new ArrayList<>();
-        for (int i = 0; i < context.getRingCount(); i++) {
-            Member predecessor = context.predecessor(i, member);
-            if (predecessor == null) {
-                continue;
-            }
-
-            Digest begin = context.hashFor(predecessor, i);
-            Digest end = context.hashFor(member, i);
-
-            if (begin.compareTo(end) > 0) { // wrap around the origin of the ring
-                intervals.add(new KeyInterval(end, digestAlgorithm.getLast()));
-                intervals.add(new KeyInterval(digestAlgorithm.getOrigin(), begin));
-            } else {
-                intervals.add(new KeyInterval(begin, end));
-            }
-        }
-        return new CombinedIntervals(intervals);
+    /**
+     * @return whether this member and the other both hold the identifier placed by a digest
+     */
+    private Predicate<Digest> heldWith(Member other) {
+        return placement -> {
+            var holders = context.bftSubset(placement);
+            return holders.contains(member) && holders.contains(other);
+        };
     }
 
-    private boolean valid(Digest from, int ring) {
-        if (ring >= context.getRingCount() || ring < 0) {
-            log.warn("Invalid ring: {} (valid range: 0-{}) from: {} on: {}",
-                    ring, context.getRingCount() - 1, from, member.getId());
-            return false;
-        }
-        Member fromMember = context.getMember(from);
-        if (fromMember == null) {
-            log.warn("Unknown member: {} for ring: {} on: {}", from, ring, member.getId());
-            return false;
-        }
-        Member successor = context.successor(ring, fromMember);
-        if (successor == null) {
-            log.warn("No successor found for member: {} on ring: {} on: {}", from, ring, member.getId());
-            return false;
-        }
-        return successor.equals(member);
-    }
-
-    private void reconcile(Update update, ReconciliationService link) {
-        if (!isStarted.get()) {
-            return;
-        }
-        try {
-            if (update.getEventsCount() > 0) {
-                reconcileLog.trace("Received: {} events in interval reconciliation from: {} on: {}",
-                                   update.getEventsCount(), link.getMember().getId(), member.getId());
-                dhtMetrics.recordReconciliationEventsReceived(update.getEventsCount());
-                kerlSpace.update(update.getEventsList(), kerl);
+    /**
+     * What a peer sends is not to be trusted
+     */
+    private void take(List<KeyEventWithAttachmentAndValidations_> events, Digest from) {
+        Predicate<Digest> mine = placement -> context.bftSubset(placement).contains(member);
+        var wanted = events.stream().filter(item -> {
+            try {
+                var identifier = ProtobufEventFactory.from(item.getEvent()).getIdentifier();
+                return mine.test(digestAlgorithm.digest(identifier.toIdent().toByteString()));
+            } catch (RuntimeException e) {
+                reconcileLog.warn("Unreadable event from: {} on: {}", from, member.getId(), e);
+                return false;
             }
-        } catch (NoSuchElementException e) {
-            reconcileLog.debug("null interval reconciliation with {} : {} on: {}", link.getMember().getId(),
-                               e.getMessage(), member.getId());
+        }).toList();
+        var validated = validationPipeline.validateReconciliationBatch(wanted, from);
+        if (!validated.isEmpty()) {
+            kerlSpace.update(validated, kerl);
         }
-    }
-
-    private Update reconcile(ReconciliationService link, Integer ring) {
-        if (member.equals(link.getMember())) {
-            return null;
-        }
-        CombinedIntervals keyIntervals = keyIntervals();
-        reconcileLog.trace("Interval reconciliation on ring: {} with: {} intervals: {} on: {} ", ring,
-                           link.getMember().getId(), keyIntervals, member.getId());
-        var update = link.reconcile(Intervals.newBuilder()
-                                             .setRing(ring)
-                                             .addAllIntervals(keyIntervals.toIntervals())
-                                             .setHave(kerlSpace.populate(Entropy.nextBitsStreamLong(), keyIntervals, fpr))
-                                             .build());
-        if (update != null && update.getEventsCount() > 0) {
-            dhtMetrics.recordReconciliationEventsSent(update.getEventsCount());
-        }
-        return update;
     }
 }

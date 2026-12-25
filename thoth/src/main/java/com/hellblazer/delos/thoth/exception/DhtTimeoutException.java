@@ -7,6 +7,8 @@
  */
 package com.hellblazer.delos.thoth.exception;
 
+import com.hellblazer.delos.stereotomy.Unanswered;
+
 import java.time.Duration;
 
 /**
@@ -14,7 +16,7 @@ import java.time.Duration;
  *
  * @author hal.hildebrand
  */
-public final class DhtTimeoutException extends DhtException {
+public final class DhtTimeoutException extends DhtException implements Unanswered {
 
     private final Duration elapsed;
     private final String   operation;
