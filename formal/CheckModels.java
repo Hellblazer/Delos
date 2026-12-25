@@ -157,7 +157,8 @@ public class CheckModels {
         var work = Files.createTempDirectory("tlc-");
         try {
             var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                                             "-XX:+UseParallelGC", "-Xmx1g", "-Djava.io.tmpdir=" + work, "-cp",
+                                             "-XX:+UseParallelGC", "-Xmx1g", "-Djava.io.tmpdir=" + work,
+                                             "-DTLA-Library=" + sources().resolve("shared"), "-cp",
                                              jar.toString(), "tlc2.TLC", "-workers", "1", "-seed", "5", "-fp", "0",
                                              "-metadir", work.resolve("states").toString(), "-config",
                                              model.config.toString(), model.spec.toString()).directory(work.toFile())
@@ -191,8 +192,9 @@ public class CheckModels {
             var violated = invariant.group(1);
             return violated.equals(model.expected) ? null : violated + " was violated";
         }
-        if (exit == 13 && text.contains("Error: Temporal properties were violated.")) {
-            // TLC does not say which, so there can be only one
+        if (exit == 13 && (text.contains("Error: Temporal properties were violated.") || text.contains(
+        "Error: Action property "))) {
+            // TLC does not name it, so there can be only one
             var properties = properties(model.config);
             if (properties.size() != 1) {
                 return "one of " + properties + " was violated: a control may have only one PROPERTY";

@@ -38,9 +38,9 @@ A **view** assigns a committee to certify the next blocks. A **seat** authorizes
 | Term | Meaning here |
 |---|---|
 | f, quorum | f is the number of faulty members a committee of n tolerates. A quorum is n - f of them, 3 of 4 |
-| Certify | A quorum signs a block, which makes it final |
-| Faulty, Byzantine | A member that may do anything except forge a signature. A crash fault only stops, and may lose memory |
-| Epoch | A stretch of Ethereal's work. Two are held at once, and the change between them is the handover |
+| Certify | Members of the committee sign a block. It is published with the signatures of a quorum, and a member accepts it with more than f |
+| Faulty, Byzantine | A member that may do anything except forge a signature. A crash fault only stops, and may lose memory. A member that crashes and restarts still counts as correct |
+| Epoch | A stretch of Ethereal's work. At most two are held at once, and the change between them is the handover |
 | Store, records | The blocks a member keeps on disk, and its notes of what it signed and received in consensus |
 | Replay | Going through the records again after a restart |
 | Genesis | The first block of a chain |
@@ -75,10 +75,10 @@ Safety asks whether any step can break a promise. Liveness asks whether a permit
 - **✅ Verified** (spike, 005-research-3) — The repaired model reaches the empty-round path. Removing weak fairness of successful fetches permits indefinite starvation even after the holder returns. *Source: [state dump](../../formal/recovery/evidence/Repaired.states.txt) and [control trace](../../formal/recovery/evidence/Unfair.log.txt).*
 - **✅ Verified** (source search, 005-research-4) — The survey baseline already uses a later rule. Fetching continues until a new view begins beyond the fetched blocks. With only fetched blocks, the pilot cannot distinguish this rule from the first repair. Delos-p11h tracks the handoff and full-stop cases. *Source: [MissedBlocks at 0149f59e](https://github.com/Hellblazer/Delos/blob/0149f59e/choam/src/main/java/com/hellblazer/delos/choam/support/MissedBlocks.java), viewOf and foundTo.*
 - **✅ Verified** (spike, 005-research-7) — One member that crashes between any two steps never signs two blocks for one height, within 3 heights, 2 blocks, 2 crashes and 1 loss of synced entries, if such a loss is always noticed. Leaving out any one of three safeguards breaks this. *Source: [SignedNotes](../../formal/recovery/README.md).*
-- **✅ Verified** (spike, 005-research-8, 005-research-10) — A committee of four seats stops once during a change of view, and at most one member loses its data. No member gets a second version of the last block of the view, and all go on. This holds with four members whoever holds that block. With five it was checked for any holders that there is no second version, and for one holder that all go on. It assumes that all members start in the end, that each asks until it is level, and that all have the same next committee. If two members lose their data and take no seat, the committee can stop but has no second version. If those two vote all the same, it can have one. *Source: [CommitteeRestart](../../formal/recovery/README.md).*
-- **✅ Verified** (spike, 005-research-9, 005-research-10) — In the choice of the next committee a forged key is not taken, an old proposal does not replace a newer one, and the view chosen is known to a correct member. That two members make the same choice from the same ordered input holds in the model because its rules read nothing else. The evidence for that is the reading of `ViewAssembly`, and the model shows what goes wrong if a rule does read more. That a choice is always reached was not checked. *Source: [NextCommittee](../../formal/recovery/README.md).*
+- **✅ Verified** (spike, 005-research-8, 005-research-10) — A committee of four seats stops once during a change of view, and at most one member loses its data. No member gets a second version of the last block of the view, and all go on. This holds with four members whoever holds that block. With five it was checked for any holders that there is no second version, and for one holder that all go on. It assumes that members crash but do not lie, that all start in the end, that each asks until it is level, and that all have the same next committee. If two members lose their data and take no seat, the committee can stop but has no second version. If those two vote all the same, it can have one. *Source: [CommitteeRestart](../../formal/recovery/README.md).*
+- **✅ Verified** (spike, 005-research-9, 005-research-10) — In the choice of the next committee, with four members of which one is faulty, a forged key is not taken, an old proposal does not replace a newer one, and the view chosen is known to a correct member. That two members make the same choice from the same ordered input holds in the model because its rules read nothing else. The evidence for that is the reading of `ViewAssembly`, and the model shows what goes wrong if a rule does read more. That a choice is always reached was not checked. *Source: [NextCommittee](../../formal/recovery/README.md).*
 
-For the entries marked as a spike, "Verified" means that TLC explored every state of the bounded model. For a source search it means that the code was read. Neither is a statement that the Java does what the model does.
+For the entries marked as a spike, "Verified" means that TLC explored every state of the bounded model, or stopped at the violation that was expected. For a source search it means that the code was read. Neither is a statement that the Java does what the model does.
 
 ## Proposed Solution
 
@@ -123,7 +123,7 @@ Record evidence **at send time**. Later disk loss cannot retroactively invalidat
 | DurableBeforeSend, NoContradiction | Checked for one member, with a crash between any two steps. Each has a control |
 | SafeSeat | Partly. A seat is refused after a loss. Replay is one step, so a crash or a message during replay is not checked |
 | ChainContinuity | Partly. No second version of the last block of the view. A new genesis is not modelled |
-| DeterministicAssembly | By construction, see 005-research-9. Whether a choice is always reached is not checked |
+| DeterministicAssembly | By construction, see 005-research-10. The number of keys needed is not modelled. Whether a choice is always reached is not checked |
 | CatchUp | Checked for the fetch loop alone, and for a committee whose members keep asking until all are level. The rule for when a member may stop asking is an assumption there |
 
 #### Progress contract
@@ -134,7 +134,7 @@ Test renewed certification separately. It requires enough recoverable seats, ava
 
 ## Alternatives Considered
 
-**More integration tests only.** Pros: they run the real code, storage and scheduling. Cons: they cannot go through all crash points, and a long wait cannot be told from a stall. Rejected as the only means. They stay, since only they run the Java.
+**More integration tests only.** Pros: they run the real code, storage and scheduling. Cons: they cannot go through all crash points, and a long wait cannot be told from a stall. Rejected as the only means. They stay, since the models do not run the Java.
 
 **One model of the whole system.** Pros: no assumptions between the parts. Cons: gossip, ordering, SQL and keys together have too many states to explore, and a counterexample is hard to place. Rejected.
 
@@ -144,8 +144,8 @@ Test renewed certification separately. It requires enough recoverable seats, ava
 
 ### Consequences
 
-- Every published model is checked again, with its controls, whenever someone runs the step. Run it before a push that changes `formal`. Nothing enforces this until there is a job in CI.
-- The step takes about half a minute now. If it would take more than two minutes, slow models move to `formal/slow`, with a `models.txt` of their own. The step leaves such a directory out, and `java formal/CheckModels.java formal/slow` checks it. Bounds are not made smaller than those of Phase 2 to save time.
+- Every model listed in `formal/models.txt` is checked again, with its controls, whenever someone runs the step. Run it before a push that changes `formal`, and the check of `formal/slow` before one that changes that. Nothing enforces this until there is a job in CI.
+- The step takes about half a minute now. If it would take more than two minutes, slow models move to `formal/slow`, with a `models.txt` of their own. The step leaves such a directory out, and `java formal/CheckModels.java formal/slow` checks it. Bounds are not made smaller to stay within that time.
 - The runner stops a model after 10 minutes and gives it 1 GB of memory. Raise both in `CheckModels.java` when a model needs it.
 - Someone has to update a model when the Java rule it stands for changes. Nothing detects that by itself.
 
@@ -177,26 +177,26 @@ Take the steps in this order. The pilot assumes that all members see one order o
 | Step | Area | Question to check |
 |---|---|---|
 | 1 | Ethereal, [ADR-0015](../adr/0015-ethereal-separately-signed-votes.md) and [ADR-0014](../adr/0014-ethereal-three-unit-window.md) | Do all correct members output the same units in the same order, through the handover from one epoch to the next, and do they go on? |
-| 2 | CHOAM, [ADR-0017](../adr/0017-member-selection.md) and [ADR-0016](../adr/0016-choam-joining-and-catching-up.md) | Is there one certified chain through changes of the committee, for members that join from a checkpoint or catch up as well? Is another committee chosen when too few join? Then gaps 1 to 5 of the pilot |
-| 3 | Fireflies, and with it the steps before | Once the network is stable, do members come to one view, and is a correct member that was accused let back in? Can members that see different views replay differently? |
-| 4 | Key management: Stereotomy, [ADR-0018](../adr/0018-key-history-rules.md), Thoth and witnesses | Do replicas of a key log end with the keys the controller last rotated to, after conflicting events, a copy between replicas and a crash? |
-| 5 | SQL state and sessions | Does replay give the same state as a run without a stop? What may a client's timeout leave committed? |
+| 2 | CHOAM, [ADR-0017](../adr/0017-member-selection.md) and [ADR-0016](../adr/0016-choam-joining-and-catching-up.md) | Is there one certified chain through changes of the committee, for members that join from a checkpoint or catch up as well? What happens when too few join? On `main` the assembly fails. If pull request 142 is merged by then, is another committee chosen? Then gaps 1 to 5 of the pilot |
+| 3 | Fireflies, and with it the steps before | Once the network is stable, do members come to one membership view, and is a correct member that was accused let back in? Can members that see different membership views replay differently? |
+| 4 | Key management: Stereotomy, [ADR-0018](../adr/0018-key-history-rules.md), Thoth and witnesses | Do replicas of a key log end with the keys the controller last rotated to, after conflicting events, a copy between replicas and a crash? Can a receipt of a witness be used twice, or for another event? |
+| 5 | SQL state and sessions | Does executing the stored blocks again give the same state as a run without a stop? What may a client's timeout leave committed? |
 
-Each step starts from this contract. "Correct" members are those that are not faulty.
+Each step starts from this contract. "Correct" members are those that are not faulty, and t is the number of faulty members tolerated among those asked or watching. The bounds have not been tried. If TLC does not finish at them, split the model as NextCommittee was, or record the smaller bounds and what they leave out, and let the owner decide whether they are enough.
 
 | Step | Faults and network | What it owes the others | Who goes on, and when | Smallest bounds |
 |---|---|---|---|---|
-| 1 | Up to f of n lie: two units at one height, votes to some only, silence, dealings of far epochs. Messages take any time and any order | Of two correct members, what one has output is a prefix of what the other has, with the same ends of epochs | Correct members that have not halted, if messages between correct members arrive in the end. ADR-0014 lets a member that is too far behind halt until the next view, and nothing is owed to it before that. Where the choice of a leader uses chance, assume it turns out well again and again | n = 4, f = 1, two epochs with the handover, five heights, so that the window of three is passed |
-| 2 | Up to f of the committee lie, and correct members may crash and restart | One certified chain. A member that joins takes only a prefix of it. All correct members have the same next committee | The chain, if a quorum of seats has keys and is up. A member that is behind, if a correct member that has the blocks can be reached | 4 seats, 5 members, two changes of view, one checkpoint, one restart |
-| 3 | Up to t of the 2t + 1 members that watch another lie, and show different things to different members | Once the network is stable, correct members that stay connected end in the same view | Correct members, once messages between them arrive in bounded time | 5 members, t = 1, one that joins and one that leaves at the same time |
-| 4 | Up to t of 2t + 1 replicas lie. The current key may be stolen, the next one not. The controller may crash | A replica that has a rotation never takes the keys before it as current again | Correct replicas that keep hearing from each other. The controller, after a restart | 3 replicas, one that lies, a key log of five events, one crash |
-| 5 | A crash between any two steps. Blocks come from step 2 | The same blocks give the same state, and a transaction is applied at most once | A member that has the blocks | 2 members, three blocks, one crash, one client that times out |
+| 1 | Up to f of n lie: two units at one height, votes to some only, silence, dealings of far epochs. A correct member may stop and start again from its records. Messages take any time and any order | Of two correct members, what one has output is a prefix of what the other has, with the same ends of epochs. This holds for halted members and across a restart too | Correct members that have not halted, if messages between correct members arrive in the end. ADR-0014 lets a member that is too far behind halt until the next view, and no progress is owed to it before that. The model states for which orders of messages a leader is decided | n = 4, f = 1, three epochs, five heights so that the window of three is passed, one restart. The halt on dealings of a far epoch gets a smaller model of its own |
+| 2 | Up to f of the committee lie, and correct members may crash and restart | One certified chain. A member that joins takes only a prefix of it. All correct members have the same next committee | Messages between correct members arrive in the end, and the limits of ADR-0019 listed under Investigation are left out. The chain, if a correct member has the last block of the view or a quorum of correct seats can still sign it, and a quorum of correct seats of the next committee has its keys and is up. A running member that is behind, if a correct member that has the blocks can be reached. A member that joins, if more than t members that hold the chain can be reached | 4 seats, 5 members, two changes of view, one checkpoint, one stop of all members and then one crash during replay, one member cut off for good |
+| 3 | Up to t of the 2t + 1 members that watch another lie, and show different things to different members. A correct member may restart | Once the network is stable, correct members that stay connected end in the same view. What a member replays from its records does not depend on the membership view it sees | Correct members, once messages between them arrive in bounded time | 5 members, t = 1, one that joins and one that leaves at the same time, one restart |
+| 4 | Up to t of 2t + 1 replicas lie, and one witness. The current key may be stolen, the next one not. The controller may crash | A replica that has a rotation never takes the keys before it as current again. The receipt of a witness counts once, and only for the event it was given for | Correct replicas that keep hearing from each other. The controller, after a restart | 3 replicas, one that lies, 3 witnesses with a threshold of 2, a key log of five events, one crash |
+| 5 | A crash between any two steps. Blocks come from step 2 | The same blocks give the same database, also after a crash, so each entry of the chain is applied to it once. A committed transaction that is submitted again is a second entry and is executed again. Side effects of handlers may repeat | A member that has the blocks | 2 members, three blocks, one crash, one client that times out and submits again |
 
-**How models are combined.** What a step owes is written as a small specification of its own, for example `Order` for step 1. The model of that step is checked to implement it, which TLC does by taking the small specification as a property. Later models use the same small specification in place of their assumption. The first use is to put `Order` into the pilot's NextCommittee.
+**How models are combined.** What a step owes is written as a small specification of its own, for example `Order` for step 1. The model of that step is checked to implement it, which TLC does by taking the small specification as a property. Later models use the same small specification in place of their assumption. These small specifications are in `formal/shared`, where every model finds them. The first use is to put `Order` into the pilot's NextCommittee. No model of the pilot shows that a restarted member gets the same order again, so `Order` includes that.
 
-**How a step ends.** One of three ways:
+**What a step can result in.** A step ends when it holds or is dropped:
 
-- *It holds.* Each property holds at the bounds above or larger, each rule has a control that fails, each progress property has one without fairness, and reach runs show the interesting states. The guide names a Java test that takes the path of at least one control or reach run, or says that there is none.
+- *It holds.* Each property holds at the bounds above or larger, or at smaller ones that the owner accepted, each rule has a control that fails, each progress property has one without fairness, each agreement property names what differs between the members, and reach runs show the interesting states. The guide names a Java test that takes the path of at least one control or reach run, or says that there is none.
 - *A candidate defect.* It gets a bead, and its details stay private, see Evidence retention. The step stays open until it is fixed or shown not to be one. The next step may start.
 - *Dropped.* The owner accepts the reason, which is recorded here, or in T2 if it shows a weakness.
 
@@ -206,7 +206,7 @@ After these steps, decide whether other parts are worth a model: how new members
 
 ## Test Plan
 
-These are the runs first planned for the pilot. The last column says what was seen. The [guide](../../formal/recovery/README.md) lists all 29 configurations.
+These are the runs first planned for the pilot. The last column says what was seen. [models.txt](../../formal/models.txt) lists all 29 configurations, and the [guide](../../formal/recovery/README.md) explains the models.
 
 | Run | Conditions | Expected evidence | Result |
 |---|---|---|---|
@@ -218,9 +218,9 @@ These are the runs first planned for the pilot. The last column says what was se
 
 ## Validation
 
-Done in the pilot: the old and the repaired run differ only in the rule under test. Reach runs show an empty answer, a refusal to sign, a reply after a crash, a full slate, a split vote, and a committee that goes on without the member that was ahead. Every configuration was explored to the end or to its expected violation.
+Done in the pilot: the old and the repaired run differ only in the rule under test. The list of states of CrashRecovery shows an empty answer. Reach runs show a refusal to sign, a reply after a crash, a full slate, a split vote, and a committee that goes on without the member that was ahead. Every configuration was explored to the end or to its expected violation.
 
-Not done: replay was not modelled in steps, so nothing shows that its states are reached. Deadlocks were not looked for, since every model may stand still. In a model with progress a deadlock shows as a violation of that property. No counterexample was run against the Java.
+Not done: SignedNotes goes through a view again after a restart, but no model reads the records of consensus back step by step. Deadlocks were not looked for. In a model with progress, one before the goal shows as a violation of that property. No counterexample was run against the Java.
 
 For later steps: keep the smallest counterexample and map its steps to Java. Report a run that did not finish as inconclusive.
 
@@ -236,15 +236,15 @@ Each model has one dated note in T2, the project's working memory: source revisi
 
 ## Finalization Gate
 
-**Contradictions.** The first draft kept the models out of Maven, and asked for more copies of evidence than was useful. Both are changed here. No other record is contradicted. ADR-0014 to ADR-0019 are provisionally approved, with their review pending. ADR-0019 gives the same limit for lost records as the committee model.
+**Contradictions.** The first draft kept the models out of Maven, and asked for more copies of evidence than was useful. Both are changed here. I found no contradiction with ADR-0014 to ADR-0019. They are provisionally approved, with their review pending. The files on this branch still say "not yet accepted". ADR-0019 gives the same limit for lost records as the committee model.
 
-**Assumptions.** Checked by running: the results of the pilot, within their bounds. Checked by reading only: that each action does what the Java does. Assumed by the pilot: signatures cannot be forged, all members see one order of inputs, a loss of synced records is noticed, members start in the end and ask until they are level, and nothing else restarts a fetch. Not checked: the hypothesis about slow and restarted members, and the gaps listed under Phase 1.
+**Assumptions.** Checked by running: the results of the pilot, within their bounds. Checked by reading only: that each action does what the Java does. Assumed by the pilot: signatures cannot be forged, members in the models of a signer and a committee do not lie, all members see one order of inputs and have the same next committee, replay is one step in the model of a committee, a loss of synced records is noticed, members start in the end and ask until they are level, and nothing else restarts a fetch. Not checked: the hypothesis about slow and restarted members, and the gaps listed under Phase 1.
 
 **Scope.** Models and an optional step of the build. No protocol changes.
 
 **Cross-cutting concerns.** The normal build and its dependencies do not change. The checker is a fixed version with a checksum. Weaknesses that are not fixed are kept out of the public repository. Nothing runs in CI yet, and whether it should is a separate choice.
 
-**Proportionality.** The pilot has four small models. Each later step has fixed bounds to start from and three ways to end, and the order can change on its result.
+**Proportionality.** The pilot has four small models. Each later step has bounds to aim for and a defined end, and the order can change on its result.
 
 ## References
 

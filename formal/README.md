@@ -27,4 +27,6 @@ The version is fixed in [CheckModels.java](CheckModels.java). 1.7.4 is used sinc
 
 The repository is public. A model that shows a weakness which is not fixed yet stays out of it until it is. Keep it in `formal/private`, which Git ignores.
 
-A directory with a `models.txt` of its own is left out of the normal check, and is checked by `java formal/CheckModels.java DIRECTORY`. Use this for private models, and for slow ones in `formal/slow`.
+A directory with a `models.txt` of its own is left out of the normal check, and is checked by `java formal/CheckModels.java DIRECTORY`. Use this for private models, and for slow ones in `formal/slow`. A model moves there with its `.tla` file.
+
+A specification that several models use goes into `formal/shared`. Every model finds it there by its name.
