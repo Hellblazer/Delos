@@ -6,7 +6,6 @@
  * This file is part of the Delos Distributed Systems Framework.
  */
 package com.hellblazer.delos.fireflies;
-import com.google.common.collect.Ordering;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -278,9 +277,11 @@ public class ViewManagement {
             // This must happen unconditionally, not just for observers
             lastShunnedRound.set(view.currentRound());
 
-            if (observers.contains(member.id)) {
+            final var lost = observers.contains(member.id);
+            // Always, as another member that is shunned at the same time may have it chosen still
+            resetObservers();
+            if (lost) {
                 log.trace("Lost observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
-                resetObservers();
                 // Schedule view change with stabilization window to allow leave/shun propagation
                 // 30 rounds provides ~1.5-2 seconds for offline status to propagate via gossip
                 // before ballot creation, preventing ballot divergence on leaves
@@ -1289,11 +1290,6 @@ public class ViewManagement {
     }
 
     record Ballot(Digest view, List<Digest> leaving, List<Digest> joining, int hash) {
-        /** The same for all members */
-        static final Comparator<Ballot> ORDER = Comparator.comparing(Ballot::joining,
-                                                                     Ordering.<Digest>natural().lexicographical())
-                                                          .thenComparing(Ballot::leaving,
-                                                                         Ordering.<Digest>natural().lexicographical());
 
         Ballot(Digest view, List<Digest> leaving, List<Digest> joining, DigestAlgorithm algo) {
             this(view, leaving, joining, Objects.hash(view, joining, leaving));

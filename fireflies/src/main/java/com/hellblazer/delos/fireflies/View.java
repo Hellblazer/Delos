@@ -580,15 +580,34 @@ public class View {
                            .collect(Collectors.toCollection(TreeSet::new));
     }
 
-    /** @return the ballot with the most votes, or null if there are none. All that hold the same votes find the same one */
+    /** @return the ballot with the most votes, or null if there are none */
     private Entry<Ballot> leading(List<SVU> votes) {
         HashMultiset<Ballot> ballots = HashMultiset.create();
         votes.forEach(svu -> tally(svu, ballots));
         return ballots.entrySet()
                       .stream()
-                      .max(Comparator.<Entry<Ballot>>comparingInt(Entry::getCount)
-                                     .thenComparing(Entry::getElement, Ballot.ORDER))
+                      .max(Ordering.natural().onResultOf(Multiset.Entry::getCount))
                       .orElse(null);
+    }
+
+    /** @return the ballot for the changes that so many of the votes are for as install a view, or null if there are none */
+    private Ballot agreed(List<SVU> votes) {
+        var ballots = HashMultiset.<Ballot>create();
+        votes.forEach(svu -> tally(svu, ballots));
+        var leaving = HashMultiset.<Digest>create();
+        var joining = HashMultiset.<Digest>create();
+        ballots.forEach(ballot -> {
+            leaving.addAll(ballot.leaving());
+            joining.addAll(ballot.joining());
+        });
+        final var majority = viewMajority();
+        leaving.entrySet().removeIf(e -> e.getCount() < majority);
+        joining.entrySet().removeIf(e -> e.getCount() < majority);
+        if (leaving.isEmpty() && joining.isEmpty()) {
+            return null;
+        }
+        return new Ballot(currentView(), leaving.elementSet().stream().sorted().toList(),
+                          joining.elementSet().stream().sorted().toList(), digestAlgo);
     }
 
     /** @return how many equal votes of one attempt install a view */
@@ -654,14 +673,15 @@ public class View {
                 return;
             }
             // Another member may hold the votes that are missing here, and install the view they agree on. So this member
-            // waits for them. Not forever, as an observer that is silent never votes. Its next vote is then for that view
+            // waits for them. Not forever, as an observer that is silent never votes. Its next vote is then for that view.
+            // It waits too if none can have won, as those that count the same votes agree on what to vote for next
             final var max = leading(votes);
             final var missing = viewManagement.observers()
                                               .stream()
                                               .filter(o -> votes.stream().noneMatch(svu -> svu.observer.equals(o)))
                                               .count();
             final var mayHaveWon = max.getCount() + missing >= majority;
-            if (mayHaveWon && ++undecided <= MAX_UNDECIDED) {
+            if (missing > 0 && ++undecided <= MAX_UNDECIDED) {
                 log.info("View consensus undecided: {} attempt: {} missing: {} required: {} for: {} on: {}",
                          max.getCount(), attempt, missing, majority, currentView(), node.getId());
                 scheduleFinalizeViewChange(1);
@@ -670,11 +690,9 @@ public class View {
             undecided = 0;
             log.info("View consensus failed: {}, attempt: {} required: {} cardinality: {} for: {} on: {}", max, attempt,
                      majority, viewManagement.cardinality(), currentView(), node.getId());
-            // If none can have won, any vote will do. Observers that have shunned different members, and vote for what they
-            // know each time, would never agree. So they vote for the leading ballot, unless it may be that of faulty
-            // observers alone
-            final var supported = max.getCount() > context.getRingCount() - majority;
-            viewManagement.voteAgain(mayHaveWon || supported ? max.getElement() : null);
+            // If none can have won, any vote will do. Observers that have shunned different members, and vote for all that
+            // they know each time, would never agree. So they vote for the changes that enough of them know
+            viewManagement.voteAgain(mayHaveWon ? max.getElement() : agreed(votes));
             if (hasVotesFrom(attempt + 1)) {
                 scheduleViewChange(1); // the others are ahead
             } else if (!isViewChangeScheduledOrOngoing()) {

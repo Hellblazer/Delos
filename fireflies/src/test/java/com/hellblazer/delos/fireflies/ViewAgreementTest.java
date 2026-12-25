@@ -307,18 +307,18 @@ public class ViewAgreementTest {
         var again = o.stream().map(this::voteAgain).toList();
         o.forEach(v -> again.forEach(v::add));
         o.forEach(View::finalizeViewChange);
-        onlyView(o);
+        assertEquals(9, onlyView(o), "one joins, and the one that only two have shunned stays");
         o.forEach(v -> assertTrue(v.getContext().isMember(new NoteWrapper(join, ALGO).getId())));
     }
 
-    /** One observer alone may be faulty. The others do not vote for its ballot, whatever the order of the ballots */
+    /** No change is made with fewer votes than one view takes, or a faulty observer could help another to it */
     @Test
-    public void aBallotOfOneObserverIsNotTakenOver() {
+    public void aChangeThatTooFewVoteForIsNotTakenOver() {
         var views = formed(8, 0.1);
         var o = observers(views);
         var notes = o.stream().map(v -> joinOf(member(), views.getFirst()).getNote()).toList();
         for (int i = 0; i < o.size(); i++) {
-            assertTrue(o.get(i).addJoin(notes.get(i)));
+            assertTrue(o.get(i).addJoin(notes.get(i / 2)));
         }
         var votes = o.stream().map(this::vote).toList();
         o.forEach(v -> votes.forEach(v::add));
