@@ -21,10 +21,12 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.delphinius.Oracle;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.state.SqlStateMachine;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Entropy;
+import deterministic.org.h2.jdbc.JdbcConnection;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -92,24 +94,19 @@ public class DomainStopTest {
 
     @Test
     public void stopClosesTheSqlState() throws Exception {
-        var connection = domain.sqlStateMachine.newConnection();
-        try (var statement = connection.createStatement()) {
-            assertTrue(statement.execute("select 1"));
-        }
+        var connection = stateConnection();
+        assertFalse(connection.isClosed());
+
 
         domain.stop();
 
-        assertThrows(Throwable.class, () -> {
-            try (var statement = connection.createStatement()) {
-                statement.execute("select 1");
-            }
-        }, "the SQL state is still open");
+        assertTrue(connection.isClosed(), "the SQL state is still open");
         domain.stop(); // and stopping again is harmless
     }
 
     @Test
     public void theRestIsStoppedWhenChoamFailsToStop() throws Exception {
-        var connection = domain.sqlStateMachine.newConnection();
+        var connection = stateConnection();
         var choam = mock(CHOAM.class);
         doThrow(new IllegalStateException("choam will not stop")).when(choam).stop();
         set(Domain.class, "choam", choam);
@@ -119,11 +116,7 @@ public class DomainStopTest {
 
         assertThrows(IllegalStateException.class, () -> pool.getConnection().close(),
                      "the DHT connection pool was not disposed");
-        assertThrows(Throwable.class, () -> {
-            try (var statement = connection.createStatement()) {
-                statement.execute("select 1");
-            }
-        }, "the SQL state is still open");
+        assertTrue(connection.isClosed(), "the SQL state is still open");
     }
 
     @Test
@@ -138,6 +131,13 @@ public class DomainStopTest {
         } finally {
             domain.stop();
         }
+    }
+
+    /** The connection that the state machine changes its state with */
+    private JdbcConnection stateConnection() throws Exception {
+        Field field = SqlStateMachine.class.getDeclaredField("connection");
+        field.setAccessible(true);
+        return (JdbcConnection) field.get(domain.sqlStateMachine);
     }
 
     private Object get(Class<?> declaring, String name) throws Exception {
