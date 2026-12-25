@@ -273,7 +273,7 @@ public class CheckpointManagerHeightValidationTest {
         var header = Header.newBuilder()
                           .setHeight(height.longValue())
                           .setPrevious(DIGEST_ALGO.getOrigin().toDigeste())
-                          .setBodyHash(DIGEST_ALGO.digest(checkpoint.toByteString()).toDigeste())
+                          .setBodyHash(HashedBlock.hashBody(Block.newBuilder().setCheckpoint(checkpoint).build(), DIGEST_ALGO).toDigeste())
                           .setLastCheckpoint(0)
                           .setLastCheckpointHash(DIGEST_ALGO.getOrigin().toDigeste())
                           .setLastReconfig(0)

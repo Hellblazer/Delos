@@ -50,7 +50,6 @@ import com.hellblazer.delos.membership.messaging.beg.MessageBuffer;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.messaging.proto.AgedMessageOrBuilder;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
-import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
@@ -137,8 +136,6 @@ public class JoinFromCheckpointTest {
     private       ExecutorService                  executor;
     private       Router                           joinerRouter;
     private       CHOAM                            joiner;
-    /** The genesis block of the chain, given the one that this build makes */
-    private       UnaryOperator<Block>             genesis  = g -> g;
     private       HashedCertifiedBlock             offered;
 
     @BeforeEach
@@ -171,11 +168,11 @@ public class JoinFromCheckpointTest {
 
         var origin = new HashedCertifiedBlock.NullBlock(ALGO);
         head = view = new HashedCertifiedBlock(ALGO, CertifiedBlock.newBuilder()
-                                                                   .setBlock(genesis.apply(
+                                                                   .setBlock(
                                                                    CHOAM.genesis(ALGO.getOrigin(), joins(keys), origin,
                                                                                  origin, memberParams, origin,
                                                                                  CHOAM.toGenesisData(List.of(
-                                                                                 StringValue.of("schema"))))))
+                                                                                 StringValue.of("schema")))))
                                                                    .build());
         store.put(head);
         chainState.setGenesis(head);
@@ -222,45 +219,49 @@ public class JoinFromCheckpointTest {
         executor.shutdownNow();
     }
 
-    /** Make the chain anew, on the genesis block that a build before this one made for these members */
-    private CertifiedBlock chainOfAnEarlierBuild() throws Exception {
-        CertifiedBlock stored;
-        try (var is = getClass().getResourceAsStream("/genesis-of-an-earlier-build.b64")) {
-            stored = CertifiedBlock.parseFrom(Base64.getMimeDecoder().decode(is.readAllBytes()));
+    /** Such a field changes the hash of the block */
+    @Test
+    public void aBlockHasNothingButItsHeaderAndBody() {
+        var genuine = block(LATEST + 1).block;
+        assertTrue(HashedBlock.hasOwnBody(genuine, ALGO));
+        assertFalse(HashedBlock.hasOwnBody(genuine.toBuilder()
+                                                  .setUnknownFields(UnknownFieldSet.newBuilder()
+                                                                                   .mergeVarintField(1000, 1)
+                                                                                   .build())
+                                                  .build(), ALGO));
+    }
+
+    /** The certifications cover the header, and the bytes of one kind of body can parse as another */
+    @Test
+    public void headerNamesTheKindOfTheBody() throws Exception {
+        var tried = 0;
+        for (var height = 0L; height <= LAST; height++) {
+            var genuine = block(height).block;
+            var kind = Block.getDescriptor().findFieldByNumber(genuine.getBodyCase().getNumber());
+            var bytes = ((Message) genuine.getField(kind)).toByteString();
+            for (var other : Block.getDescriptor().getOneofs().getFirst().getFields()) {
+                if (other.equals(kind)) {
+                    continue;
+                }
+                Message body;
+                try {
+                    body = Block.newBuilder().newBuilderForField(other).mergeFrom(bytes).build();
+                } catch (InvalidProtocolBufferException e) {
+                    continue;
+                }
+                assertFalse(HashedBlock.hasOwnBody(genuine.toBuilder().setField(other, body).build(), ALGO),
+                            kind.getName() + " as " + other.getName());
+                tried++;
+            }
         }
-        after();
-        routers.clear();
-        voters.clear();
-        ledger.clear();
-        genesis = _ -> stored.getBlock();
-        before();
-        return stored;
+        assertTrue(tried > 0, "no body parses as another kind");
     }
 
-    /** Its header names the hash of the initial view only */
     @Test
-    public void joinsAChainWhoseGenesisAnEarlierBuildMade() throws Exception {
-        var stored = chainOfAnEarlierBuild();
-        store.put(new HashedCertifiedBlock(ALGO, stored));
-        assertEquals("efe9c5f318fcd31fdcb7a3ccb99a1ceb40b6ead40b31173c240e06535f67a20f",
-                     HexFormat.of().formatHex(block(0).hash.getBytes()));
-        assertNotEquals(ALGO.digest(stored.getBlock().getGenesis().toByteString()).toDigeste(),
-                        stored.getBlock().getHeader().getBodyHash());
-        voters.values().forEach(v -> v.reached(0));
-        joinAt(2);
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
-                   joiner.logState());
-        assertFalse(failed());
-        assertEquals(LongStream.rangeClosed(0, LAST).boxed().toList(), List.copyOf(applied));
-        assertEquals(block(0).hash, joiner.blockChainState().getGenesis().hash);
-    }
-
-    /** The founders of such a chain did not certify its transactions, and this cannot be put right */
-    @Test
-    public void genesisOfAnEarlierBuildDoesNotNameItsTransactions() throws Exception {
-        var block = chainOfAnEarlierBuild().getBlock().toBuilder();
-        block.getGenesisBuilder().clearInitialize();
-        assertTrue(HashedBlock.hasOwnBody(block.build(), ALGO));
+    public void aBlockHasABody() {
+        var none = Block.newBuilder();
+        none.getHeaderBuilder().setBodyHash(HashedBlock.hashBody(none.build(), ALGO).toDigeste());
+        assertFalse(HashedBlock.hasOwnBody(none.build(), ALGO));
     }
 
     @Test
@@ -277,8 +278,8 @@ public class JoinFromCheckpointTest {
     }
 
     /**
-     * The hash of a genesis body would do for that of an initial view, if the view were the bytes of the body. That is
-     * so for a body without transactions. With them the bytes parse too, but are written in another order.
+     * The bytes of a genesis body without transactions parse as an initial view. A header that names the body does not
+     * vouch for a genesis block with that view.
      */
     @Test
     public void initialViewMadeOfAGenesisBodyIsRefused() throws Exception {
@@ -289,23 +290,6 @@ public class JoinFromCheckpointTest {
         assertEquals(body.toByteString(), view.toByteString());
         var forged = genuine.toBuilder().setGenesis(Genesis.newBuilder().setInitialView(view)).build();
         assertFalse(HashedBlock.hasOwnBody(forged, ALGO));
-    }
-
-    /**
-     * The other way round: the header of an earlier build names the hash of the view, and the body is the bytes of it.
-     * Most views do not parse as a body. It depends on the ids and signatures in them, and this one does.
-     */
-    @Test
-    public void genesisBodyMadeOfAnInitialViewIsRefused() throws Exception {
-        var view = Reconfigure.newBuilder().addJoins(Join.newBuilder().setKerl(KERL_.getDefaultInstance())).build();
-        var genuine = Block.newBuilder()
-                           .setHeader(header(view))
-                           .setGenesis(Genesis.newBuilder().setInitialView(view))
-                           .build();
-        assertTrue(HashedBlock.hasOwnBody(genuine, ALGO));
-        var body = Genesis.parseFrom(view.toByteString());
-        assertEquals(view.toByteString(), body.toByteString());
-        assertFalse(HashedBlock.hasOwnBody(genuine.toBuilder().setGenesis(body).build(), ALGO));
     }
 
     @Test
@@ -1059,9 +1043,9 @@ public class JoinFromCheckpointTest {
         }
     }
 
-    /** The strategies give up for a while after some failures in a row, whichever stall each of those was for */
+    /** Synchronizing would restore a checkpoint over the state of this node, so no strategy tries to */
     @Test
-    public void failedRecoveriesOfSuccessiveStallsOpenTheBreaker() {
+    public void aStalledNodeWithStateIsNotSynchronizedAgain() {
         IntStream.range(0, committee.size()).forEach(this::gossipFrom);
         joinAt(LATEST + 1);
         assertReplayedFrom(LATEST);
@@ -1071,8 +1055,9 @@ public class JoinFromCheckpointTest {
                 joiner.handleStallDetected(new StallDetectedEvent(joiner.currentHeight(), Duration.ofSeconds(6), 10,
                                                                   context));
             }
-            assertEquals(3, log.stalls.stream().filter(m -> m.contains("is unresolved")).count(), log.stalls::toString);
-            assertEquals(1, log.stalls.stream().filter(m -> m.contains("breaker OPEN")).count(), log.stalls::toString);
+            assertTrue(log.stalls.stream().noneMatch(m -> m.contains("is unresolved") || m.contains("breaker OPEN")),
+                       log.stalls::toString);
+            assertEquals(Mercantile.OPERATIONAL, joiner.getCurrentState());
         } finally {
             log.detach();
         }

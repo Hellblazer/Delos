@@ -6,9 +6,9 @@
  */
 package com.hellblazer.delos.choam.support;
 
-import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.choam.BlockProcessor;
 import com.hellblazer.delos.choam.Parameters;
+import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -146,16 +146,17 @@ public class BlockProcessorImpl implements BlockProcessor {
     private void consumer() {
         int waits = 0;
         boolean waiting = false; // the queue holds only blocks above the next height
-        Digest refused = null; // the stored block that did not advance the head
+        // The block held that did not advance the head. Another copy may have the certifications that this one lacks
+        CertifiedBlock refused = null;
         try {
             while (started.get()) {
                 HashedCertifiedBlock next = null;
                 try {
                     next = stored();
-                    if (next == null || next.hash.equals(refused)) {
+                    if (next == null || next.certifiedBlock.equals(refused)) {
                         next = pending.poll(500, TimeUnit.MILLISECONDS);
                     } else {
-                        refused = next.hash; // unless it advances the head, after which another is next
+                        refused = next.certifiedBlock; // unless it advances the head, after which another is next
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();

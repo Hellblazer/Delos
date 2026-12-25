@@ -106,6 +106,7 @@ public class CHOAM implements ConsensusEngine {
     private final    com.chiralbehaviors.tron.Fsm<Combine, Combine.Transitions> fsm;
     private final    ByzantineDetectionMapper                             byzantineMapper;
     private final    StallDiagnostics                                     stallDiagnostics;
+    private final    MissedBlocks                                         missedBlocks;
     private final    Map<StallCause, StallRecoveryStrategy>               recoveries            = new ConcurrentHashMap<>();
     private final    BlockConsumer                                        blockConsumer;
     private final    SynchronizedBlockValidator                          syncValidator;
@@ -139,7 +140,7 @@ public class CHOAM implements ConsensusEngine {
         // Register for stall detection events
         blockProcessor.setStallListener(this::handleStallDetected);
         blockProcessor.setIdleCheck(this::noBlockIsDue);
-        blockProcessor.setReplay(this::nextStored);
+        blockProcessor.setReplay(this::nextHeld);
 
         rotateViewKeys();
         var bContext = new DelegatedContext<>(params.context());
@@ -164,6 +165,8 @@ public class CHOAM implements ConsensusEngine {
                              r -> new TerminalServer(params.communications().getClientIdentityProvider(),
                                                      params.metrics(), r), TerminalClient.getCreate(params.metrics()),
                              Terminal.getLocalLoopback(params.member(), service));
+        missedBlocks = new MissedBlocks(params, blockChainState::getHead, committeeState::getCommittee, comm, scheduler,
+                                        controlState::isStarted);
         submissionComm = params.communications()
                                .create(params.member(), params.context().getId(), txnSubmission,
                                        txnSubmission.getClass().getCanonicalName(),
@@ -264,6 +267,9 @@ public class CHOAM implements ConsensusEngine {
      * <p>
      * Any member of the context counts, and not only those on the committee. Every member passes blocks on, and the
      * neighbors that a node gossips with are picked without regard to the committee.
+     * <p>
+     * A member that keeps sending blocks which are dropped can put off the report of a stall. It lasts until a genuine
+     * later block waits in the queue.
      */
     private boolean noBlockIsDue() {
         return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy()
@@ -280,8 +286,9 @@ public class CHOAM implements ConsensusEngine {
      * The diagnosis is PARTITION if gossip reaches too few members, and CONSENSUS_SLOW otherwise. Nothing supplies the
      * diagnostics with the rates of signature failures and timing anomalies yet, so it is never BYZANTINE.
      * <p>
-     * Each cause has one strategy for the life of this node, so that ResyncRecovery counts its failures from one stall
-     * to the next. None can yet recover a node that has state. They report that and leave the node as it is:
+     * Whatever the cause, a node that has state may have missed blocks, and asks the other members for them (see
+     * {@link MissedBlocks}). The strategies are for a node without state, and only log that the stall is unresolved. Each
+     * cause has one for the life of this node, so that ResyncRecovery counts its failures from one stall to the next:
      * <ul>
      *   <li><b>PARTITION</b> → {@link StallRecoveryStrategy.ReconnectRecovery}</li>
      *   <li><b>CONSENSUS_SLOW</b> → {@link StallRecoveryStrategy.ResyncRecovery}</li>
@@ -304,6 +311,11 @@ public class CHOAM implements ConsensusEngine {
         var cause = stallDiagnostics.diagnose(event);
         log.info("Stall diagnosed as {} on: {}", cause, params.member().getId());
 
+        if (blockChainState.getHead().height() != null) {
+            missedBlocks.ask();
+            return;
+        }
+
         // Initiate recovery
         recoveries.computeIfAbsent(cause, StallRecoveryStrategy::forCause).recover(this, event, cause);
     }
@@ -320,9 +332,11 @@ public class CHOAM implements ConsensusEngine {
      * This node holds only blocks above its next height. Fail it if the missing block has not arrived once gossip has
      * run for as many rounds as a member keeps a message: a member that has the block now has dropped it by then. The
      * rounds are counted and not converted to a time, since a round lasts at least twice the gossip duration, and longer
-     * when the members are slow to answer.
+     * when the members are slow to answer. The members are also asked for the block, and this node does not fail before
+     * those asked have had none.
      */
     void failUnlessAdvanced(ULong height) {
+        missedBlocks.ask();
         // one more, since the present round has already begun
         var last = combine.getRound() + combine.messageLifetime() + 1;
         log.warn("Joining node is missing the block after: {} pending: {}, waiting: {} gossip rounds on: {}", height,
@@ -335,6 +349,10 @@ public class CHOAM implements ConsensusEngine {
             combine.removeRoundListener(registration.get());
             Thread.ofVirtual().start(Utils.wrapped(() -> {
                 if (controlState.isStarted() && awaitingFirstView() && Objects.equals(height, currentHeight())) {
+                    if (height != null && !missedBlocks.cameUpEmpty(height)) {
+                        failUnlessAdvanced(height); // they have yet to answer
+                        return;
+                    }
                     log.error("Joining node cannot get past: {}, the block after it never arrived on: {}", height,
                               params.member().getId());
                     transitions.fail();
@@ -800,6 +818,12 @@ public class CHOAM implements ConsensusEngine {
         }
 
         return null;
+    }
+
+    /** @return the block after the head, if this node got it other than by gossip, or null */
+    private HashedCertifiedBlock nextHeld() {
+        var next = missedBlocks.next();
+        return next != null ? next : nextStored();
     }
 
     /**
