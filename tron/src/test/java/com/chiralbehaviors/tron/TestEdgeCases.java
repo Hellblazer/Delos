@@ -50,6 +50,41 @@ public class TestEdgeCases {
     }
 
     /**
+     * A transition that fails after it has asked for a push or a pop does not leave it to the next transition
+     */
+    @Test
+    public void testFailedTransitionLeavesNothingPending() {
+        var fsm = Fsm.construct(new EdgeCaseProtocol(), EdgeCaseFsm.class, EdgeCaseStates.INITIAL, false);
+        fsm.enterStartState();
+
+        assertThrows(IllegalArgumentException.class, () -> fsm.getTransitions().pushAndFail());
+        fsm.getTransitions().noop();
+        assertEquals(EdgeCaseStates.INITIAL, fsm.getCurrentState());
+
+        fsm.getTransitions().pushNested();
+        assertThrows(IllegalArgumentException.class, () -> fsm.getTransitions().popAndFail());
+        fsm.getTransitions().noop();
+        assertEquals(EdgeCaseStates.NESTED, fsm.getCurrentState());
+        fsm.getTransitions().popBack();
+        assertEquals(EdgeCaseStates.INITIAL, fsm.getCurrentState());
+    }
+
+    /**
+     * The machine is the current one of the thread for as long as something of it runs
+     */
+    @Test
+    public void testCurrentMachineIsRestored() {
+        var protocol = new EdgeCaseProtocol();
+        var starting = Fsm.construct(protocol, EdgeCaseFsm.class, EdgeCaseStates.STATE_WITH_ENTRY, false);
+        starting.enterStartState();
+        assertTrue(protocol.isEntryActionExecuted(), "the entry action of the start state has the context");
+        assertNull(Fsm.thisFsm());
+
+        assertSame(starting, starting.getTransitions().fsm());
+        assertNull(Fsm.thisFsm());
+    }
+
+    /**
      * Test that push operations handle context changes correctly.
      * Push with a new context and verify context is changed and restored on pop.
      */
@@ -183,6 +218,14 @@ public class TestEdgeCases {
             return protocolError();
         }
 
+        default EdgeCaseFsm pushAndFail() {
+            return protocolError();
+        }
+
+        default EdgeCaseFsm popAndFail() {
+            return protocolError();
+        }
+
         default EdgeCaseFsm popBack() {
             return protocolError();
         }
@@ -207,6 +250,12 @@ public class TestEdgeCases {
             public EdgeCaseFsm transitionToStateWithEntry() {
                 // Transition to a simple state with entry action (no push)
                 return STATE_WITH_ENTRY;
+            }
+
+            @Override
+            public EdgeCaseFsm pushAndFail() {
+                fsm().push(NESTED);
+                throw new IllegalArgumentException();
             }
 
             @Override
@@ -250,6 +299,12 @@ public class TestEdgeCases {
                     fsm().push(NESTED);
                 }
                 return NESTED;
+            }
+
+            @Override
+            public EdgeCaseFsm popAndFail() {
+                fsm().pop();
+                throw new IllegalArgumentException();
             }
 
             @Override
