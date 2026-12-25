@@ -199,7 +199,12 @@ public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, Str
                 least.set(value);
             }
         });
-        return least.get() == null || (least.get().getBytes()[0] & 1) == 0 ? Vote.UNPOPULAR : Vote.POPULAR;
+        if (least.get() == null) {
+            return Vote.UNPOPULAR;
+        }
+        // Not of the first byte, which the least of many values has low
+        var bytes = least.get().getBytes();
+        return (bytes[bytes.length - 1] & 1) == 0 ? Vote.UNPOPULAR : Vote.POPULAR;
     }
 
     /** The units one level below u that u is above, the first of each member on that level */
