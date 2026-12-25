@@ -25,6 +25,7 @@ public abstract class Hash<M> {
     public final int  k;
     public final int  m;
     public final long seed;
+    /** Never hashed with, as a hasher keeps state while it hashes and a filter is read by several threads: see {@link #fresh()} */
     protected final Hasher<M> hasher;
 
     public Hash(long seed, int n, double p) {
@@ -140,15 +141,19 @@ public abstract class Hash<M> {
     }
 
     public int[] hashes(M key) {
-        return hasher.hashes(k, key, m, seed);
+        return fresh().hashes(k, key, m, seed);
     }
 
     public long identityHash(M key) {
-        return hasher.identityHash(key, seed);
+        return fresh().identityHash(key, seed);
     }
 
     public IntStream locations(M key) {
-        return hasher.locations(k, key, m, seed);
+        return fresh().locations(k, key, m, seed);
+    }
+
+    private Hasher<M> fresh() {
+        return hasher.clone();
     }
 
     abstract protected Hasher<M> newHasher();
@@ -398,38 +403,39 @@ public abstract class Hash<M> {
             long k1 = 0;
             long k2 = 0;
             length += buff.remaining();
+            var from = buff.position(); // what came before it is hashed already
             switch (buff.remaining()) {
             case 15:
-                k2 ^= (long) toInt(buff.get(14)) << 48; // fall through
+                k2 ^= (long) toInt(buff.get(from + 14)) << 48; // fall through
             case 14:
-                k2 ^= (long) toInt(buff.get(13)) << 40; // fall through
+                k2 ^= (long) toInt(buff.get(from + 13)) << 40; // fall through
             case 13:
-                k2 ^= (long) toInt(buff.get(12)) << 32; // fall through
+                k2 ^= (long) toInt(buff.get(from + 12)) << 32; // fall through
             case 12:
-                k2 ^= (long) toInt(buff.get(11)) << 24; // fall through
+                k2 ^= (long) toInt(buff.get(from + 11)) << 24; // fall through
             case 11:
-                k2 ^= (long) toInt(buff.get(10)) << 16; // fall through
+                k2 ^= (long) toInt(buff.get(from + 10)) << 16; // fall through
             case 10:
-                k2 ^= (long) toInt(buff.get(9)) << 8; // fall through
+                k2 ^= (long) toInt(buff.get(from + 9)) << 8; // fall through
             case 9:
-                k2 ^= toInt(buff.get(8)); // fall through
+                k2 ^= toInt(buff.get(from + 8)); // fall through
             case 8:
                 k1 ^= buff.getLong();
                 break;
             case 7:
-                k1 ^= (long) toInt(buff.get(6)) << 48; // fall through
+                k1 ^= (long) toInt(buff.get(from + 6)) << 48; // fall through
             case 6:
-                k1 ^= (long) toInt(buff.get(5)) << 40; // fall through
+                k1 ^= (long) toInt(buff.get(from + 5)) << 40; // fall through
             case 5:
-                k1 ^= (long) toInt(buff.get(4)) << 32; // fall through
+                k1 ^= (long) toInt(buff.get(from + 4)) << 32; // fall through
             case 4:
-                k1 ^= (long) toInt(buff.get(3)) << 24; // fall through
+                k1 ^= (long) toInt(buff.get(from + 3)) << 24; // fall through
             case 3:
-                k1 ^= (long) toInt(buff.get(2)) << 16; // fall through
+                k1 ^= (long) toInt(buff.get(from + 2)) << 16; // fall through
             case 2:
-                k1 ^= (long) toInt(buff.get(1)) << 8; // fall through
+                k1 ^= (long) toInt(buff.get(from + 1)) << 8; // fall through
             case 1:
-                k1 ^= toInt(buff.get(0));
+                k1 ^= toInt(buff.get(from));
                 break;
             default:
                 throw new AssertionError("Should never get here.");

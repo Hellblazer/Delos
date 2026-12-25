@@ -142,7 +142,7 @@ public class JohnHancock {
     public int hashCode() {
         final int prime = 31;
         int result = 1;
-        result = prime * result + Arrays.hashCode(bytes);
+        result = prime * result + Arrays.deepHashCode(bytes);
         result = prime * result + Objects.hash(algorithm);
         return result;
     }
