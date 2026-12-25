@@ -107,6 +107,16 @@ public class ArgumentsTest {
             mutator.call(EXECUTION.EXECUTE, "? = call cast(? as date)", List.<java.sql.SQLType>of(java.sql.JDBCType.DATE),
                          LocalDate.of(2020, 6, 15))));
             assertEquals(date, call.outValues.getFirst(), id);
+            var script = this.<ResultSet>submit(Txn.newBuilder().setScript(mutator.callScript("test.Days", "days", """
+                package test;
+                public class Days {
+                    public java.sql.ResultSet days(java.sql.Connection connection) throws java.sql.SQLException {
+                        return connection.createStatement().executeQuery("select d, t from t");
+                    }
+                }""")));
+            assertTrue(script.next());
+            assertEquals(date, script.getDate(1), id);
+            assertEquals(time, script.getTime(2), id);
             statement(EXECUTION.UPDATE, "delete from t");
         }
     }

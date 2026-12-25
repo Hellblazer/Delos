@@ -292,7 +292,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
                            boolean quirksMode, boolean lazyQueryExecution, int lockTimeout, int queryTimeout,
                            int throttle, IsolationLevel isolationLevel, boolean autoCommit, Mode mode,
                            DefaultNullOrdering nullOrdering, boolean referentialIntegrity, boolean aliasOverride,
-                           boolean reuseResults, int operationMemory) {
+                           boolean reuseResults, int operationMemory, boolean queryStatistics) {
     }
 
     public Settings getSettings() {
@@ -301,12 +301,12 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
                             queryTimeout, throttleMs, isolationLevel, autoCommit, database.getMode(),
                             database.getDefaultNullOrdering(), database.getReferentialIntegrity(),
                             database.isAllowBuiltinAliasOverride(), database.getOptimizeReuseResults(),
-                            database.getMaxOperationMemory());
+                            database.getMaxOperationMemory(), database.getQueryStatistics());
     }
 
     /**
      * Make this session as it was when it had the settings, without what else statements leave in it: variables,
-     * temporary tables, procedures, and the last values of sequences. The current transaction goes on.
+     * temporary tables, procedures, the plans of views, and the last values of sequences. The current transaction goes on.
      */
     public void reset(Settings settings) {
         if (!settings.equals(getSettings())) {
@@ -332,6 +332,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
             database.setAllowBuiltinAliasOverride(settings.aliasOverride);
             database.setOptimizeReuseResults(settings.reuseResults);
             database.setMaxOperationMemory(settings.operationMemory);
+            database.setQueryStatistics(settings.queryStatistics);
             // what was compiled with other settings is compiled again
             database.getNextModificationMetaId();
             modificationId++;
@@ -349,6 +350,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
             cleanTempTables(true);
         }
         procedures = null;
+        clearViewIndexCache();
         currentValueFor = null;
         lastIdentity = ValueNull.INSTANCE;
         var modification = database.getModificationMetaId();

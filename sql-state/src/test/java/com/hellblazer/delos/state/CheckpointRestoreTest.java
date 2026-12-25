@@ -367,6 +367,19 @@ public class CheckpointRestoreTest {
     }
 
     /** The checkpoint of one that has executed everything, and of one restored between the statements */
+    /** The plan is made for the tables as they are, by a member that has executed the statement before too */
+    @Test
+    public void aStatementIsPlannedForTheTablesOfNow() throws Exception {
+        var pick = "insert into picked(id) select t.id from t, u where u.k = t.k order by 1 - 1 fetch first 1 row only";
+        var plain = "insert into picked(id) select t.id from t, u where u.k = t.k fetch first 1 row only";
+        checkpointsAreEqual(List.of("create table t(id int, k int)", "create table u(id int, k int)",
+                                    "create table picked(n int auto_increment, id int)",
+                                    "insert into t values(1, 1), (2, 2), (3, 3)",
+                                    "insert into u select x, 4 - mod(x, 3) - 1 from system_range(1, 1000)", pick, plain,
+                                    "insert into t select x, 9 from system_range(100, 5000)",
+                                    "delete from u where id > 2"), List.of(pick, plain));
+    }
+
     private void checkpointsAreEqual(List<String> before, List<String> after) throws Exception {
         var full = stateMachine();
         full.getExecutor().genesis(block(0).hash, Collections.emptyList());

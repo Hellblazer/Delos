@@ -32,6 +32,7 @@ import deterministic.org.h2.api.ErrorCode;
 import deterministic.org.h2.engine.ReadOnlySession;
 import deterministic.org.h2.engine.SessionLocal;
 import deterministic.org.h2.jdbc.JdbcConnection;
+import deterministic.org.h2.jdbc.JdbcResultSet;
 import deterministic.org.h2.message.DbException;
 import deterministic.org.h2.util.*;
 import deterministic.org.h2.value.Value;
@@ -356,6 +357,9 @@ public class SqlStateMachine {
         // of the script of a checkpoint and decide which index a query uses, so they must not depend on when a member
         // started. Our session does not take them, because of the lock it looks for. This says so, whatever it looks for.
         this.info.setProperty("ANALYZE_AUTO", "0");
+        // The plan of a statement depends on how many rows the tables have when it is made, and it decides the order of
+        // rows that are not sorted. A plan that is kept is one that a member which has just started does not have.
+        this.info.setProperty("QUERY_CACHE_SIZE", "0");
         files = StateFiles.of(url, this.info);
         unclean = files != null && files.unclean();
         if (files != null) {
@@ -1010,10 +1014,10 @@ public class SqlStateMachine {
         }
 
         Object returnValue = new JavaMethod(call).getValue(instance, getSession(), args);
-        if (returnValue instanceof ResultSet) {
+        if (returnValue instanceof ResultSet rows) {
             CachedRowSet rowset = factory.createCachedRowSet();
 
-            rowset.populate((ResultSet) returnValue);
+            rowset.populate(rows instanceof JdbcResultSet ? LocalTimes.of(rows) : rows);
             return rowset;
         }
         return returnValue;
