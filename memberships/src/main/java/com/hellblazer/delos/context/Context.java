@@ -56,24 +56,28 @@ public interface Context<T extends Member> {
     }
 
     /**
-     * @return the minimum t such that the probability of more than t out of bias * t+1 monitors is correct with
-     * probability e/size given the uniform probability pByz that a monitor is Byzantine.
+     * Answer the number t of Byzantine monitors to tolerate, of the bias * t + 1 that each member has. It is the least t
+     * for which the probability that more than t of them are Byzantine is at most epsilon / cardinality, given the
+     * uniform probability pByz that one is. When there are too few members for that, it is the largest t that they can
+     * have, as every ring more makes it less likely.
+     *
+     * @throws IllegalArgumentException if there are fewer than bias + 1 members, or if no number of rings would do, as
+     *                                  at least one in bias of the members is Byzantine
      */
     static int minMajority(double pByz, int cardinality, double epsilon, int bias) {
         if (epsilon > 1.0 || epsilon <= 0.0) {
             throw new IllegalArgumentException("epsilon must be > 0 and <= 1 : " + epsilon);
         }
         double e = epsilon / cardinality;
-        for (int t = 1; t <= ((cardinality - 1) / bias); t++) {
+        final int most = (cardinality - 1) / bias;
+        for (int t = 1; t <= most; t++) {
             double pf = 1.0 - Util.binomialc(t, (bias * t) + 1, pByz);
             if (e >= pf) {
-                if (cardinality >= (bias * t) + 1) {
-                    return t;
-                } else {
-                    throw new IllegalArgumentException(
-                    "Cardinality: " + cardinality + " cannot support required tolerance: " + t);
-                }
+                return t;
             }
+        }
+        if (most > 0 && pByz * bias < 1.0) {
+            return most;
         }
         throw new IllegalArgumentException(
         "Cannot compute number of rings from bias=" + bias + " pByz=" + pByz + " cardinality: " + cardinality
