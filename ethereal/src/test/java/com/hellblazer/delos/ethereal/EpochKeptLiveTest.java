@@ -236,7 +236,90 @@ public class EpochKeptLiveTest {
         assertEquals(all.get(0).out.subList(0, common), late.out.subList(0, common));
     }
 
-    /** What it lacks is gone. It is told so, and takes part from the epoch it can get */
+    /**
+     * What a member gets of an epoch before it is in it is not lost: with one other gone it goes on with the rest. The
+     * first units of two epochs come at once, and all of the second before anything else of the first
+     */
+    @Test
+    public void aMemberGoesOnWithUnitsOfAnEpochItGotBeforeItWasInIt() throws Exception {
+        var all = cutOffUntil(5, 2);
+        var late = all.get(3);
+        var sender = all.get(2);
+        rounds(all.subList(0, 3), null, 1, new AtomicInteger());
+        for (var epoch = 1; epoch <= 2; epoch++) {
+            var dealings = allOf(sender, epoch).getUnitsList()
+                                               .stream()
+                                               .filter(u -> PreUnit.decode(u.getId()).height() == 0)
+                                               .toList();
+            late.ethereal.processor()
+                         .updateFrom(Update.newBuilder()
+                                           .addMissings(Missing.newBuilder().setEpoch(epoch).addAllUnits(dealings))
+                                           .build());
+        }
+        late.ethereal.processor().updateFrom(Update.newBuilder().addMissings(allOf(sender, 2)).build());
+        late.quiesce();
+        assertEquals(List.of(0, 1, 2), late.opened, "setup");
+
+        var three = List.of(all.get(0), all.get(1), late);
+        for (var i = 0; i < 300 && three.stream().anyMatch(m -> !m.out.contains("begins|4")); i++) {
+            rounds(three, null, 1, new AtomicInteger());
+        }
+
+        assertTrue(three.stream().allMatch(m -> m.out.contains("begins|4")), "they stopped at: " + late.out.getLast());
+        var common = Math.min(all.get(0).out.size(), late.out.size());
+        assertEquals(all.get(0).out.subList(0, common), late.out.subList(0, common));
+    }
+
+    /** Honest members only. Now and then what a member that is behind gets of an epoch lacks the votes, for want of room */
+    @Test
+    public void aMemberCatchesUpWhenVotesComeLate() throws Exception {
+        for (var seed = 0; seed < 3; seed++) {
+            var all = cutOffUntil(5, 3);
+            var late = all.get(3);
+            var random = new Random(seed);
+            for (var i = 0; i < 40; i++) {
+                for (var from : all) {
+                    for (var to : all) {
+                        if (from == to) {
+                            continue;
+                        }
+                        var reply = to.ethereal.processor()
+                                               .gossip(from.ethereal.processor()
+                                                                    .gossip(DigestAlgorithm.DEFAULT.getOrigin()));
+                        var back = from.ethereal.processor()
+                                                .update(from == late ? withoutSomeVotes(reply, random) : reply);
+                        to.ethereal.processor().updateFrom(to == late ? withoutSomeVotes(back, random) : back);
+                        for (var m : all) {
+                            m.quiesce();
+                        }
+                    }
+                }
+            }
+            var has = all.get(0).out.size();
+            for (var i = 0; i < 40 && late.out.size() < has; i++) {
+                rounds(all, null, 1, new AtomicInteger());
+            }
+            assertTrue(late.out.size() >= has, "seed: " + seed + " has: " + late.out.size() + " of: " + has);
+            assertEquals(all.get(0).out.subList(0, has), late.out.subList(0, has));
+            all.forEach(m -> m.ethereal.stop());
+        }
+    }
+
+    private static Update withoutSomeVotes(Update update, Random random) {
+        var some = Update.newBuilder();
+        update.getMissingsList()
+              .forEach(m -> some.addMissings(
+              random.nextDouble() < 0.7 ? m.toBuilder().clearPrevotes().clearCommits().build() : m));
+        return some.build();
+    }
+
+    private static Missing allOf(Member member, int epoch) throws ReflectiveOperationException {
+        var nothing = Ethereal.class.getDeclaredMethod("nothingOf", int.class);
+        nothing.setAccessible(true);
+        return adder(member.ethereal, epoch).updateFor((Have) nothing.invoke(null, epoch));
+    }
+
+    /** What it lacks is gone, and it is told so */
     @Test
     public void aMemberCutOffForTooManyEpochsIsTold() throws Exception {
         var all = cutOffUntil(3, 4);
@@ -254,12 +337,20 @@ public class EpochKeptLiveTest {
     }
 
     @Test
-    public void gossipNamesTheNewestAndTheUnfinishedOnly() throws Exception {
+    public void gossipNamesTheNewestAndTheFirstUnfinishedOnly() throws Exception {
         var all = cutOffUntil(5, 4);
 
         assertEquals(List.of(3, 4), named(all.get(0)));
         assertEquals(Set.of(0, 1, 2, 3, 4), ((Map<?, ?>) field(Ethereal.class, all.get(0).ethereal, "epochs")).keySet());
         assertEquals(List.of(0), named(all.get(3)));
+
+        // it hears nothing of epoch 0, and so opens the others and is done with none
+        var late = all.get(3);
+        for (var i = 0; i < 20 && late.opened.getLast() < 4; i++) {
+            rounds(all, late, 1, new AtomicInteger());
+        }
+        assertEquals(4, late.opened.getLast(), "setup: " + late.opened);
+        assertEquals(List.of(0, 3, 4), named(late));
     }
 
     private static List<Integer> named(Member member) {
@@ -392,6 +483,10 @@ public class EpochKeptLiveTest {
             }
             for (var e : epochs.values()) {
                 var held = (Ethereal.epoch) e;
+                // the executor does not count a task between its queue and its thread, so it may not have been quiet
+                for (var i = 0; i < 500 && creatorEpoch() > held.id() != (boolean) field(Adder.class, held.adder(), "noMoreOwnUnits"); i++) {
+                    Thread.sleep(10);
+                }
                 assertEquals(creatorEpoch() > held.id(), field(Adder.class, held.adder(), "noMoreOwnUnits"),
                              "epoch " + held.id() + " of " + config.logLabel());
             }

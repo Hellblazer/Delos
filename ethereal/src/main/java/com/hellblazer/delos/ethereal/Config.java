@@ -73,7 +73,7 @@ import java.util.Objects;
  * @param epochsHeld      Number of epochs a member holds, the newest included, before it drops the oldest (2-100,
  *                        default 5). A member which is further behind than that cannot catch up with this consensus, so
  *                        it is to be the same for all members. The units of an epoch, with their data, are in memory as
- *                        long as it is held.
+ *                        long as it is held: with full batches of 2 MB and four members about 70 MB each.
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,

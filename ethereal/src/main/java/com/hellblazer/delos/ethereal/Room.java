@@ -19,16 +19,23 @@ import java.util.function.Consumer;
  * The room in one gossip response, for all the epochs it answers. gRPC refuses a message over 4 MiB unless told
  * otherwise, and a response which is refused is as large the next time, so what does not fit waits for a later
  * exchange. What a member asks for takes room from the rest: the filters naming the votes it has are at most
- * {@link Adder#VOTE_FILTER_BYTES} each, so votes and a full unit fit beside those of two epochs.
+ * {@link Adder#VOTE_FILTER_BYTES} each, so some votes and a full unit fit beside those of
+ * {@link Ethereal#MOST_ANSWERED} epochs. The votes get what the unit leaves.
  */
 final class Room {
     static final int RESPONSE = 7 * 512 * 1024;
     static final int VOTES    = 1024 * 1024;
+    /** The largest unit there is: a full batch, and what goes with it */
+    static final int UNIT     = 9 * 256 * 1024;
+    /** What gRPC takes, less the framing of all the parts */
+    private static final int MESSAGE     = (4 * 1024 - 64) * 1024;
+    private static final int LEAST_VOTES = 64 * 1024;
     /** The most a field's tag and length add to what is in it */
     private static final int FRAMING = 8;
 
     private int     left  = RESPONSE;
     private int     votes = VOTES;
+    private int     reserved;
     private boolean hasUnit;
 
     /**
@@ -43,7 +50,10 @@ final class Room {
 
     /** Take room for what the response has in any case, before any vote or unit is offered */
     void reserve(MessageLite part) {
-        left -= part.getSerializedSize() + FRAMING;
+        var size = part.getSerializedSize() + FRAMING;
+        left -= size;
+        reserved += size;
+        votes = Math.clamp(MESSAGE - UNIT - reserved, LEAST_VOTES, VOTES);
     }
 
     boolean forVote(MessageLite vote) {

@@ -41,7 +41,7 @@ import java.util.function.Predicate;
  * A member opens epoch e+1 when it reaches the end of e itself and deals its first unit of e+1, or when f+1 members
  * have dealt theirs: no f members, lying or not, can move it on. It goes on taking, gossiping and voting on the units of
  * e while it holds e, that is until it opens e + {@link Config#epochsHeld()}, so that members still in e do not lose its
- * vote, and can get what they lack of it. In its own gossip it names the two newest, and those it has not wholly ordered
+ * vote, and can get what they lack of it. In its own gossip it names the two newest, and the first it has not wholly ordered
  * itself. The proof that e has ended, which a dealing carries, is checked but protects nothing with the default
  * {@link WeakThresholdKey}, which accepts any.
  *
@@ -50,7 +50,9 @@ import java.util.function.Predicate;
 public class Ethereal {
 
     private static final Logger                          log          = LoggerFactory.getLogger(Ethereal.class);
-    private static final int                             MOST_NAMED   = 3; // the epochs out of reach asked of a peer
+    private static final int                             MOST_FAR      = 3; // the epochs out of reach asked of a peer
+    /** The epochs in one response: up to three which the partner names, and at least one this member asks for */
+    static final         int                             MOST_ANSWERED = 4;
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
@@ -264,8 +266,9 @@ public class Ethereal {
      * Set what is told that this member cannot go on producing preblocks, because an epoch was closed before all of it
      * was ordered here, or because f+1 members have opened an epoch so far on that they no longer hold the first which is
      * not wholly ordered here (another, less far on, may still). It is given the epoch this member does not get past,
-     * once at most. The member goes on taking part in consensus, and has to get the blocks it lacks some other way. It is called on a thread of the consensus, which may hold its locks: it
-     * must not block, or call back into this.
+     * once at most. The member goes on gossiping and voting, and has to get the blocks it lacks some other way. It may make
+     * no more units, if it is still in an epoch which the others have dropped. This is called on a thread of the
+     * consensus, which may hold its locks: it must not block, or call back into this.
      */
     public void whenHalted(IntConsumer action) {
         haltedAction = Objects.requireNonNull(action);
@@ -358,6 +361,8 @@ public class Ethereal {
                 epochs.entrySet()
                       .stream()
                       .filter(e -> !haves.contains(e.getKey()) && isNamed(e.getKey(), current))
+                      .sorted(Map.Entry.comparingByKey())
+                      .limit(Math.max(1, MOST_ANSWERED - haves.size()))
                       .forEach(e -> builder.addMissings(
                       Missing.newBuilder().setEpoch(e.getKey()).setHaves(e.getValue().adder().have())));
                 if (isOvertaken(current)) {
@@ -370,7 +375,7 @@ public class Ethereal {
                       .map(Have::getEpoch)
                       .filter(named -> named > current && isOutOfReach(named))
                       .distinct()
-                      .limit(MOST_NAMED)
+                      .limit(MOST_FAR)
                       .forEach(far -> builder.addMissings(
                       Missing.newBuilder().setEpoch(far).setHaves(nothingOf(far))));
                 answer(answered, builder);
@@ -627,9 +632,27 @@ public class Ethereal {
             if (unit.dealing() && unit.epoch() > 0) {
                 noMoreOwnUnitsOf(unit.epoch() - 1);
             }
+            if (unit.dealing() && !restoring) {
+                // The creator is in this epoch from now on, and has ignored what was output of it before. Of the next it
+                // needs the first units, by which it moves on
+                giveAgain(ep, _ -> true);
+                giveAgain(epochs.get(unit.epoch() + 1), Unit::dealing);
+            }
         } else {
             log.warn("Unable to retrieve epoch for own unit, dropped. creator: {} epoch: {} height: {} level: {} on: {}",
                       unit.creator(), unit.epoch(), unit.height(), unit.level(), config.logLabel());
+        }
+    }
+
+    /** Have the creator look at the units of the epoch which have been output */
+    private void giveAgain(epoch epoch, Predicate<Unit> which) {
+        if (epoch != null) {
+            epoch.dag().iterateUnits(u -> {
+                if (which.test(u)) {
+                    consume(u);
+                }
+                return true;
+            });
         }
     }
 
@@ -696,8 +719,9 @@ public class Ethereal {
     /**
      * The epoch a peer's message is for. A message for the epoch after the current one opens it only if it, with those
      * before it, carries the first units of f+1 members; then the epoch takes what its window admits.
-     * Until then nothing of it is kept but who dealt, and nothing is marked failed, so gossip brings it again. Nor does it
-     * open while that would drop an epoch not wholly ordered here, unless the others have dropped that one too.
+     * Until then nothing of it is kept but who dealt, and nothing is marked failed, so gossip brings it again. If
+     * that drops an epoch not wholly ordered here, f+1 members have dropped it too, and {@link #countFarDealers} has said
+     * that this member has halted.
      */
     private epoch epochFor(Missing missing) {
         final var id = missing.getEpoch();
@@ -708,7 +732,7 @@ public class Ethereal {
         if (id > currentEpoch.get()) {
             countFarDealers(missing, id);
         }
-        if (id != currentEpoch.get() + 1 || isOutOfReach(id)) {
+        if (id != currentEpoch.get() + 1) {
             return null;
         }
         final var counted = new BitSet();
@@ -740,10 +764,12 @@ public class Ethereal {
 
     /**
      * Whether this member names the epoch in its gossip. One it is done with is left to the peers which are not: it
-     * answers those which name it, votes on the units they have made of it, and does not ask for more.
+     * answers those which name it, votes on the units they have made of it, and does not ask for more. Besides the
+     * two newest it names only the first it is not done with, as the next is of no use to it before: so the size of a
+     * message does not grow with the epochs held.
      */
     private boolean isNamed(int epoch, int current) {
-        return epoch >= current - 1 || (epoch >= order.epoch() && !signalled.get());
+        return epoch >= current - 1 || (epoch == order.epoch() && !order.isHalted());
     }
 
     /** Whether one who has opened the far epoch no longer holds the first which is not wholly ordered here */

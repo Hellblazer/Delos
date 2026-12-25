@@ -228,6 +228,22 @@ public class ResponseSizeTest {
         assertEquals(1.0 / 20_000, Adder.voteFpr(10_000));
     }
 
+    /** A member that is behind names other epochs than its partner, so a response can have the filters of more than two */
+    @Test
+    public void votesLeaveRoomForAFullUnitBesideTheFiltersOfAllTheEpochsOfAResponse() {
+        var room = new Room();
+        var filters = 2 * Ethereal.MOST_ANSWERED * (Adder.VOTE_FILTER_BYTES + 64);
+        room.reserve(SignedCommit.newBuilder().setUnknownFields(padding(filters)).build());
+        var vote = SignedCommit.newBuilder().setUnknownFields(padding(1000)).build();
+        var votes = 0;
+        while (room.forVote(vote)) {
+            votes += vote.getSerializedSize();
+        }
+        assertTrue(votes > 100_000, "room for votes: " + votes);
+        assertTrue(room.forUnit(SignedCommit.newBuilder().setUnknownFields(padding(Room.UNIT)).build()));
+        assertTrue(filters + votes + Room.UNIT < GRPC_LIMIT, "too large: " + (filters + votes + Room.UNIT));
+    }
+
     /** The filters naming the votes a member has can be larger than the votes there would be room for */
     @Test
     public void whatIsAskedOfThePartnerTakesRoomToo() {
