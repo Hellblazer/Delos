@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -126,6 +127,25 @@ public class MVBlockStoreTest {
 
         assertFalse(store.containsBlock(ULong.valueOf(2)));
         assertFalse(store.containsBlock(ULong.valueOf(3)));
+    }
+
+    /** A commit in the middle of a put can hold the view chain entry of a block, and not the block */
+    @Test
+    public void aViewChainEntryWithoutItsBlockIsNoPartOfTheChain() {
+        reconfiguration(0, 0);
+        reconfiguration(3, 2);
+        mvStore.<ULong, ULong>openMap("VIEW_CHAIN").put(ULong.valueOf(2), ULong.valueOf(0));
+
+        assertFalse(store.completeFrom(ULong.valueOf(3)));
+        assertEquals(ULong.valueOf(3), store.lastViewChainFrom(ULong.valueOf(3)));
+        assertEquals(ULong.valueOf(2), store.lastViewChainFrom(ULong.valueOf(2)));
+        assertEquals(List.of(3L), viewChain(3));
+        assertEquals(List.of(), viewChain(2));
+
+        reconfiguration(2, 0);
+
+        assertTrue(store.completeFrom(ULong.valueOf(3)));
+        assertEquals(List.of(3L, 2L, 0L), viewChain(3));
     }
 
     // ============ Tests for getBlockBits ============
@@ -368,6 +388,20 @@ public class MVBlockStoreTest {
                              .build();
             store.put(new HashedCertifiedBlock(digestAlgorithm, CertifiedBlock.newBuilder().setBlock(block).build()));
         }
+    }
+
+    private void reconfiguration(int height, int lastReconfig) {
+        var block = Block.newBuilder()
+                         .setHeader(Header.newBuilder().setHeight(height).setLastReconfig(lastReconfig))
+                         .setReconfigure(Reconfigure.getDefaultInstance())
+                         .build();
+        store.put(new HashedCertifiedBlock(digestAlgorithm, CertifiedBlock.newBuilder().setBlock(block).build()));
+    }
+
+    private List<Long> viewChain(int from) {
+        var heights = new ArrayList<Long>();
+        store.viewChainFrom(ULong.valueOf(from), ULong.valueOf(0)).forEachRemaining(h -> heights.add(h.longValue()));
+        return heights;
     }
 
     private List<Long> fetched(int from, int to, boolean lowestFirst) {

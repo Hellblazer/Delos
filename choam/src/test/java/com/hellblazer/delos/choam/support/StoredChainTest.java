@@ -34,11 +34,14 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -328,11 +331,11 @@ public class StoredChainTest {
                 broken.add("write " + write + ", in the put of " + putting[0].height() + ": " + t.getMessage());
             }
         };
-        written.openMap("BLOCKS", new Committing.Builder<>(commit));
-        written.openMap("HASHES", new Committing.Builder<ULong, Digest>(commit).valueType(new DigestType()));
-        written.openMap("HASH_TO_HEIGHT", new Committing.Builder<Digest, ULong>(commit).keyType(new DigestType()));
-        written.openMap("CERTIFICATIONS", new Committing.Builder<>(commit));
-        written.openMap("VIEW_CHAIN", new Committing.Builder<>(commit));
+        written.openMap("BLOCKS", new Watched.Builder<>(commit));
+        written.openMap("HASHES", new Watched.Builder<ULong, Digest>(commit).valueType(new DigestType()));
+        written.openMap("HASH_TO_HEIGHT", new Watched.Builder<Digest, ULong>(commit).keyType(new DigestType()));
+        written.openMap("CERTIFICATIONS", new Watched.Builder<>(commit));
+        written.openMap("VIEW_CHAIN", new Watched.Builder<>(commit));
         var writing = new MVBlockStore(DIGEST, written);
         for (var block : blocks) {
             putting[0] = block;
@@ -343,6 +346,18 @@ public class StoredChainTest {
         assertEquals(List.of(), broken);
         // four writes of each block, and one more of each view
         assertEquals(4 * blocks.size() + 2, writes.get());
+    }
+
+    @Test
+    public void aCheckpointThatIsNotStoredTakesNothingFromABlockBeingPut() throws Exception {
+        aFailureOfAnotherThreadDuringAPut(
+        other -> other.putCheckpoint(ULong.valueOf(9), new File(directory, "none"),
+                                     Checkpoint.newBuilder().setSegmentSize(8).setCount(1).build()));
+    }
+
+    @Test
+    public void aCheckpointChainThatDoesNotValidateTakesNothingFromABlockBeingPut() throws Exception {
+        aFailureOfAnotherThreadDuringAPut(other -> other.validateCheckpointChain(ULong.valueOf(99)));
     }
 
     @Test
@@ -494,6 +509,60 @@ public class StoredChainTest {
         return restored;
     }
 
+    /**
+     * Another thread fails at its work on the store between two writes of a put, and the member is then started from the
+     * file
+     */
+    private void aFailureOfAnotherThreadDuringAPut(Consumer<MVBlockStore> failing) throws Exception {
+        genesis();
+        var genesis = head;
+        var block = executions(1);
+
+        var file = new File(directory, "blocks");
+        var written = new MVStore.Builder().fileName(file.getPath()).open();
+        new MVBlockStore(DIGEST, written); // the maps, as a member creates them
+        written.close();
+        written = new MVStore.Builder().fileName(file.getPath()).open();
+        written.setAutoCommitDelay(0);
+        var other = new AtomicReference<Runnable>();
+        var failure = new AtomicReference<Throwable>();
+        written.openMap("CERTIFICATIONS", new Watched.Builder<>(() -> {
+            var meanwhile = other.getAndSet(null);
+            if (meanwhile == null) {
+                return;
+            }
+            var thread = Thread.ofPlatform().start(() -> {
+                try {
+                    meanwhile.run();
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            });
+            try {
+                assertTrue(thread.join(Duration.ofSeconds(10)), "the other thread is held up");
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }));
+        var writing = new MVBlockStore(DIGEST, written);
+        writing.put(genesis);
+        other.set(() -> failing.accept(writing));
+        writing.put(block);
+        written.close();
+
+        assertNotNull(failure.get(), "the other thread did not fail");
+        var opened = new MVStore.Builder().fileName(file.getPath()).open();
+        try {
+            var found = new MVBlockStore(DIGEST, opened);
+            assertTrue(new StoredChain(found, executor, new CheckpointManagerImpl(found, params), chain, DIGEST,
+                                       DIGEST.getOrigin()).restore());
+            assertEquals(block.hash, chain.getHead().hash);
+            assertEquals(block.certifiedBlock, found.getCertifiedBlock(block.height()));
+        } finally {
+            opened.close();
+        }
+    }
+
     /** Start a member from a copy of the file, while the put of the block is under way */
     private void startFrom(File file, HashedCertifiedBlock putting) throws Exception {
         var copy = new File(directory, "copy");
@@ -531,10 +600,10 @@ public class StoredChainTest {
     }
 
     /** A map after each write of which something happens */
-    private static class Committing<K, V> extends MVMap<K, V> {
+    private static class Watched<K, V> extends MVMap<K, V> {
         private final Runnable written;
 
-        private Committing(Map<String, Object> config, DataType<K> keys, DataType<V> values, Runnable written) {
+        private Watched(Map<String, Object> config, DataType<K> keys, DataType<V> values, Runnable written) {
             super(config, keys, values);
             this.written = written;
         }
@@ -555,7 +624,7 @@ public class StoredChainTest {
 
             @Override
             protected MVMap<K, V> create(Map<String, Object> config) {
-                return new Committing<>(config, getKeyType(), getValueType(), written);
+                return new Watched<>(config, getKeyType(), getValueType(), written);
             }
         }
     }
