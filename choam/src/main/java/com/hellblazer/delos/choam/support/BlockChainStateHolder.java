@@ -12,6 +12,8 @@ import com.hellblazer.delos.choam.support.BoundedPriorityBlockingQueue;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock.NullBlock;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 
+import org.joou.ULong;
+
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -68,6 +70,8 @@ public class BlockChainStateHolder {
      * Pending block queue: blocks waiting to be processed, bounded for DoS protection.
      */
     private final BoundedPriorityBlockingQueue<HashedCertifiedBlock> pending;
+
+    private volatile ULong joiningFrom;
 
     /**
      * Head lock: protects multi-step blockchain operations.
@@ -178,23 +182,24 @@ public class BlockChainStateHolder {
     }
 
     /**
-     * Add a block to the pending queue (non-blocking). When the queue is full, what it gives up depends on the node. One
-     * which has applied nothing takes its anchor from the queue, and keeps the newest blocks. One which is applying
-     * blocks needs the lowest it holds, and only gives up blocks it already has.
+     * Add a block to the pending queue (non-blocking). A full queue first gives up the blocks this node already has, or
+     * is about to join from, and then the highest. The lowest are those needed next, and anyone can make up a high one.
      *
      * @param block the block to add
      * @return true if added, false if there is no room for it
      */
     public boolean addPending(HashedCertifiedBlock block) {
         var applied = head.get();
-        if (applied == null) {
-            return pending.offer(block);
-        }
-        var height = applied.height();
-        if (height == null) {
-            return pending.offerDisplacingLeast(block);
-        }
-        return pending.offerDiscarding(block, b -> b.height().compareTo(height) <= 0);
+        var height = applied == null || applied.height() == null ? joiningFrom : applied.height();
+        return pending.offerDisplacingGreatest(block, b -> height != null && b.height().compareTo(height) <= 0);
+    }
+
+    /**
+     * This node, which has applied nothing yet, is joining from the block of this height, and needs only those above it
+     * from the pending queue.
+     */
+    public void joiningFrom(ULong height) {
+        joiningFrom = height;
     }
 
     /**

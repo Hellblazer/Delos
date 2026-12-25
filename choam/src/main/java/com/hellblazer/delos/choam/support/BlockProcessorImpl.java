@@ -6,6 +6,7 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.choam.BlockProcessor;
 import com.hellblazer.delos.choam.Parameters;
 import org.joou.ULong;
@@ -20,6 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Default implementation of BlockProcessor for CHOAM consensus.
@@ -49,6 +51,7 @@ public class BlockProcessorImpl implements BlockProcessor {
     private volatile Thread linear;
     private volatile Consumer<StallDetectedEvent> stallListener;
     private volatile BooleanSupplier idle = () -> false;
+    private volatile Supplier<HashedCertifiedBlock> replay = () -> null;
 
     public BlockProcessorImpl(BoundedPriorityBlockingQueue<HashedCertifiedBlock> pending,
                              AtomicBoolean started, Parameters params,
@@ -77,6 +80,11 @@ public class BlockProcessorImpl implements BlockProcessor {
     @Override
     public void setIdleCheck(BooleanSupplier idle) {
         this.idle = Objects.requireNonNull(idle);
+    }
+
+    @Override
+    public void setReplay(Supplier<HashedCertifiedBlock> replay) {
+        this.replay = Objects.requireNonNull(replay);
     }
 
     @Override
@@ -138,11 +146,17 @@ public class BlockProcessorImpl implements BlockProcessor {
     private void consumer() {
         int waits = 0;
         boolean waiting = false; // the queue holds only blocks above the next height
+        Digest refused = null; // the stored block that did not advance the head
         try {
             while (started.get()) {
                 HashedCertifiedBlock next = null;
                 try {
-                    next = pending.poll(500, TimeUnit.MILLISECONDS);
+                    next = replay.get();
+                    if (next == null || next.hash.equals(refused)) {
+                        next = pending.poll(500, TimeUnit.MILLISECONDS);
+                    } else {
+                        refused = next.hash; // unless it advances the head, after which another is next
+                    }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     if (!started.get()) {

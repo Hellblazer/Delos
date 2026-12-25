@@ -138,6 +138,7 @@ public class CHOAM implements ConsensusEngine {
         // Register for stall detection events
         blockProcessor.setStallListener(this::handleStallDetected);
         blockProcessor.setIdleCheck(this::noBlockIsDue);
+        blockProcessor.setReplay(this::nextStored);
 
         rotateViewKeys();
         var bContext = new DelegatedContext<>(params.context());
@@ -782,6 +783,11 @@ public class CHOAM implements ConsensusEngine {
                 }
             }
         } else if (view != null && nlc.compareTo(view) > 0) {
+            if (nlc.compareTo(h.height()) <= 0 || nlc.compareTo(next.height()) >= 0) {
+                log.warn("Dropping block of a view that cannot be: {} hash: {} height: {} view @ {} current: {} on: {}",
+                         next.block.getBodyCase(), next.hash, next.height(), nlc, h.height(), params.member().getId());
+                return null;
+            }
             // Later view - wait for reconfiguration
             log.trace("Wait for reconfiguration @ {} block: {} hash: {} height: {} current: {} on: {}",
                       next.block.getHeader().getLastReconfig(), next.block.getBodyCase(), next.hash, next.height(),
@@ -793,6 +799,16 @@ public class CHOAM implements ConsensusEngine {
         }
 
         return null;
+    }
+
+    /**
+     * @return the block after the head if it is in the store, or null. A node that has joined fetched the chain up to
+     * the block it joined from, and has yet to apply it.
+     */
+    private HashedCertifiedBlock nextStored() {
+        var height = currentHeight();
+        var next = store.getCertifiedBlock(height == null ? ULong.valueOf(0) : height.add(1));
+        return next == null ? null : new HashedCertifiedBlock(params.digestAlgorithm(), next);
     }
 
     /**
@@ -870,7 +886,14 @@ public class CHOAM implements ConsensusEngine {
                                  .build();
     }
 
+    /**
+     * @return the blocks asked for that this node holds. None before it has applied any: what a joining node has in its
+     * store is not yet known to be the chain, and it cannot say what the members hold.
+     */
     public Blocks fetchBlocks(BlockReplication rep) {
+        if (currentHeight() == null) {
+            return Blocks.getDefaultInstance();
+        }
         BloomFilter<ULong> bff = BloomFilter.from(rep.getBlocksBff());
         Blocks.Builder blocks = Blocks.newBuilder();
         store.fetchBlocks(bff, blocks, 100, ULong.valueOf(rep.getFrom()), ULong.valueOf(rep.getTo()));
@@ -878,6 +901,9 @@ public class CHOAM implements ConsensusEngine {
     }
 
     public Blocks fetchViewChain(BlockReplication rep) {
+        if (currentHeight() == null) {
+            return Blocks.getDefaultInstance();
+        }
         BloomFilter<ULong> bff = BloomFilter.from(rep.getBlocksBff());
         Blocks.Builder blocks = Blocks.newBuilder();
         store.fetchViewChain(bff, blocks, 100, ULong.valueOf(rep.getFrom()), ULong.valueOf(rep.getTo()));
@@ -996,7 +1022,8 @@ public class CHOAM implements ConsensusEngine {
                  params.member().getId());
         cancelSynchronization();
         cancelBootstrap();
-        var attempt = new JoinAttempt(params, store, comm, scheduler, this::committeeOf);
+        var attempt = new JoinAttempt(params, store, comm, scheduler, this::committeeOf,
+                                      elected -> blockChainState.joiningFrom(elected.height()));
         var bootstrap = attempt.join();
         asyncOperationState.getFutureBootstrapRef().set(bootstrap);
         bootstrap.whenComplete((_, t) -> {

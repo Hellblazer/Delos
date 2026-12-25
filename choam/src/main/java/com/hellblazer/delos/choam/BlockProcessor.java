@@ -12,6 +12,7 @@ import org.joou.ULong;
 
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Manages block processing, validation, and consumption for the CHOAM consensus protocol.
@@ -114,4 +115,11 @@ public interface BlockProcessor {
      * @param idle true while an empty queue is what this node should expect
      */
     void setIdleCheck(BooleanSupplier idle);
+
+    /**
+     * Say where to find blocks this node already has. They are taken before those of the queue.
+     *
+     * @param replay answers the block after the head, or null if there is none
+     */
+    void setReplay(Supplier<HashedCertifiedBlock> replay);
 }

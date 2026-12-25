@@ -19,6 +19,7 @@ import org.joou.ULong;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -34,18 +35,24 @@ public class JoinAttempt {
     private final ScheduledExecutorService                  scheduler;
     private final Function<Reconfigure, Committee>          committees;
     private final AnchorElection                            election;
+    private final Consumer<HashedCertifiedBlock>            onElected;
     private       HashedCertifiedBlock                      anchor;
     private       Bootstrapper                              bootstrapper;
     private       ChainCertifier                            certifier;
     private       boolean                                   abandoned = false;
 
+    /**
+     * @param onElected told of the block elected to join from
+     */
     public JoinAttempt(Parameters params, BlockStore store, CommonCommunications<Terminal, Concierge> comms,
-                       ScheduledExecutorService scheduler, Function<Reconfigure, Committee> committees) {
+                       ScheduledExecutorService scheduler, Function<Reconfigure, Committee> committees,
+                       Consumer<HashedCertifiedBlock> onElected) {
         this.params = params;
         this.store = store;
         this.comms = comms;
         this.scheduler = scheduler;
         this.committees = committees;
+        this.onElected = onElected;
         var genesis = store.getCertifiedBlock(ULong.valueOf(0));
         election = new AnchorElection(
         genesis == null ? null : new HashedCertifiedBlock(params.digestAlgorithm(), genesis), params, comms, scheduler);
@@ -81,6 +88,7 @@ public class JoinAttempt {
             return CompletableFuture.failedFuture(new CancellationException("Join abandoned"));
         }
         anchor = elected;
+        onElected.accept(elected);
         certifier = new ChainCertifier(anchor, params, store, comms, scheduler, committees);
         bootstrapper = new Bootstrapper(anchor, params, store, comms, scheduler);
         return bootstrapper.synchronize().thenCompose(certifier::certify);
