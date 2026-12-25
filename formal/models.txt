@@ -27,9 +27,13 @@ recovery/NextCommittee      NextTwoFaulty          GenuineKeys
 # These two show that a full slate, and a split vote, are reached
 recovery/NextCommittee      NextReachFull          NeverFull
 recovery/NextCommittee      NextReachSplit         NeverSplit
-# Without fairness, that is with no promise that a step which stays possible is ever taken
-recovery/CrashRecovery      Unfair                 CatchUp
-recovery/CommitteeRestart   CommitteeUnfair        GoesOn
+# Each leaves out one fairness condition, that is one step that need not ever be taken though it stays possible
+recovery/CrashRecoveryFairness  CrashWithoutReturn  CatchUp
+recovery/CrashRecoveryFairness  CrashWithoutFetch  CatchUp
+recovery/CommitteeRestart   CommitteeWithoutEndView  GoesOn
+recovery/CommitteeRestart   CommitteeWithoutNewView  GoesOn
+recovery/CommitteeRestart   CommitteeWithoutStart  GoesOn
+recovery/CommitteeRestart   CommitteeWithoutFetch  GoesOn
 # A reply that leaves before its record is synced
 recovery/SignedNotes        NotesSendFirstDurable  DurableBeforeSend
 recovery/CommitteeRestart   CommitteeFiveAny       holds

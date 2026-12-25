@@ -27,7 +27,7 @@ CatchUp requires eventually reaching 2. Weak fairness of Return excludes permane
 
 ## Replay
 
-`./mvnw -Ptla -pl formal verify` runs both configurations, and Unfair, which has no fairness at all, with TLA+ tools 1.7.4 (TLC 2.19) and gets the same results. The state counts of the two are the same as well, see [the guide](../README.md). The commands below are those of the archived runs, which used TLC 2.16.
+`./mvnw -Ptla -pl formal verify` runs both configurations with TLA+ tools 1.7.4 (TLC 2.19) and gets the same results. The state counts of the two are the same as well, see [the guide](../README.md). The commands below are those of the archived runs, which used TLC 2.16.
 
 Use a JDK and set TLA_JAR to the absolute path of tla2tools.jar. From this directory run each command separately. The historical violation is expected.
 
@@ -36,7 +36,9 @@ java -Xmx256m -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC -workers 1 -seed 5 -fp 
 java -Xmx256m -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC -workers 1 -seed 5 -fp 0 -dump Repaired.states -config Repaired.cfg CrashRecovery
 ```
 
-For the fairness control, copy the module and Repaired.cfg to a temporary directory. Remove only the final conjunct `/\ WF_vars(Fetch)` from Spec in that copy. Repeat the repaired command without the dump option.
+CrashWithoutReturn and CrashWithoutFetch leave out one of the two fairness conditions, and each violates CatchUp. Fairness of Return stands for a holder that comes back, and that of Fetch for the timer that asks again and a network that delivers in the end.
+
+For the archived fairness control, copy the module and Repaired.cfg to a temporary directory. Remove only the final conjunct `/\ WF_vars(Fetch)` from Spec in that copy. Repeat the repaired command without the dump option.
 
 | 2026-12-25 run | Exit | Generated / distinct | CatchUp |
 |---|---:|---:|---|
@@ -81,12 +83,14 @@ The loss of synced entries is assumed to be noticed. The model has no units or v
 | CommitteeFour | 4 members, any of them ahead, up to 1 without its records or store | OneChain and GoesOn hold |
 | CommitteeFive | 5 members, one of them ahead, up to 1 without its records or store | OneChain and GoesOn hold |
 | CommitteeFiveAny | 5 members, any of them ahead, up to 1 without its records or store | OneChain holds. GoesOn is not checked here, as it takes a minute |
-| CommitteeUnfair | as CommitteeFour, without fairness | GoesOn is violated |
+| CommitteeWithoutEndView, -NewView, -Start, -Fetch | as CommitteeFour, and that one step need not ever be taken | GoesOn is violated by each |
 | CommitteeTwoLost | up to 2 without them, which take no seat | OneChain holds, and progress is not claimed |
 | CommitteeOneReseated | 1 without them votes all the same | OneChain holds |
 | CommitteeTwoReseated | 2 without them vote all the same | OneChain is violated |
 | CommitteeGivesUp | a member stops asking once enough others had no block (before 0.5.2) | GoesOn is violated, two members on each side of the change |
 | CommitteeNoQuorum | up to 2 without them, no condition on the start | GoesOn is violated: fewer than a quorum can sign |
+
+GoesOn needs four steps to be taken in the end. Start is an operator or a supervisor that starts the member again. Fetch is the timer that asks again, and a network that delivers in the end. EndView and NewView are members that keep sending their signatures until a quorum has them.
 
 GoesOn is claimed only for starts with a holder of block 1 or a quorum that can still sign it, and with a quorum of the new committee that has its records. ADR-0019 gives the same limit.
 

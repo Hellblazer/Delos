@@ -78,6 +78,15 @@ Next == \/ \E m \in Members : Start(m) \/ Fetch(m) \/ GiveUp(m)
 Spec == /\ Init /\ [][Next]_vars /\ WF_vars(EndView) /\ WF_vars(NewView)
         /\ \A m \in Members : WF_vars(Start(m)) /\ WF_vars(Fetch(m))
 
+\* Each of these leaves out one condition of Spec, to show that GoesOn needs it.
+Starts == \A m \in Members : WF_vars(Start(m))
+Fetches == \A m \in Members : WF_vars(Fetch(m))
+Steps == Init /\ [][Next]_vars
+WithoutEndView == Steps /\ WF_vars(NewView) /\ Starts /\ Fetches
+WithoutNewView == Steps /\ WF_vars(EndView) /\ Starts /\ Fetches
+WithoutStart == Steps /\ WF_vars(EndView) /\ WF_vars(NewView) /\ Fetches
+WithoutFetch == Steps /\ WF_vars(EndView) /\ WF_vars(NewView) /\ Starts
+
 TypeOK == /\ block \in [Members -> {"none", "V", "W"}] /\ up \subseteq Members
           /\ top \subseteq Members /\ asking \subseteq Members
 \* V was certified before the stop, whether or not a holder is left.
