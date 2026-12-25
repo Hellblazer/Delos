@@ -206,6 +206,33 @@ public class SilentMemberTest {
         assertTrue(views.stream().allMatch(v -> v.getCurrentViewId().equals(before)), "another view");
     }
 
+    /** A view change can remove a member while an exchange with it fails */
+    @Test
+    public void anAccusationWaitsForAViewChange() throws Exception {
+        start(4, Duration.ofMillis(100));
+        var view = views.getFirst();
+        var gone = view.getContext().getMember(members.get(2).getId());
+        int ring = 0;
+        while (gone.isDisabled(ring)) {
+            ring++;
+        }
+        var on = ring;
+        var accusing = Thread.ofPlatform().unstarted(() -> view.accuse(gone, on, new IllegalStateException("late")));
+        view.viewChange(() -> {
+            accusing.start();
+            try {
+                accusing.join(1_000);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            view.remove(gone.getId());
+        });
+        accusing.join(10_000);
+        assertFalse(accusing.isAlive(), "still accusing");
+        assertFalse(gone.isAccused(), "accused a member that the view change removed");
+        assertFalse(view.awaitsRebuttal(gone), "timer for a removed member");
+    }
+
     /** An exchange can end after its member was shunned or removed, or after the view it began in */
     @Test
     public void anExchangeThatFailsLateAccusesNobody() throws Exception {

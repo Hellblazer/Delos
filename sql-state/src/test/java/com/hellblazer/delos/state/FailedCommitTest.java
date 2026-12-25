@@ -55,7 +55,7 @@ public class FailedCommitTest {
             statement.execute("create table t (id int primary key)");
             statement.execute("insert into t values (1)");
         }
-        empty.commit();
+        // the row is not committed yet
         empty.getSession().getDatabase().shutdownImmediately();
 
         assertThrows(IllegalStateException.class, empty::commit);

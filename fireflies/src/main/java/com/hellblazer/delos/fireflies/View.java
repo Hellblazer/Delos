@@ -633,7 +633,7 @@ public class View {
      * @return CompletableFuture completing with true if member was shunned, false if already shunned or not found
      */
     public CompletableFuture<Boolean> shun(Digest memberId) {
-        return CompletableFuture.supplyAsync(() -> {
+        return CompletableFuture.supplyAsync(() -> stable(() -> {
             if (shunned.contains(memberId)) {
                 log.debug("Member already shunned: {} on: {}", memberId, node.getId());
                 return false;
@@ -643,10 +643,10 @@ public class View {
                 log.debug("Member not found for shunning: {} on: {}", memberId, node.getId());
                 return false;
             }
-            stable(() -> gc(member));
+            gc(member);
             log.info("Shunned member: {} on: {}", memberId, node.getId());
             return true;
-        }, scheduler);
+        }), scheduler);
     }
 
     boolean hasMajorityObservations(boolean bootstrap) {
