@@ -6,6 +6,8 @@
  */
 package com.hellblazer.delos.stereotomy;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.hellblazer.delos.cryptography.*;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.cryptography.cert.BcX500NameDnImpl;
@@ -58,6 +60,9 @@ public class StereotomyImpl implements Stereotomy {
     final                KERL.AppendKERL    kerl;
     private final        SecureRandom       entropy;
     private final        StereotomyKeyStore keyStore;
+    // One for all handles of an identifier, as they share its keys and its rotation that is not confirmed. An entry goes
+    // when the last of the handles has
+    private final        Cache<Identifier, ReentrantLock> locks = Caffeine.newBuilder().weakValues().build();
 
     public StereotomyImpl(StereotomyKeyStore keyStore, KERL.AppendKERL kerl, SecureRandom entropy) {
         this(keyStore, kerl, entropy, new ProtobufEventFactory());
@@ -596,10 +601,11 @@ public class StereotomyImpl implements Stereotomy {
 
     private class ControlledIdentifierImpl<D extends Identifier> extends BoundControllableIdentifier<D>
     implements ControlledIdentifier<D> {
-        private final ReentrantLock stateLock = new ReentrantLock();
+        private final ReentrantLock stateLock;
 
         public ControlledIdentifierImpl(KeyState state) {
             super(state);
+            stateLock = state == null ? new ReentrantLock() : locks.get(state.getIdentifier(), _ -> new ReentrantLock());
         }
 
         @Override

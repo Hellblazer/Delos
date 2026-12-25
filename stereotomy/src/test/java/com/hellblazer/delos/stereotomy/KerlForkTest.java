@@ -451,6 +451,57 @@ public class KerlForkTest {
         assertEquals(before + 1, replica.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
     }
 
+    /** The end of a rotation by one handle does not take away the rotation of another that is not confirmed yet */
+    @Test
+    public void twoHandlesDoNotLoseAnUnconfirmedRotation() throws Exception {
+        var replica = new MemKERL(DigestAlgorithm.DEFAULT);
+        var file = new java.io.File(keys, "keys");
+        var other = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var between = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                replica.append(event);
+                if (Thread.currentThread() == other.get() && event.getSequenceNumber().intValue() == 2) {
+                    throw new IllegalStateException("too few replicas");
+                }
+                var state = super.append(event);
+                var next = between.getAndSet(null);
+                if (next != null) {
+                    next.run();
+                }
+                return state;
+            }
+        };
+        var stereotomy = new StereotomyImpl(keyStore(file), kerl, entropy);
+        var owner = stereotomy.newIdentifier();
+        var second = stereotomy.controlOf(owner.getIdentifier());
+        other.set(new Thread(() -> {
+            second.rotate(sealing("second"));
+        }));
+        other.get().setUncaughtExceptionHandler((_, _) -> {
+        });
+        // the first rotation is in the log, and its handle has not gone on yet
+        between.set(() -> {
+            other.get().start();
+            try {
+                other.get().join(1_000);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        owner.rotate(sealing("first"));
+        other.get().join(10_000);
+        assertEquals(2, replica.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
+        assertEquals(1, kerl.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
+
+        other.set(null);
+        new StereotomyImpl(keyStore(file), kerl, entropy).controlOf(owner.getIdentifier())
+                                                         .seal(InteractionSpecification.newBuilder());
+        assertEquals(3, kerl.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
+        assertEquals(kerl.getKeyState(owner.getIdentifier()), replica.getKeyState(owner.getIdentifier()));
+    }
+
     private static RotationSpecification.Builder sealing(String content) {
         return RotationSpecification.newBuilder()
                                     .addAllSeals(List.of(Seal.DigestSeal.construct(DigestAlgorithm.DEFAULT.digest(content))));
