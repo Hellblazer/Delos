@@ -7,19 +7,18 @@
 package com.hellblazer.delos.choam.support;
 
 import com.google.protobuf.Message;
+import com.hellblazer.delos.choam.proto.Assemble;
 import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.proto.Checkpoint;
+import com.hellblazer.delos.choam.proto.Executions;
 import com.hellblazer.delos.choam.proto.Genesis;
 import com.hellblazer.delos.choam.proto.Header;
+import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.delos.cryptography.proto.Digeste;
 import org.joou.ULong;
 import org.joou.Unsigned;
-
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.List;
 
 public class HashedBlock implements Comparable<HashedBlock> {
     public final Block  block;
@@ -49,7 +48,7 @@ public class HashedBlock implements Comparable<HashedBlock> {
                      .setLastReconfigHash(lastReconfigHash.toDigeste())
                      .setHeight(height.longValue())
                      .setPrevious(previous.toDigeste())
-                     .setBodyHash(digestAlgorithm.digest(body.toByteString().asReadOnlyByteBufferList()).toDigeste())
+                     .setBodyHash(hashBody(withBody(body), digestAlgorithm).toDigeste())
                      .build();
     }
 
@@ -62,59 +61,32 @@ public class HashedBlock implements Comparable<HashedBlock> {
         return algo.digest(header.toByteString());
     }
 
-    /**
-     * Whether the body of the block is the one that its header names.
-     * <p>
-     * The header of a genesis block made by an earlier build names the hash of the initial view only. It says nothing of
-     * the initialization transactions, and the chains that have such a block keep it, so this accepts either. Which of
-     * the two a header names is for its founders to say, since they sign it.
-     */
+    /** Whether the block has a body, and it is the one that its header names */
     public static boolean hasOwnBody(Block block, DigestAlgorithm algo) {
         // The name is not parsed: it need not be a digest
-        var named = block.getHeader().getBodyHash();
-        if (block.hasGenesis()) {
-            var genesis = block.getGenesis();
-            // The bytes of a view can parse as a genesis body, with the hash that an earlier build names for the view.
-            // Such a body has no initial view.
-            return genesis.hasInitialView() && (hashBody(block, algo).toDigeste().equals(named) || hasInitialView(
-            genesis, named, algo));
-        }
-        return hashBody(block, algo).toDigeste().equals(named);
+        return block.getBodyCase() != Block.BodyCase.BODY_NOT_SET && hashBody(block, algo).toDigeste()
+                                                                                          .equals(block.getHeader()
+                                                                                                       .getBodyHash());
     }
 
-    private static boolean hasInitialView(Genesis genesis, Digeste named, DigestAlgorithm algo) {
-        var view = genesis.getInitialView();
-        // The bytes of a genesis body can parse as a view, with the hash that a header names for the body. They leave
-        // unknown fields, and the view of an earlier build has none.
-        return view.getUnknownFields().asMap().isEmpty() && algo.digest(view.toByteString()).toDigeste().equals(named);
-    }
-
-    /** The hash that the header of the block names as that of its body. See {@link #hasOwnBody} for genesis blocks */
+    /**
+     * The hash that the header of the block names as that of its body: of all of the block but the header. That includes
+     * which kind of body it is. The bytes of one kind can parse as another, and the certifications cover the header only.
+     */
     public static Digest hashBody(Block block, DigestAlgorithm algo) {
-        List<ByteBuffer> buffers = new ArrayList<>();
-        switch (block.getBodyCase()) {
-        case BODY_NOT_SET:
-            break;
-        case ASSEMBLE:
-            buffers.addAll(block.getAssemble().toByteString().asReadOnlyByteBufferList());
-            break;
-        case CHECKPOINT:
-            buffers.addAll(block.getCheckpoint().toByteString().asReadOnlyByteBufferList());
-            break;
-        case EXECUTIONS:
-            buffers.addAll(block.getExecutions().toByteString().asReadOnlyByteBufferList());
-            break;
-        case GENESIS:
-            buffers.addAll(block.getGenesis().toByteString().asReadOnlyByteBufferList());
-            break;
-        case RECONFIGURE:
-            buffers.addAll(block.getReconfigure().toByteString().asReadOnlyByteBufferList());
-            break;
-        default:
-            break;
+        return algo.digest(block.toBuilder().clearHeader().build().toByteString().asReadOnlyByteBufferList());
+    }
 
-        }
-        return algo.digest(buffers);
+    private static Block withBody(Message body) {
+        var block = Block.newBuilder();
+        return (switch (body) {
+            case Genesis genesis -> block.setGenesis(genesis);
+            case Reconfigure reconfigure -> block.setReconfigure(reconfigure);
+            case Checkpoint checkpoint -> block.setCheckpoint(checkpoint);
+            case Executions executions -> block.setExecutions(executions);
+            case Assemble assemble -> block.setAssemble(assemble);
+            default -> throw new IllegalArgumentException("Not the body of a block: " + body.getClass());
+        }).build();
     }
 
     public static ULong height(Block block) {
