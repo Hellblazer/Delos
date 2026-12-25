@@ -158,6 +158,7 @@ public class MissedBlocks {
                                       .setFrom(height.longValue() + window)
                                       .setTo(height.longValue() + 1)
                                       .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
+                                      .setLowestFirst(true) // the block after the head is of use without the rest
                                       .build();
         new SliceIterator<>("Missed blocks[%s]".formatted(self), params.member(), sample, comm, scheduler).iterate(
         link -> link.fetchBlocks(request), (reply, _, _, _) -> !adopt(reply), () -> nothingFound(height),

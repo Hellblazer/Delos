@@ -1194,7 +1194,7 @@ public class JoinerResynchronizationTest {
                 BloomFilter<ULong> have = BloomFilter.from(request.getBlocksBff());
                 var blocks = Blocks.newBuilder();
                 memberStore.fetchBlocks(have, blocks, 100, ULong.valueOf(request.getFrom()),
-                                        ULong.valueOf(request.getTo()));
+                                        ULong.valueOf(request.getTo()), request.getLowestFirst());
                 return done(faulty, serveBlocks.apply(blocks.build()));
             }
 
