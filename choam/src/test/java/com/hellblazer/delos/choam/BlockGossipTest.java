@@ -124,7 +124,7 @@ public class BlockGossipTest {
     }
 
     private void receive(ByteString content) {
-        buffer.receive(List.of(AgedMessage.newBuilder().setContent(content).build()));
+        buffer.receive(List.of(AgedMessage.newBuilder().setContent(content).build()), ALGO.getOrigin());
     }
 
     /** What the node sends to a member that has nothing */

@@ -204,6 +204,8 @@ public final class LifoBlockingLimiter<ContextT> implements Limiter<ContextT> {
         try {
             synchronized (lock) {
                 backlog.addFirst(event);
+                // a permit may have been released since, by one that found nobody waiting
+                unblock();
             }
 
             if (!event.await(timeout, TimeUnit.MILLISECONDS)) {

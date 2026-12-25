@@ -21,6 +21,17 @@ public class AIMDLimitTest {
     }
 
     @Test
+    public void staysAtTheMaximum() {
+        AIMDLimit limiter = AIMDLimit.newBuilder().initialLimit(18).minLimit(1).maxLimit(20).build();
+        for (int i = 0; i < 5; i++) {
+            limiter.onSample(0, TimeUnit.MILLISECONDS.toNanos(1), 20, false);
+        }
+        assertEquals(20, limiter.getLimit());
+        limiter.onSample(0, 0, 0, true);
+        assertEquals(18, limiter.getLimit());
+    }
+
+    @Test
     public void decreaseOnDrops() {
         AIMDLimit limiter = AIMDLimit.newBuilder().initialLimit(30).build();
         limiter.onSample(0, 0, 0, true);

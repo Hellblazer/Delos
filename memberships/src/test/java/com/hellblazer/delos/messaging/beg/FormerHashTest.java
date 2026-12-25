@@ -141,11 +141,36 @@ public class FormerHashTest {
         return buffer(adapter, 100, 0.0000125);
     }
 
+    /** One that floods the buffer uses up its own share of it */
+    @Test
+    public void aFullBufferDropsTheOldestOfTheOneThatBroughtTheMost() {
+        var honest = DigestAlgorithm.DEFAULT.digest("honest");
+        var flooding = DigestAlgorithm.DEFAULT.digest("flooding");
+        var buffer = buffer(present(), 100, 0.0000125);
+        receive(buffer, honest, "a:1", "a:2");
+        buffer.tick();
+        for (int i = 0; i < 5; i++) {
+            var round = i;
+            receive(buffer, flooding, IntStream.range(0, 90).mapToObj(m -> round + ":" + m).toArray(String[]::new));
+            assertTrue(buffer.size() <= 100, "holds " + buffer.size());
+            buffer.tick();
+        }
+        var held = sent(buffer, buffer(present(), 100, 0.0000125));
+        assertEquals(100, held.size());
+        assertTrue(held.containsAll(List.of("a:1", "a:2")));
+        assertEquals(90, held.stream().filter(m -> m.startsWith("4:")).count());
+        assertEquals(8, held.stream().filter(m -> m.startsWith("3:")).count());
+    }
+
     private static void receive(MessageBuffer buffer, String... messages) {
+        receive(buffer, ID, messages);
+    }
+
+    private static void receive(MessageBuffer buffer, Digest from, String... messages) {
         buffer.receive(List.of(messages)
                            .stream()
                            .map(m -> AgedMessage.newBuilder().setContent(ByteString.copyFromUtf8(m)).build())
-                           .toList());
+                           .toList(), from);
     }
 
     private static List<String> sent(MessageBuffer from, MessageBuffer to) {

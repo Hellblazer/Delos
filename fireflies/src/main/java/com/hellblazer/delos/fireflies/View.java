@@ -1462,9 +1462,12 @@ public class View {
             }
             awaitHalf(underWay.values());
         } finally {
-            // Tick MUST run on every gossip iteration to advance round timers
-            tick();
-            schedule(duration);
+            // Tick MUST run on every gossip iteration to advance round timers, and the next one follows whatever happens
+            try {
+                tick();
+            } finally {
+                schedule(duration);
+            }
         }
     }
 

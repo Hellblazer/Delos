@@ -42,6 +42,11 @@ public class StandardEpProvider implements EndpointProvider {
     }
 
     @Override
+    public String endpointFor(Member to) {
+        return resolver.apply(to);
+    }
+
+    @Override
     public String getAlias() {
         return "node";
     }

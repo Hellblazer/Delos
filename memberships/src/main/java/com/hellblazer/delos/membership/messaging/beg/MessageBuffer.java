@@ -79,10 +79,11 @@ public class MessageBuffer {
      *
      * @param formerHash the hash by which members of an earlier build know the message, or null. It is computed when a
      *                   filter needs it, and so not for a duplicate
+     * @param from       the member that brought the message first, which need not be its source
      */
-    record State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg, AtomicInteger age) {
-        State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg) {
-            this(hash, formerHash, msg, new AtomicInteger(msg.getAge()));
+    record State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg, AtomicInteger age, Digest from) {
+        State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg, Digest from) {
+            this(hash, formerHash, msg, new AtomicInteger(msg.getAge()), from);
         }
 
         /**
@@ -155,7 +156,10 @@ public class MessageBuffer {
         return biff;
     }
 
-    public void receive(List<AgedMessage> messages) {
+    /**
+     * @param from the member that brings the messages
+     */
+    public void receive(List<AgedMessage> messages, Digest from) {
         if (messages.isEmpty()) {
             return;
         }
@@ -209,7 +213,7 @@ public class MessageBuffer {
                             return true;
                         })
                         // Create state with hash
-                        .map(this::stateOf)
+                        .map(am -> stateOf(am, from))
                         // Insert-first dedup using putIfAbsent (Delos-l1bl)
                         .filter(s -> {
                             var existing = state.putIfAbsent(s.hash, s);
@@ -284,10 +288,10 @@ public class MessageBuffer {
         return true;
     }
 
-    private State stateOf(AgedMessage message) {
+    private State stateOf(AgedMessage message, Digest from) {
         var content = message.getContent();
         return new State(adapter.hasher().apply(content), Suppliers.memoize(
-        () -> adapter.formerHasher() == null ? null : adapter.formerHasher().apply(content))::get, message);
+        () -> adapter.formerHasher() == null ? null : adapter.formerHasher().apply(content))::get, message, from);
     }
 
     /**
@@ -359,7 +363,7 @@ public class MessageBuffer {
 
     public AgedMessage send(ByteString msg, SigningMember member) {
         AgedMessage message = AgedMessage.newBuilder().setContent(adapter.wrapper().apply(member, msg)).build();
-        var s = stateOf(message);
+        var s = stateOf(message, memberId);
         var hash = s.hash;
         state.put(hash, s);
         log.trace("Send message:{} on: {}", hash, member.getId());
@@ -413,6 +417,7 @@ public class MessageBuffer {
             if (size() > bufferSize) {
                 log.warn("Buffer overflow: {} > {} after compact for: {} on: {} ", size(), bufferSize,
                          contextId, memberId);
+                evict();
             }
             int freed = startSize - state.size();
             if (freed > 0) {
@@ -425,6 +430,30 @@ public class MessageBuffer {
         } finally {
             garbageCollecting.release();
         }
+    }
+
+    /**
+     * Drop messages until the buffer has its size, each time the oldest of the member that brought the most. The source
+     * of a message may not be known, or be made up, so a member that floods another uses up its own share and not that
+     * of the rest. What is dropped has been delivered here; others may no longer get it from this member.
+     */
+    private void evict() {
+        var byMember = new HashMap<Digest, PriorityQueue<Aged>>();
+        for (var s : state.values()) {
+            byMember.computeIfAbsent(s.from, _ -> new PriorityQueue<>(Comparator.comparingInt(Aged::age).reversed()))
+                    .add(new Aged(s, s.age.get()));
+        }
+        for (int excess = size() - bufferSize; excess > 0; excess--) {
+            var most = Collections.max(byMember.values(), Comparator.comparingInt(PriorityQueue::size)).poll();
+            if (most == null) {
+                return;
+            }
+            state.remove(most.state.hash, most.state);
+        }
+    }
+
+    /** The age as it was: that of the state changes while they are put in order */
+    private record Aged(State state, int age) {
     }
 
     private void purgeTheAged() {

@@ -141,11 +141,16 @@ public class RoundScheduler extends AtomicInteger {
     public void tick() {
         int current = incrementAndGet();
         List<Timer> drained = new ArrayList<>();
-        while (!scheduled.isEmpty() && scheduled.peek() != null && scheduled.peek().deadline <= current) {
-            final var t = scheduled.poll();
-            if (t != null) {
-                drained.add(t);
+        // Taken once: a timer that is looked at first may be cancelled, and another be the next, before it is taken
+        for (var t = scheduled.poll(); t != null; t = scheduled.poll()) {
+            if (t.deadline > current) {
+                scheduled.add(t);
+                if (t.cancelled) { // while it was not there to be removed
+                    scheduled.remove(t);
+                }
+                break;
             }
+            drained.add(t);
         }
         drained.forEach(e -> {
             log.trace("Firing: {} target: {} current: {} on: {}", e.label, e.deadline, current, label);

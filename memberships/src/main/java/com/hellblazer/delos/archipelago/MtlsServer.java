@@ -177,8 +177,22 @@ public class MtlsServer implements RouterSupplier {
                 }
             }
         };
-        return new RouterImpl(from, serverBuilder, cacheBuilder.setFactory(t -> connectTo(t)), identity, c -> {
+        return new RouterImpl(from, serverBuilder, cacheBuilder.setFactory(factory()), identity, c -> {
         }, validator);
+    }
+
+    private ServerConnectionCache.ServerConnectionFactory factory() {
+        return new ServerConnectionCache.ServerConnectionFactory() {
+            @Override
+            public ManagedChannel connectTo(Member to) {
+                return MtlsServer.this.connectTo(to);
+            }
+
+            @Override
+            public String endpointFor(Member to) {
+                return epProvider.endpointFor(to);
+            }
+        };
     }
 
     private ManagedChannel connectTo(Member to) {

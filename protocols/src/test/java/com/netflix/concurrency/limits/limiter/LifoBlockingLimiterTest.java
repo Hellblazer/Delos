@@ -92,6 +92,25 @@ public class LifoBlockingLimiterTest {
         permitIsNotLost(60_000, Thread::interrupt);
     }
 
+    /** The last permit is released after a caller has been refused it, and before that caller waits */
+    @Test
+    public void aPermitReleasedBeforeTheWaitIsTaken() {
+        var one = SimpleLimiter.<Integer>newBuilder().limit(SettableLimit.startingAt(1)).build();
+        var held = new AtomicReference<Limiter.Listener>();
+        Limiter<Integer> refusing = context -> {
+            var acquired = one.acquire(context);
+            var last = held.getAndSet(null);
+            if (acquired.isEmpty() && last != null) {
+                last.onSuccess();
+            }
+            return acquired;
+        };
+        var limiter = LifoBlockingLimiter.newBuilder(refusing).backlogTimeoutMillis(200).build();
+        var first = limiter.acquire(1).orElseThrow();
+        held.set(first);
+        assertTrue(limiter.acquire(2).isPresent());
+    }
+
     private void permitIsNotLost(long timeoutMillis, Consumer<Thread> end) throws Exception {
         var one = SimpleLimiter.<Integer>newBuilder().limit(SettableLimit.startingAt(1)).build();
         var waiter = new AtomicReference<Thread>();
