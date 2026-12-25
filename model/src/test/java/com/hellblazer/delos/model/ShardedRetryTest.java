@@ -118,10 +118,10 @@ public class ShardedRetryTest {
     public void aDeleteBetweenTheAttemptsOfAnAddStands() throws Exception {
         chain.holding = true;
         var added = oracle.add(grant);
-        chain.viewChange();
-        var deleted = oracle.delete(grant);
         var first = chain.next();
+        chain.viewChange();
         var retry = chain.next();
+        var deleted = oracle.delete(grant);
         var delete = chain.next();
 
         chain.execute(first);
@@ -141,10 +141,10 @@ public class ShardedRetryTest {
 
         chain.holding = true;
         var deleted = oracle.delete(grant);
-        chain.viewChange();
-        var regranted = oracle.add(grant);
         var first = chain.next();
+        chain.viewChange();
         var retry = chain.next();
+        var regranted = oracle.add(grant);
         var add = chain.next();
 
         chain.execute(first);
@@ -161,13 +161,12 @@ public class ShardedRetryTest {
         chain.holding = true;
         var added = oracle.add(grant, 2);
         // the mutator's two attempts, then the first one of the overload's next round
-        chain.viewChange();
-        chain.viewChange();
-        var deleted = oracle.delete(grant);
-
         var first = chain.next();
+        chain.viewChange();
         var second = chain.next();
+        chain.viewChange();
         var third = chain.next();
+        var deleted = oracle.delete(grant);
         var delete = chain.next();
         chain.execute(first);
         chain.execute(delete);
