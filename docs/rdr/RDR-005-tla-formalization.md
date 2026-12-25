@@ -259,3 +259,4 @@ Each model has one dated note in T2, the project's working memory: source revisi
 2026-12-25 — Added the results of the signer, committee and next-committee models. Recorded the owner's decisions: continue past the pilot with its gaps open, keep the order, check the models in the build, keep less evidence, and keep models of unfixed weaknesses private. Status is still draft.
 
 - 2026-12-25: Gate round 1 — BLOCKED (1 Critical, 7 Significant, 1 ship-blocker(s)); blob `f3ec752a0626`; critique `Delos_rdr/005-gate-critique-2026-12-25-r1`.
+- 2026-12-25: Gate round 2 — PASSED (0 Critical, 1 Significant, 0 ship-blocker(s)); blob `f75881b75053`; critique `Delos_rdr/005-gate-critique-2026-12-25-r2`.
