@@ -91,3 +91,23 @@ GoesOn is claimed only for starts with a holder of block 1 or a quorum that can 
 Actions and Java at `0149f59e`: Start is `CHOAM.resume`, Fetch is `MissedBlocks` with its `resume`, EndView is the certification of the last block by `Producer`, with the notes of the model above, and NewView the first block of the next one.
 
 Assumed: members crash and do not lie, all start in the end, a member asks until it is level, and block 1 reaches a member only by asking or by ending the view. The members of the next committee are chosen freely at the start. How they are chosen is not in this model.
+
+# Do all members choose the same next committee?
+
+[NextCommittee.tla](NextCommittee.tla) has two members of a committee read the same ordered input: proposals of views, ends of epochs, and joins passed on by others. The second may have just restarted, and know fewer views and fewer of the members that join. There are four members, one of them faulty, a majority of three, two views and up to two proposals by each.
+
+**Result.** Both choose the same view and close the same slate, and a forged key is never taken. The choice of the view and the slate are checked apart, as they share only the view chosen.
+
+| Configuration | Conditions | Result |
+|---|---|---|
+| NextView | the choice of the view | SameView, NewestCounts and FoundByCorrect hold |
+| NextSlate | the joins after the choice | SameSlate and GenuineKeys hold |
+| NextKnownViews | a member counts only views it knows itself | SameView is violated |
+| NextOwnJoins | a member takes a join if it can verify it itself | SameSlate is violated |
+| NextOneRelay | one member that passes a join on is enough | GenuineKeys is violated |
+| NextUnnumbered | an old proposal replaces a newer one | NewestCounts is violated |
+| NextTwoFaulty | two faulty members of four | GenuineKeys is violated |
+
+Actions and Java at `5356ac14`, all in `ViewAssembly`: Propose and Repeat are proposals that reach `assemble`, Epoch is `newEpoch`, the choice is `vote`, Join is `relayed`, and Close is `complete`.
+
+Assumed: consensus gives both the same order and the same epochs, and signatures cannot be forged. Not checked: that a view is ever chosen or a slate ever closed, a restart in the middle of an assembly, and the number of keys that `required` asks for.

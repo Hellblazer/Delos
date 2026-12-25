@@ -17,3 +17,13 @@ recovery/CommitteeRestart   CommitteeTwoReseated   OneChain
 recovery/CommitteeRestart   CommitteeNoQuorum      GoesOn
 # Shows that the others can go on without the member that was ahead
 recovery/CommitteeRestart   CommitteeReachAlone    NeverWithoutTheOneAhead
+recovery/NextCommittee      NextView               holds
+recovery/NextCommittee      NextSlate              holds
+recovery/NextCommittee      NextKnownViews         SameView
+recovery/NextCommittee      NextOwnJoins           SameSlate
+recovery/NextCommittee      NextOneRelay           GenuineKeys
+recovery/NextCommittee      NextUnnumbered         NewestCounts
+recovery/NextCommittee      NextTwoFaulty          GenuineKeys
+# These two show that a full slate, and a split vote, are reached
+recovery/NextCommittee      NextReachFull          NeverFull
+recovery/NextCommittee      NextReachSplit         NeverSplit
