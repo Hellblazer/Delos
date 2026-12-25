@@ -277,6 +277,7 @@ public class DelosNode {
             .setCheckpointBlockDelta(100)
             // Nodes of the demonstration keep nothing. A founder that restarts while the group forms could sign twice
             .setFoundWithoutStore(true);
+        // Each node works this out, as all run one build and configuration. A group that is to last is given one founding
         choamParams.setFounding(foundingOf(config.founders(), choamParams.settings(_ -> List.of())));
 
         // Set the signer for Ethereal consensus

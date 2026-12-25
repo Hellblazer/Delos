@@ -96,7 +96,8 @@ public class ApiReferenceClusterExamplesTest {
                                                                                               .setBatchInterval(Duration.ofMillis(15))
                                                                                               .build());
         choamParams.getProducer().ethereal().setSigner(member);
-        // Who forms the first block: at least four members, the same on every node
+        // Who forms the first block: at least four members, the same on every node. Work this out once for a group that is to
+        // last, and give every node that one: see Founding.toProto and Founding.from
         choamParams.setFounding(new Founding(founders, choamParams.settings(joins -> genesis), nonce));
         var choam = new CHOAM(choamParams.build(RuntimeParameters.newBuilder()
                                                                  .setContext(view.getContext())

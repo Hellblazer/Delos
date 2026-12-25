@@ -179,7 +179,7 @@ public class DeadPicksReconfigurationTest {
                                                                                .build();
         context.activate(members);
         params.setFoundWithoutStore(true)
-              .setFounding(Founding.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
         assertEquals(SEATS, context.getRingCount(), "a committee seats a part of the members");
 
         var prefix = UUID.randomUUID().toString();

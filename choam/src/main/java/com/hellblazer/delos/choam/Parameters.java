@@ -1178,7 +1178,8 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
         }
 
         /**
-         * The digest to put in the {@link Founding}, of the settings here and of this genesis data
+         * The digest to put in the {@link Founding}, of the settings here and of this genesis data. Take it once, when the
+         * group is set up, and give all members that founding: each compares what it is configured with
          *
          * @param genesisData see {@link RuntimeParameters.Builder#setGenesisData(Function)}
          */

@@ -129,7 +129,7 @@ public class LargeTransactionsTest {
                                                                                .build();
         context.activate(members);
         params.setFoundWithoutStore(true)
-              .setFounding(Founding.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
 
         var prefix = UUID.randomUUID().toString();
         final TransactionExecutor processor = (_, _, _, f) -> {

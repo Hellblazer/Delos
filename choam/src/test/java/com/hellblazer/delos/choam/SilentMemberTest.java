@@ -83,7 +83,7 @@ public class SilentMemberTest {
                                                               .build())
                                .setCheckpointBlockDelta(100_000);
         params.setFoundWithoutStore(true)
-              .setFounding(Founding.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
         var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .map(m -> (Router) new LocalServer(prefix, m).router(

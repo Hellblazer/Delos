@@ -18,6 +18,8 @@ KERI has the same problem and solves it by its inception event: the identifier o
 
 A `Founding` names the ids of the founders, sorted, the digest of the settings and genesis data that the first block is made from, and a nonce, so that the same members can found another group. There are 3f + 1 or 3f + 2 founders, with f of at least 1. The id of the genesis view is the digest of the founding. A member that is not a founder needs only that digest (`setGenesisViewId`), as it can check any genesis against it: the block holds the founding (`Founding.isGenesisOf`).
 
+The founding is worked out once, when the group is set up, and every member is given that one (`Founding.toProto` and `from`), or its digest. A member that works it out again from its own configuration gets another founding as soon as a setting, the genesis data or the schema of a `Domain` differs. It then has nothing to compare with. As a founder it forms nothing. As a newcomer it refuses the chain of the group. The examples and the tests do work it out on each node, since all their nodes run one configuration.
+
 `setGenerateGenesis` is gone. A member forms the genesis if it is named, and otherwise it does not.
 
 ### How the founders form the genesis
@@ -25,17 +27,17 @@ A `Founding` names the ids of the founders, sorted, the digest of the settings a
 `GenesisExchange` runs on each founder that has no genesis.
 
 1. A founder makes one join, which holds its consensus key and its key event log, and offers that one until there is a genesis.
-2. A founder countersigns, for each founder, the first valid join it gets. A join that a quorum (`Committee.quorumOf(n)`) has countersigned is fixed. No other join of that founder can have as many, since two quorums share a correct founder and that one countersigns once.
+2. A founder countersigns, for each founder, the first valid join it gets. It takes in only a join that its founder has countersigned too. The signature in the join does not cover the key events, so another founder could otherwise pass it on with others. A join that a quorum (`Committee.quorumOf(n)`) has countersigned is fixed. No other join of that founder can have as many, since two quorums share a correct founder and that one countersigns once.
 3. When the joins of all n are fixed, a founder makes the block from the founding, those joins and its own configuration. It certifies that block, and never another. It does not certify a block that it was sent.
 4. A quorum of certifications makes the genesis. That is the threshold of every other block.
 
 What a founder says is written to its records beside the block store before it is sent, and is said again after a restart. If it cannot be written the founder stops. A founder whose block store has no file would forget what it signed, so it takes no part. `setFoundWithoutStore` allows it, for tests and for demonstrations.
 
-A founder takes no part either if its own settings and genesis data do not have the digest in the founding. It says so in the log.
+A founder takes no part either if its own settings and genesis data do not have the digest in the founding. It says so in the log. A founder that is asked by another about a different founding says that too.
 
 ### Asking
 
-Nothing is sent of its own accord. A founder asks each of the others once per gossip interval for what it has, until it has applied the genesis. Every member answers as long as it runs, from the block store once it has the genesis. An answer holds the joins of the other founders too, with their countersignatures, as those they come from may be gone. So a founder that was away, restarted or cut off for any time catches up by asking.
+Nothing is sent of its own accord. A founder asks each of the others once per gossip interval for what it has, until it has applied the genesis. Every member answers as long as it runs, from the block store once it has the genesis. An answer holds the joins of the other founders too, with their countersignatures, as those they come from may be gone. The transport takes messages of up to 4 MB, so a join may have at most 3 MB divided by twice the number of founders (`GenesisExchange.MAX_JOINS`), and one that is larger is not taken in. That is 384 KB with four founders. A founder whose own key event log is longer says so in the log. So a founder that was away, restarted or cut off for any time catches up by asking.
 
 The exchange starts with the member. It does not wait for the answer to the question of whether there is a chain, because founders that restart while others have the genesis already would then wait for each other.
 
@@ -43,25 +45,30 @@ The exchange starts with the member. It does not wait for the answer to the ques
 
 A member takes a genesis if it is one of its founding, and either a quorum of the founders has certified it or more than `t` members report it. The second is for a member that does not know enough of the founders to check the certifications, as they may have left. A genesis heard by gossip counts for nothing without these.
 
-A founder goes on from the genesis itself only if a quorum of the founders, itself included, has answered and no more than f of them have a later checkpoint. Past the first checkpoint the blocks after the genesis can be gone, and it joins as any member does (ADR-0016).
+A member that has applied the genesis cannot join from a checkpoint any more, and the group drops early blocks as it goes on. So only a founder goes on from the genesis itself. It does if a quorum of the founders, itself included, has the genesis and no checkpoint, by what they said when last asked. If more than f have a checkpoint it joins as any member does (ADR-0016). Otherwise it asks again.
+
+This leaves one case. If f founders lie and a correct one is itself behind, at the genesis, a founder that comes late can go on from the genesis when the group is past it. It is then as far behind as that other one, and what ADR-0016 says of a member that has missed too much holds for both: remove the block store and start again. There is still one chain.
+
+Any other member waits until there is a checkpoint, which is the first block after the genesis. More than `t` members that say they have one are enough, and so is that block itself, certified by the founders.
 
 ## Consequences
 
 - There is one genesis for a founding. Restarts, upgrades, partitions and views play no part in the argument: two quorums of the founders share a correct one, and it certifies one block.
 - The identities of the founders have to exist before the group starts.
-- All founders have to be there until each join is fixed. After that f of them may be lost. If one is lost for good before that, or a faulty one gives no join, the group does not start. Start again with another founding. There is no data yet.
+- All founders have to be there until each join is fixed. After that f of them may be lost. If one is lost for good before that, the group does not start. One faulty founder is enough to stop it as well: it gives no join, or another to each of the others, so that none is fixed. Start again with another founding. There is no data yet.
 - Founders whose builds make different blocks of the same data do not start if there is no quorum for either block. After correcting the build, found again with another nonce.
 - A founder that loses its records counts as faulty.
+- A founder with an empty store asks for as long as it runs. It does not give up as a newcomer does after `maxSyncAttempts`, so `onFailure` does not complete for it.
 
 ## Checked by
 
-A TLA+ model of steps 1 to 4 was checked with TLC: four and five founders with one faulty, which offers two joins and says anything, and with setups that change at any time, form one genesis at most. Four correct founders of which one is lost for good after all have countersigned always form one. The model fails as it should if the certification or the countersignature is not kept, or if two of four are enough. It does not cover progress with a faulty founder, the storage, or how other members take the genesis.
+A TLA+ model of steps 1 to 4 was checked with TLC: four and five founders with one faulty, which offers two joins and says anything, form one genesis at most, the four also with setups that change at any time. Four correct founders of which one is lost for good after all have countersigned always form one. The model fails as it should if the certification or the countersignature is not kept, or if two of four are enough. It takes for granted that nobody can alter the join of a correct founder. It does not cover progress with a faulty founder, the storage, or how other members take the genesis. A second model covers the choice between the genesis and a checkpoint. The models are in the project's notes and not in this repository.
 
 Tests, in `choam/src/test/java/com/hellblazer/delos/choam/`:
 
-- `GenesisExchangeTest`: founders that do not see each other, leave, stop at each point where they keep something and start again, have other settings or no file, make another block, or show two joins; forged joins and blocks.
-- `FoundingClusterTest`: whole groups in which each member has another view, with newcomers enough for all seats; founders that restart after one has the genesis.
-- `JoinFromCheckpointTest`, `support/ChainReportsTest` and `support/GenesisFormationTest`: how other members take the genesis.
+- `GenesisExchangeTest`: founders that do not see each other, leave, stop at each point where they keep something and start again, have other settings or no file, make another block, or show two joins or one to each; joins that are forged, altered or too large; forged blocks; what a founder does by how far the others are.
+- `FoundingClusterTest`: whole groups in which each member has another view, with newcomers enough for all seats; founders that restart after one has the genesis; one that comes back without its files after the group has dropped early blocks.
+- `JoinFromCheckpointTest`, `support/ChainReportsTest`, `support/CombinerFSMResynchronizationTest` and `support/GenesisFormationTest`: how other members take the genesis.
 
 ## Alternatives considered
 

@@ -656,6 +656,10 @@ public class CHOAM implements ConsensusEngine {
         }
         log.info("CHOAM startup: {} majority: {} on: {}", params.context().getId(), params.majority(),
                  params.member().getId());
+        if (params.genesisViewId() == null) {
+            log.error("Neither the founding of the group nor the id of its genesis view is set, so there is no genesis that "
+                      + "this member can take on: {}", params.member().getId());
+        }
         try {
             storedChain.restore();
             if (params.isFounder() && !storedChain.exists()) {
@@ -1365,12 +1369,55 @@ public class CHOAM implements ConsensusEngine {
         return asked;
     }
 
+    /**
+     * Ask the members for the block after the genesis. It is a checkpoint, which the founders make as soon as they have the
+     * genesis, and no member drops it. So one member is enough to show that the group has a checkpoint to join from.
+     *
+     * @return completes with the block, certified by the committee of the genesis, or empty if no member that answers has it
+     */
+    public CompletableFuture<Optional<HashedCertifiedBlock>> askForFirstBlock(HashedCertifiedBlock genesis) {
+        var others = params.context()
+                           .allMembers()
+                           .filter(m -> !m.getId().equals(params.member().getId()))
+                           .toList();
+        if (others.isEmpty()) {
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+        var committee = committeeOf(genesis.block.getGenesis().getInitialView());
+        var asked = new CompletableFuture<Optional<HashedCertifiedBlock>>();
+        var request = BlockReplication.newBuilder()
+                                      .setFrom(1)
+                                      .setTo(1)
+                                      .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
+                                      .setLowestFirst(true)
+                                      .build();
+        new SliceIterator<>("First block[%s]".formatted(params.member().getId()), params.member(), others, comm,
+                            scheduler).iterate(link -> link.fetchBlocks(request), (reply, _, _, member) -> {
+            try {
+                var first = reply.stream()
+                                 .flatMap(b -> b.getBlocksList().stream())
+                                 .limit(1)
+                                 .map(b -> new HashedCertifiedBlock(params.digestAlgorithm(), b))
+                                 .filter(b -> b.block.hasCheckpoint() && b.height().equals(ULong.valueOf(1)) && genesis.hash.equals(b.getPrevious())
+                                 && committee.validate(b))
+                                 .findFirst();
+                if (first.isPresent()) {
+                    asked.complete(first);
+                }
+            } catch (RuntimeException | AssertionError e) { // a digest of the wrong size is an assertion
+                log.warn("Malformed block from: {} on: {}", member.getId(), params.member().getId(), e);
+            }
+            return !asked.isDone();
+        }, () -> asked.complete(Optional.empty()), params.gossipDuration());
+        return asked;
+    }
+
     /** Answer another founder. A member that has the genesis answers with it, whether it has formed it or not */
-    public FoundingAnswer found(FoundingQuery query) {
+    public FoundingAnswer found(FoundingQuery query, Digest from) {
         var genesis = blockChainState.getGenesis();
         if (genesis == null) {
             var forming = exchange;
-            return forming == null ? FoundingAnswer.getDefaultInstance() : forming.answer(query);
+            return forming == null ? FoundingAnswer.getDefaultInstance() : forming.answer(query, from);
         }
         if (!query.getFounding().equals(genesis.block.getGenesis().getInitialView().getId())) {
             return FoundingAnswer.getDefaultInstance();
@@ -1415,7 +1462,7 @@ public class CHOAM implements ConsensusEngine {
         }
         case GENESIS -> {
             blockProducer.publish(genesis.hash, genesis.certifiedBlock, false);
-            startFrom(genesis);
+            return startFrom(genesis);
         }
         case PAST -> transitionsBootstrap(genesis);
         }
@@ -1423,15 +1470,18 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * Go on from the genesis, and take the blocks after it as they come. Only while recovering
+     * Go on from the genesis, and take the blocks after it as they come. Only while recovering. A member that has done so
+     * cannot join from a checkpoint any more
      *
-     * @param genesis of this group, and the group has made no checkpoint since
+     * @return whether it does
      */
-    public void startFrom(HashedCertifiedBlock genesis) {
-        if (committeeState.compareAndSetCommittee(null, new GenesisFormation(this, genesis, log))) {
-            log.info("Starting from genesis: {} on: {}", genesis.hash, params.member().getId());
-            transitionsRegenerate();
+    private boolean startFrom(HashedCertifiedBlock genesis) {
+        if (!committeeState.compareAndSetCommittee(null, new GenesisFormation(this, genesis, log))) {
+            return false;
         }
+        log.info("Starting from genesis: {} on: {}", genesis.hash, params.member().getId());
+        transitionsRegenerate();
+        return true;
     }
 
     /** The founders have formed the genesis. Told again until this member has applied one */
@@ -1445,7 +1495,7 @@ public class CHOAM implements ConsensusEngine {
         }
         // A join under way goes on. If it comes to nothing, this member is back in recovery
         transitions.fsm().synchonizeOnState(() -> {
-            if (transitions.fsm().getCurrentState() == Mercantile.RECOVERING) {
+            if (controlState.isStarted() && transitions.fsm().getCurrentState() == Mercantile.RECOVERING) {
                 startFromFounding();
             }
         });

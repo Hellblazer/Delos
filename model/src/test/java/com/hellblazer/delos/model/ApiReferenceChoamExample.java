@@ -35,8 +35,9 @@ final class ApiReferenceChoamExample {
         var params = Parameters.newBuilder().setMvBuilder(store); // a founder needs a store that outlives it
         params.getProducer().ethereal().setSigner(member); // the key this node signs consensus units with
 
-        // Who forms the first block: at least four members, the same list on every node. Set it last, as it names the
-        // other settings and the genesis data. The nonce tells one group of these members from the next
+        // Who forms the first block: at least four members. Set it last, as it names the other settings and the genesis data.
+        // The nonce tells one group of these members from the next. Work this out once for a group that is to last, and give
+        // every node that one: see Founding.toProto and Founding.from
         params.setFounding(new Founding(founders, params.settings(joins -> genesis), nonce));
 
         var choam = new CHOAM(params.build(Parameters.RuntimeParameters.newBuilder()

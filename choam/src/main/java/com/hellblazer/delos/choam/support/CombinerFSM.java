@@ -13,6 +13,8 @@ import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.fsm.Combine;
 import org.slf4j.Logger;
 
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -146,15 +148,22 @@ public class CombinerFSM implements Combine {
     }
 
     /**
-     * Ask the members for their chain. If there is one, and they have made no checkpoint yet, this member goes on from
-     * its genesis. If they have, it joins from that. If there is none this member waits for a block, and asks again when
-     * it has waited as long as before.
+     * Ask the members for their chain, and join from their latest checkpoint once they have made one. The first block after
+     * the genesis is a checkpoint. Until then this member waits for a block, and asks again when it has waited as long as
+     * before. It does not go on from the genesis as the founders do: too few may tell how far they are, and with a genesis
+     * applied it could not join from a checkpoint any more.
      */
     private void askForChain() {
         if (!asking.compareAndSet(false, true)) {
             return;
         }
-        choam.askForChain().whenComplete((reports, t) -> {
+        CompletableFuture<ChainReports> asked;
+        try {
+            asked = choam.askForChain();
+        } catch (RuntimeException e) {
+            asked = CompletableFuture.failedFuture(e);
+        }
+        asked.whenComplete((reports, t) -> {
             asking.set(false);
             if (!choam.controlState().isStarted() || choam.getCurrentState() != Combine.Mercantile.RECOVERING) {
                 return;
@@ -173,11 +182,31 @@ public class CombinerFSM implements Combine {
             } else if (reports.isPastGenesis()) {
                 log.info("Synchronizing from the chain of genesis: {} on: {}", genesis.hash, member);
                 choam.transitionsBootstrap(genesis);
-            } else if (reports.answered() + 1 >= Committee.quorumOf(choam.context().size())) {
-                choam.startFrom(genesis);
             } else {
-                log.info("Too few members answer: {} to tell how far the chain of genesis: {} is on: {}",
-                         reports.answered(), genesis.hash, member);
+                joinOnFirstBlock(genesis, reports.answered());
+            }
+        });
+    }
+
+    /** Too few have told that they have a checkpoint, as in a large group of which few others than the founders have joined */
+    private void joinOnFirstBlock(HashedCertifiedBlock genesis, int reported) {
+        CompletableFuture<Optional<HashedCertifiedBlock>> asked;
+        try {
+            asked = choam.askForFirstBlock(genesis);
+        } catch (RuntimeException e) {
+            asked = CompletableFuture.failedFuture(e);
+        }
+        asked.whenComplete((first, t) -> {
+            if (!choam.controlState().isStarted() || choam.getCurrentState() != Combine.Mercantile.RECOVERING) {
+                return;
+            }
+            if (t == null && first.isPresent()) {
+                log.info("Synchronizing from the chain of genesis: {} first block: {} on: {}", genesis.hash, first.get().hash,
+                         choam.params().member().getId());
+                choam.transitionsBootstrap(genesis);
+            } else {
+                log.info("No member has given the block after genesis: {} members that told how far they are: {} on: {}",
+                         genesis.hash, reported, choam.params().member().getId(), t);
                 awaitSynchronization();
             }
         });

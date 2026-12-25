@@ -103,7 +103,7 @@ public class CommitteeOfSevenTest {
                                                                                  .setEpochLength(33))
                                                               .build());
         params.setFoundWithoutStore(true)
-              .setFounding(Founding.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
         var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .collect(Collectors.toMap(SigningMember::getId, m -> new LocalServer(prefix, m).router(

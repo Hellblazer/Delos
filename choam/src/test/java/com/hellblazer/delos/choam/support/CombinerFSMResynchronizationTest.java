@@ -99,7 +99,6 @@ public class CombinerFSMResynchronizationTest {
 
         verify(choam).cancelSynchronization(); // the timer fired
         verify(choam).transitionsBootstrap(any());
-        verify(choam, never()).startFrom(any());
     }
 
     @Test
@@ -110,27 +109,26 @@ public class CombinerFSMResynchronizationTest {
 
         verify(choam, times(2)).askForChain();
         verify(choam, never()).transitionsBootstrap(any());
-        verify(choam, never()).startFrom(any());
     }
 
     @Test
-    public void startsFromTheGenesisWhenTheMembersHaveNoCheckpoint() {
+    public void joinsOnceAMemberHasTheFirstBlock() {
+        holdFirst();
         start(0, genesis, 2, false);
         tickPastTheDeadline();
 
-        verify(choam).startFrom(genesis);
-        verify(choam, never()).transitionsBootstrap(any());
+        verify(choam).transitionsBootstrap(genesis);
     }
 
-    /** Those that are silent can have made a checkpoint, and dropped the blocks before it */
+    /** There is no checkpoint to join from, as far as the members that answer tell */
     @Test
-    public void waitsForAQuorumToTellHowFarTheChainIs() {
-        start(0, genesis, 1, false);
+    public void waitsWhileNobodyHasTheFirstBlock() {
+        when(choam.askForFirstBlock(any())).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+        start(0, genesis, 3, false);
         tickPastTheDeadline();
 
         verify(choam).askForChain();
         verify(choam, never()).transitionsBootstrap(any());
-        verify(choam, never()).startFrom(any());
     }
 
     @Test
@@ -139,7 +137,6 @@ public class CombinerFSMResynchronizationTest {
         tickPastTheDeadline();
 
         verify(choam).transitionsBootstrap(genesis);
-        verify(choam, never()).startFrom(any());
     }
 
     /** Anyone can send one */
@@ -147,11 +144,11 @@ public class CombinerFSMResynchronizationTest {
     public void aGenesisHeardByGossipIsAskedAbout() {
         when(choam.blockChainState().pollPending()).thenReturn(genesis);
         when(choam.isFounding()).thenReturn(true);
+        holdFirst();
         start(0, genesis, 2, false);
 
         verify(choam).heard(genesis);
-        verify(choam).startFrom(genesis);
-        verify(choam, never()).transitionsBootstrap(any());
+        verify(choam).transitionsBootstrap(genesis);
     }
 
     @Test
@@ -161,6 +158,11 @@ public class CombinerFSMResynchronizationTest {
         tickPastTheDeadline();
 
         verify(choam, never()).askForChain();
+    }
+
+    private void holdFirst() {
+        var first = mock(HashedCertifiedBlock.class);
+        when(choam.askForFirstBlock(genesis)).thenReturn(CompletableFuture.completedFuture(Optional.of(first)));
     }
 
     private void start(int restarts, HashedCertifiedBlock shown, int answered, boolean past) {

@@ -181,7 +181,7 @@ class CheckpointFrequencyIntegrationTest {
 
         var context = new StaticContext<>(origin, 0.2, members, 3);
         params.setFoundWithoutStore(true)
-              .setFounding(Founding.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
         final var prefix = UUID.randomUUID().toString();
 
         routers = members.stream()

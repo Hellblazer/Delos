@@ -166,7 +166,7 @@ public class MembershipTests {
         context = DynamicContext.newBuilder().setpByz(0.2).setBias(3).setCardinality(cardinality).build();
         context.activate(members);
         params.setFoundWithoutStore(true)
-              .setFounding(Founding.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
 
         SigningMember testSubject = new ControlledIdentifierMember(stereotomy.newIdentifier());
 

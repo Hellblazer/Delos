@@ -12,7 +12,6 @@ import com.hellblazer.delos.choam.proto.Genesis;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.support.HashedBlock;
-import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.Dag;
@@ -46,12 +45,6 @@ public record Founding(List<Digest> founders, Digest settings, Digest nonce) {
 
     public static Founding of(Collection<? extends Member> founders, Digest settings, Digest nonce) {
         return new Founding(founders.stream().map(Member::getId).toList(), settings, nonce);
-    }
-
-    /** With as many founders as a committee of the group has, picked from its present members by the nonce */
-    @SuppressWarnings("unchecked")
-    public static Founding among(Context<? extends Member> group, Digest settings, Digest nonce) {
-        return of(((Context<Member>) group).bftSubset(nonce), settings, nonce);
     }
 
     public static Founding from(com.hellblazer.delos.choam.proto.Founding founding) {

@@ -899,6 +899,45 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
+    /**
+     * Those that answer say that they have made no checkpoint, and do not have the block after the genesis. This member
+     * must not go on from the genesis, as it could not join from the checkpoint then.
+     */
+    @Test
+    public void takesNoGenesisWithoutTheBlockAfterIt() {
+        var asked = new AtomicInteger();
+        var i = new AtomicInteger();
+        voters.values().forEach(v -> {
+            var answers = i.getAndIncrement() < 2;
+            v.initial = initial -> {
+                asked.incrementAndGet();
+                if (!answers) {
+                    throw new IllegalStateException("too slow to answer");
+                }
+                return initial;
+            };
+            v.anchorChain = blocks -> blocks.toBuilder()
+                                            .clearBlocks()
+                                            .addAllBlocks(blocks.getBlocksList()
+                                                                .stream()
+                                                                .filter(b -> b.getBlock().getHeader().getHeight() != 1)
+                                                                .toList())
+                                            .build();
+            if (answers) {
+                v.reached(0);
+            }
+        });
+        joinWith(List.of());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size()), joiner.logState());
+        assertTrue(applied.isEmpty());
+
+        voters.values().forEach(v -> {
+            v.initial = initial -> initial;
+            v.reached(LATEST);
+        });
+        assertReplayedFrom(LATEST);
+    }
+
     /** One member cannot send this one after a chain that nobody else has */
     @Test
     public void aGenesisHeardByGossipIsNoAnchor() {

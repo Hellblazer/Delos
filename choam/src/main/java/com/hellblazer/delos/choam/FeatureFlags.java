@@ -32,7 +32,7 @@ public enum FeatureFlags {
      * Verifier Bypass Fix (Item 1, Delos-i642, Delos-izm.1.2)
      *
      * When enabled (default): identityValidatorsOf rejects members missing from
-     * the context, and requires the rest to be enough to tolerate a fault.
+     * the context, and requires the rest to be a quorum of the founders.
      * Disabled, it gives such a member NO_VERIFIER, which verifies nothing, and
      * skips that check. validatorsOf does not consult this flag: a seat without a
      * consensus key is never a validator and the quorum of keys is always required.

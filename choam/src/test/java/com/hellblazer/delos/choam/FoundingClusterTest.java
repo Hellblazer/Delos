@@ -15,6 +15,8 @@ import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
 import com.hellblazer.delos.choam.Parameters.MvStoreBuilder;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.bloomFilters.BloomFilter;
+import com.hellblazer.delos.choam.proto.BlockReplication;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.StaticContext;
@@ -66,7 +68,9 @@ public class FoundingClusterTest {
     @TempDir
     private       Path               directory;
     private       ExecutorService    executor;
+    private       int                epochs = 12; // of the consensus of a view
     private       List<Member>       members;
+    private       int                views  = 180; // from one checkpoint to the next, and one more
 
     @BeforeEach
     public void before() throws Exception {
@@ -162,6 +166,30 @@ public class FoundingClusterTest {
         assertOneChain(nodes.values().stream().filter(n -> n != first).toList());
     }
 
+    /**
+     * It has lost its files, and the blocks after the genesis are gone. The others say so, and it joins as any member does.
+     */
+    @Test
+    public void aFounderThatComesBackAfterCheckpoints() throws Exception {
+        epochs = 2;
+        views = 1;
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        var gone = nodes.get(3);
+        gone.stop();
+        var others = List.of(nodes.get(0), nodes.get(1), nodes.get(2));
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> others.stream().allMatch(Node::lacksEarlyBlocks)),
+                   this::states);
+
+        var back = new Node(3, FOUNDERS, directory.resolve("empty"));
+        back.start();
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> back.checkpoint() > 0), this::states);
+        assertTrue(back.lacksEarlyBlocks());
+        assertOneChain(nodes.values());
+    }
+
     /** All have the same genesis, take part or follow, and execute what one of them submits */
     private void assertOneChain(Collection<Node> group) throws Exception {
         assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().allMatch(n -> n.genesis() != null)),
@@ -170,9 +198,15 @@ public class FoundingClusterTest {
         assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().allMatch(n -> n.choam.active())),
                    this::states);
 
+        group.forEach(n -> n.executed.clear());
+        submit(group, System.currentTimeMillis() + PATIENCE);
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().noneMatch(n -> n.executed.isEmpty())),
+                   this::states);
+    }
+
+    private void submit(Collection<Node> group, long deadline) throws Exception {
         var session = group.iterator().next().choam.getSession();
         var transaction = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("after the genesis")).build();
-        var deadline = System.currentTimeMillis() + PATIENCE;
         while (true) {
             try {
                 session.submit(transaction, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
@@ -183,8 +217,6 @@ public class FoundingClusterTest {
                 }
             }
         }
-        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().noneMatch(n -> n.executed.isEmpty())),
-                   this::states);
     }
 
     private String states() {
@@ -215,6 +247,7 @@ public class FoundingClusterTest {
             var member = (SigningMember) members.get(index);
             router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(MOST), executor);
             var params = Parameters.newBuilder()
+                                   .setCheckpointBlockDelta(views)
                                    .setMvBuilder(
                                    new MvStoreBuilder().setFileName(home.resolve("blocks").toFile()))
                                    .setBootstrap(
@@ -225,8 +258,8 @@ public class FoundingClusterTest {
                                                                   .setBatchInterval(Duration.ofMillis(50))
                                                                   .setEthereal(Config.newBuilder()
                                                                                      .setSigner(member)
-                                                                                     .setNumberOfEpochs(12)
-                                                                                     .setEpochLength(33))
+                                                                                     .setNumberOfEpochs(epochs)
+                                                                                     .setEpochLength(epochs == 2 ? 11 : 33))
                                                                   .build());
             var founding = Founding.of(members.subList(0, FOUNDERS), params.settings(_ -> List.of()), origin);
             if (index < FOUNDERS) {
@@ -252,6 +285,21 @@ public class FoundingClusterTest {
                                                             .setContext(view(seen))
                                                             .build()));
             nodes.put(index, this);
+        }
+
+        private long checkpoint() {
+            var checkpoint = choam.getCheckpointManager().currentCheckpoint();
+            return checkpoint == null || checkpoint.height() == null ? 0 : checkpoint.height().longValue();
+        }
+
+        private boolean lacksEarlyBlocks() {
+            // the first is a checkpoint, and that and the one after it stay
+            var all = BlockReplication.newBuilder()
+                                      .setFrom(3)
+                                      .setTo(3)
+                                      .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
+                                      .build();
+            return choam.fetchBlocks(all).getBlocksCount() == 0 && checkpoint() > 3;
         }
 
         private Digest genesis() {

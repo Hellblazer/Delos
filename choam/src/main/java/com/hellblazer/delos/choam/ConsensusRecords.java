@@ -87,7 +87,11 @@ public class ConsensusRecords {
         var file = blocks.toPath().toAbsolutePath();
         directory = file.resolveSibling(file.getFileName() + ".consensus");
         try {
+            var isNew = !Files.exists(directory);
             Files.createDirectories(directory, ownerOnly("rwx------"));
+            if (posix && isNew) {
+                force(directory.getParent());
+            }
             var kept = directory.resolve(KEYS);
             if (posix) {
                 Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
@@ -311,6 +315,13 @@ public class ConsensusRecords {
     }
 
     /** The file has the old content or the new, whenever this member stops, and the new one once this is done */
+    /** The entries of a directory outlast a power failure */
+    private static void force(Path directory) throws IOException {
+        try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        }
+    }
+
     private void write(Path file, byte[] content) {
         var written = file.resolveSibling(file.getFileName() + ".new");
         try {
@@ -326,9 +337,7 @@ public class ConsensusRecords {
             Files.move(written, file, StandardCopyOption.ATOMIC_MOVE,
                        StandardCopyOption.REPLACE_EXISTING);
             if (posix) {
-                try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-                    channel.force(true);
-                }
+                force(directory);
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot keep: " + file.getFileName() + " in: " + directory, e);

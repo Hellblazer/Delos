@@ -82,7 +82,7 @@ public class TransactionVerificationTest {
                                                                   .setBatchInterval(Duration.ofMillis(50))
                                                                   .build());
         params.setFoundWithoutStore(true)
-              .setFounding(Founding.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getLast()));
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getLast()));
             params.getProducer().ethereal().setSigner(member);
             choams.add(new CHOAM(params.build(RuntimeParameters.newBuilder()
                                                                .setMember(member)

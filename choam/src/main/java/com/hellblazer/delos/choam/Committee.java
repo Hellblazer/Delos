@@ -273,7 +273,7 @@ public interface Committee {
         if (excluded > 0) {
             log.warn("Excluded {} members missing identity verifiers ({} remaining of {} total) on: {}",
                      excluded, validators.size(), reconfigure.getJoinsCount(), member);
-            if (!Dag.validate(validators.size())) {
+            if (validators.size() < quorumOf(reconfigure.getJoinsCount())) {
                 throw new IllegalStateException(
                     String.format("Insufficient BFT validators: %d remaining of %d after excluding %d missing identity on: %s",
                                  validators.size(), reconfigure.getJoinsCount(), excluded, member));

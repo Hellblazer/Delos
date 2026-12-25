@@ -131,7 +131,7 @@ public class DeadValidatorReconfigurationTest {
                                                                                .build();
         context.activate(members);
         params.setFoundWithoutStore(true)
-              .setFounding(Founding.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
+              .setFounding(Founders.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
         assertEquals(CARDINALITY, context.getRingCount(), "a committee seats every member");
 
         var prefix = UUID.randomUUID().toString();
