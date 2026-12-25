@@ -47,3 +47,25 @@ For the fairness control, copy the module and Repaired.cfg to a temporary direct
 All three finished in under one second each as reported by TLC (00s), with empty queues. [Repaired states](evidence/Repaired.states.txt) 7, 11 and 14 show the retry path through the empty round to height 2. [Historical states](evidence/Historical.states.txt) include both success and the stall. Dumps include duplicates. The first [sandbox attempt](evidence/Sandbox.log.txt) exited 255 before exploration because Java RMI could not listen. The successful invocations used the same checker with listener access.
 
 TLC 2.16 cdddf55, JDK 25.0.3, jar SHA-256 `d532ba31aafe17afba1130f92410d9257454ff7393d1eb2fe032f0c07f352da5`. Logs omit process IDs, local paths and trailing whitespace. State dumps omit blank lines. Verify the archived inputs and outputs with `shasum -a 256 -c evidence/SHA256`. This experiment checks a bounded abstraction. It does not establish that a full cluster reaches the initial storage distribution.
+
+# Can a member sign two blocks for one height across a crash?
+
+[SignedNotes.tla](SignedNotes.tla) has one member of a committee, with the key of one view, that can crash between any two steps. A crash loses its memory and any part of the end of its log that was not synced. After a restart it goes through the view again, and may be led to a different block at any height.
+
+**Result.** It never signs two, within 3 heights, 2 candidate blocks, 2 crashes and 1 loss of synced entries. Each of three safeguards is needed: without any one of them TLC finds two signatures for one height.
+
+| Configuration | Without | Result |
+|---|---|---|
+| Notes | | DurableBeforeSend and NoContradiction hold |
+| NotesSendFirst | syncing the log before a reply leaves | NoContradiction is violated |
+| NotesUnchecked | looking at the notes before signing | NoContradiction is violated |
+| NotesDamageAccepted | giving up the seat when synced entries are lost | NoContradiction is violated |
+
+Actions and Java at `0149f59e`:
+
+* Sign is `Producer.sign` with `ConsensusNotes.maySign`.
+* Compose, Sync and Send are the replies of `Ethereal.processor`, which sync the log before they return.
+* Restart is the constructor of `ConsensusNotes`, which reads the notes back.
+* Damage with a refused seat is `DamagedLogException`.
+
+The loss of synced entries is assumed to be noticed. The model has no units or votes of Ethereal, no other members and no change of view, and it says nothing about progress.

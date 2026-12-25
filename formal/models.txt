@@ -1,3 +1,10 @@
 # Specification             Configuration  Result: holds, or the invariant or property that is violated
 recovery/CrashRecovery      Historical     CatchUp
 recovery/CrashRecovery      Repaired       holds
+recovery/SignedNotes        Notes                holds
+recovery/SignedNotes        NotesSendFirst       NoContradiction
+recovery/SignedNotes        NotesUnchecked       NoContradiction
+recovery/SignedNotes        NotesDamageAccepted  NoContradiction
+# These two show that a refusal, and a reply after the last crash, are reached
+recovery/SignedNotes        NotesReachRefusal    NeverRefuses
+recovery/SignedNotes        NotesReachSend       NeverSendsAfterCrash
