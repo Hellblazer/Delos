@@ -12,7 +12,7 @@ import com.hellblazer.delos.choam.proto.Initial;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.membership.Member;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -87,15 +87,9 @@ public class ChainReports {
 
     /** The members certify a genesis with the key of their identity */
     private int certifiers(CertifiedBlock genesis) {
-        var header = genesis.getBlock().getHeader().toByteString();
-        var certifiers = new HashSet<Digest>();
-        for (var certification : genesis.getCertificationsList()) {
-            var id = Digest.from(certification.getId());
-            var certifier = context.getMember(id);
-            if (certifier != null && certifier.verify(JohnHancock.from(certification.getSignature()), header)) {
-                certifiers.add(id);
-            }
-        }
-        return certifiers.size();
+        var identities = new HashMap<Member, Verifier>();
+        context.allMembers().forEach(m -> identities.put(m, m));
+        return new BatchVerificationHelper().verifyCertifications(
+        genesis.getBlock().getHeader().toByteString().toByteArray(), genesis.getCertificationsList(), identities, member);
     }
 }

@@ -5,20 +5,20 @@
  */
 package com.hellblazer.delos.choam.support;
 
-import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.TransactionExecutor;
-import com.hellblazer.delos.choam.proto.Certification;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.HexBloom;
-import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
+import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.MockMember;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.function.IntSupplier;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
@@ -284,16 +284,6 @@ public class StoredChain {
                               Digest.from(checkpoint.block.getHeader().getLastCheckpointHash())) ? state : null;
     }
 
-    /** A block is accepted, and stored, with a malformed certification beside enough valid ones: it does not count */
-    private boolean valid(Certification certification, DefaultVerifier verifier, ByteString header) {
-        try {
-            return verifier.verify(JohnHancock.from(certification.getSignature()), header);
-        } catch (RuntimeException e) {
-            log.debug("Malformed certification by: {} on: {}", Digest.from(certification.getId()), member, e);
-            return false;
-        }
-    }
-
     /**
      * An incomplete join leaves blocks that this member has not checked. The members of the view are known here only by
      * what the view block says of them: the membership view is not established when a member starts.
@@ -304,23 +294,21 @@ public class StoredChain {
         }
         Reconfigure reconfigure = view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
                                                           : view.block.getReconfigure();
-        var header = next.block.getHeader().toByteString();
-        var witnesses = new HashSet<Digest>();
+        var validators = new HashMap<Member, Verifier>();
         for (var join : reconfigure.getJoinsList()) {
             var validator = join.getMember().getVm();
-            if (!validator.hasConsensusKey()) {
-                continue;
-            }
-            var verifier = new DefaultVerifier(publicKey(validator.getConsensusKey()));
-            for (var certification : next.certifiedBlock.getCertificationsList()) {
-                if (certification.getId().equals(validator.getId()) && valid(certification, verifier, header)) {
-                    witnesses.add(Digest.from(validator.getId()));
-                }
+            if (validator.hasConsensusKey()) {
+                validators.put(new MockMember(Digest.from(validator.getId())),
+                               new DefaultVerifier(publicKey(validator.getConsensusKey())));
             }
         }
-        if (witnesses.size() <= tolerance.getAsInt()) {
+        // Counted as when the block was accepted: it can have been stored with certifications that are malformed
+        var valid = new BatchVerificationHelper().verifyCertifications(
+        next.block.getHeader().toByteString().toByteArray(), next.certifiedBlock.getCertificationsList(), validators,
+        member);
+        if (valid <= tolerance.getAsInt()) {
             throw failure("block: %s height: %s has: %s valid certifications, more than: %s required", next.hash,
-                          next.height(), witnesses.size(), tolerance.getAsInt());
+                          next.height(), valid, tolerance.getAsInt());
         }
     }
 }

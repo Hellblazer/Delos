@@ -11,6 +11,7 @@ import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.proto.Digeste;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -93,6 +94,16 @@ public class ChainReportsTest {
         malformed.addCertifications(Certification.newBuilder().setId(Digeste.newBuilder().setType(99)));
         assertFalse(report(1, malformed.build()));
         assertFalse(report(2, CertifiedBlock.getDefaultInstance()));
+    }
+
+    /** Whoever passes the genesis on can have added one */
+    @Test
+    public void aMalformedCertificationDoesNotVoidTheOthers() {
+        var genesis = genesis(members.subList(0, tolerance + 1)).toBuilder();
+        genesis.addCertifications(0, Certification.newBuilder()
+                                                  .setId(members.getFirst().getId().toDigeste())
+                                                  .setSignature(Sig.newBuilder().setCode(99)));
+        assertTrue(report(1, genesis.build()));
     }
 
     @Test
