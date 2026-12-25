@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.KeyState;
+import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
@@ -43,6 +44,7 @@ public class CachingKERL extends CachingKEL<KERL.AppendKERL> implements KERL.App
         try {
             complete(kerl -> kerl.append(event));
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         }
@@ -54,6 +56,7 @@ public class CachingKERL extends CachingKEL<KERL.AppendKERL> implements KERL.App
         try {
             return complete(kerl -> kerl.appendValidations(coordinates, validations));
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         }
@@ -69,6 +72,7 @@ public class CachingKERL extends CachingKEL<KERL.AppendKERL> implements KERL.App
         try {
             return complete(kerl -> kerl.getValidations(coordinates));
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete getValidations", e);
             return null;
         }
@@ -79,6 +83,7 @@ public class CachingKERL extends CachingKEL<KERL.AppendKERL> implements KERL.App
         try {
             return complete(kerl -> kerl.kerl(identifier));
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete kerl", e);
             return null;
         }

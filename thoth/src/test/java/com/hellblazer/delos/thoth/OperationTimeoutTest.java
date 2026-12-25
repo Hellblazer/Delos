@@ -32,6 +32,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ConcurrentSkipListMap;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
@@ -80,6 +81,19 @@ public class OperationTimeoutTest extends AbstractDhtTest {
         ends("get key state with attachments", () -> dht.getKeyStateWithAttachments(coordinates));
         ends("get key state with validations", () -> dht.getKeyStateWithEndorsementsAndValidations(coordinates));
         ends("get validations", () -> dht.getValidations(coordinates));
+
+        // what reads through the cache is told that it was not answered, not that there is nothing
+        var cached = dht.asKERL();
+        ends("read a key event through the cache", () -> cached.getKeyEvent(event.getCoordinates()));
+        ends("read a key state through the cache", () -> cached.getKeyState(identifier.getIdentifier()));
+        ends("read validations through the cache", () -> cached.getValidations(event.getCoordinates()));
+        // and what cannot be read in time is not verified
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            var validation = dht.getAni().eventValidation(Duration.ofSeconds(1));
+            assertFalse(validation.validate(identifier.getIdentifier()));
+            var verifier = dht.getVerifiers().verifierFor(identifier.getIdentifier()).orElseThrow();
+            assertFalse(verifier.verify(identifier.getSigner().sign(new byte[4]), new byte[4]));
+        });
     }
 
     /** No member has answered twice over by the time that a millisecond is up */

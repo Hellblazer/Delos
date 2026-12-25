@@ -157,6 +157,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         this.cache = new CachingKERL(f -> {
             try {
                 return f.apply(kerlAdapter);
+            } catch (DhtTimeoutException e) {
+                // the log was not read, which is not for the cache to turn into an answer
+                throw e;
             } catch (Exception e) {
                 log.error("Cache operation failed on: {}", member.getId(), e);
                 throw new DhtResourceException("Cache operation failed", e);
@@ -1078,16 +1081,26 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         try {
             return result.get(operationTimeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
-            var max = gathered.maxEntry();
-            if (max != null && max.getCount() >= (context.size() == 1 ? 1 : context.majority())) {
-                result.complete(max.getElement());
-                return result.get();
+            return timeUp(result, gathered, operation);
+        } catch (ExecutionException e) {
+            // the iteration over the slice has a time of its own, which can be up first
+            if (e.getCause() instanceof TimeoutException) {
+                return timeUp(result, gathered, operation);
             }
-            log.warn("No majority in time for: {} on: {}", operation, member.getId());
-            var timedOut = new DhtTimeoutException(operationTimeout, operation);
-            result.completeExceptionally(timedOut);
-            throw timedOut;
+            throw e;
         }
+    }
+
+    private <T> T timeUp(CompletableFuture<T> result, QuorumResponseTracker<T> gathered, String operation) {
+        var max = gathered.maxEntry();
+        if (max != null && max.getCount() >= (context.size() == 1 ? 1 : context.majority())) {
+            result.complete(max.getElement());
+            return max.getElement();
+        }
+        log.warn("No majority in time for: {} on: {}", operation, member.getId());
+        var timedOut = new DhtTimeoutException(operationTimeout, operation);
+        result.completeExceptionally(timedOut);
+        throw timedOut;
     }
 
     private <T> T awaitQuorumRead(CompletableFuture<T> result, QuorumResponseTracker<T> gathered, long startNanos,
