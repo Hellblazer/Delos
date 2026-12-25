@@ -996,7 +996,7 @@ public class Adder {
             return false;
         }
         return verifiers == null || heights[unit.creator()] == unit.height() - 1
-        && unit.salt().length == conf.digestAlgorithm().digestLength()
+        && unit.salt().length == conf.levelValues().proofLength()
         && unit.crown().controlHash().getAlgorithm() == conf.digestAlgorithm();
     }
 

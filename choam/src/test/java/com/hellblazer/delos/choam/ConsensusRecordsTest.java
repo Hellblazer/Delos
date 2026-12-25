@@ -96,6 +96,8 @@ public class ConsensusRecordsTest {
             assertEquals(key.member(), seat.key().member());
             assertArrayEquals(key.consensusKeyPair().getPrivate().getEncoded(),
                               seat.key().consensusKeyPair().getPrivate().getEncoded());
+            assertArrayEquals(key.valueKeyPair().secretKey().getScalar(),
+                              seat.key().valueKeyPair().secretKey().getScalar());
             assertEquals(2, journal.entries().size());
             assertEquals(3, journal.entries().getLast().getEquivocator());
         }
@@ -247,7 +249,8 @@ public class ConsensusRecordsTest {
     private NextView key() {
         var pair = SignatureAlgorithm.DEFAULT.generateKeyPair(entropy);
         return new NextView(
-        ViewMember.newBuilder().setId(member.toDigeste()).setConsensusKey(bs(pair.getPublic())).build(), pair);
+        ValueKeysTest.name(ViewMember.newBuilder().setId(member.toDigeste()).setConsensusKey(bs(pair.getPublic()))).build(),
+        pair, ValueKeysTest.keyOf(member));
     }
 
     private List<Path> logs() throws IOException {

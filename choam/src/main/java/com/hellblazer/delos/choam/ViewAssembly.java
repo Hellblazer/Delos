@@ -441,7 +441,7 @@ public class ViewAssembly {
         }
         PubKey encoded = svm.getVm().getConsensusKey();
         PublicKey consensusKey = publicKey(encoded);
-        var verified = consensusKey != null && Stream.concat(Stream.of(params().context()),
+        var verified = consensusKey != null && ValueKeys.of(svm.getVm()) != null && Stream.concat(Stream.of(params().context()),
                                                              view.pendingViews().contexts())
                                                      .map(context -> context.getMember(mid))
                                                      .filter(Objects::nonNull)

@@ -7,184 +7,115 @@
  */
 package com.hellblazer.delos.ethereal.linear;
 
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BiFunction;
-import java.util.function.Supplier;
-
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.ethereal.Dag;
+import com.hellblazer.delos.ethereal.LevelValues;
+import com.hellblazer.delos.ethereal.Unit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.ethereal.Dag;
-import com.hellblazer.delos.ethereal.Unit;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
- * @author hal.hildebrand
+ * The vote on whether a candidate is popular, so that it can be the timing unit of its level. Every unit above the
+ * candidate has a vote, which follows from the units below it. With d the number of levels it is above the candidate:
+ * <pre>
+ * d = 1          POPULAR if it is above the candidate, UNPOPULAR if not
+ * d = 2, 4       the vote that a quorum of its parents has, else none
+ * d = 3          the vote that some parent has, else UNPOPULAR
+ * d = 5          the vote that some parent has, else POPULAR
+ * d = 6, 9, ..   the vote that a quorum of its parents has, else none
+ * d = 7, 10, ..  the vote that some parent has, else none
+ * d = 8, 11, ..  the vote that some parent has, else the coin
+ * </pre>
+ * A unit decides at d = 3, 5, 7, 10, 13, .. when a quorum of its parents has the same vote.
+ * <p>
+ * Two quorums have an honest member in common. So the units of a level where votes need a quorum never have both votes
+ * among them, and once a unit decides, every unit of its level has that vote and so do all levels above. This holds
+ * whatever the coin gives. The coin is what ends a vote that is split again and again: it is a bit of the least of the
+ * parents' {@link LevelValues}, which no member can choose, and which nobody knows before the units that carry them.
  *
+ * @author hal.hildebrand
  */
+public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, String logLabel, LevelValues values) {
 
-public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, String logLabel) {
+    private static final Logger log                   = LoggerFactory.getLogger(UnanimousVoter.class);
+    private static final int    FIRST_DECIDING_ROUND  = 3;
+    private static final int    FIRST_VOTING_ROUND    = 1;
+    /** The last round with a fixed vote for units whose parents have none. A coin is used from there on */
+    private static final int    LAST_FIXED_ROUND      = 5;
+    private static final int    MAX_VOTE_MEMO_SIZE    = 10_000;
+    private static final int    ROUNDS_FOR_EACH_COIN  = 3;
 
-    private static final Logger log = LoggerFactory.getLogger(UnanimousVoter.class);
-    private static final int DETERMINISTIC_VOTE_PREFIX = 10;
-    /** The first round, counted from the level of the candidate, whose common vote is UNPOPULAR */
-    private static final int ZERO_VOTE_ROUND           = 3;
-    private static final int MAX_VOTE_MEMO_SIZE = 10_000;
+    public record Decision(Vote decision, int decisionLevel) {
+    }
 
-    private record R(Vote vote, boolean finished) {}
-
-    public record Decision(Vote decision, int decisionLevel) {}
-
-    private record votingResult(short popular, short unpopular) {}
+    private record Votes(int popular, int unpopular) {
+    }
 
     public static class SuperMajorityDecider {
-        private Vote                 decision = Vote.UNDECIDED;
-        private int                  decisionLevel;
         private final UnanimousVoter voter;
+        private       Vote           decision = Vote.UNDECIDED;
+        private       int            decisionLevel;
 
         public SuperMajorityDecider(UnanimousVoter v) {
             this.voter = v;
         }
 
         /**
-         * Decides if uc is popular (i.e. it can be used as a timing unit). Returns
-         * vote, level on which the decision was made and current dag level.
+         * Decides if uc is popular (i.e. it can be used as a timing unit). Returns vote and the level on which the
+         * decision was made
          */
         public Decision decideUnitIsPopular(int dagMaxLevel) {
             if (decision != Vote.UNDECIDED) {
                 return new Decision(decision, decisionLevel);
             }
-            int maxDecisionLevel = getMaxDecideLevel(dagMaxLevel);
-
-            log.trace("Max decision relative: {} for: {} on: {}", maxDecisionLevel - voter.uc.level(), voter.uc,
-                      voter.logLabel);
-
-            for (int level = voter.uc.level() + firstVotingRound + 1; level <= maxDecisionLevel; level++) {
-                AtomicReference<Vote> decision = new AtomicReference<>(Vote.UNDECIDED);
-
-                var commonVote = voter.lazyCommonVote(level);
-                voter.dag.iterateUnitsOnLevel(level, prime -> {
-                    Vote vDecision = decide(prime);
-                    if (vDecision != Vote.UNDECIDED && vDecision == commonVote.get()) {
-                        decision.set(vDecision);
-                        return false;
-                    }
-                    return true;
+            for (int level = voter.uc.level() + FIRST_DECIDING_ROUND; level <= dagMaxLevel; level++) {
+                if (!decides(level - voter.uc.level())) {
+                    continue;
+                }
+                var found = new AtomicReference<>(Vote.UNDECIDED);
+                voter.dag.iterateUnitsOnLevel(level, unit -> {
+                    found.set(voter.quorumOfParents(unit));
+                    return found.get() == Vote.UNDECIDED;
                 });
-
-                if (decision.get() != Vote.UNDECIDED) {
-                    this.decision = decision.get();
-                    this.decisionLevel = level;
-                    voter.dispose();
-                    return new Decision(decision.get(), level);
+                if (found.get() != Vote.UNDECIDED) {
+                    decision = found.get();
+                    decisionLevel = level;
+                    voter.votingMemo.clear();
+                    log.trace("Decided: {} for: {} at: {} on: {}", decision, voter.uc, level, voter.logLabel);
+                    return new Decision(decision, level);
                 }
             }
-
             return new Decision(Vote.UNDECIDED, -1);
-        }
-
-        private Vote decide(Unit u) {
-            AtomicReference<Vote> commonVote = new AtomicReference<>();
-            var r = voter.voteUsingPrimeAncestors(voter.uc, u, voter.dag, (uc, uPrA) -> {
-                short pop = 0;
-                short unpop = 0;
-                Vote result = voter.voteUsing(uPrA);
-                if (result == Vote.UNDECIDED) {
-                    result = commonVote.get();
-                    if (result == null) {
-                        result = voter.commonVote(u.level() - 1);
-                        commonVote.set(result);
-                    }
-                }
-                var updated = false;
-                switch (result) {
-                case POPULAR:
-                    pop++;
-                    updated = true;
-                    break;
-                case UNPOPULAR:
-                    unpop++;
-                    updated = true;
-                    break;
-                default:
-                    break;
-                }
-                if (updated) {
-                    if (superMajority(voter.dag, new votingResult(pop, unpop)) != Vote.UNDECIDED) {
-                        log.trace("Vote decided: {} for candidate: {} prime ancestor: {} on: {}", result, uc, uPrA,
-                                  voter.logLabel);
-                        return new R(result, true);
-                    }
-                } else {
-                    // fast fail
-                    int remaining = voter.dag.nProc() - uPrA.creator() - 1;
-                    pop += remaining;
-                    unpop += remaining;
-                    if (superMajority(voter.dag, new votingResult(pop, unpop)) == Vote.UNDECIDED) {
-                        log.trace("Vote decided: {} for candidate: {} prime ancestor: {} on: {}", result, uc, uPrA,
-                                  voter.logLabel);
-                        return new R(result, true);
-                    }
-                }
-
-                log.trace("Vote decided: {} for candidate: {} prime ancestor: {} on: {}", result, uc, uPrA,
-                          voter.logLabel);
-                return new R(result, false);
-            });
-            final var vote = superMajority(voter.dag, r);
-            log.trace("Vote decided: {} for candidate: {} on: {}", vote, u, voter.logLabel);
-            return vote;
-        }
-
-        /**
-         * returns a maximal level of a prime unit which can be used for deciding
-         * assuming that dag is on level 'dagMaxLevel'.
-         */
-        private int getMaxDecideLevel(int dagMaxLevel) {
-            var deterministicLevel = voter.uc.level() + DETERMINISTIC_VOTE_PREFIX;
-
-            // keep things within the deterministic level unil things get out of hand
-            return (dagMaxLevel - 2 < deterministicLevel) ? Math.min(deterministicLevel, dagMaxLevel) : dagMaxLevel - 2;
-        }
-
-        /**
-         * Checks if votes for popular or unpopular make a quorum. Returns the vote
-         * making a quorum or undecided if there is no quorum.
-         */
-        private Vote superMajority(Dag dag, votingResult votes) {
-            if (dag.isQuorum(votes.popular)) {
-                return Vote.POPULAR;
-            }
-            if (dag.isQuorum(votes.unpopular)) {
-                return Vote.UNPOPULAR;
-            }
-            return Vote.UNDECIDED;
         }
     }
 
-    static final int firstVotingRound = 1;
+    /** Whether units this many levels above the candidate can decide */
+    static boolean decides(int round) {
+        return round == FIRST_DECIDING_ROUND || round == LAST_FIXED_ROUND
+        || round > LAST_FIXED_ROUND && round % ROUNDS_FOR_EACH_COIN == 1;
+    }
 
     /**
-     * Computes and caches the vote of unit u. It depends on the units below u alone,
-     * so threads that compute it at the same time come to the same vote. It is not
-     * computed inside the map, as it may need the votes of units below that are not
-     * cached yet, and a map cannot be changed while it computes an entry.
+     * Computes and caches the vote of unit u. It depends on the units below u alone, so threads that compute it at the
+     * same time come to the same vote. It is not computed inside the map, as it may need the votes of units below that
+     * are not cached yet, and a map cannot be changed while it computes an entry.
      *
      * @param u the unit to vote on
      * @return the vote result (POPULAR, UNPOPULAR, or UNDECIDED)
      */
     public Vote voteUsing(Unit u) {
-        var roundDiff = u.level() - uc.level();
-        if (roundDiff < firstVotingRound) {
+        var round = u.level() - uc.level();
+        if (round < FIRST_VOTING_ROUND) {
             return Vote.UNDECIDED;
         }
 
         // Bound cache size to prevent memory exhaustion in long-running instances
         if (votingMemo.size() >= MAX_VOTE_MEMO_SIZE) {
-            log.debug("Vote memo cache approaching limit ({}), clearing old entries on: {}",
-                      MAX_VOTE_MEMO_SIZE, logLabel);
+            log.debug("Vote memo cache at limit ({}), clearing old entries on: {}", MAX_VOTE_MEMO_SIZE, logLabel);
             votingMemo.clear();
         }
 
@@ -192,148 +123,97 @@ public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, Str
         if (cached != null) {
             return cached;
         }
-        var vote = computeVote(u, roundDiff);
+        var vote = computeVote(u, round);
         votingMemo.put(u.hash(), vote);
+        log.trace("Vote: {} candidate: {} unit: {} on: {}", vote, uc, u, logLabel);
         return vote;
     }
 
-    private Vote computeVote(Unit u, int roundDiff) {
-        AtomicReference<Vote> result = new AtomicReference<>(Vote.UNDECIDED);
-
-        if (roundDiff == firstVotingRound) {
-            result.set(initialVote(uc, u));
-            return result.get();
+    private Vote computeVote(Unit u, int round) {
+        if (round == FIRST_VOTING_ROUND) {
+            return u.above(uc) ? Vote.POPULAR : Vote.UNPOPULAR;
         }
+        if (needsQuorum(round)) {
+            return quorumOfParents(u);
+        }
+        var votes = votesOfParents(u);
+        if (votes.popular > 0) {
+            return Vote.POPULAR;
+        }
+        if (votes.unpopular > 0) {
+            return Vote.UNPOPULAR;
+        }
+        if (round == FIRST_DECIDING_ROUND) {
+            return Vote.UNPOPULAR;
+        }
+        if (round == LAST_FIXED_ROUND) {
+            return Vote.POPULAR;
+        }
+        return round % ROUNDS_FOR_EACH_COIN == 1 ? Vote.UNDECIDED : coin(u);
+    }
 
-        var commonVote = lazyCommonVote(u.level() - 1);
-        AtomicReference<Vote> lastVote = new AtomicReference<>();
-        voteUsingPrimeAncestors(uc, u, dag, (uc, uPrA) -> {
-            result.set(voteUsing(uPrA));
-            if (result.get() == Vote.UNDECIDED) {
-                result.set(commonVote.get());
-            }
-            if (lastVote.get() != null) {
-                if (lastVote.get() != result.get()) {
-                    log.trace("Undecided, last Vote: {} != result: {} for candidate: {} prime ancestor: {} on: {}",
-                              lastVote.get(), result.get(), uc, u, logLabel);
-                    lastVote.set(Vote.UNDECIDED);
-                    return new R(result.get(), true);
-                }
-            } else {
-                lastVote.set(result.get());
-            }
-            return new R(result.get(), false);
+    /** Whether a unit in the round has a vote only if a quorum of its parents has it */
+    private static boolean needsQuorum(int round) {
+        return round < LAST_FIXED_ROUND ? round % 2 == 0 : round % ROUNDS_FOR_EACH_COIN == 0;
+    }
 
+    /** The vote that a quorum of the parents of u has. In a round that decides, it is the decision */
+    Vote quorumOfParents(Unit u) {
+        var votes = votesOfParents(u);
+        if (dag.isQuorum((short) votes.popular)) {
+            return Vote.POPULAR;
+        }
+        return dag.isQuorum((short) votes.unpopular) ? Vote.UNPOPULAR : Vote.UNDECIDED;
+    }
+
+    private Votes votesOfParents(Unit u) {
+        var popular = new boolean[dag.nProc()];
+        var unpopular = new boolean[dag.nProc()];
+        forEachParent(u, parent -> {
+            switch (voteUsing(parent)) {
+            case POPULAR -> popular[parent.creator()] = true;
+            case UNPOPULAR -> unpopular[parent.creator()] = true;
+            default -> {
+            }
+            }
         });
-        if (lastVote.get() == null) {
-            log.trace("Undecided, no last vote for candidate: {} prime ancestor: {} on: {}", lastVote.get(), uc, u,
-                      logLabel);
-            return Vote.UNDECIDED;
-        }
-        log.trace("Vote result: {} candidate: {} prime ancestor: {} on: {}", lastVote.get(), uc, u, logLabel);
-        result.set(lastVote.get());
-        return result.get();
+        return new Votes(count(popular), count(unpopular));
     }
 
-    private Supplier<Vote> lazyCommonVote(int level) {
-        AtomicBoolean initialized = new AtomicBoolean();
-        AtomicReference<Vote> commonVoteValue = new AtomicReference<>();
-        return () -> {
-            if (initialized.compareAndSet(false, true)) {
-                commonVoteValue.set(commonVote(level));
+    private static int count(boolean[] members) {
+        var count = 0;
+        for (var member : members) {
+            count += member ? 1 : 0;
+        }
+        return count;
+    }
+
+    /** A bit of the least value among the parents. One that carries no value it can prove is passed over */
+    private Vote coin(Unit u) {
+        var least = new AtomicReference<Digest>();
+        forEachParent(u, parent -> {
+            var value = values.value(parent);
+            if (value == null) {
+                log.debug("No value proven by: {} on: {}", parent, logLabel);
+            } else if (least.get() == null || value.compareTo(least.get()) < 0) {
+                least.set(value);
             }
-            return commonVoteValue.get();
-        };
+        });
+        return least.get() == null || (least.get().getBytes()[0] & 1) == 0 ? Vote.UNPOPULAR : Vote.POPULAR;
     }
 
-    private Vote commonVote(int level) {
-        var roundDiff = level - uc.level();
-        if (roundDiff <= firstVotingRound) {
-            log.trace("Common vote is asked on too low unit level: {} on: {}", level, logLabel);
-            return Vote.UNDECIDED;
-        }
-        if (roundDiff == ZERO_VOTE_ROUND) {
-            log.trace("Common vote level: {} is asked on the zero vote round diff: {} on: {}", level, level, logLabel);
-            return Vote.UNPOPULAR;
-        }
-        if (roundDiff <= DETERMINISTIC_VOTE_PREFIX) {
-            log.trace("Common vote popular level: {} as round diff: {} is <= than the deterministic prefix: {} on: {}",
-                      level, roundDiff, DETERMINISTIC_VOTE_PREFIX, logLabel);
-            return Vote.POPULAR;
-        }
-        if (roundDiff % 2 == 1) {
-            log.trace("Common vote popular level: {} as wins CT on: {}", level, logLabel);
-            return Vote.POPULAR;
-        }
-
-        log.trace("Common vote unpopular level: {} on: {}", level, logLabel);
-        return Vote.UNPOPULAR;
-    }
-
-    private Vote initialVote(Unit uc, Unit u) {
-        if (u.above(uc)) {
-            log.trace("Intial vote popular candidate: {} is above {} on: {}", uc, u, logLabel);
-            return Vote.POPULAR;
-        } else {
-            return Vote.UNPOPULAR;
-        }
-    }
-
-    private votingResult voteUsingPrimeAncestors(Unit uc, Unit u, Dag dag, BiFunction<Unit, Unit, R> voter) {
-        short pop = 0;
-        short unpop = 0;
+    /** The units one level below u that u is above, the first of each member on that level */
+    private void forEachParent(Unit u, Consumer<Unit> action) {
         for (short pid = 0; pid < dag.nProc(); pid++) {
-            var floor = u.floor(pid);
-            log.trace("Voting pid: {} candidate: {} prime: {} is: {} on: {}", pid, uc, u, floor, logLabel);
-            var votesOne = false;
-            var votesZero = false;
-            var finish = false;
-            for (var v : floor) {
-                // find prime ancestor
-                for (var predecessor = v; predecessor.level() >= u.level() - 1;) {
-                    v = predecessor;
-                    predecessor = v.predecessor();
-                    if (predecessor == null) {
-                        break;
-                    }
+            for (var top : u.floor(pid)) {
+                var first = top;
+                for (var below = top; below != null && below.level() >= u.level() - 1; below = below.predecessor()) {
+                    first = below;
                 }
-                if (v.level() != u.level() - 1) {
-                    continue;
+                if (first.level() == u.level() - 1) {
+                    action.accept(first);
                 }
-
-                // compute vote using prime ancestor
-                R counted = voter.apply(uc, v);
-                finish = counted.finished;
-                switch (counted.vote) {
-                case POPULAR:
-                    votesOne = true;
-                    break;
-                case UNPOPULAR:
-                    votesZero = true;
-                    break;
-                default:
-                    break;
-                }
-                if (finish || (votesOne && votesZero)) {
-                    break;
-                }
-            }
-            if (votesOne) {
-                pop++;
-            }
-            if (votesZero) {
-                unpop++;
-            }
-            if (finish) {
-                log.trace("Vote pid: {} pop: {} unpop: {} for candidate: {} prime ancestor: {} on: {}", pid, pop, unpop,
-                          uc, u, logLabel);
-                return new votingResult(pop, unpop);
             }
         }
-        return new votingResult(pop, unpop);
-    }
-
-    private void dispose() {
-        votingMemo.clear();
     }
 }

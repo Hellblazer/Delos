@@ -158,12 +158,11 @@ public class ViewAssemblyRestartTest {
     /** The member's join, passed on by a member of the current committee */
     private SignedJoin keyOf(SigningMember member, SigningMember by) {
         var publicKey = bs(keys.get(member).getPublic());
-        var vm = ViewMember.newBuilder()
+        var vm = ValueKeysTest.name(ViewMember.newBuilder()
                            .setId(member.getId().toDigeste())
                            .setView(nextViewId.toDigeste())
                            .setConsensusKey(publicKey)
-                           .setSignature(member.sign(publicKey.toByteString()).toSig())
-                           .build();
+                           .setSignature(member.sign(publicKey.toByteString()).toSig())).build();
         var svm = SignedViewMember.newBuilder()
                                   .setVm(vm)
                                   .setSignature(member.sign(vm.toByteString()).toSig())

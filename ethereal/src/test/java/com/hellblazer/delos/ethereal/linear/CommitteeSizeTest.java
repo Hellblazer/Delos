@@ -66,7 +66,9 @@ public class CommitteeSizeTest {
                     assertEquals(one, other, "talking: " + talking + " split: " + split + " seed: " + seed);
                     rounds += one.size();
                 }
-                assertTrue(rounds >= DAGS * LEVELS / 2,
+                // With as few parents as this, a quorum of the parents has the same vote less often with a bias of 2, and
+                // the vote goes on to the levels with a coin
+                assertTrue(rounds >= DAGS * LEVELS / (bias == 2 ? 5 : 2),
                            "talking: " + talking + " split: " + split + " rounds: " + rounds);
             }
         }

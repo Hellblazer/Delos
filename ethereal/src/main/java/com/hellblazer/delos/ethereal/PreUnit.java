@@ -25,7 +25,6 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Verifier;
-import com.hellblazer.delos.utils.Entropy;
 
 /**
  * @author hal.hildebrand
@@ -121,11 +120,18 @@ public interface PreUnit {
 
     static Unit newFreeUnit(short creator, int epoch, Unit[] parents, int level, ByteString data, DigestAlgorithm algo,
                             Signer signer) {
+        return newFreeUnit(creator, epoch, parents, level, data, algo, signer,
+                           LevelValues.unproven(algo).prove(epoch, level));
+    }
+
+    /**
+     * @param salt - the proof of the creator's value for the level
+     */
+    static Unit newFreeUnit(short creator, int epoch, Unit[] parents, int level, ByteString data, DigestAlgorithm algo,
+                            Signer signer, byte[] salt) {
         var crown = crownFromParents(parents, algo);
         var height = crown.heights()[creator] + 1;
         var id = id(height, creator, epoch);
-        var salt = new byte[algo.digestLength()];
-        Entropy.nextSecureBytes(salt);
         var signature = sign(signer, id, crown, data, salt);
         var u = new freeUnit(
         new preUnit(creator, epoch, height, hashOf(id, crown, data, salt, algo), crown, data, signature, salt), parents,
@@ -170,6 +176,9 @@ public interface PreUnit {
     default int round(Config conf) {
         return height() + (conf.epochLength() * epoch());
     }
+
+    /** The proof of the creator's value for the level of the unit, see {@link LevelValues} */
+    byte[] salt();
 
     String shortString();
 
@@ -263,6 +272,11 @@ public interface PreUnit {
         @Override
         public String shortString() {
             return p.shortString();
+        }
+
+        @Override
+        public byte[] salt() {
+            return p.salt();
         }
 
         @Override

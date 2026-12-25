@@ -276,6 +276,11 @@ public interface Unit extends PreUnit {
         }
 
         @Override
+        public byte[] salt() {
+            return unit.salt();
+        }
+
+        @Override
         public JohnHancock signature() {
             return unit.signature();
         }

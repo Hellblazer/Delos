@@ -25,6 +25,7 @@ import com.hellblazer.delos.ethereal.ConsensusLog;
 import com.hellblazer.delos.ethereal.Config.Builder;
 import com.hellblazer.delos.ethereal.Dag;
 import com.hellblazer.delos.ethereal.Ethereal;
+import com.hellblazer.delos.ethereal.LevelValues;
 import com.hellblazer.delos.ethereal.memberships.ChRbcGossip;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.utils.Utils;
@@ -90,7 +91,7 @@ public class Producer {
                     HashedCertifiedBlock checkpoint, String label, ScheduledExecutorService scheduler,
                     Predicate<Transaction> valid) {
         this(nextViewId, view, lastBlock, checkpoint, label, scheduler, valid, ConsensusLog.NONE, () -> null,
-             lastBlock.height());
+             lastBlock.height(), null);
     }
 
     /**
@@ -100,10 +101,11 @@ public class Producer {
      *                        through the whole of the view again, up to where the member stopped
      * @param firstCheckpoint - gives the checkpoint the view began with, null while this member does not have the block
      * @param restored        - the height of the last block this member has
+     * @param values          - of the members, for the vote on timing units. Null, for tests, is values without proof
      */
     Producer(Digest nextViewId, ViewContext view, HashedCertifiedBlock lastBlock, HashedCertifiedBlock checkpoint,
              String label, ScheduledExecutorService scheduler, Predicate<Transaction> valid, ConsensusLog journal,
-             Supplier<HashedCertifiedBlock> firstCheckpoint, ULong restored) {
+             Supplier<HashedCertifiedBlock> firstCheckpoint, ULong restored, LevelValues values) {
         assert view != null;
         this.journal = journal;
         this.notes = new ConsensusNotes(journal);
@@ -173,7 +175,7 @@ public class Producer {
         serialize = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         config.setLabel("Producer" + getViewId() + " on: " + params().member().getId());
         // Use the consensus key signer for Producer phase
-        config.setSigner(view.getSigner());
+        config.setSigner(view.getSigner()).setLevelValues(values);
         var producerMetrics = params().metrics() == null ? null : params().metrics().getProducerMetrics();
 
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter

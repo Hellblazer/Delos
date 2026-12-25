@@ -171,7 +171,7 @@ public class Extender {
 
     private SuperMajorityDecider getDecider(Unit uc, Map<Digest, SuperMajorityDecider> deciders) {
         return deciders.computeIfAbsent(uc.hash(), h -> new SuperMajorityDecider(
-        new UnanimousVoter(dag, uc, new ConcurrentHashMap<>(), logLabel)));
+        new UnanimousVoter(dag, uc, new ConcurrentHashMap<>(), logLabel, conf.levelValues())));
     }
 
     private List<Unit> permutation(int level, List<Unit> unitsOnLevel, Unit previousTU) {

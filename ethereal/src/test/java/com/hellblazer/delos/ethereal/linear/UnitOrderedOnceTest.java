@@ -207,15 +207,24 @@ public class UnitOrderedOnceTest {
                               List.of(Set.of(0, 1, 2), Set.of(1, 2, 3), Set.of(0, 1, 2), Set.of(0, 1, 3)),
                               List.of(Set.of(0, 2, 3), Set.of(1, 2, 3), Set.of(0, 2, 3), Set.of(0, 2, 3)),
                               List.of(Set.of(0, 2, 3), Set.of(1, 2, 3), Set.of(0, 2, 3), Set.of(0, 2, 3)));
-        var units = units(N_PROC, 5, 0, (level, pid) -> parents.get(level - 1).get(pid));
+        // The levels above that have all parents, so that the vote ends
+        for (int run = 0; run < 50; run++) { // with other values each time
+            sameOrderWhenLate(units(N_PROC, 16, 0,
+                                    (level, pid) -> level > parents.size() ? Set.of(0, 1, 2, 3)
+                                                                           : parents.get(level - 1).get(pid)));
+        }
+    }
+
+    private static void sameOrderWhenLate(List<Unit> units) {
         var candidate = units.getFirst();
         // the units that have not heard of the candidate come first
         var late = new ArrayList<>(units.stream().filter(u -> !u.above(candidate)).toList());
         assertEquals(2, late.getLast().level(), "nothing above level 2 comes before the candidate");
         units.stream().filter(u -> u.above(candidate)).forEach(late::add);
 
-        assertEquals(candidate.hash(), order(units).getFirst().getLast().hash());
-        assertEquals(candidate.hash(), order(late).getFirst().getLast().hash());
+        var rounds = hashes(order(units));
+        assertTrue(rounds.contains(candidate.hash()), "the candidate is not ordered");
+        assertEquals(rounds, hashes(order(late)));
     }
 
     @Test

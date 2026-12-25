@@ -120,7 +120,7 @@ public class AdministrationJoinTest {
                                                                   Parameters.RuntimeParameters.NOOP_RESTORER)
                                                                   .build());
         views.setNextViewId(ALGO.getLast());
-        views.setNext(new NextView(ViewMember.newBuilder().setId(members.getFirst().getId().toDigeste()).build(), null));
+        views.setNext(new NextView(ViewMember.newBuilder().setId(members.getFirst().getId().toDigeste()).build(), null, null));
         @SuppressWarnings("unchecked")
         CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
         when(comms.connect(any())).thenAnswer(connect -> {

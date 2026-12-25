@@ -564,12 +564,11 @@ public class ViewAssemblyQuorumTest {
 
     private SignedViewMember joinOf(SigningMember member) {
         var publicKey = bs(keys.get(member).getPublic());
-        var vm = ViewMember.newBuilder()
+        var vm = ValueKeysTest.name(ViewMember.newBuilder()
                            .setId(member.getId().toDigeste())
                            .setView(nextViewId.toDigeste())
                            .setConsensusKey(publicKey)
-                           .setSignature(member.sign(publicKey.toByteString()).toSig())
-                           .build();
+                           .setSignature(member.sign(publicKey.toByteString()).toSig())).build();
         return SignedViewMember.newBuilder()
                                .setVm(vm)
                                .setSignature(member.sign(vm.toByteString()).toSig())
@@ -579,11 +578,10 @@ public class ViewAssemblyQuorumTest {
     /** A join in the name of the member, signed by another */
     private void deliverForgery(ViewAssembly assembly, SigningMember member) {
         var publicKey = bs(keys.get(member).getPublic());
-        var vm = ViewMember.newBuilder()
+        var vm = ValueKeysTest.name(ViewMember.newBuilder()
                            .setId(member.getId().toDigeste())
                            .setView(nextViewId.toDigeste())
-                           .setConsensusKey(publicKey)
-                           .build();
+                           .setConsensusKey(publicKey)).build();
         var other = members.getFirst();
         var svm = SignedViewMember.newBuilder()
                                   .setVm(vm)

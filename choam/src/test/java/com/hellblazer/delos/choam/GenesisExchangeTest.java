@@ -664,11 +664,11 @@ public class GenesisExchangeTest {
     private NextView key(SigningMember member) {
         var pair = SignatureAlgorithm.DEFAULT.generateKeyPair(entropy);
         var pub = bs(pair.getPublic());
-        return new NextView(ViewMember.newBuilder()
+        return new NextView(ValueKeysTest.name(ViewMember.newBuilder()
                                       .setId(member.getId().toDigeste())
                                       .setConsensusKey(pub)
-                                      .setSignature(member.sign(pub.toByteString()).toSig())
-                                      .build(), pair);
+                                      .setSignature(member.sign(pub.toByteString()).toSig())).build(), pair,
+                            ValueKeysTest.keyOf(member.getId()));
     }
 
     private Join join(SigningMember member, Founding founding) {

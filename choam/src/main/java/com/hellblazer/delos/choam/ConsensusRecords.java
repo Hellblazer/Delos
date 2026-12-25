@@ -117,7 +117,8 @@ public class ConsensusRecords {
             var privateKey = KeyFactory.getInstance(key.getAlgorithm())
                                        .generatePrivate(new PKCS8EncodedKeySpec(key.getPrivateKey().toByteArray()));
             return new NextView(key.getMember(),
-                                new KeyPair(publicKey(key.getMember().getConsensusKey()), privateKey));
+                                new KeyPair(publicKey(key.getMember().getConsensusKey()), privateKey),
+                                ValueKeys.restore(key.getMember(), key.getValueSecret()));
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Cannot restore a consensus key of algorithm: " + key.getAlgorithm(), e);
         }
@@ -129,6 +130,8 @@ public class ConsensusRecords {
                            .setMember(key.member())
                            .setAlgorithm(privateKey.getAlgorithm())
                            .setPrivateKey(com.google.protobuf.ByteString.copyFrom(privateKey.getEncoded()))
+                           .setValueSecret(com.google.protobuf.ByteString.copyFrom(
+                           key.valueKeyPair().secretKey().getScalar()))
                            .build();
     }
 

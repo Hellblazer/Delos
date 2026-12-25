@@ -535,7 +535,7 @@ public class GenesisExchange {
             warnOnce(founder, "has a join that it has not signed");
             return false;
         }
-        if (publicKey(vm.getConsensusKey()) == null) {
+        if (publicKey(vm.getConsensusKey()) == null || ValueKeys.of(vm) == null) {
             warnOnce(founder, "has a join without a key that can be used");
             return false;
         }
