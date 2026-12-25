@@ -8,6 +8,7 @@
 package com.hellblazer.delos.choam.support;
 
 import com.hellblazer.delos.choam.Committee;
+import com.hellblazer.delos.choam.GenesisExchange;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.proto.Initial;
 import com.hellblazer.delos.cryptography.Digest;
@@ -19,6 +20,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * What the members answer when asked for the chain of the group.
@@ -33,8 +35,11 @@ public class ChainReports {
     private static final Logger log = LoggerFactory.getLogger(ChainReports.class);
 
     private final Set<Digest>              answered = new HashSet<>();
+    private final long                     asked    = System.nanoTime();
+    private final Set<Digest>              atStart  = new HashSet<>(); // those with the genesis and no more than the first checkpoint
     private final Parameters               params;
     private final Set<Digest>              past     = new HashSet<>(); // those with a checkpoint after the genesis
+    private final Set<Digest>              pastFirst = new HashSet<>(); // those with a later checkpoint than the first
     private final Map<Digest, Set<Digest>> reports  = new HashMap<>();
     private       HashedCertifiedBlock     genesis;
 
@@ -57,8 +62,15 @@ public class ChainReports {
             }
             var reporting = reports.computeIfAbsent(reported.hash, _ -> new HashSet<>());
             reporting.add(from);
-            if (answer.hasCheckpoint() && answer.getCheckpoint().getBlock().getHeader().getHeight() != 0) {
+            var checkpoint = answer.hasCheckpoint() ? answer.getCheckpoint().getBlock().getHeader().getHeight() : 0;
+            if (checkpoint != 0) {
                 past.add(from);
+            }
+            if (Long.compareUnsigned(checkpoint, 1) > 0) {
+                pastFirst.add(from);
+                atStart.remove(from);
+            } else {
+                atStart.add(from);
             }
             if (genesis != null) {
                 return;
@@ -89,5 +101,29 @@ public class ChainReports {
     /** Whether the group has made a checkpoint after the genesis, so that the blocks before that can be gone */
     public synchronized boolean isPastGenesis() {
         return past.size() > params.context().toleranceLevel();
+    }
+
+    /**
+     * Whether a member can go on from the genesis, as no block after it is gone. The first checkpoint is the block after
+     * the genesis, and it takes a quorum of the founders to get to another. So a quorum of them says that they have not. The
+     * others may be newcomers, and say nothing of how far the group is.
+     */
+    public synchronized boolean isAtStart() {
+        if (genesis == null || !GenesisExchange.isRecent(params, asked)) {
+            return false;
+        }
+        var founders = genesis.block.getGenesis()
+                                    .getInitialView()
+                                    .getJoinsList()
+                                    .stream()
+                                    .map(j -> Digest.from(j.getMember().getVm().getId()))
+                                    .collect(Collectors.toSet());
+        return founders.stream().filter(atStart::contains).count() >= Committee.quorumOf(founders.size())
+        && founders.stream().filter(pastFirst::contains).count() <= Committee.toleranceOf(founders.size());
+    }
+
+    /** Whether the group has made another checkpoint after the first, which is the block that follows the genesis */
+    public synchronized boolean isPastFirstCheckpoint() {
+        return pastFirst.size() > params.context().toleranceLevel();
     }
 }

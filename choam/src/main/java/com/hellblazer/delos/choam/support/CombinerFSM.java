@@ -11,6 +11,7 @@ package com.hellblazer.delos.choam.support;
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.fsm.Combine;
+import org.joou.ULong;
 import org.slf4j.Logger;
 
 import java.util.Optional;
@@ -26,6 +27,7 @@ public class CombinerFSM implements Combine {
     private final CHOAM  choam;
     private final Logger log;
     // whether the members are being asked for their chain
+    private final AtomicBoolean askedOnBlock   = new AtomicBoolean(); // when it heard of the first block
     private final AtomicBoolean asking         = new AtomicBoolean();
     // whether it has been logged that this member will not take a genesis
     private final AtomicBoolean refusedGenesis = new AtomicBoolean();
@@ -94,7 +96,15 @@ public class CombinerFSM implements Combine {
         if (anchor != null && heardGenesis(anchor)) {
             return;
         }
-        if (anchor != null) {
+        if (anchor != null && (choam.isFounding() || anchor.height().equals(ULong.valueOf(1)))) {
+            // If it joined from this it would not be active until the next view. It may still go on from the genesis, and if
+            // the group is ahead of that the others say so
+            choam.blockChainState().addPending(anchor);
+            if (askedOnBlock.compareAndSet(false, true)) {
+                askForChain();
+                return;
+            }
+        } else if (anchor != null) {
             log.info("Synchronizing from anchor: {} on: {}", anchor.hash, choam.params().member().getId());
             choam.transitionsBootstrap(anchor);
             return;
@@ -148,10 +158,13 @@ public class CombinerFSM implements Combine {
     }
 
     /**
-     * Ask the members for their chain, and join from their latest checkpoint once they have made one. The first block after
-     * the genesis is a checkpoint. Until then this member waits for a block, and asks again when it has waited as long as
-     * before. It does not go on from the genesis as the founders do: too few may tell how far they are, and with a genesis
-     * applied it could not join from a checkpoint any more.
+     * Ask the members for their chain. While the founders are at the first checkpoint, this member goes on from the genesis.
+     * After that it joins from the latest checkpoint, and is active from the next view on. If too few tell how far they
+     * are, it waits for a block, and asks again when it has waited as long as before.
+     * <p>
+     * A founder has a seat in the first committee, and finds out with the others when to take it, see
+     * {@link CHOAM#startFromFounding()}. It only joins when the group is past the first checkpoint, as the other founders may
+     * have left.
      */
     private void askForChain() {
         if (!asking.compareAndSet(false, true)) {
@@ -179,9 +192,13 @@ public class CombinerFSM implements Combine {
                 }
                 log.info("No chain, or too few members answer: waiting for a block on: {}", member, t);
                 awaitSynchronization();
-            } else if (reports.isPastGenesis()) {
+            } else if (!choam.isFounding() && reports.isAtStart()) {
+                choam.startFrom(genesis);
+            } else if (choam.isFounding() ? reports.isPastFirstCheckpoint() : reports.isPastGenesis()) {
                 log.info("Synchronizing from the chain of genesis: {} on: {}", genesis.hash, member);
                 choam.transitionsBootstrap(genesis);
+            } else if (choam.isFounding()) {
+                awaitSynchronization();
             } else {
                 joinOnFirstBlock(genesis, reports.answered());
             }

@@ -142,11 +142,9 @@ public class GenesisExchange {
         if (accepted == null) {
             return Onset.UNKNOWN;
         }
-        var time = System.nanoTime();
-        var age = Math.max(MAX_AGE.toNanos(), 10 * params.gossipDuration().toNanos());
         var now = answers.entrySet()
                          .stream()
-                         .filter(e -> !silent.contains(e.getKey()) && time - asked.get(e.getKey()) < age)
+                         .filter(e -> !silent.contains(e.getKey()) && isRecent(params, asked.get(e.getKey())))
                          .filter(e -> hasGenesis(e.getValue()))
                          .map(Map.Entry::getValue)
                          .toList();
@@ -201,6 +199,11 @@ public class GenesisExchange {
             return answer.setGenesis(query.getGenesis()).build();
         }
         return answer.setAccepted(genesis.certifiedBlock).build();
+    }
+
+    /** Whether what a member has answered to a question asked then still tells how far it is */
+    public static boolean isRecent(Parameters params, long askedAt) {
+        return System.nanoTime() - askedAt < Math.max(MAX_AGE.toNanos(), 10 * params.gossipDuration().toNanos());
     }
 
     private boolean hasGenesis(FoundingAnswer answer) {

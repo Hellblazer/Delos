@@ -1478,7 +1478,7 @@ public class CHOAM implements ConsensusEngine {
      *
      * @return whether it does
      */
-    private boolean startFrom(HashedCertifiedBlock genesis) {
+    public boolean startFrom(HashedCertifiedBlock genesis) {
         if (!committeeState.compareAndSetCommittee(null, new GenesisFormation(this, genesis, log))) {
             return false;
         }

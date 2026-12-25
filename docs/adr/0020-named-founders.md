@@ -45,11 +45,11 @@ The exchange starts with the member. It does not wait for the answer to the ques
 
 A member takes a genesis if it is one of its founding, and either a quorum of the founders has certified it or more than `t` members report it. The second is for a member that does not know enough of the founders to check the certifications, as they may have left. A genesis heard by gossip counts for nothing without these.
 
-A member that has applied the genesis cannot join from a checkpoint any more, and the group drops early blocks as it goes on. So only a founder goes on from the genesis itself. It does if a quorum of the founders, itself included, has the genesis and no checkpoint after the first, by what they said when last asked, at most 5 seconds or 10 gossip rounds ago. The first checkpoint is the block after the genesis, and at that no block has been dropped yet. So a founder that is only a little late has its seat in the first committee. If more than f have a later checkpoint it joins as any member does (ADR-0016). Otherwise it asks again.
+A member that has applied the genesis cannot join from a checkpoint any more, and the group drops early blocks as it goes on. So a member goes on from the genesis itself only while no block after it can be gone. A founder does if a quorum of the founders, itself included, has the genesis and no checkpoint after the first, by what they said when last asked, at most 5 seconds or 10 gossip rounds ago. The first checkpoint is the block after the genesis, and at that no block has been dropped yet. So a founder that is only a little late has its seat in the first committee. If more than f have a later checkpoint it joins as any member does (ADR-0016). Otherwise it asks again.
 
 This leaves one case. If f founders lie and a correct one is itself behind, at the genesis, a founder that comes late can go on from the genesis when the group is past it. It is then as far behind as that other one, and what ADR-0016 says of a member that has missed too much holds for both: remove the block store and start again. There is still one chain.
 
-Any other member waits until there is a checkpoint, which is the first block after the genesis. More than `t` members that say they have one are enough, and so is that block itself, certified by the founders.
+Any other member goes by the same rule. It is not one of the founders, so a quorum of the others has to say so (`ChainReports.isAtStart`). If they do not, as when they have left, it joins from a checkpoint as soon as there is one: more than `t` members say that they have one, or one shows the first block after the genesis, certified by the founders. It then has to wait for the next view before it is active.
 
 ## Consequences
 

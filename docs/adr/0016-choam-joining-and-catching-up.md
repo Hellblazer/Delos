@@ -46,7 +46,7 @@ A heard block that is later than the anchor is queued as a pending block. It is 
 
 ### Forming a genesis
 
-The founders form it, who are named in the configuration of the group, and no other member does. See ADR-0020. A member that hears no block asks the others for the chain, and joins it once a quorum of the founders has certified the genesis that they report, or more than `t` of them report the same one, and once they have made a checkpoint, which is the first block after the genesis. It waits and asks again if they do not.
+The founders form it, who are named in the configuration of the group, and no other member does. See ADR-0020. A member that hears no block asks the others for the chain, and joins it once a quorum of the founders has certified the genesis that they report, or more than `t` of them report the same one, and once they have made a checkpoint. While the founders are at the first one, which is the block after the genesis, the member goes on from the genesis instead. It waits and asks again if there is neither.
 
 The genesis data is deterministic: `BlockBuilders.toGenesisData` derives each signature from the nonce, the content and the index, and `Mutator.resourcesFrom` writes a fixed entry time.
 

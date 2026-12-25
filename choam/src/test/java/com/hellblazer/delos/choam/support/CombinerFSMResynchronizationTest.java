@@ -14,7 +14,9 @@ import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.fsm.Combine;
 import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.proto.Checkpoint;
 import com.hellblazer.delos.choam.proto.Genesis;
+import com.hellblazer.delos.choam.proto.Header;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DelegatedContext;
 import com.hellblazer.delos.context.StaticContext;
@@ -55,6 +57,8 @@ public class CombinerFSMResynchronizationTest {
                                                                                              .setGenesis(
                                                                                              Genesis.getDefaultInstance()))
                                                                                         .build());
+    private       boolean             atStart;
+    private       boolean             farAhead;
     private       Combine.Transitions transitions;
 
     @BeforeEach
@@ -120,6 +124,20 @@ public class CombinerFSMResynchronizationTest {
         verify(choam).transitionsBootstrap(genesis);
     }
 
+    /** If it joined it would not be active until the next view */
+    @Test
+    public void goesOnFromTheGenesisWhileTheFoundersAreAtTheFirstBlock() {
+        var block = Block.newBuilder().setHeader(Header.newBuilder().setHeight(1)).setCheckpoint(Checkpoint.getDefaultInstance());
+        var first = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder().setBlock(block).build());
+        when(choam.blockChainState().pollPending()).thenReturn(first, (HashedCertifiedBlock) null);
+        atStart = true;
+        start(0, genesis, 3, true);
+
+        verify(choam.blockChainState()).addPending(first);
+        verify(choam).startFrom(genesis);
+        verify(choam, never()).transitionsBootstrap(any());
+    }
+
     /** There is no checkpoint to join from, as far as the members that answer tell */
     @Test
     public void waitsWhileNobodyHasTheFirstBlock() {
@@ -139,15 +157,42 @@ public class CombinerFSMResynchronizationTest {
         verify(choam).transitionsBootstrap(genesis);
     }
 
-    /** Anyone can send one */
+    /** Anyone can send one. The others are at the first checkpoint, and the founder waits until it can take its seat */
     @Test
     public void aGenesisHeardByGossipIsAskedAbout() {
-        when(choam.blockChainState().pollPending()).thenReturn(genesis);
+        when(choam.blockChainState().pollPending()).thenReturn(genesis, (HashedCertifiedBlock) null);
         when(choam.isFounding()).thenReturn(true);
         holdFirst();
-        start(0, genesis, 2, false);
+        start(0, genesis, 3, true);
 
         verify(choam).heard(genesis);
+        verify(choam).askForChain();
+        verify(choam, never()).transitionsBootstrap(any());
+    }
+
+    /** With this block a founder that has not taken the genesis yet would join, and have no seat in the first committee */
+    @Test
+    public void aFounderDoesNotJoinFromABlockThatItHears() {
+        var block = Block.newBuilder().setHeader(Header.newBuilder().setHeight(1)).setCheckpoint(Checkpoint.getDefaultInstance());
+        var first = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder().setBlock(block).build());
+        when(choam.blockChainState().pollPending()).thenReturn(first, (HashedCertifiedBlock) null);
+        when(choam.isFounding()).thenReturn(true);
+        start(0, genesis, 3, true);
+        tickPastTheDeadline();
+
+        verify(choam.blockChainState()).addPending(first);
+        verify(choam, times(2)).askForChain(); // on the block, and when it has waited
+        verify(choam, never()).transitionsBootstrap(any());
+    }
+
+    /** Its exchange may not say so, as when the other founders have left */
+    @Test
+    public void aFounderJoinsWhenTheOthersAreFarAhead() {
+        when(choam.isFounding()).thenReturn(true);
+        farAhead = true;
+        start(0, genesis, 3, true);
+        tickPastTheDeadline();
+
         verify(choam).transitionsBootstrap(genesis);
     }
 
@@ -170,6 +215,8 @@ public class CombinerFSMResynchronizationTest {
         when(reports.genesis()).thenReturn(Optional.ofNullable(shown));
         when(reports.answered()).thenReturn(answered);
         when(reports.isPastGenesis()).thenReturn(past);
+        when(reports.isAtStart()).thenReturn(atStart);
+        when(reports.isPastFirstCheckpoint()).thenReturn(farAhead);
         when(choam.askForChain()).thenReturn(CompletableFuture.completedFuture(reports));
         when(choam.asyncOperationState().getBootstrapRestarts()).thenReturn(restarts);
         when(choam.getCurrentState()).thenReturn(Combine.Mercantile.RECOVERING);

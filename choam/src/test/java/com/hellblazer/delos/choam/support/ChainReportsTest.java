@@ -11,6 +11,7 @@ import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.*;
+import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.proto.Digeste;
@@ -39,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public class ChainReportsTest {
     private static final DigestAlgorithm DIGEST = DigestAlgorithm.DEFAULT;
 
+    private Context<Member>     context;
     private List<SigningMember> members;
     private Founding            founding;
     private ChainReports        reports;
@@ -54,11 +56,15 @@ public class ChainReportsTest {
                            .map(ControlledIdentifierMember::new)
                            .map(m -> (SigningMember) m)
                            .toList();
-        var context = new StaticContext<Member>(DIGEST.getOrigin(), 0.2, new ArrayList<Member>(members), 3);
+        context = new StaticContext<Member>(DIGEST.getOrigin(), 0.2, new ArrayList<Member>(members), 3);
         tolerance = context.toleranceLevel();
         assertTrue(tolerance > 0);
         founding = Founding.of(members, DIGEST.getOrigin(), DIGEST.getOrigin());
-        reports = new ChainReports(Parameters.newBuilder()
+        reports = reports();
+    }
+
+    private ChainReports reports() {
+        return new ChainReports(Parameters.newBuilder()
                                              .setFounding(founding)
                                              .build(RuntimeParameters.newBuilder()
                                                                      .setContext(context)
@@ -106,6 +112,58 @@ public class ChainReportsTest {
                         Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build());
         }
         assertTrue(reports.isPastGenesis());
+        assertTrue(reports.isPastFirstCheckpoint());
+    }
+
+    /** It follows the genesis, and a founder can still go on from that */
+    @Test
+    public void theFirstCheckpointIsTheBlockAfterTheGenesis() {
+        var genesis = genesis(members);
+        var checkpoint = CertifiedBlock.newBuilder();
+        checkpoint.getBlockBuilder().getHeaderBuilder().setHeight(1);
+        for (int i = 1; i <= tolerance + 1; i++) {
+            reports.add(members.get(i).getId(),
+                        Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build());
+        }
+        assertTrue(reports.isPastGenesis());
+        assertFalse(reports.isPastFirstCheckpoint());
+    }
+
+    /** All seven are founders. What two that are past it say can be a lie */
+    @Test
+    public void aQuorumOfTheFoundersIsAtTheStart() {
+        var genesis = genesis(members);
+        for (int i = 1; i <= founding.quorum(); i++) {
+            assertFalse(reports.isAtStart());
+            reportCheckpoint(i, genesis, 1);
+        }
+        assertTrue(reports.isAtStart());
+        reportCheckpoint(6, genesis, 7);
+        assertTrue(reports.isAtStart());
+        reportCheckpoint(5, genesis, 7);
+        assertFalse(reports.isAtStart(), "too few are at the start");
+    }
+
+    /** Those that have joined late do not tell how far the founders are */
+    @Test
+    public void newcomersSayNothingOfTheStart() {
+        founding = Founding.of(members.subList(0, 4), DIGEST.getOrigin(), DIGEST.getOrigin());
+        reports = reports();
+        var genesis = genesis(members.subList(0, 4));
+        for (int i = 2; i < 7; i++) {
+            reportCheckpoint(i, genesis, 0);
+        }
+        assertTrue(reports.genesis().isPresent());
+        assertFalse(reports.isAtStart());
+        reportCheckpoint(1, genesis, 0);
+        assertTrue(reports.isAtStart());
+    }
+
+    private void reportCheckpoint(int member, CertifiedBlock genesis, long height) {
+        var checkpoint = CertifiedBlock.newBuilder();
+        checkpoint.getBlockBuilder().getHeaderBuilder().setHeight(height);
+        reports.add(members.get(member).getId(),
+                    Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build());
     }
 
     /** The founders have left, or have new keys */
