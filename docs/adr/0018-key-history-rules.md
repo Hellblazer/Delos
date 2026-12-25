@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented; not yet accepted by the owner.
+Implemented; provisionally accepted by the owner on 2026-12-25, review to come.
 
 ## Context
 

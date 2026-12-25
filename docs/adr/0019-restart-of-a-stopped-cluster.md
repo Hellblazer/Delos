@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented; not yet accepted by the owner, who asked for the restart to be part of the next release. Compared with the code at `d84aacf4`.
+Implemented; provisionally accepted by the owner on 2026-12-25, review to come. The owner asked for the restart to be part of the next release. Compared with the code at `d84aacf4`.
 
 ## Context
 

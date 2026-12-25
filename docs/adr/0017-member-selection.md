@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented; not yet accepted by the owner. The rule for seats without a consensus key was decided by the owner on 2026-12-23 (PR 119 decision 1): the committee keeps every seat, and it forms when the keyed seats reach quorum. That part is accepted as built. Re-selection of such seats is not built and is not accepted.
+Implemented; provisionally accepted by the owner on 2026-12-25, review to come. The rule for seats without a consensus key was decided by the owner on 2026-12-23 (PR 119 decision 1): the committee keeps every seat, and it forms when the keyed seats reach quorum. That part is accepted as built. Choosing the next committee again was added after the provisional acceptance, and is not part of it. The owner decided its principle on 2026-12-25: the majority decides who is too slow, by the progress of consensus. The numbers of epochs, and which membership a later choice is made from, were not decided by the owner.
 
 ## Context
 
@@ -48,7 +48,18 @@ A reconfiguration names every seat of its committee, and the committee keeps all
 
 The quorum of keys is `Committee.quorumOf(n) = n - (n - 1) / 3`, which is 3 of 4, 4 of 5, 5 of 7 and 6 of 8. `validatorsOf` throws when the keyed seats are fewer than that quorum, so no committee is formed. A view's assembly needs `max(majority, quorumOf(size))` keys, with the majority named in the chosen view (`ViewAssembly.required`). A block is accepted only if more certifications verify than the tolerance level of the node's context (`Committee.validate`).
 
-With `k` seats without keys, the committee tolerates `f - k` further faults. At `k = f`, one more failure halts production, and rotation with it, since rotation needs the committee. There is no re-selection: a selected member that does not return keeps its seat until a later rotation. Genesis needs all `n` founders. This margin is written into the javadoc of `quorumOf`, and the owner accepted it as built.
+With `k` seats without keys, the committee tolerates `f - k` further faults. At `k = f`, one more failure halts production, and rotation with it, since rotation needs the committee. A selected member that does not return keeps its seat until a later rotation. Only a next committee that cannot form, because too few of it have joined, is chosen again (see below). Genesis needs all `n` founders. This margin is written into the javadoc of `quorumOf`, and the owner accepted it as built.
+
+### Choosing the next committee again
+
+The next committee is picked by a cut of the rings, and any of its picks can be dead. With fewer keys than a quorum of its seats there is no next view, and the assembly would wait for good. So the current committee chooses again.
+
+- When: 8 epochs of consensus after a choice that still lacks keys. Each later wait is twice as long, up to 64 epochs. An epoch ends only when a quorum has moved consensus on, so no clock is involved, and every member counts the same epochs.
+- What: the members propose the views they know by then, and vote as they did the first time. The first choice cuts the rings at the next view id. Choice `k` cuts them at the digest of `"<next view id>:k"`. A proposal names its attempt, and one of another attempt does not count.
+- Meanwhile the committee chosen last can still complete. Joins stay valid for a member that is chosen again.
+- Each new committee is published in an `ASSEMBLE` block of its own, from which its members learn that they are to join. A node that restarts replays all of them.
+
+This needs a live quorum of the current committee, and enough live members in the group for a quorum of seats. A group whose committee seats every member has nobody else to choose. The length of an epoch has not been measured, so 8 and 64 are estimates.
 
 ### When a joined node takes its seat
 
@@ -70,7 +81,7 @@ A committee's members can be checked by any node from the membership it holds, a
 
 ### Negative
 
-A seat without a key is never re-selected, so a committee can run with less margin for as long as that seat stays empty. An operator sees that margin only through the number of keyed seats.
+A seat without a key is not filled again once its committee has formed, so a committee can run with less margin for as long as that seat stays empty. An operator sees that margin only through the number of keyed seats.
 
 ### Invariants a change must not break
 
@@ -78,9 +89,10 @@ A seat without a key is never re-selected, so a committee can run with less marg
 2. A point is hashed to its ring position before any search, in both kinds of context. A change that searches from the raw point breaks the agreement of invariant 1 and the spread that `SampleSpreadTest.dynamicContext` checks.
 3. Quorums of keys are counted over all seats, with `quorumOf(n) = n - (n - 1) / 3`. `CommitteeValidationTest.testQuorumOfCommitteeSizes` pins the sizes, `testValidatorsOf_oneSeatWithoutKeyIsTolerated` covers one keyless seat, and `testValidatorsOf_throwsWhenExclusionDropsBelowBft` covers the refusal below the quorum.
 4. An assembly waits for a quorum of keys. `ViewAssemblyQuorumTest.waitsForAQuorumOfKeys` and `waitsForAQuorumOfKeysWhenTheMajorityIsLess` cover it, and `seatsAMemberWhichHasLeftTheLatestView` covers the placeholder seat.
-5. A split vote has a deterministic result. `ViewAssemblyQuorumTest.takesTheLowestDiademOfASplitVote` and `takesTheMostProposedViewOfASplitVote` cover it.
-6. A joined node takes its seat, and a restored node takes part in the next assembly. `DynamicTest.joinersTakeTheirSeats` fails when `restoredCommitteeOf` is reverted, as a review run recorded.
-7. A reconfiguration executes whatever the heap holds. `DynamicTest.aFullHeapDoesNotStopAReconfiguration` fails when the heap rejection is restored.
+5. Every member chooses again at the same point of what consensus has ordered, and comes to the same committee. `ViewAssemblyReselectionTest` covers the choice, and `DeadPicksReconfigurationTest` a group in which more picks are dead than the committee tolerates. That test stops at the third pick when the choice is not made again.
+6. A split vote has a deterministic result. `ViewAssemblyQuorumTest.takesTheLowestDiademOfASplitVote` and `takesTheMostProposedViewOfASplitVote` cover it.
+7. A joined node takes its seat, and a restored node takes part in the next assembly. `DynamicTest.joinersTakeTheirSeats` fails when `restoredCommitteeOf` is reverted, as a review run recorded.
+8. A reconfiguration executes whatever the heap holds. `DynamicTest.aFullHeapDoesNotStopAReconfiguration` fails when the heap rejection is restored.
 
 No test was checked for the placement of key holders in Leyden or of slices in Thoth. Those rely on invariant 1 through `bftSubset`.
 
@@ -100,7 +112,11 @@ Taking the ring from the member index in `getMember`. Rejected, and changed in `
 
 Forming a committee from the keyed seats only. Rejected by the owner on 2026-12-23 (PR 119 decision 1). The committee keeps all seats, so that every quorum is counted over the same `n` and the fault bound is the one the seats name (inferred from the javadoc of `quorumOf`).
 
-Re-selecting the seat of a member that does not return. Considered and deferred. It is a separate design, which the owner did not build in this change. Until then a selected member that does not return keeps its seat until a later rotation.
+Re-selecting the seat of a member that does not return. Considered and deferred. A selected member that does not return keeps its seat until a later rotation, as long as its committee has a quorum of keys.
+
+Choosing again by a timer of each member. Rejected. Members would decide at different times, and a clock says nothing about whether the majority has moved on.
+
+Choosing again from the membership of the first choice. Not taken. By then Fireflies has often removed the dead members, so a choice from the membership known by then avoids them.
 
 Assembling the next committee from the current members of the context instead of the members of the chosen view. Rejected. The members of another view are not the members the committee was chosen from, so the slate of a node would differ from the others'.
 
@@ -117,7 +133,7 @@ Assembling the next committee from the current members of the context instead of
 - `choam/src/main/java/com/hellblazer/delos/choam/support/Bootstrapper.java` (`sample`)
 - `choam/src/main/java/com/hellblazer/delos/choam/PendingViews.java`, `support/ImmutablePendingViews.java`
 - `leyden/src/main/java/com/hellblazer/delos/leyden/LeydenJar.java`, `thoth/src/main/java/com/hellblazer/delos/thoth/KerlDHT.java`, `thoth/src/main/java/com/hellblazer/delos/thoth/Maat.java`
-- Tests: `memberships/src/test/java/com/hellblazer/delos/context/SampleSpreadTest.java`, `StaticRingTest.java`; `choam/src/test/java/com/hellblazer/delos/choam/CommitteeValidationTest.java`, `CommitteeTest.java`, `DynamicTest.java`, `ViewAssemblyQuorumTest.java`
+- Tests: `memberships/src/test/java/com/hellblazer/delos/context/SampleSpreadTest.java`, `StaticRingTest.java`; `choam/src/test/java/com/hellblazer/delos/choam/CommitteeValidationTest.java`, `CommitteeTest.java`, `DynamicTest.java`, `ViewAssemblyQuorumTest.java`, `ViewAssemblyReselectionTest.java`, `DeadPicksReconfigurationTest.java`
 - Commits on this branch: `2ad7dc6a` (search the rings of a static context from the point asked for), `58aba876` (sample every ring of a live context), `b9148cd1` (let a node that has just joined take its seat), `c921367e` (execute an agreed reconfiguration whatever the state of the heap).
 - ADR-0004 (consensus design), ADR-0016 (joining and catching up).
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented; not yet accepted by the owner.
+Implemented; provisionally accepted by the owner on 2026-12-25, review to come.
 
 The owner decided the epoch rules in the Decision section on 2026-12-24: opening the next epoch on f+1 members' dealings, keeping an epoch live after a member has finished it, and what a halted member does. The owner asked for the three-height window to be built. The records do not show a separate acceptance of its final form.
 
