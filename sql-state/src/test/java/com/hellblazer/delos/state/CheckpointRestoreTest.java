@@ -184,6 +184,52 @@ public class CheckpointRestoreTest {
                                     "insert into s select * from t fetch first 2 rows only"));
     }
 
+    /** The row id of a table that has an integer primary key from the start is that key */
+    @Test
+    public void rowIdsAreTheSame() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int primary key)", "insert into t values (10), (20), (30)",
+                                    "delete from t where id = 20", "create table s(r bigint, id int)"),
+                            List.of("insert into s select _rowid_, id from t", "delete from t where _rowid_ = 30",
+                                    "insert into s select _rowid_, id from t"));
+    }
+
+    /** H2 alters a table by making another, whose id is after those of the views on it */
+    @Test
+    public void viewsCanBeQueriedAfterTheirTableWasAltered() throws Exception {
+        checkpointsAreEqual(List.of("create table gap(id int)", "create table t(id int)", "insert into t values (1)",
+                                    "create view z as select id from t",
+                                    "create view b as select 1 x where exists (select * from z)",
+                                    "create view a as select x from (select x from b) q union select max(id) from z",
+                                    "drop table gap", "alter table t add column m int"),
+                            List.of("create table s as select * from a", "insert into s select * from b",
+                                    "insert into s select * from z"));
+    }
+
+    /** A constraint without an index of its own takes one of the table, which can't be dropped then */
+    @Test
+    public void constraintsKeepTheirIndexes() throws Exception {
+        checkpointsAreEqual(List.of("create table p(id int primary key)", "create table t(a int, b int, c int)",
+                                    "alter table t add constraint f foreign key(a) references p",
+                                    "alter table t add constraint u unique(b)", "create index i on t(a)",
+                                    "create unique index j on t(b)", "create unique index k on t(c)",
+                                    "alter table t add constraint v unique(c)"),
+                            List.of("drop index i", "drop index j"));
+    }
+
+    @Test
+    public void synonymsAreRestored() throws Exception {
+        checkpointsAreEqual(List.of("create schema s", "create table s.t(id int)", "create synonym q for s.t"),
+                            List.of("insert into q values (1)", "create view v as select * from q"));
+    }
+
+    @Test
+    public void grantsAreInOneOrder() throws Exception {
+        checkpointsAreEqual(List.of("create schema s1", "create schema s2", "create table s2.t(id int)",
+                                    "create table s1.t(id int)", "create role r", "grant select on s2.t to r",
+                                    "grant select on s1.t to r"),
+                            List.of("create table u(id int)"));
+    }
+
     /** Of two indexes that cost the same H2 takes the first */
     @Test
     public void indexesAreInOneOrder() throws Exception {
@@ -228,7 +274,10 @@ public class CheckpointRestoreTest {
         same(full, restored, 2, "after the next block");
     }
 
-    /** H2 counts the changes of a table from when it was opened, and what it finds after so many is in the script */
+    /**
+     * H2 counts the changes of a table from when it was opened, and what it finds after so many would be in the script. The
+     * version we build takes no statistics even without the setting that turns them off, so this guards against another one.
+     */
     @Test
     public void statisticsDoNotDependOnWhenAMemberStarted(@TempDir File databases) throws Exception {
         var url = "jdbc:h2:file:%s/restarted".formatted(databases.getAbsolutePath());

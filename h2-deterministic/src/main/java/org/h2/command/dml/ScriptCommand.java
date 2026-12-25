@@ -56,7 +56,9 @@ import org.h2.schema.UserDefinedFunction;
 import org.h2.table.Column;
 import org.h2.table.PlanItem;
 import org.h2.table.Table;
+import org.h2.table.TableSynonym;
 import org.h2.table.TableType;
+import org.h2.table.ViewOrder;
 import org.h2.util.HasSQL;
 import org.h2.util.IOUtils;
 import org.h2.util.MathUtils;
@@ -237,9 +239,8 @@ public class ScriptCommand extends ScriptBase {
             }
 
             final ArrayList<Table> tables = db.getAllTablesAndViews();
-            // sort by id, so that views are after tables and views on views
-            // after the base views
-            tables.sort(Comparator.comparingInt(Table::getId));
+            // Delos: tables by id, then views, each after those it selects from
+            ViewOrder.sort(tables);
 
             // Generate the DROP XXX  ... IF EXISTS
             for (Table table : tables) {
@@ -285,6 +286,7 @@ public class ScriptCommand extends ScriptBase {
 
             // Generate CREATE TABLE and INSERT...VALUES
             int count = 0;
+            ArrayList<Index> afterConstraints = new ArrayList<>();
             for (Table table : tables) {
                 if (excludeSchema(table.getSchema())) {
                     continue;
@@ -327,7 +329,12 @@ public class ScriptCommand extends ScriptBase {
                 for (int j = 0; indexes != null && j < indexes.size(); j++) {
                     Index index = indexes.get(j);
                     if (!index.getIndexType().getBelongsToConstraint()) {
-                        add(index.getCreateSQL(), false);
+                        // Delos: a constraint takes an index that is there, and that can't be dropped then
+                        if (isUsedByConstraint(index, schemas)) {
+                            add(index.getCreateSQL(), false);
+                        } else if (index.getCreateSQL() != null) {
+                            afterConstraints.add(index);
+                        }
                     }
                 }
             }
@@ -356,6 +363,18 @@ public class ScriptCommand extends ScriptBase {
             constraints.sort(Comparator.comparing(Constraint::getConstraintType).thenComparingInt(Constraint::getId));
             for (Constraint constraint : constraints) {
                 add(constraint.getCreateSQLWithoutIndexes(), false);
+            }
+            for (Index index : afterConstraints) {
+                add(index.getCreateSQL(), false);
+            }
+            // Delos: H2 leaves the synonyms out
+            for (Schema schema : schemas) {
+                for (TableSynonym synonym : sorted(schema.getAllSynonyms(), TableSynonym.class)) {
+                    if (excludeSchema(synonym.getSynonymForSchema()) || excludeTable(synonym.getSynonymFor())) {
+                        continue;
+                    }
+                    add(synonym.getCreateSQL(), false);
+                }
             }
             // Generate CREATE TRIGGER ...
             for (Schema schema : schemas) {
@@ -389,6 +408,17 @@ public class ScriptCommand extends ScriptBase {
         LocalResult r = result;
         reset();
         return r;
+    }
+
+    private static boolean isUsedByConstraint(Index index, ArrayList<Schema> schemas) {
+        for (Schema schema : schemas) {
+            for (Constraint constraint : schema.getAllConstraints()) {
+                if (constraint.usesIndex(index)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void dumpDomains(ArrayList<Schema> schemas) throws IOException {
@@ -454,7 +484,9 @@ public class ScriptCommand extends ScriptBase {
                     return cmp;
                 }
             }
-            return o1.getGrantee().getName().compareTo(o2.getGrantee().getName());
+            int cmp = o1.getGrantee().getName().compareTo(o2.getGrantee().getName());
+            // Delos: objects in two schemas can have one name
+            return cmp != 0 ? cmp : o1.getCreateSQL().compareTo(o2.getCreateSQL());
         });
         for (Right right : rights) {
             DbObject object = right.getGrantedObject();

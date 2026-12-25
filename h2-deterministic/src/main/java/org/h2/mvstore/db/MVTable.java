@@ -119,6 +119,11 @@ public class MVTable extends TableBase {
 
     private Column rowIdColumn;
 
+    /** Delos: in the script of a table whose rows are not kept by its primary key, see getCreateSQL */
+    private static final String ROWS_AS_INSERTED = "DELOS_ROWS_AS_INSERTED";
+
+    private boolean rowsAsInserted;
+
     private final MVPrimaryIndex primaryIndex;
     private final ArrayList<Index> indexes = Utils.newSmallArrayList();
     private final AtomicLong lastModificationId = new AtomicLong();
@@ -135,8 +140,31 @@ public class MVTable extends TableBase {
     private final Store store;
     private final TransactionStore transactionStore;
 
+    /**
+     * Delos: H2 keeps the rows by an integer primary key if the table has none yet when the key is added, and otherwise in
+     * the order they were inserted. A script adds the key before the rows, so it has to say so of a table of the second
+     * kind. The rows would change their order otherwise.
+     */
+    @Override
+    public String getCreateSQL() {
+        String sql = super.getCreateSQL();
+        if (sql == null || primaryIndex.getMainIndexColumn() != SearchRow.ROWID_INDEX) {
+            return sql;
+        }
+        for (Index index : indexes) {
+            if (index.getIndexType().isPrimaryKey()
+                    && getMainIndexColumn(index.getIndexType(), index.getIndexColumns()) != SearchRow.ROWID_INDEX) {
+                String with = "\nWITH \"" + ROWS_AS_INSERTED + '"', notPersistent = "\nNOT PERSISTENT";
+                return sql.endsWith(notPersistent)
+                        ? sql.substring(0, sql.length() - notPersistent.length()) + with + notPersistent : sql + with;
+            }
+        }
+        return sql;
+    }
+
     public MVTable(CreateTableData data, Store store) {
         super(data);
+        rowsAsInserted = data.tableEngineParams != null && data.tableEngineParams.remove(ROWS_AS_INSERTED);
         this.isHidden = data.isHidden;
         boolean b = false;
         for (Column col : getColumns()) {
@@ -340,17 +368,20 @@ public class MVTable extends TableBase {
             database.lockMeta(session);
         }
         MVIndex<?,?> index;
-        int mainIndexColumn = SearchRow.ROWID_INDEX;
+        int mainIndexColumn = primaryIndex.getMainIndexColumn() != SearchRow.ROWID_INDEX
+                ? SearchRow.ROWID_INDEX : getMainIndexColumn(indexType, cols);
         if (database.isStarting()) {
             // if index does exists as a separate map it can't be a delegate
-            if (primaryIndex.getMainIndexColumn() == SearchRow.ROWID_INDEX
-                    && !transactionStore.hasMap("index." + indexId)) {
-                mainIndexColumn = getMainIndexColumn(indexType, cols);
+            if (transactionStore.hasMap("index." + indexId)) {
+                // we can not reuse primary index
+                mainIndexColumn = SearchRow.ROWID_INDEX;
             }
+        } else if (primaryIndex.getRowCountMax() != 0 || indexType.isPrimaryKey() && rowsAsInserted) {
+            mainIndexColumn = SearchRow.ROWID_INDEX;
         }
-        // Delos: H2 keeps the rows by the primary key if the table has none yet when the key is added, and otherwise in the
-        // order they were inserted. A script adds the key first, so the rows of a table that got its key later would
-        // change their order when it is restored. They are always in the order they were inserted.
+        if (indexType.isPrimaryKey()) {
+            rowsAsInserted = false; // that was for this key, not for another one
+        }
 
         if (mainIndexColumn != SearchRow.ROWID_INDEX) {
             primaryIndex.setMainIndexColumn(mainIndexColumn);
