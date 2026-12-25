@@ -86,3 +86,18 @@ ethereal/FarBehind  FarTwoAhead        ByACorrectOne
 ethereal/FarBehind  FarFourAhead       IsTold
 ethereal/FarBehind  FarWithoutTell     IsTold
 ethereal/FarBehind  FarReachTold       NeverTold
+# One certified chain through changes of the committee
+choam/CertifiedChain  ChainSafe            holds
+choam/CertifiedChain  ChainCrash           holds
+choam/CertifiedChain  ChainLive            holds
+choam/CertifiedChain  ChainCutOff          holds
+choam/CertifiedChain  ChainGoesOnOwnKeys   holds
+choam/CertifiedChain  ChainAnyKeys         holds
+choam/CertifiedChain  ChainGoesOn          OneChain
+choam/CertifiedChain  ChainOneSignature    OneChain
+choam/CertifiedChain  ChainOneVote         OneChain
+choam/CertifiedChain  ChainTwoOrders       OneChain
+choam/CertifiedChain  ChainWithoutMake     AllGetIt
+choam/CertifiedChain  ChainWithoutTake     AllGetIt
+choam/CertifiedChain  ChainWithoutJoin     AllGetIt
+choam/CertifiedChain  ChainReachSigns      NewcomerNeverSigns
