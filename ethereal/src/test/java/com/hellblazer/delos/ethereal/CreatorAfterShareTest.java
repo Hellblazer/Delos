@@ -147,6 +147,56 @@ public class CreatorAfterShareTest {
         assertEquals(List.of(0, 1), last.stream().map(Unit::epoch).toList());
     }
 
+    private static Unit ofTheNextEpoch(ByteString data) {
+        var dealings = new Unit[4];
+        for (var creator = 0; creator < 3; creator++) {
+            dealings[creator] = PreUnit.newFreeUnit((short) creator, 1, new Unit[4], 0, ByteString.EMPTY,
+                                                    DigestAlgorithm.DEFAULT, members.get(creator));
+        }
+        return PreUnit.newFreeUnit((short) 1, 1, dealings, 1, data, DigestAlgorithm.DEFAULT, members.get(1));
+    }
+
+    /** A member that is behind has ordered the next epoch already: its share of that is due when it gets there */
+    @Test
+    public void leavesTheTimingUnitOfALaterEpochForThen() {
+        var later = ofTheNextEpoch(ByteString.EMPTY);
+        lastTiming.add(later);
+
+        run();
+
+        assertEquals(1, sent.stream().filter(u -> u.level() > LAST && !u.data().isEmpty()).count(), "its share of this");
+        assertTrue(lastTiming.contains(later));
+    }
+
+    /** What a unit of a later epoch says of the end of that is no proof that this one has ended */
+    @Test
+    public void aShareOfALaterEpochDoesNotEndThisOne() {
+        var share = ByteString.copyFromUtf8("share");
+        var config = Config.newBuilder().setnProc((short) 4).setPid((short) 0).setEpochLength(11)
+                           .setNumberOfEpochs(-1).setSigner(members.get(0)).build();
+        var creator = new Creator(config, () -> ByteString.EMPTY, lastTiming, sent::add, _ -> new EpochProofBuilder() {
+            @Override
+            public ByteString buildShare(Unit lastTimingUnit) {
+                return share;
+            }
+
+            @Override
+            public ByteString tryBuilding(Unit unit) {
+                return share.equals(unit.data()) ? ByteString.copyFromUtf8("proof") : null;
+            }
+
+            @Override
+            public boolean verify(Unit unit) {
+                return true;
+            }
+        }, members.toArray(Verifier[]::new));
+        creator.start();
+
+        creator.consume(ofTheNextEpoch(share));
+
+        assertEquals(List.of(0), sent.stream().map(Unit::epoch).toList());
+    }
+
     @Test
     public void publishesOneShareAndNothingElseAfterIt() {
         run();

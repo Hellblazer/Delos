@@ -19,7 +19,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -242,7 +244,43 @@ public class EpochKeptLiveTest {
      */
     @Test
     public void aMemberGoesOnWithUnitsOfAnEpochItGotBeforeItWasInIt() throws Exception {
-        var all = cutOffUntil(5, 2);
+        var all = gotTheSecondEpochBeforeTheRestOfTheFirst(null);
+        var late = all.get(3);
+
+        var three = List.of(all.get(0), all.get(1), late);
+        for (var i = 0; i < 300 && three.stream().anyMatch(m -> !m.out.contains("begins|4")); i++) {
+            rounds(three, null, 1, new AtomicInteger());
+        }
+
+        assertTrue(three.stream().allMatch(m -> m.out.contains("begins|4")), "they stopped at: " + late.out.getLast());
+        var common = Math.min(all.get(0).out.size(), late.out.size());
+        assertEquals(all.get(0).out.subList(0, common), late.out.subList(0, common));
+    }
+
+    /** Nor is it lost when the member stops there, and starts again from its log */
+    @Test
+    public void aMemberThatIsBehindGoesOnAfterARestart(@TempDir Path dir) throws Exception {
+        var log = dir.resolve("log");
+        var all = gotTheSecondEpochBeforeTheRestOfTheFirst(log);
+        assertEquals(0, all.get(3).creatorEpoch(), "setup");
+        all.get(3).ethereal.stop();
+        var again = new Member(3, 5, new FileConsensusLog(log));
+        again.quiesce();
+        assertEquals(List.of(0, 1, 2), again.opened, "setup");
+
+        var three = List.of(all.get(0), all.get(1), again);
+        for (var i = 0; i < 300 && three.stream().anyMatch(m -> !m.out.contains("begins|4")); i++) {
+            rounds(three, null, 1, new AtomicInteger());
+        }
+
+        assertTrue(three.stream().allMatch(m -> m.out.contains("begins|4")), "they stopped at: " + again.out.getLast());
+        var common = Math.min(all.get(0).out.size(), again.out.size());
+        assertEquals(all.get(0).out.subList(0, common), again.out.subList(0, common));
+    }
+
+    /** @param log where the member that is behind, the last, writes its log, or null */
+    private List<Member> gotTheSecondEpochBeforeTheRestOfTheFirst(Path log) throws Exception {
+        var all = cutOffUntil(5, 2, log);
         var late = all.get(3);
         var sender = all.get(2);
         rounds(all.subList(0, 3), null, 1, new AtomicInteger());
@@ -259,15 +297,7 @@ public class EpochKeptLiveTest {
         late.ethereal.processor().updateFrom(Update.newBuilder().addMissings(allOf(sender, 2)).build());
         late.quiesce();
         assertEquals(List.of(0, 1, 2), late.opened, "setup");
-
-        var three = List.of(all.get(0), all.get(1), late);
-        for (var i = 0; i < 300 && three.stream().anyMatch(m -> !m.out.contains("begins|4")); i++) {
-            rounds(three, null, 1, new AtomicInteger());
-        }
-
-        assertTrue(three.stream().allMatch(m -> m.out.contains("begins|4")), "they stopped at: " + late.out.getLast());
-        var common = Math.min(all.get(0).out.size(), late.out.size());
-        assertEquals(all.get(0).out.subList(0, common), late.out.subList(0, common));
+        return all;
     }
 
     /** Honest members only. Now and then what a member that is behind gets of an epoch lacks the votes, for want of room */
@@ -365,9 +395,13 @@ public class EpochKeptLiveTest {
 
     /** Four members, of which the last hears nothing after a few rounds until the others all have opened the epoch */
     private List<Member> cutOffUntil(int held, int epoch) throws Exception {
+        return cutOffUntil(held, epoch, null);
+    }
+
+    private List<Member> cutOffUntil(int held, int epoch, Path log) throws Exception {
         var all = new ArrayList<Member>();
         for (var pid = 0; pid < 4; pid++) {
-            all.add(new Member(pid, held));
+            all.add(new Member(pid, held, pid == 3 && log != null ? new FileConsensusLog(log) : ConsensusLog.NONE));
         }
         rounds(all, null, 2, new AtomicInteger());
         var others = all.subList(0, 3);
@@ -442,6 +476,10 @@ public class EpochKeptLiveTest {
         }
 
         Member(int pid, int epochsHeld) {
+            this(pid, epochsHeld, ConsensusLog.NONE);
+        }
+
+        Member(int pid, int epochsHeld, ConsensusLog log) {
             config = Config.newBuilder()
                            .setnProc((short) 4)
                            .setPid((short) pid)
@@ -467,7 +505,7 @@ public class EpochKeptLiveTest {
                 if (last) {
                     saidLast.add(out.size() - 1);
                 }
-            }, opened::add, "m" + pid, members.toArray(Verifier[]::new));
+            }, opened::add, "m" + pid, members.toArray(Verifier[]::new), _ -> true, log);
             ethereal.whenEpochBegins(epoch -> out.add("begins|" + epoch));
             ethereal.whenLost(data -> data.forEach(d -> lost.add(d.toStringUtf8())));
             started.add(this);
