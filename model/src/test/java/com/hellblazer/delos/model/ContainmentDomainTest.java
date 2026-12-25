@@ -8,6 +8,7 @@
 package com.hellblazer.delos.model;
 
 import com.hellblazer.delos.archipelago.*;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.Builder;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.List;
 import java.util.ArrayList;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -46,7 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class ContainmentDomainTest {
     private static final boolean           IS_CI           = Boolean.parseBoolean(System.getenv().getOrDefault("CI", "false"));
     private static final int               CARDINALITY     = 5;
-    private static final Digest            GENESIS_VIEW_ID = DigestAlgorithm.DEFAULT.digest(
+    private static final Digest            GENESIS_NONCE = DigestAlgorithm.DEFAULT.digest(
     "Give me food or give me slack or kill me".getBytes());
     private final        ArrayList<Domain> domains         = new ArrayList<>();
     private final        ArrayList<Router> routers         = new ArrayList<>();
@@ -83,6 +85,9 @@ public class ContainmentDomainTest {
                                   .mapToObj(i -> stereotomy.newIdentifier())
                                   .collect(Collectors.toMap(controlled -> controlled.getIdentifier().getDigest(),
                                                             controlled -> controlled));
+        params.setFoundWithoutStore(true)
+              .setFounding(
+              new Founding(List.copyOf(identities.keySet()), Domain.settings(params, null), GENESIS_NONCE));
 
         var sealed = FoundationSeal.newBuilder().build();
         final var group = DigestAlgorithm.DEFAULT.getOrigin();
@@ -130,11 +135,8 @@ public class ContainmentDomainTest {
         // CI infrastructure requires 2x gossip duration to prevent consensus stalls under resource contention
         final var gossipDuration = Duration.ofMillis(IS_CI ? 10 : 5);
         return Parameters.newBuilder()
-                         .setGenerateGenesis(true)
-                         .setGenesisViewId(GENESIS_VIEW_ID)
                          .setBootstrap(
                          Parameters.BootstrapParameters.newBuilder().setGossipDuration(gossipDuration).build())
-                         .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
                          .setGossipDuration(gossipDuration)
                          .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                    .setGossipDuration(gossipDuration)

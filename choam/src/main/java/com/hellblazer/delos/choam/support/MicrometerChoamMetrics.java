@@ -38,7 +38,6 @@ public class MicrometerChoamMetrics extends MicrometerEndpointMetrics implements
     private final Counter                   droppedTransactions;
     private final Counter                   droppedValidations;
     private final Counter                   failedTransactions;
-    private final EtherealMetrics           genesisMetrics;
     private final EtherealMetrics           producerMetrics;
     private final DistributionSummary       publishedBytes;
     private final Counter                   publishedJoins;
@@ -69,7 +68,6 @@ public class MicrometerChoamMetrics extends MicrometerEndpointMetrics implements
         // Create nested metrics
         combineMetrics = new MicrometerBegMetrics(registry);
         producerMetrics = new MicrometerEtherealMetrics(context, "producer", registry);
-        genesisMetrics = new MicrometerEtherealMetrics(context, "genesis", registry);
 
         // Dropped counters
         droppedTransactions = Counter.builder("choam.transactions.dropped")
@@ -205,11 +203,6 @@ public class MicrometerChoamMetrics extends MicrometerEndpointMetrics implements
     @Override
     public BegMetrics getCombineMetrics() {
         return combineMetrics;
-    }
-
-    @Override
-    public EtherealMetrics getGensisMetrics() {
-        return genesisMetrics;
     }
 
     @Override

@@ -92,8 +92,6 @@ public class CHOAMBlockValidationTest {
         int batchMs = LARGE_TESTS ? 50 : (IS_CI ? 75 : 50);
 
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
-                               .setGenesisViewId(origin.prefix(entropy.nextLong()))
                                .setGossipDuration(Duration.ofMillis(gossipMs))
                                .setProducer(Parameters.ProducerParameters.newBuilder()
                                                               .setMaxBatchCount(1000)
@@ -114,6 +112,8 @@ public class CHOAMBlockValidationTest {
                            .map(e -> (SigningMember) e)
                            .toList();
         var context = new StaticContext<>(origin, 0.2, members, 3);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founding.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
         final var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .collect(Collectors.toMap(m -> m.getId(), m -> new LocalServer(prefix, m).router(

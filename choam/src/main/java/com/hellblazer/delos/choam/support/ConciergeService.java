@@ -46,6 +46,11 @@ public class ConciergeService implements Concierge {
     }
 
     @Override
+    public FoundingAnswer found(FoundingQuery request, Digest from) {
+        return choam.found(request);
+    }
+
+    @Override
     public Empty join(SignedViewMember nextView, Digest from) {
         log.trace("Member: {} joining on: {}", from, choam.params().member().getId());
         choam.join(nextView, from);

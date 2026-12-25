@@ -91,7 +91,10 @@ public class OvertakenAnchorTest {
                                         .map(ControlledIdentifierMember::new)
                                         .map(m -> (Member) m)
                                         .toList();
+        memberStore = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
+        chain = TestChain.certifiedBy(memberStore, members, entropy);
         params = Parameters.newBuilder()
+                           .setGenesisViewId(chain.founding().digest(DigestAlgorithm.DEFAULT))
                            .setGossipDuration(Duration.ofMillis(5))
                            .build(RuntimeParameters.newBuilder()
                                                    .setContext(new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(),
@@ -103,8 +106,6 @@ public class OvertakenAnchorTest {
         scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
 
         var log = LoggerFactory.getLogger(OvertakenAnchorTest.class);
-        memberStore = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
-        chain = TestChain.certifiedBy(memberStore, members, entropy);
         chainState = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 100);
         checkpoints = new CheckpointManagerImpl(memberStore, params);
         var committee = new CommitteeStateHolder();

@@ -127,7 +127,7 @@ public class PendingViewUpdateTest {
 
     @Test
     public void genesisFormationKeepsAConcurrentUpdate() {
-        var committee = new GenesisFormation(observed, LoggerFactory.getLogger(PendingViewUpdateTest.class));
+        var committee = new GenesisFormation(observed, null, LoggerFactory.getLogger(PendingViewUpdateTest.class));
 
         committee.nextView(newer, context);
 

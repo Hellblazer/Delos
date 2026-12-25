@@ -1,0 +1,599 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.choam;
+
+import com.google.protobuf.ByteString;
+import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
+import com.hellblazer.delos.choam.comm.Terminal;
+import com.hellblazer.delos.choam.proto.*;
+import com.hellblazer.delos.choam.support.HashedBlock;
+import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
+import com.hellblazer.delos.choam.support.HashedCertifiedBlock.NullBlock;
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.Verifier;
+import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.utils.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
+import static com.hellblazer.delos.cryptography.QualifiedBase64.signature;
+
+/**
+ * A founder's part in forming the genesis. There is one genesis, as each correct founder certifies one block only, ever,
+ * and a quorum has to certify it. The founders are named by the {@link Founding}, so no change of the view matters here.
+ * <p>
+ * Each founder offers one join. Each countersigns, for every founder, the first valid join it is given. A join that a
+ * quorum has countersigned is fixed, since no other of that founder can have as many. Once the joins of all founders are
+ * fixed, each makes the block for itself, from those and its own configuration, and certifies it. No founder certifies a
+ * block that it was sent.
+ * <p>
+ * All that a founder says is kept first, and is said again after a restart. Nothing is sent of its own accord: a founder
+ * asks the others over and over until it has a genesis that is certified, and answers for as long as it runs. An answer
+ * has the joins of others too, whole and with their countersignatures, as those they come from may be gone.
+ *
+ * @author hal.hildebrand
+ */
+public class GenesisExchange {
+    private static final Logger log     = LoggerFactory.getLogger(GenesisExchange.class);
+    private static final String PURPOSE = "the join of a founder";
+
+    private final DigestAlgorithm                   algorithm;
+    private final Set<Digest>                       asking = ConcurrentHashMap.newKeySet();
+    private final CommonCommunications<Terminal, ?> comm;
+    private final Consumer<Throwable>               failed;
+    private final Runnable                          found;
+    private final Founding                          founding;
+    private final Digest                            id;
+    private final Supplier<NextView>                key;
+    private final Digest                            member;
+    private final Parameters                        params;
+    private final ConsensusRecords                  records;
+    private final ScheduledExecutorService          scheduler;
+    private final boolean                           signs; // or only passes on what it has, and takes the genesis
+
+    // guarded by this
+    private final Map<Digest, FoundingAnswer>             answers   = new HashMap<>(); // the last of each founder
+    private final Map<Digest, Map<Digest, Certification>> certified = new HashMap<>(); // by the hash of the block
+    private final Map<Digest, Member>                     known     = new HashMap<>();
+    private final Map<Digest, Map<Digest, Offer>>         offers    = new TreeMap<>(); // by founder, and digest of the join
+    private       HashedCertifiedBlock                    accepted;
+    private       HashedCertifiedBlock                    vote;
+    private       boolean                                 running;
+    private       boolean                                 unkept; // what this member would say, so it says nothing
+
+    /**
+     * @param key    the consensus key this member offers, which has been kept
+     * @param found  what to do when there is a genesis that this member can take, see {@link #genesis()}. Called again
+     *               until this is stopped
+     * @param failed what to do when this member can keep no more records
+     * @throws java.io.UncheckedIOException if this member has a record of the founding, and it cannot be read
+     */
+    GenesisExchange(Parameters params, ConsensusRecords records, CommonCommunications<Terminal, ?> comm,
+                    ScheduledExecutorService scheduler, Supplier<NextView> key, Runnable found,
+                    Consumer<Throwable> failed) {
+        this.params = params;
+        this.records = records;
+        this.comm = comm;
+        this.scheduler = scheduler;
+        this.key = key;
+        this.found = found;
+        this.failed = failed;
+        algorithm = params.digestAlgorithm();
+        founding = Objects.requireNonNull(params.founding());
+        id = founding.digest(algorithm);
+        member = params.member().getId();
+        if (!founding.founders().contains(member)) {
+            throw new IllegalArgumentException("Not a founder: " + member);
+        }
+        known.put(member, params.member());
+        signs = canSign();
+        restore();
+    }
+
+    /**
+     * The genesis, once this member may take it: a quorum of the founders has certified it, or more of them than can be
+     * faulty have accepted it
+     */
+    public synchronized Optional<HashedCertifiedBlock> genesis() {
+        return Optional.ofNullable(accepted);
+    }
+
+    /**
+     * Whether this member may go on from the genesis alone. It may not when the group has gone past its first checkpoint,
+     * as the blocks after the genesis can be gone by then. It has to join the group instead.
+     */
+    public synchronized Onset onset() {
+        if (accepted == null) {
+            return Onset.UNKNOWN;
+        }
+        if (answers.values().stream().filter(a -> a.getCheckpoint() > 0).count() > tolerance()) {
+            return Onset.PAST;
+        }
+        return answers.size() + 1 >= founding.quorum() ? Onset.GENESIS : Onset.UNKNOWN;
+    }
+
+    /** What this member says to one that asks, whoever that is */
+    public synchronized FoundingAnswer answer(FoundingQuery query) {
+        var answer = FoundingAnswer.newBuilder();
+        if (unkept || !query.getFounding().equals(id.toDigeste())) {
+            log.debug("Asked about another founding on: {}", member);
+            return answer.build();
+        }
+        if (accepted != null) {
+            return answer.setAccepted(accepted.certifiedBlock).build();
+        }
+        var fixed = Set.copyOf(query.getFixedList());
+        offers.forEach((founder, joins) -> {
+            if (!fixed.contains(founder.toDigeste())) {
+                joins.values().forEach(o -> answer.addJoins(o.toProto()));
+            }
+        });
+        if (vote != null) {
+            answer.setVote(vote.certifiedBlock.getCertifications(0));
+        }
+        return answer.build();
+    }
+
+    public synchronized void start() {
+        if (!running) {
+            running = true;
+            log.info("Founding: {} with: {} on: {}", id, founding.founders(), member);
+            schedule(0);
+        }
+    }
+
+    public synchronized void stop() {
+        running = false;
+    }
+
+    /** How far this has got, for the log */
+    @Override
+    public synchronized String toString() {
+        return "founding: %s joins: %s fixed: %s voted: %s certified by: %s accepted: %s".formatted(id, offers.keySet(),
+                                                                                                    fixed().keySet(),
+                                                                                                    vote == null ? null
+                                                                                                                 : vote.hash,
+                                                                                                    vote == null
+                                                                                                    ? Set.of()
+                                                                                                    : certified.getOrDefault(
+                                                                                                    vote.hash, Map.of())
+                                                                                                               .keySet(),
+                                                                                                    accepted == null
+                                                                                                    ? null
+                                                                                                    : accepted.hash);
+    }
+
+    /** Take what a founder has answered. This member has kept all that it says because of it when this returns */
+    void adopt(Digest from, FoundingAnswer answer) {
+        synchronized (this) {
+            if (!running || !founding.founders().contains(from)) {
+                return;
+            }
+            if (answer.hasAccepted() && !Founding.isGenesisOf(id, answer.getAccepted().getBlock(), algorithm)) {
+                log.warn("Founder: {} offers a genesis of another founding on: {}", from, member);
+                answer = answer.toBuilder().clearAccepted().clearCheckpoint().build();
+            }
+            var last = answers.put(from, answer);
+            if (accepted != null) {
+                return; // the answers still tell how far the others are
+            }
+            var before = record();
+            answer.getJoinsList().forEach(j -> {
+                try {
+                    take(j);
+                } catch (RuntimeException | AssertionError e) { // a digest of the wrong size is an assertion
+                    log.warn("Malformed join from: {} on: {}", from, member, e);
+                }
+            });
+            keepSince(before);
+            certify();
+            if (answer.hasVote() && vote != null && !vouch(vote, answer.getVote(), from) && (last == null
+            || !last.getVote().equals(answer.getVote())) && known(from) != null) {
+                log.warn("Founder: {} certifies another genesis than: {}, or its signature is wrong: compare the genesis "
+                         + "data and the build of each on: {}", from, vote.hash, member);
+            }
+            accept(null);
+        }
+    }
+
+    /** Take a genesis that did not come from a founder, if a quorum has certified it */
+    void heard(HashedCertifiedBlock block) {
+        synchronized (this) {
+            if (running && accepted == null && Founding.isGenesisOf(id, block.block, algorithm)) {
+                accept(block);
+            }
+        }
+    }
+
+    private boolean canSign() {
+        if (!records.outlastThis() && !params.foundWithoutStore()) {
+            log.error("Taking no part in founding: {} as the block store has no file. This member would not know after a "
+                      + "restart what it has signed on: {}", id, member);
+            return false;
+        }
+        var settings = params.settings();
+        if (!settings.equals(founding.settings())) {
+            log.error("Taking no part in founding: {} the settings and genesis data of this member are: {} and those of "
+                      + "the founding: {} on: {}", id, settings, founding.settings(), member);
+            return false;
+        }
+        return true;
+    }
+
+    private void restore() {
+        records.founding(id).ifPresent(kept -> {
+            kept.getJoinsList().forEach(j -> {
+                var offer = new Offer(j.getJoin());
+                j.getCountersignaturesList().forEach(c -> offer.countersigned.put(Digest.from(c.getId()), c));
+                offersOf(offer.founder()).put(offer.digest, offer);
+            });
+            if (kept.hasVote()) {
+                voted(kept.getVote());
+            }
+            log.info("Going on with: {} on: {}", this, member);
+        });
+    }
+
+    private void round() {
+        List<Digest> others;
+        FoundingQuery query;
+        synchronized (this) {
+            if (!running) {
+                return;
+            }
+            if (accepted == null) {
+                offer();
+            }
+            query = FoundingQuery.newBuilder()
+                                 .setFounding(id.toDigeste())
+                                 .addAllFixed(fixed().keySet().stream().map(Digest::toDigeste).toList())
+                                 .build();
+            others = founding.founders().stream().filter(f -> !f.equals(member)).toList();
+        }
+        if (genesis().isPresent()) {
+            found.run();
+        }
+        others.forEach(f -> ask(f, query));
+        schedule(params.gossipDuration().toNanos());
+    }
+
+    /** A founder that does not answer holds up nothing but the next question to it */
+    private void ask(Digest founder, FoundingQuery query) {
+        var to = params.context().getMember(founder);
+        if (to == null || !asking.add(founder)) {
+            return;
+        }
+        Thread.ofVirtual().start(() -> {
+            try (var link = comm.connect(to)) {
+                var answer = link == null ? null : link.found(query);
+                if (answer != null) {
+                    adopt(founder, answer);
+                }
+            } catch (UnkeptException e) {
+                stop();
+                failed.accept(e.getCause());
+            } catch (Throwable t) {
+                log.debug("No answer from founder: {} on: {}", founder, member, t);
+            } finally {
+                asking.remove(founder);
+            }
+        });
+    }
+
+    private void schedule(long delay) {
+        try {
+            scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+                try {
+                    round();
+                } catch (UnkeptException e) {
+                    stop();
+                    failed.accept(e.getCause());
+                } catch (RuntimeException e) {
+                    log.error("Cannot go on with founding: {} trying again on: {}", id, member, e);
+                    schedule(params.gossipDuration().toNanos());
+                }
+            }, log)), delay, TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException e) {
+            log.debug("Stopped on: {}", member);
+        }
+    }
+
+    /** This member's own join. It makes one, and only if it has none */
+    private void offer() {
+        if (!signs || offers.containsKey(member)) {
+            return;
+        }
+        var before = record();
+        var vm = ViewMember.newBuilder(key.get().member()).setView(id.toDigeste()).build();
+        var svm = SignedViewMember.newBuilder()
+                                  .setVm(vm)
+                                  .setSignature(params.member().sign(vm.toByteString()).toSig());
+        var offer = new Offer(Join.newBuilder().setMember(svm).setKerl(params.kerl().get()).build());
+        countersign(offer);
+        offersOf(member).put(offer.digest, offer);
+        keepSince(before);
+        log.info("Offering join: {} for founding: {} on: {}", offer.digest, id, member);
+    }
+
+    private void take(FoundingJoin from) {
+        var join = from.getJoin();
+        var offer = new Offer(join);
+        var founder = offer.founder();
+        if (!founding.founders().contains(founder) || !Digest.from(join.getMember().getVm().getView()).equals(id)
+        || fixed().containsKey(founder)) {
+            return;
+        }
+        var joins = offers.getOrDefault(founder, Map.of());
+        offer = joins.getOrDefault(offer.digest, offer);
+        var digest = offer.digest;
+        var by = new TreeMap<>(offer.countersigned);
+        for (var c : from.getCountersignaturesList()) {
+            var signer = Digest.from(c.getId());
+            if (!by.containsKey(signer) && verified(signer, c, toSign(offer))) {
+                by.put(signer, c);
+            }
+        }
+        // A quorum fixes the join. Short of that the first join that a founder has countersigned counts, so that there are
+        // no more joins here than founders. One that countersigns two must not keep this member from the join that is fixed
+        if (by.size() < founding.quorum()) {
+            var others = joins.values().stream().filter(o -> !o.digest.equals(digest)).toList();
+            by.keySet().removeIf(c -> others.stream().anyMatch(o -> o.countersigned.containsKey(c)));
+        }
+        if (!by.isEmpty()) {
+            offer.countersigned.putAll(by);
+            offersOf(founder).put(offer.digest, offer);
+            joins = offers.get(founder);
+        }
+        if (signs && !founder.equals(member) && joins.containsKey(offer.digest) && joins.values()
+                                                                                        .stream()
+                                                                                        .noneMatch(
+                                                                                        o -> o.countersigned.containsKey(
+                                                                                        member)) && isValid(join,
+                                                                                                            founder)) {
+            countersign(offer);
+            log.info("Countersigned join: {} of founder: {} on: {}", offer.digest, founder, member);
+        }
+        if (offer.countersigned.size() >= founding.quorum()) {
+            log.info("Fixed join: {} of founder: {} on: {}", offer.digest, founder, member);
+        }
+    }
+
+    /** Whether the founder has signed the join and its key, and the key can be used */
+    private boolean isValid(Join join, Digest founder) {
+        var from = known(founder);
+        if (from == null) {
+            log.debug("Founder: {} is not known yet on: {}", founder, member);
+            return false;
+        }
+        var svm = join.getMember();
+        var vm = svm.getVm();
+        if (!from.verify(signature(svm.getSignature()), vm.toByteString()) || !from.verify(
+        signature(vm.getSignature()), vm.getConsensusKey().toByteString())) {
+            log.warn("The join of founder: {} is not signed by it on: {}", founder, member);
+            return false;
+        }
+        if (publicKey(vm.getConsensusKey()) == null) {
+            log.warn("The join of founder: {} has no key that can be used on: {}", founder, member);
+            return false;
+        }
+        return true;
+    }
+
+    private void countersign(Offer offer) {
+        offer.countersigned.put(member, Certification.newBuilder()
+                                                     .setId(member.toDigeste())
+                                                     .setSignature(params.member().sign(toSign(offer)).toSig())
+                                                     .build());
+    }
+
+    private ByteString toSign(Offer offer) {
+        return Countersigned.newBuilder()
+                            .setPurpose(PURPOSE)
+                            .setFounding(id.toDigeste())
+                            .setFounder(offer.founder().toDigeste())
+                            .setJoin(offer.digest.toDigeste())
+                            .build()
+                            .toByteString();
+    }
+
+    /** Make the genesis and certify it, once the joins of all founders are fixed. This member never certifies another */
+    private void certify() {
+        if (!signs || vote != null) {
+            return;
+        }
+        var joins = fixed();
+        if (joins.size() < founding.founders().size()) {
+            return;
+        }
+        var none = new NullBlock(algorithm);
+        var block = CHOAM.genesis(id, joins, none, none, params, none, params.genesisData().apply(joins));
+        var certification = Certification.newBuilder()
+                                         .setId(member.toDigeste())
+                                         .setSignature(
+                                         params.member().sign(block.getHeader().toByteString()).toSig())
+                                         .build();
+        var made = CertifiedBlock.newBuilder().setBlock(block).addCertifications(certification).build();
+        keep(record().toBuilder().setVote(made).build());
+        voted(made);
+        log.info("Certifying genesis: {} transactions: {} founding: {} on: {}", vote.hash,
+                 block.getGenesis().getInitializeCount(), id, member);
+        answers.forEach((from, answer) -> vouch(vote, answer.getVote(), from));
+    }
+
+    private void voted(CertifiedBlock made) {
+        vote = new HashedCertifiedBlock(algorithm, made);
+        certified.computeIfAbsent(vote.hash, _ -> new TreeMap<>()).put(member, made.getCertifications(0));
+    }
+
+    /** @param heard a genesis that did not come from a founder, or null */
+    private void accept(HashedCertifiedBlock heard) {
+        var candidates = new HashMap<Digest, HashedCertifiedBlock>();
+        var reports = new HashMap<Digest, Integer>();
+        if (vote != null) {
+            candidates.put(vote.hash, vote);
+        }
+        if (heard != null) {
+            candidates.put(heard.hash, heard);
+            vouch(heard);
+        }
+        answers.values().stream().filter(FoundingAnswer::hasAccepted).forEach(a -> {
+            var block = new HashedCertifiedBlock(algorithm, a.getAccepted());
+            candidates.putIfAbsent(block.hash, block);
+            reports.merge(block.hash, 1, Integer::sum);
+            vouch(block);
+        });
+        for (var candidate : candidates.values()) {
+            var by = certified.getOrDefault(candidate.hash, Map.of());
+            if (by.size() >= founding.quorum() || reports.getOrDefault(candidate.hash, 0) > tolerance()) {
+                accept(candidate, by);
+                break;
+            }
+        }
+        // a founder can report any number of blocks, one after the other
+        certified.keySet().retainAll(candidates.keySet());
+    }
+
+    private void vouch(HashedCertifiedBlock block) {
+        for (var c : block.certifiedBlock.getCertificationsList()) {
+            try {
+                vouch(block, c, Digest.from(c.getId()));
+            } catch (RuntimeException | AssertionError e) { // a digest of the wrong size is an assertion
+                log.debug("Malformed certification of: {} on: {}", block.hash, member, e);
+            }
+        }
+    }
+
+    private void accept(HashedCertifiedBlock genesis, Map<Digest, Certification> by) {
+        var block = CertifiedBlock.newBuilder().setBlock(genesis.block);
+        // by the word of those that accepted it, if this member does not know enough of the founders
+        block.addAllCertifications(
+        by.size() >= founding.quorum() ? by.values() : genesis.certifiedBlock.getCertificationsList());
+        accepted = new HashedCertifiedBlock(algorithm, block.build());
+        log.info("Genesis: {} certified by: {} of founding: {} on: {}", accepted.hash, by.keySet(), id, member);
+        if (vote != null && !vote.hash.equals(accepted.hash)) {
+            log.error("The genesis: {} is not the one that this member has certified: {} on: {}", accepted.hash, vote.hash,
+                      member);
+        }
+        Thread.ofVirtual().start(Utils.wrapped(found, log));
+    }
+
+    /** @return whether it is the certification of this founder for the block */
+    private boolean vouch(HashedBlock block, Certification c, Digest founder) {
+        var by = certified.computeIfAbsent(block.hash, _ -> new TreeMap<>());
+        if (by.containsKey(founder)) {
+            return true;
+        }
+        if (!c.getId().equals(founder.toDigeste()) || !verified(founder, c, block.block.getHeader().toByteString())) {
+            return false;
+        }
+        by.put(founder, c);
+        return true;
+    }
+
+    private boolean verified(Digest founder, Certification c, ByteString signed) {
+        Verifier from = founding.founders().contains(founder) ? known(founder) : null;
+        return from != null && from.verify(signature(c.getSignature()), signed);
+    }
+
+    /** A founder may have left again by the time that what it signed gets here */
+    private Member known(Digest founder) {
+        var now = params.context().getMember(founder);
+        if (now != null) {
+            known.putIfAbsent(founder, now);
+        }
+        return known.get(founder);
+    }
+
+    private Map<Digest, Join> fixed() {
+        var fixed = new TreeMap<Digest, Join>();
+        offers.forEach((founder, joins) -> joins.values()
+                                                .stream()
+                                                .filter(o -> o.countersigned.size() >= founding.quorum())
+                                                .forEach(o -> fixed.put(founder, o.join)));
+        return fixed;
+    }
+
+    private void keepSince(FoundingRecord before) {
+        var now = record();
+        if (!now.equals(before)) {
+            keep(now);
+        }
+    }
+
+    private void keep(FoundingRecord record) {
+        try {
+            records.keep(id, record);
+        } catch (RuntimeException e) {
+            unkept = true;
+            throw new UnkeptException(e);
+        }
+    }
+
+    private FoundingRecord record() {
+        var record = FoundingRecord.newBuilder();
+        offers.values().forEach(joins -> joins.values().forEach(o -> record.addJoins(o.toProto())));
+        if (vote != null) {
+            record.setVote(vote.certifiedBlock);
+        }
+        return record.build();
+    }
+
+    private Map<Digest, Offer> offersOf(Digest founder) {
+        return offers.computeIfAbsent(founder, _ -> new TreeMap<>());
+    }
+
+    private int tolerance() {
+        return Committee.toleranceOf(founding.founders().size());
+    }
+
+    /** What a member that has the genesis can go on from */
+    public enum Onset {
+        /** too few founders have answered to tell */
+        UNKNOWN,
+        /** the genesis, as the founders have it and no checkpoint */
+        GENESIS,
+        /** a later checkpoint, as the group has made one */
+        PAST
+    }
+
+    private class Offer {
+        private final Map<Digest, Certification> countersigned = new TreeMap<>();
+        private final Digest                     digest;
+        private final Join                       join;
+
+        private Offer(Join join) {
+            this.join = join;
+            digest = algorithm.digest(join.toByteString());
+        }
+
+        private Digest founder() {
+            return Digest.from(join.getMember().getVm().getId());
+        }
+
+        private FoundingJoin toProto() {
+            return FoundingJoin.newBuilder().setJoin(join).addAllCountersignatures(countersigned.values()).build();
+        }
+    }
+
+    /** What this member would say cannot be kept, so it says nothing any more */
+    private static class UnkeptException extends RuntimeException {
+        private UnkeptException(RuntimeException cause) {
+            super(cause);
+        }
+    }
+}

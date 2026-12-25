@@ -104,8 +104,6 @@ public class GrownGroupTest {
         grown = new StaticContext<>(origin, all, (short) GROWN, 3, 0.99999, 0.2, GROWN);
         var context = new StaticContext<>(origin, members, (short) CARDINALITY, 3, 0.99999, 0.2, CARDINALITY);
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
-                               .setGenesisViewId(origin.prefix(entropy.nextLong()))
                                .setGossipDuration(Duration.ofMillis(25))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(25))
@@ -114,6 +112,8 @@ public class GrownGroupTest {
                                                                                  .setNumberOfEpochs(12)
                                                                                  .setEpochLength(33))
                                                               .build());
+        params.setFoundWithoutStore(true)
+              .setFounding(Founding.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
         var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .collect(Collectors.toMap(SigningMember::getId, m -> new LocalServer(prefix, m).router(

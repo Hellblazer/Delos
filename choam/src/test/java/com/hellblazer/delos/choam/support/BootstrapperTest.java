@@ -142,7 +142,7 @@ public class BootstrapperTest {
         BlockStore store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
 
         Bootstrapper boot = new Bootstrapper(testChain.getAnchor(), Parameters.newBuilder()
-                                                                              .setGenerateGenesis(true)
+                                                                              .setGenesisViewId(testChain.founding().digest(DigestAlgorithm.DEFAULT))
                                                                               .setGossipDuration(Duration.ofMillis(10))
                                                                               .build(Parameters.RuntimeParameters.newBuilder()
                                                                                                       .setContext(

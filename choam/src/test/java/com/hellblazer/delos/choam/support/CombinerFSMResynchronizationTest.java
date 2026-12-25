@@ -12,6 +12,9 @@ import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.fsm.Combine;
+import com.hellblazer.delos.choam.proto.Block;
+import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.proto.Genesis;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DelegatedContext;
 import com.hellblazer.delos.context.StaticContext;
@@ -29,6 +32,7 @@ import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 
@@ -44,6 +48,13 @@ public class CombinerFSMResynchronizationTest {
 
     private final RoundScheduler scheduler = new RoundScheduler("test", 1);
     private final CHOAM          choam     = mock(CHOAM.class, RETURNS_DEEP_STUBS);
+    private final HashedCertifiedBlock genesis = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT,
+                                                                          CertifiedBlock.newBuilder()
+                                                                                        .setBlock(
+                                                                                        Block.newBuilder()
+                                                                                             .setGenesis(
+                                                                                             Genesis.getDefaultInstance()))
+                                                                                        .build());
     private       Combine.Transitions transitions;
 
     @BeforeEach
@@ -51,7 +62,6 @@ public class CombinerFSMResynchronizationTest {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-        // The node is not one of the context's members, so a genesis formation it creates does nothing
         var members = IntStream.range(0, 5)
                                .mapToObj(_ -> (SigningMember) new ControlledIdentifierMember(
                                stereotomy.newIdentifier()))
@@ -59,7 +69,6 @@ public class CombinerFSMResynchronizationTest {
         Context<Member> context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
                                                             new ArrayList<Member>(members.subList(1, 5)), 3);
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
                                .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin().prefix("genesis"))
                                .setMaxSyncAttempts(ATTEMPTS)
                                .setSynchronizationCycles(ROUNDS)
@@ -74,6 +83,7 @@ public class CombinerFSMResynchronizationTest {
         when(choam.roundScheduler()).thenReturn(scheduler);
         when(choam.controlState().isStarted()).thenReturn(true);
         when(choam.blockChainState().pollPending()).thenReturn(null);
+        when(choam.blockChainState().getHead().height()).thenReturn(null);
         when(choam.committeeState().getCommittee()).thenReturn(null);
         when(choam.committeeState().compareAndSetCommittee(any(), any())).thenReturn(true);
         var fsm = Fsm.construct(new CombinerFSM(choam, LoggerFactory.getLogger(getClass())), Combine.Transitions.class,
@@ -81,27 +91,87 @@ public class CombinerFSMResynchronizationTest {
         transitions = fsm.getTransitions();
     }
 
+    /** The group may make no more blocks for a long time */
     @Test
-    public void formsGenesisWhenNoChainHasBeenSeen() {
-        start(0);
-        tickPastTheDeadline();
-
-        verify(choam).transitionsRegenerate();
-    }
-
-    @Test
-    public void neverFormsGenesisAfterAnAbandonedBootstrap() {
-        start(1);
+    public void triesAgainAfterAnAbandonedBootstrap() {
+        start(1, null, 4, false);
         tickPastTheDeadline();
 
         verify(choam).cancelSynchronization(); // the timer fired
-        verify(choam, never()).transitionsRegenerate();
+        verify(choam).transitionsBootstrap(any());
+        verify(choam, never()).startFrom(any());
     }
 
-    private void start(int restarts) {
+    @Test
+    public void waitsWhenThereIsNoChain() {
+        start(0, null, 4, false);
+        tickPastTheDeadline();
+        tickPastTheDeadline();
+
+        verify(choam, times(2)).askForChain();
+        verify(choam, never()).transitionsBootstrap(any());
+        verify(choam, never()).startFrom(any());
+    }
+
+    @Test
+    public void startsFromTheGenesisWhenTheMembersHaveNoCheckpoint() {
+        start(0, genesis, 2, false);
+        tickPastTheDeadline();
+
+        verify(choam).startFrom(genesis);
+        verify(choam, never()).transitionsBootstrap(any());
+    }
+
+    /** Those that are silent can have made a checkpoint, and dropped the blocks before it */
+    @Test
+    public void waitsForAQuorumToTellHowFarTheChainIs() {
+        start(0, genesis, 1, false);
+        tickPastTheDeadline();
+
+        verify(choam).askForChain();
+        verify(choam, never()).transitionsBootstrap(any());
+        verify(choam, never()).startFrom(any());
+    }
+
+    @Test
+    public void joinsWhenTheMembersHaveACheckpoint() {
+        start(0, genesis, 2, true);
+        tickPastTheDeadline();
+
+        verify(choam).transitionsBootstrap(genesis);
+        verify(choam, never()).startFrom(any());
+    }
+
+    /** Anyone can send one */
+    @Test
+    public void aGenesisHeardByGossipIsAskedAbout() {
+        when(choam.blockChainState().pollPending()).thenReturn(genesis);
+        when(choam.isFounding()).thenReturn(true);
+        start(0, genesis, 2, false);
+
+        verify(choam).heard(genesis);
+        verify(choam).startFrom(genesis);
+        verify(choam, never()).transitionsBootstrap(any());
+    }
+
+    @Test
+    public void aFounderGoesOnFromWhatItHasFormed() {
+        when(choam.startFromFounding()).thenReturn(true);
+        start(0, null, 4, false);
+        tickPastTheDeadline();
+
+        verify(choam, never()).askForChain();
+    }
+
+    private void start(int restarts, HashedCertifiedBlock shown, int answered, boolean past) {
+        var reports = mock(ChainReports.class);
+        when(reports.genesis()).thenReturn(Optional.ofNullable(shown));
+        when(reports.answered()).thenReturn(answered);
+        when(reports.isPastGenesis()).thenReturn(past);
+        when(choam.askForChain()).thenReturn(CompletableFuture.completedFuture(reports));
         when(choam.asyncOperationState().getBootstrapRestarts()).thenReturn(restarts);
         when(choam.getCurrentState()).thenReturn(Combine.Mercantile.RECOVERING);
-        when(choam.membersAllowAGenesis()).thenReturn(CompletableFuture.completedFuture(true));
+        when(choam.storedChain().exists()).thenReturn(false);
         transitions.start(); // RECOVERING
     }
 

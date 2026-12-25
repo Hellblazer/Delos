@@ -110,8 +110,6 @@ public class HaltedMemberTest {
         entropy.setSeed(new byte[] { 6, 6, 6 });
 
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
-                               .setGenesisViewId(origin.prefix(entropy.nextLong()))
                                .setGossipDuration(Duration.ofMillis(10))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setMaxBatchCount(15_000)
@@ -133,6 +131,8 @@ public class HaltedMemberTest {
                            .map(e -> (SigningMember) e)
                            .toList();
         var context = new StaticContext<>(origin, 0.2, members, 3);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founding.among(context, params.settings(_ -> List.of()), origin.prefix(entropy.nextLong())));
         final var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .collect(Collectors.toMap(m -> m.getId(), m -> new LocalServer(prefix, m).router(

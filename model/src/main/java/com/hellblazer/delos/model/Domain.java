@@ -273,23 +273,41 @@ abstract public class Domain {
         return transactionOf(message, signatureAlgorithm, digestAlgorithm);
     }
 
-    // Provide the list of transactions establishing the unified KERL of the group
-    private List<Transaction> genesisOf(Map<Member, Join> members) {
-        var sorted = new ArrayList<>(members.keySet());
-        sorted.sort(Comparator.naturalOrder());
-        log.info("Genesis joins: {} on: {}", sorted.stream().map(m -> m.getId()).toList(), params.member().getId());
+    /**
+     * The digest of the settings and of the genesis data of a domain, for the
+     * {@link com.hellblazer.delos.choam.Founding} of its group
+     *
+     * @param params     as the domain is given them
+     * @param migrations what {@link #migrations()} of the domain returns, or null
+     */
+    public static Digest settings(Parameters.Builder params, Transaction migrations) {
+        return params.settings(
+        _ -> schemas(migrations, params.getViewSigAlgorithm(), params.getDigestAlgorithm()));
+    }
+
+    // What the genesis of every group has, whoever its founders are
+    private static List<Transaction> schemas(Transaction migrations, SignatureAlgorithm signatureAlgorithm,
+                                             DigestAlgorithm digestAlgorithm) {
         List<Transaction> transactions = new ArrayList<>();
         // Schemas
-        transactions.add(transactionOf(boostrapMigration()));
+        transactions.add(transactionOf(boostrapMigration(), signatureAlgorithm, digestAlgorithm));
         // A new group has idempotency keys from the start; an existing one enables them with the same transaction
-        transactions.add(transactionOf(Txn.newBuilder().setIdempotency(Mutator.idempotencyConfig(0)).build()));
-        var migrations = migrations();
+        transactions.add(
+        transactionOf(Txn.newBuilder().setIdempotency(Mutator.idempotencyConfig(0)).build(), signatureAlgorithm,
+                      digestAlgorithm));
         if (migrations != null) {
             // additional SQL migrations
             transactions.add(migrations);
         }
-        sorted.stream()
-              .map(e -> manifest(e.getId(), members.get(e).getKerl(), mutator, params.digestAlgorithm()))
+        return transactions;
+    }
+
+    // Provide the list of transactions establishing the unified KERL of the group
+    private List<Transaction> genesisOf(Map<Digest, Join> founders) {
+        log.info("Genesis joins: {} on: {}", founders.keySet().stream().sorted().toList(), params.member().getId());
+        var transactions = schemas(migrations(), params.viewSigAlgorithm(), params.digestAlgorithm());
+        founders.keySet().stream().sorted()
+              .map(e -> manifest(e, founders.get(e).getKerl(), mutator, params.digestAlgorithm()))
               .filter(Objects::nonNull)
               .flatMap(Collection::stream)
               .map(this::transactionOf)

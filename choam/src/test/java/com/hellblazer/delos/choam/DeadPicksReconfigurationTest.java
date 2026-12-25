@@ -150,10 +150,8 @@ public class DeadPicksReconfigurationTest {
 
     private void initialize() throws Exception {
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
                                .setBootstrap(
                                BootstrapParameters.newBuilder().setGossipDuration(Duration.ofMillis(20)).build())
-                               .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
                                .setGossipDuration(Duration.ofMillis(10))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(20))
@@ -180,6 +178,8 @@ public class DeadPicksReconfigurationTest {
                                                                                .setCardinality(SEATS)
                                                                                .build();
         context.activate(members);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founding.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
         assertEquals(SEATS, context.getRingCount(), "a committee seats a part of the members");
 
         var prefix = UUID.randomUUID().toString();

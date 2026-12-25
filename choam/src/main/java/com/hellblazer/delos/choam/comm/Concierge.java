@@ -21,6 +21,8 @@ public interface Concierge {
 
     Blocks fetchViewChain(BlockReplication request, Digest from);
 
+    FoundingAnswer found(FoundingQuery request, Digest from);
+
     Empty join(SignedViewMember nextView, Digest from);
 
     Initial sync(Synchronize request, Digest from);

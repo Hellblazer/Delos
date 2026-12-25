@@ -9,6 +9,7 @@ package com.hellblazer.delos.choam.support;
 
 import com.chiralbehaviors.tron.Fsm;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.fsm.Combine;
@@ -17,19 +18,15 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.RoundScheduler;
 import com.hellblazer.delos.membership.SigningMember;
-import com.hellblazer.delos.membership.impl.SigningMemberImpl;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
-import com.hellblazer.delos.utils.Utils;
-import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -54,8 +51,12 @@ public class CombinerFSMTimerTest {
         member = new ControlledIdentifierMember(new StereotomyImpl(new MemKeyStore(),
                                                                    new MemKERL(DigestAlgorithm.DEFAULT),
                                                                    entropy).newIdentifier());
-        var params = params(false, Collections.emptyList());
+        var params = params();
         when(choam.params()).thenReturn(params);
+        when(choam.committeeState().getCommittee()).thenReturn(null);
+        when(choam.getCurrentState()).thenReturn(Combine.Mercantile.RECOVERING);
+        when(choam.storedChain().exists()).thenReturn(false);
+        when(choam.askForChain()).thenReturn(new CompletableFuture<>());
         when(choam.roundScheduler()).thenReturn(scheduler);
         when(choam.controlState().isStarted()).thenReturn(true);
         when(choam.blockChainState().pollPending()).thenReturn(null);
@@ -75,6 +76,7 @@ public class CombinerFSMTimerTest {
 
     @Test
     public void leavingRecoveringCancelsTheSynchronizationTimer() {
+        when(choam.committeeState().getCommittee()).thenReturn(mock(Committee.class));
         transitions.regenerate();
         tickPastTheDeadline();
 
@@ -99,13 +101,12 @@ public class CombinerFSMTimerTest {
     }
 
     @Test
-    public void memberWithAStoredChainFormsNoGenesis() {
-        allButTheChainCallsForAGenesis();
+    public void memberWithAStoredChainTakesNoGenesis() {
         when(choam.storedChain().exists()).thenReturn(true);
         tickPastTheDeadline();
         tickPastTheDeadline();
 
-        verify(choam, never()).membersAllowAGenesis();
+        verify(choam, never()).askForChain();
         verify(choam.committeeState(), never()).compareAndSetCommittee(any(), any());
         verify(choam.committeeState(), never()).setCommittee(any());
         // still waiting for a block of its committee
@@ -114,36 +115,21 @@ public class CombinerFSMTimerTest {
 
     /** What the test above holds back is there to be held back */
     @Test
-    public void memberWithoutAChainFormsAGenesis() {
-        allButTheChainCallsForAGenesis();
-        when(choam.storedChain().exists()).thenReturn(false);
+    public void memberWithoutAChainAsksForIt() {
+        when(choam.askForChain()).thenReturn(new CompletableFuture<>());
         tickPastTheDeadline();
 
-        verify(choam).membersAllowAGenesis();
-        verify(choam.committeeState()).compareAndSetCommittee(isNull(), any(GenesisFormation.class));
+        verify(choam).askForChain();
     }
 
-    private void allButTheChainCallsForAGenesis() {
-        // the genesis committee is of others, so that joining it takes no more of the mock
-        var other = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
-        var params = params(true, List.of(other));
-        when(choam.params()).thenReturn(params);
-        when(choam.context().size()).thenReturn(4);
-        when(choam.context().getRingCount()).thenReturn((short) 4);
-        when(choam.committeeState().getCommittee()).thenReturn(null);
-        when(choam.membersAllowAGenesis()).thenReturn(CompletableFuture.completedFuture(true));
-        when(choam.getCurrentState()).thenReturn(Combine.Mercantile.RECOVERING);
-    }
-
-    private Parameters params(boolean generateGenesis, List<Member> members) {
+    private Parameters params() {
         return Parameters.newBuilder()
                          .setSynchronizationCycles(ROUNDS)
                          .setRegenerationCycles(ROUNDS)
-                         .setGenerateGenesis(generateGenesis)
                          .setGenesisViewId(DigestAlgorithm.DEFAULT.getLast())
                          .build(RuntimeParameters.newBuilder()
                                                  .setContext(new StaticContext<Member>(
-                                                 DigestAlgorithm.DEFAULT.getOrigin(), 0.1, members, 2))
+                                                 DigestAlgorithm.DEFAULT.getOrigin(), 0.1, List.of(), 2))
                                                  .setMember(member)
                                                  .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
                                                  .setRestorer(RuntimeParameters.NOOP_RESTORER)

@@ -7,6 +7,7 @@
 package com.hellblazer.delos.demesnes;
 
 import com.hellblazer.delos.archipelago.*;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.Builder;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
@@ -54,7 +55,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public class FireFliesTest {
     private static final Logger log             = LoggerFactory.getLogger(FireFliesTest.class);
     private static final int    CARDINALITY     = 5;
-    private static final Digest GENESIS_VIEW_ID = DigestAlgorithm.DEFAULT.digest(
+    private static final Digest GENESIS_NONCE = DigestAlgorithm.DEFAULT.digest(
     "Give me food or give me slack or kill me".getBytes());
 
     private final List<ProcessDomain>        domains = new ArrayList<>();
@@ -248,6 +249,9 @@ public class FireFliesTest {
                                   .mapToObj(i -> stereotomy.newIdentifier())
                                   .collect(Collectors.toMap(controlled -> controlled.getIdentifier().getDigest(),
                                                             controlled -> controlled));
+        params.setFoundWithoutStore(true)
+              .setFounding(
+              new Founding(List.copyOf(identities.keySet()), Domain.settings(params, null), GENESIS_NONCE));
 
         Digest group = DigestAlgorithm.DEFAULT.getOrigin();
         var sealed = FoundationSeal.newBuilder().build();
@@ -343,12 +347,9 @@ public class FireFliesTest {
 
     private Builder params() {
         var template = Parameters.newBuilder()
-                                 .setGenerateGenesis(true)
-                                 .setGenesisViewId(GENESIS_VIEW_ID)
                                  .setBootstrap(Parameters.BootstrapParameters.newBuilder()
                                                                              .setGossipDuration(Duration.ofMillis(5))
                                                                              .build())
-                                 .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
                                  .setGossipDuration(Duration.ofMillis(5))
                                  .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                            .setGossipDuration(Duration.ofMillis(5))

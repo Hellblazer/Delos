@@ -7,6 +7,9 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import com.hellblazer.delos.choam.Founding;
+import com.hellblazer.delos.choam.Parameters;
+import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -37,6 +40,7 @@ public class ChainReportsTest {
     private static final DigestAlgorithm DIGEST = DigestAlgorithm.DEFAULT;
 
     private List<SigningMember> members;
+    private Founding            founding;
     private ChainReports        reports;
     private int                 tolerance;
 
@@ -53,21 +57,55 @@ public class ChainReportsTest {
         var context = new StaticContext<Member>(DIGEST.getOrigin(), 0.2, new ArrayList<Member>(members), 3);
         tolerance = context.toleranceLevel();
         assertTrue(tolerance > 0);
-        reports = new ChainReports(context, DIGEST, members.getFirst().getId());
+        founding = Founding.of(members, DIGEST.getOrigin(), DIGEST.getOrigin());
+        reports = new ChainReports(Parameters.newBuilder()
+                                             .setFounding(founding)
+                                             .build(RuntimeParameters.newBuilder()
+                                                                     .setContext(context)
+                                                                     .setMember(members.getFirst())
+                                                                     .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                                                     .setRestorer(RuntimeParameters.NOOP_RESTORER)
+                                                                     .build()));
     }
 
     @Test
-    public void oneMemberShowsAGenesisThatOthersHaveCertified() {
-        assertTrue(report(1, genesis(members.subList(0, tolerance + 1))));
+    public void oneMemberShowsAGenesisThatAQuorumHasCertified() {
+        assertFalse(report(1, genesis(members.subList(0, founding.quorum() - 1))));
+        assertTrue(report(1, genesis(members.subList(0, founding.quorum()))));
     }
 
     /** A founder signs as often as it likes */
     @Test
     public void oneMemberCannotMakeUpAChain() {
         var alone = members.get(1);
-        assertFalse(report(1, genesis(IntStream.range(0, 5).mapToObj(_ -> alone).toList())));
+        assertFalse(report(1, genesis(IntStream.range(0, 7).mapToObj(_ -> alone).toList())));
         assertFalse(report(1, genesis(List.of())));
-        assertEquals(0, reports.without(), "it has not said that there is none");
+        assertEquals(1, reports.answered());
+    }
+
+    /** Whoever has certified it */
+    @Test
+    public void aGenesisOfAnotherFoundingIsNone() {
+        founding = Founding.of(members, DIGEST.getOrigin(), DIGEST.getLast());
+        for (int i = 1; i < members.size(); i++) {
+            assertFalse(report(i, genesis(members)));
+        }
+    }
+
+    @Test
+    public void moreMembersThanCanBeFaultyArePastTheGenesis() {
+        var genesis = genesis(members);
+        var checkpoint = CertifiedBlock.newBuilder();
+        for (int i = 1; i <= tolerance + 1; i++) {
+            assertFalse(reports.isPastGenesis());
+            // the genesis stands in for a checkpoint until there is one
+            reports.add(members.get(i).getId(), Initial.newBuilder().setGenesis(genesis).setCheckpoint(genesis).build());
+            assertFalse(reports.isPastGenesis());
+            checkpoint.getBlockBuilder().getHeaderBuilder().setHeight(4);
+            reports.add(members.get(i).getId(),
+                        Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build());
+        }
+        assertTrue(reports.isPastGenesis());
     }
 
     /** The founders have left, or have new keys */
@@ -99,7 +137,7 @@ public class ChainReportsTest {
     /** Whoever passes the genesis on can have added one */
     @Test
     public void aMalformedCertificationDoesNotVoidTheOthers() {
-        var genesis = genesis(members.subList(0, tolerance + 1)).toBuilder();
+        var genesis = genesis(members.subList(0, founding.quorum())).toBuilder();
         genesis.addCertifications(0, Certification.newBuilder()
                                                   .setId(members.getFirst().getId().toDigeste())
                                                   .setSignature(Sig.newBuilder().setCode(99)));
@@ -107,19 +145,26 @@ public class ChainReportsTest {
     }
 
     @Test
-    public void countsWhoHasNone() {
-        assertFalse(reports.add(members.get(1).getId(), Initial.getDefaultInstance()));
-        assertFalse(reports.add(members.get(1).getId(), Initial.getDefaultInstance()));
-        assertFalse(reports.add(members.get(2).getId(), Initial.getDefaultInstance()));
-        assertEquals(2, reports.without());
+    public void countsWhoAnswers() {
+        reports.add(members.get(1).getId(), Initial.getDefaultInstance());
+        reports.add(members.get(1).getId(), Initial.getDefaultInstance());
+        reports.add(members.get(2).getId(), Initial.getDefaultInstance());
+        assertEquals(2, reports.answered());
+        assertTrue(reports.genesis().isEmpty());
     }
 
     private boolean report(int member, CertifiedBlock genesis) {
-        return reports.add(members.get(member).getId(), Initial.newBuilder().setGenesis(genesis).build());
+        reports.add(members.get(member).getId(), Initial.newBuilder().setGenesis(genesis).build());
+        return reports.genesis().isPresent();
     }
 
     private CertifiedBlock genesis(List<SigningMember> certifiers) {
-        var body = Block.newBuilder().setGenesis(Genesis.newBuilder().setInitialView(Reconfigure.newBuilder()));
+        var id = founding.digest(DIGEST).toDigeste();
+        var view = Reconfigure.newBuilder().setId(id);
+        founding.founders()
+                .forEach(f -> view.addJoinsBuilder().getMemberBuilder().getVmBuilder().setId(f.toDigeste()).setView(id));
+        var body = Block.newBuilder()
+                        .setGenesis(Genesis.newBuilder().setInitialView(view).setFounding(founding.toProto()));
         var block = body.setHeader(Header.newBuilder()
                                          .setHeight(0)
                                          .setBodyHash(HashedBlock.hashBody(body.build(), DIGEST).toDigeste())).build();

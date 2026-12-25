@@ -76,13 +76,13 @@ public class TransactionVerificationTest {
             var transactions = new CopyOnWriteArrayList<Digest>();
             executed.add(transactions);
             var params = Parameters.newBuilder()
-                                   .setGenerateGenesis(true)
-                                   .setGenesisViewId(DigestAlgorithm.DEFAULT.getLast())
                                    .setGossipDuration(Duration.ofMillis(10))
                                    .setProducer(ProducerParameters.newBuilder()
                                                                   .setGossipDuration(Duration.ofMillis(10))
                                                                   .setBatchInterval(Duration.ofMillis(50))
                                                                   .build());
+        params.setFoundWithoutStore(true)
+              .setFounding(Founding.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getLast()));
             params.getProducer().ethereal().setSigner(member);
             choams.add(new CHOAM(params.build(RuntimeParameters.newBuilder()
                                                                .setMember(member)

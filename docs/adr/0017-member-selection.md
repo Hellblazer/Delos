@@ -32,7 +32,7 @@ For any point and any membership, a static context and a dynamic context must ag
 
 ### Which picks depend on it
 
-The genesis committee is `Committee.viewFor(genesisViewId, context)`. A pending view's committee is the `bftSubset` of the next view id on the pending context (`PendingView.getView` and `ImmutablePendingViews.getView`). `ViewAssembly.select` takes the committee and its majority from the view that wins the vote, which consensus has ordered, so that every node has the same seats (ADR-0019).
+The genesis committee is the founders, who are named and not picked (ADR-0020). A pending view's committee is the `bftSubset` of the next view id on the pending context (`PendingView.getView` and `ImmutablePendingViews.getView`). `ViewAssembly.select` takes the committee and its majority from the view that wins the vote, which consensus has ordered, so that every node has the same seats (ADR-0019).
 
 The validators of a reconfiguration are the joins it names, the keyed ones among them (`Committee.validatorsOf`).
 

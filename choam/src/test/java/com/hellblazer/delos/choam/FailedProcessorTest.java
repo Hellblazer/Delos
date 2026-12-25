@@ -109,10 +109,8 @@ public class FailedProcessorTest {
 
     private void initialize() throws Exception {
         var params = Parameters.newBuilder()
-                               .setGenerateGenesis(true)
                                .setBootstrap(
                                BootstrapParameters.newBuilder().setGossipDuration(Duration.ofMillis(20)).build())
-                               .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
                                .setGossipDuration(Duration.ofMillis(10))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(20))
@@ -139,6 +137,8 @@ public class FailedProcessorTest {
                                                                                .setCardinality(CARDINALITY)
                                                                                .build();
         context.activate(members);
+        params.setFoundWithoutStore(true)
+              .setFounding(Founding.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getOrigin()));
         assertEquals(CARDINALITY, context.getRingCount(), "a committee seats every member");
 
         var prefix = UUID.randomUUID().toString();

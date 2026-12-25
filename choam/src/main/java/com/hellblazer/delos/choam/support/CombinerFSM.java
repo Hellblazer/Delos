@@ -9,9 +9,8 @@
 package com.hellblazer.delos.choam.support;
 
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.fsm.Combine;
-import com.hellblazer.delos.context.Context;
-import com.hellblazer.delos.membership.Member;
 import org.slf4j.Logger;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -24,7 +23,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class CombinerFSM implements Combine {
     private final CHOAM  choam;
     private final Logger log;
-    // whether it has been logged that this member will not form a genesis
+    // whether the members are being asked for their chain
+    private final AtomicBoolean asking         = new AtomicBoolean();
+    // whether it has been logged that this member will not take a genesis
     private final AtomicBoolean refusedGenesis = new AtomicBoolean();
 
     public CombinerFSM(CHOAM choam, Logger log) {
@@ -40,8 +41,11 @@ public class CombinerFSM implements Combine {
      */
     @Override
     public void anchor() {
+        if (asking.get()) {
+            return; // the answers say how to go on
+        }
         HashedCertifiedBlock anchor = nextAnchor();
-        if (anchor == null) {
+        if (anchor == null || heardGenesis(anchor)) {
             return;
         }
         var pendingView = choam.getPendingViews().last();
@@ -81,36 +85,21 @@ public class CombinerFSM implements Combine {
 
     @Override
     public void awaitSynchronization() {
-        if (!choam.controlState().isStarted()) {
+        if (!choam.controlState().isStarted() || choam.startFromFounding() || asking.get()) {
             return;
         }
         HashedCertifiedBlock anchor = nextAnchor();
+        if (anchor != null && heardGenesis(anchor)) {
+            return;
+        }
         if (anchor != null) {
             log.info("Synchronizing from anchor: {} on: {}", anchor.hash, choam.params().member().getId());
-            choam.asyncOperationState().resetSyncAttempts();  // Reset attempts on successful anchor acquisition
             choam.transitionsBootstrap(anchor);
             return;
         }
         choam.roundScheduler().schedule(AWAIT_SYNC, () -> {
             log.trace("Synchronization failed on: {}", choam.params().member().getId());
-            try {
-                synchronizationFailed();
-            } catch (IllegalStateException e) {
-                final var c = choam.committeeState().getCommittee();
-                Context<Member> memberContext = choam.context();
-                int attempts = choam.asyncOperationState().incrementSyncAttempts();
-                log.debug(
-                "Synchronization quorum formation failed: {}, members: {} desired: {} required: {}, no anchor to recover from: {} attempt: {} on: {}",
-                e.getMessage(), memberContext.size(), choam.context().getRingCount(), choam.params().majority(),
-                c == null ? "<no formation>" : c.getClass().getSimpleName(), attempts, choam.params().member().getId());
-
-                if (attempts >= choam.params().maxSyncAttempts()) {
-                    log.warn("Synchronization circuit breaker triggered: max attempts ({}) exceeded on: {}",
-                             choam.params().maxSyncAttempts(), choam.params().member().getId());
-                    return;
-                }
-                awaitSynchronization();
-            }
+            synchronizationFailed();
         }, choam.params().synchronizationCycles());
     }
 
@@ -140,8 +129,7 @@ public class CombinerFSM implements Combine {
     @Override
     public void recover(HashedCertifiedBlock anchor) {
         choam.requireRecoverable(anchor); // before the committee is replaced
-        choam.committeeState().setCommittee(new GenesisFormation(choam, log));
-        choam.asyncOperationState().resetSyncAttempts();  // Reset attempts on successful recovery
+        choam.committeeState().setCommittee(new GenesisFormation(choam, null, log));
         log.info("Anchor discovered: {} hash: {} height: {} committee: {} on: {}", anchor.block.getBodyCase(),
                  anchor.hash, anchor.height(), choam.committeeState().getCommittee().getClass().getSimpleName(), choam.params().member().getId());
         choam.recover(anchor);
@@ -158,26 +146,56 @@ public class CombinerFSM implements Combine {
     }
 
     /**
-     * Hearing no block is not evidence that there is no chain: a quiet group makes few. A genesis is formed only when a
-     * quorum of members answers and none reports one. Otherwise this member keeps waiting for a block, and asks again
-     * when it has waited as long as before.
+     * Ask the members for their chain. If there is one, and they have made no checkpoint yet, this member goes on from
+     * its genesis. If they have, it joins from that. If there is none this member waits for a block, and asks again when
+     * it has waited as long as before.
      */
-    private void formGenesisUnlessThereIsAChain(int activeCount, int required) {
-        choam.membersAllowAGenesis().whenComplete((allowed, t) -> {
+    private void askForChain() {
+        if (!asking.compareAndSet(false, true)) {
+            return;
+        }
+        choam.askForChain().whenComplete((reports, t) -> {
+            asking.set(false);
             if (!choam.controlState().isStarted() || choam.getCurrentState() != Combine.Mercantile.RECOVERING) {
                 return;
             }
-            if (t != null || !allowed) {
-                log.info("A chain exists, or too few members answer: not forming a genesis, waiting for a block on: {}",
-                         choam.params().member().getId(), t);
+            var genesis = t != null ? null : reports.genesis().orElse(null);
+            var member = choam.params().member().getId();
+            if (genesis == null) {
+                if (choam.asyncOperationState().getBootstrapRestarts() > 0) {
+                    // An attempt to join a chain has been abandoned. The group may make no more blocks for a long time,
+                    // so try again without waiting for one
+                    choam.transitionsBootstrap(choam.lastHeard());
+                    return;
+                }
+                log.info("No chain, or too few members answer: waiting for a block on: {}", member, t);
                 awaitSynchronization();
-            } else if (choam.committeeState().compareAndSetCommittee(null, new GenesisFormation(choam, log))) {
-                log.info(
-                "Quorum achieved, triggering regeneration. members: {} required: {} forming Genesis committee on: {}",
-                activeCount, required, choam.params().member().getId());
-                choam.transitionsRegenerate();
+            } else if (reports.isPastGenesis()) {
+                log.info("Synchronizing from the chain of genesis: {} on: {}", genesis.hash, member);
+                choam.transitionsBootstrap(genesis);
+            } else if (reports.answered() + 1 >= Committee.quorumOf(choam.context().size())) {
+                choam.startFrom(genesis);
+            } else {
+                log.info("Too few members answer: {} to tell how far the chain of genesis: {} is on: {}",
+                         reports.answered(), genesis.hash, member);
+                awaitSynchronization();
             }
         });
+    }
+
+    /**
+     * A genesis that has come by gossip can be a forgery, or long past, so it is no block to join from. A founder finds
+     * out about it with the others. Any other member asks for the chain at once.
+     */
+    private boolean heardGenesis(HashedCertifiedBlock block) {
+        if (!block.block.hasGenesis()) {
+            return false;
+        }
+        if (choam.isFounding()) {
+            choam.heard(block);
+        }
+        askForChain();
+        return true;
     }
 
     /**
@@ -196,34 +214,12 @@ public class CombinerFSM implements Combine {
             }
             if (refusedGenesis.compareAndSet(false, true)) {
                 log.error(
-                "The block store holds a chain, height: {}. Not forming a genesis, waiting for its committee on: {}",
+                "The block store holds a chain, height: {}. Not taking a genesis, waiting for its committee on: {}",
                 choam.currentHeight(), choam.params().member().getId());
             }
             awaitSynchronization();
             return;
         }
-        if (choam.asyncOperationState().getBootstrapRestarts() > 0 && choam.committeeState().getCommittee() == null) {
-            // A chain exists, as an attempt to join it has been abandoned: never form a genesis. The group may make no
-            // more blocks for a long time, so ask its members again without waiting for one
-            choam.transitionsBootstrap(choam.lastHeard());
-            return;
-        }
-        Context<Member> memberContext = choam.context();
-        var activeCount = memberContext.size();
-        var count = choam.context().getRingCount();
-        if (choam.params().generateGenesis() && activeCount >= choam.context().getRingCount()) {
-            final var c = choam.committeeState().getCommittee();
-            if (c == null) {
-                formGenesisUnlessThereIsAChain(activeCount, count);
-            } else {
-                log.info("Quorum achieved, members: {} required: {} existing committee: {} on: {}", activeCount,
-                         count, c.getClass().getSimpleName(), choam.params().member().getId());
-            }
-        } else {
-            final var c = choam.committeeState().getCommittee();
-            log.trace("Synchronization failed; members: {}, no anchor to recover from: {} on: {}", activeCount,
-                      c == null ? "<no committee>" : c.getClass().getSimpleName(), choam.params().member().getId());
-            awaitSynchronization();
-        }
+        askForChain();
     }
 }

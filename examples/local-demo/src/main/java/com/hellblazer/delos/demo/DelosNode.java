@@ -9,6 +9,7 @@ package com.hellblazer.delos.demo;
 
 import com.hellblazer.delos.archipelago.*;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.comm.grpc.ClientContextSupplier;
 import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
@@ -50,6 +51,7 @@ import java.security.*;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -81,7 +83,7 @@ import java.util.function.Function;
  * <p>
  * Bootstrap Sequence:
  * <ol>
- *   <li>Bootstrap/kernel nodes (first 4) generate genesis block</li>
+ *   <li>The founders, which are the bootstrap and kernel nodes, form the genesis block</li>
  *   <li>Member nodes join after genesis and synchronize state</li>
  *   <li>CHOAM starts after Fireflies view is active</li>
  * </ol>
@@ -104,7 +106,6 @@ public class DelosNode {
     private View view;
     private CHOAM choam;
     private DynamicContext<Member> choamContext;
-    private volatile boolean foundersChosen = false;
     /* The last view change CHOAM has not been told of, and whether it can be */
     private ViewChange pendingChange;
     private boolean followsViews = false;
@@ -156,16 +157,9 @@ public class DelosNode {
         // Create executor for async operations
         executor = Executors.newVirtualThreadPerTaskExecutor();
 
-        // Create entropy source - use unique seed per node for production
-        var entropy = SecureRandom.getInstance("SHA1PRNG");
-        entropy.setSeed(config.nodeId().getBytes());
-
-        // Initialize KERI infrastructure
-        kerl = new MemKERL(DigestAlgorithm.DEFAULT);
-        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
-
         // Create this node's KERI identity
-        var identifier = stereotomy.newIdentifier();
+        kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var identifier = identifierOf(config.nodeId(), kerl);
         member = new ControlledIdentifierMember(identifier);
         log.info("Node identity created: {}", member.getId());
 
@@ -233,10 +227,30 @@ public class DelosNode {
     }
 
     /**
-     * Initialize CHOAM consensus layer.
-     * Genesis generation is enabled for bootstrap and kernel nodes.
+     * The identity of the node with this id. Anyone can make it from the id, which will do for a demonstration only: the
+     * nodes can tell who the founders are without having met them.
      */
-    private void initializeCHOAM() {
+    static ControlledIdentifier<SelfAddressingIdentifier> identifierOf(String nodeId, MemKERL kerl)
+    throws NoSuchAlgorithmException {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(nodeId.getBytes(StandardCharsets.UTF_8));
+        return new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier();
+    }
+
+    /** Who forms the genesis. The same on every node, as they have the same settings */
+    static Founding foundingOf(List<String> nodeIds, Digest settings) throws NoSuchAlgorithmException {
+        var founders = new ArrayList<Digest>();
+        for (var nodeId : nodeIds) {
+            founders.add(new ControlledIdentifierMember(
+            identifierOf(nodeId, new MemKERL(DigestAlgorithm.DEFAULT))).getId());
+        }
+        return new Founding(founders, settings, DigestAlgorithm.DEFAULT.getOrigin());
+    }
+
+    /**
+     * Initialize CHOAM consensus layer.
+     */
+    private void initializeCHOAM() throws NoSuchAlgorithmException {
         // Create separate DynamicContext for CHOAM
         // This context tracks consensus committee membership
         choamContext = DynamicContext.<Member>newBuilder()
@@ -245,13 +259,8 @@ public class DelosNode {
             .setCardinality(config.cardinality())
             .build();
 
-        // Bootstrap and kernel nodes generate genesis; members join later
-        boolean generateGenesis = config.isGenesisNode();
-
         // Configure CHOAM parameters
         var choamParams = com.hellblazer.delos.choam.Parameters.newBuilder()
-            .setGenerateGenesis(generateGenesis)
-            .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
             .setGossipDuration(config.gossipDuration())
             .setBootstrap(com.hellblazer.delos.choam.Parameters.BootstrapParameters.newBuilder()
                 .setGossipDuration(config.gossipDuration())
@@ -265,7 +274,10 @@ public class DelosNode {
                     .setNumberOfEpochs(3)
                     .setEpochLength(11))
                 .build())
-            .setCheckpointBlockDelta(100);
+            .setCheckpointBlockDelta(100)
+            // Nodes of the demonstration keep nothing. A founder that restarts while the group forms could sign twice
+            .setFoundWithoutStore(true);
+        choamParams.setFounding(foundingOf(config.founders(), choamParams.settings(_ -> List.of())));
 
         // Set the signer for Ethereal consensus
         choamParams.getProducer().ethereal().setSigner((SigningMember) member);
@@ -288,7 +300,7 @@ public class DelosNode {
                 .setContext(choamContext)
                 .build()));
 
-        log.info("CHOAM initialized: generateGenesis={}", generateGenesis);
+        log.info("CHOAM initialized: founder={}", config.isGenesisNode());
     }
 
     /**
@@ -340,68 +352,18 @@ public class DelosNode {
     }
 
     /**
-     * Start CHOAM consensus after Fireflies view is active.
-     * Genesis nodes wait for sufficient members before starting.
-     * Activates known members in CHOAM context before starting consensus.
-     *
-     * IMPORTANT: Genesis nodes must only activate exactly minGenesisNodes (4) members
-     * in CHOAM context. If more members are activated, the BFT subset selection may
-     * exclude some genesis nodes from the formation committee, preventing genesis.
+     * Start CHOAM consensus after Fireflies view is active. The founders form the genesis once they know each other,
+     * whichever other nodes are there by then.
      */
     private void startCHOAM() {
-        int minGenesisNodes = 4; // 3f+1 for f=1 BFT
-
-        // Genesis nodes need to wait for minimum quorum before starting CHOAM
-        if (config.isGenesisNode()) {
-            log.info("Genesis node waiting for {} members in Fireflies view...", minGenesisNodes);
-
-            var ffContext = view.getContext();
-            long deadline = System.currentTimeMillis() + 60_000; // 60s timeout
-            while (System.currentTimeMillis() < deadline) {
-                int activeCount = ffContext != null ? ffContext.activeCount() : 0;
-                if (activeCount >= minGenesisNodes) {
-                    log.info("Sufficient members ({}) for genesis assembly", activeCount);
-                    break;
-                }
-                try {
-                    Thread.sleep(1000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-        }
-
-        // Activate this node in CHOAM context
         choamContext.activate(member);
-
-        // Activate Fireflies members in CHOAM context
-        // For genesis nodes: Only activate exactly minGenesisNodes total to ensure
-        // the BFT subset selection includes all genesis nodes in the formation committee
-        // For member nodes: Activate all known members since they join after genesis
         var ffContext = view.getContext();
         if (ffContext != null) {
-            var activeMembers = ffContext.active().toList();
-            int activated = 1; // We already activated ourselves
-            for (var participant : activeMembers) {
-                if (participant instanceof Member m && !m.getId().equals(member.getId())) {
-                    // Genesis nodes: limit to minGenesisNodes total
-                    if (config.isGenesisNode() && activated >= minGenesisNodes) {
-                        break;
-                    }
-                    choamContext.activate(m);
-                    activated++;
-                }
-            }
-            log.info("Activated {} members in CHOAM context (genesis={}): {}", activated, config.isGenesisNode(),
-                     choamContext.active().map(Member::getId).sorted().toList());
+            ffContext.active().map(m -> (Member) m).forEach(choamContext::activate);
         }
-        foundersChosen = true;
-
-        // The genesis nodes form the chain among themselves first
-        if (!config.isGenesisNode()) {
-            followViews();
-        }
+        log.info("Members in CHOAM context (founder={}): {}", config.isGenesisNode(),
+                 choamContext.active().map(Member::getId).sorted().toList());
+        followViews();
 
         // Start CHOAM
         choam.start();
@@ -416,7 +378,6 @@ public class DelosNode {
             } else {
                 log.warn("CHOAM did not become active within timeout");
             }
-            followViews();
         }
     }
 
@@ -675,10 +636,7 @@ public class DelosNode {
                 return;
             }
 
-            // Member nodes start when the kernel nodes are healthy. Were they in the view before each genesis node has
-            // chosen the members that form the chain, the genesis nodes would not all choose the same ones. The bootstrap
-            // node cannot wait: the kernel nodes start when it is healthy.
-            var up = running.get() && (config.nodeType() != NodeConfig.NodeType.KERNEL || foundersChosen);
+            var up = running.get();
             var bytes = (up ? "UP" : "DOWN").getBytes(StandardCharsets.UTF_8);
 
             exchange.sendResponseHeaders(up ? 200 : 503, bytes.length);

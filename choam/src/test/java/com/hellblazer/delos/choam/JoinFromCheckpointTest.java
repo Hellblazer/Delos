@@ -155,7 +155,6 @@ public class JoinFromCheckpointTest {
         committee.forEach(m -> keys.put(m, SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)));
         context = new StaticContext<>(ALGO.getOrigin(), 0.2, new ArrayList<Member>(members), 3);
         params = Parameters.newBuilder()
-                           .setGenesisViewId(ALGO.getOrigin())
                            .setGossipDuration(Duration.ofMillis(5))
                            .setMaxSyncAttempts(3)
                            // so that a checkpoint takes more than one reply to assemble
@@ -164,6 +163,7 @@ public class JoinFromCheckpointTest {
                                                                      .setGossipDuration(Duration.ofMillis(5))
                                                                      .build());
         params.getProducer().ethereal().setSigner(members.getLast());
+        params.setFounding(Founding.of(committee, ALGO.getOrigin(), ALGO.getOrigin()));
 
         store = new MVBlockStore(ALGO, new MVStore.Builder().open());
         chainState = new BlockChainStateHolder(ALGO, 100);
@@ -173,7 +173,8 @@ public class JoinFromCheckpointTest {
         var origin = new HashedCertifiedBlock.NullBlock(ALGO);
         head = view = new HashedCertifiedBlock(ALGO, CertifiedBlock.newBuilder()
                                                                    .setBlock(
-                                                                   CHOAM.genesis(ALGO.getOrigin(), joins(keys), origin,
+                                                                   CHOAM.genesis(memberParams.genesisViewId(),
+                                                                                 founders(memberParams.genesisViewId()), origin,
                                                                                  origin, memberParams, origin,
                                                                                  CHOAM.toGenesisData(List.of(
                                                                                  StringValue.of("schema")))))
@@ -208,7 +209,6 @@ public class JoinFromCheckpointTest {
                           TerminalClient.getCreate(null), Terminal.getLocalLoopback(member, voter));
             router.start();
         }
-        params.setGenerateGenesis(false);
         joinerRouter = router(prefix, members.getLast());
         joinerRouter.start();
     }
@@ -538,21 +538,6 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
-    @Test
-    public void asksMembersForCertificationsOfGenesis() {
-        certifyGenesis();
-        voters.values().forEach(v -> {
-            v.reached(0);
-            v.initial = i -> i.toBuilder().setGenesis(uncertified(block(0)).certifiedBlock).build();
-        });
-        joinAt(2);
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
-                   joiner.logState());
-        assertFalse(failed());
-        assertEquals(LongStream.rangeClosed(0, LAST).boxed().toList(), List.copyOf(applied));
-        assertEquals(ledger, List.copyOf(replica));
-    }
-
     /** Linked to the chain, and not certified by anyone. The members say which blocks they hold */
     @Test
     public void takesABlockTheMembersHoldWhenTheAnchorIsNotCertified() {
@@ -596,14 +581,6 @@ public class JoinFromCheckpointTest {
         });
         joinWith(List.of(anchor, block(LAST)));
         assertReplayedFrom(PRECEDING);
-    }
-
-    /** A node that may form a genesis with others sets up for that, and must do it again for every anchor */
-    @Test
-    public void founderTakesTheNextAnchor() {
-        params.setGenerateGenesis(true);
-        joinWith(List.of(forgedAnchor(block(LATEST + 1).certifiedBlock), block(LAST)));
-        assertReplayedFrom(LATEST);
     }
 
     /**
@@ -693,15 +670,6 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
-    private void certifyGenesis() {
-        var genesis = block(0).certifiedBlock.toBuilder();
-        committee.forEach(m -> genesis.addCertifications(
-        Certification.newBuilder()
-                     .setId(m.getId().toDigeste())
-                     .setSignature(m.sign(genesis.getBlock().getHeader().toByteString()).toSig())));
-        store.put(new HashedCertifiedBlock(ALGO, genesis.build()));
-    }
-
     private static HashedCertifiedBlock uncertified(HashedCertifiedBlock block) {
         return new HashedCertifiedBlock(ALGO, block.certifiedBlock.toBuilder().clearCertifications().build());
     }
@@ -765,14 +733,12 @@ public class JoinFromCheckpointTest {
         return client;
     }
 
-    /** The genesis block of this chain carries no certifications */
+    /** The founders can have left, or have new keys. More members report this genesis than can be faulty */
     @Test
-    public void joinsOnceGenesisIsCertified() {
+    public void joinsThoughGenesisIsNotCertified() {
+        assertEquals(0, block(0).certifiedBlock.getCertificationsCount());
         voters.values().forEach(v -> v.reached(0));
         joinAt(2);
-        assertRefusesAnchors();
-        certifyGenesis();
-        assertTrue(joiner.blockChainState().addPending(block(LAST)));
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
                    joiner.logState());
         assertFalse(failed());
@@ -900,62 +866,44 @@ public class JoinFromCheckpointTest {
         assertFails(List.of(LATEST + 1L));
     }
 
-    /**
-     * A member restarted with nothing, in a quiet group: it hears no block for longer than it waits before forming a
-     * genesis. The members report a chain, so it keeps waiting for a block of it.
-     */
+    /** A member started with nothing, in a quiet group. It hears no block, so it asks the members for their chain */
     @Test
-    public void formsNoGenesisWhileMembersReportAChain() {
-        params.setGenerateGenesis(true);
-        var asked = new AtomicInteger();
-        voters.values().forEach(v -> v.initial = i -> {
-            asked.incrementAndGet();
-            return i;
-        });
+    public void joinsAQuietGroup() {
         joinWith(List.of());
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 || regenerating()), joiner.logState());
-        assertFalse(regenerating(), "formed a genesis beside the chain of the members: " + joiner.logState());
-
-        joiner.blockChainState().addPending(block(LAST)); // the next block of the group
         assertReplayedFrom(LATEST);
     }
 
-    /** A new group: no member has a chain to report, so they form one */
+    /** What the members say when asked is all that tells this member that there is a chain */
     @Test
-    public void formsAGenesisWhenNoMemberReportsAChain() {
-        params.setGenerateGenesis(true);
-        voters.values().forEach(v -> v.initial = _ -> Initial.getDefaultInstance());
-        joinWith(List.of());
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::regenerating), joiner.logState());
-    }
-
-    /**
-     * The members with the chain are slow to answer. The others answer that they have none, but they are not a quorum:
-     * the member does not form a genesis, and joins the chain when its holders are heard from.
-     */
-    @Test
-    public void formsNoGenesisWhileTheMembersWithTheChainAreSilent() {
-        params.setGenerateGenesis(true);
+    public void waitsForAChain() {
         var asked = new AtomicInteger();
-        answerWithoutAChain(2, asked);
+        answerWithoutAChain(voters.size(), asked);
         joinWith(List.of());
-        // several rounds of asking everyone
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size() || regenerating()),
-                   joiner.logState());
-        assertFalse(regenerating(), "formed a genesis without a quorum of answers: " + joiner.logState());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size()), joiner.logState());
+        assertTrue(applied.isEmpty());
 
-        joiner.blockChainState().addPending(block(LAST));
         voters.values().forEach(v -> v.initial = i -> i);
         assertReplayedFrom(LATEST);
     }
 
-    /** With this member, three of the others are a quorum of five */
+    /** The members with the chain are slow to answer */
     @Test
-    public void formsAGenesisWhenAQuorumHasNoChain() {
-        params.setGenerateGenesis(true);
-        answerWithoutAChain(3, new AtomicInteger());
+    public void waitsWhileTheMembersWithTheChainAreSilent() {
+        var asked = new AtomicInteger();
+        answerWithoutAChain(2, asked);
         joinWith(List.of());
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::regenerating), joiner.logState());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size()), joiner.logState());
+        assertTrue(applied.isEmpty());
+
+        voters.values().forEach(v -> v.initial = i -> i);
+        assertReplayedFrom(LATEST);
+    }
+
+    /** One member cannot send this one after a chain that nobody else has */
+    @Test
+    public void aGenesisHeardByGossipIsNoAnchor() {
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock))));
+        assertReplayedFrom(LATEST);
     }
 
     /** So many members answer that they have no chain, and the rest do not answer */
@@ -971,10 +919,6 @@ public class JoinFromCheckpointTest {
                 return Initial.getDefaultInstance();
             };
         });
-    }
-
-    private boolean regenerating() {
-        return joiner.getCurrentState() == Mercantile.REGENERATING;
     }
 
     /** A node that is refused recovery, since it has no block to recover from, goes on with the bootstrap it is in */
@@ -1654,6 +1598,17 @@ public class JoinFromCheckpointTest {
                                 .setRestorer(RuntimeParameters.NOOP_RESTORER);
     }
 
+    /** The joins of the first view, which name it */
+    private Map<Digest, Join> founders(Digest founding) {
+        var joins = joins(keys);
+        joins.replaceAll((_, j) -> {
+            var join = j.toBuilder();
+            join.getMemberBuilder().getVmBuilder().setView(founding.toDigeste());
+            return join.build();
+        });
+        return joins;
+    }
+
     private static Map<Digest, Join> joins(Map<Member, KeyPair> keys) {
         var joins = new HashMap<Digest, Join>();
         keys.forEach((m, k) -> joins.put(m.getId(), Join.newBuilder()
@@ -1822,6 +1777,11 @@ public class JoinFromCheckpointTest {
                                                 .addAllSegments(state.fetchSegments(
                                                 BloomFilter.from(request.getCheckpointSegments()), 10))
                                                 .build());
+        }
+
+        @Override
+        public FoundingAnswer found(FoundingQuery query, Digest from) {
+            return FoundingAnswer.getDefaultInstance();
         }
 
         @Override

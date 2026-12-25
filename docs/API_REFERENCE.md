@@ -32,10 +32,14 @@ For complete implementation details, see the individual module READMEs linked th
 ```java
 // com.hellblazer.delos.choam.Parameters: protocol settings, then this node's runtime
 static Parameters.Builder newBuilder()
+Digest settings(Function<Map<Digest, Join>, List<Transaction>> genesisData)
+    // Of what the genesis block is made from. Call it once all else is set
+Builder setFounding(Founding founding)
+    // Who forms the genesis block. The founders need it, any other member may have it
 Builder setGenesisViewId(Digest id)
-    // Identity of the first view; the same on every node
-Builder setGenerateGenesis(boolean generate)
-    // true when the cluster creates its genesis block
+    // The digest of the founding, for a member that is not a founder and has only that
+Builder setMvBuilder(MvStoreBuilder store)
+    // Where the blocks are kept. A founder needs a file
 Builder setGossipDuration(Duration duration)
 Builder setSubmitTimeout(Duration timeout)
     // Default 30 seconds
@@ -51,8 +55,14 @@ Builder setCommunications(Router router)
 Builder setProcessor(TransactionExecutor processor)     // required: executes the log
 Builder setRestorer(BiConsumer<HashedBlock, CheckpointState> restorer)  // required
 Builder setCheckpointer(Function<ULong, File> checkpointer)
-Builder setGenesisData(Function<Map<Member, Join>, List<Transaction>> genesis)
+Builder setGenesisData(Function<Map<Digest, Join>, List<Transaction>> genesis)
 RuntimeParameters build()
+
+// com.hellblazer.delos.choam.Founding
+Founding(List<Digest> founders, Digest settings, Digest nonce)
+    // 4, 5, 7, 8, ... members (3f + 1 or 3f + 2). The nonce tells one founding by them from the next
+Digest digest(DigestAlgorithm algorithm)
+    // The id of the genesis view
 
 // com.hellblazer.delos.choam.CHOAM
 CHOAM(Parameters params)
@@ -78,6 +88,10 @@ void rotateViewKeys(ViewChange change)
 - Typically created during application startup
 - Context must be initialized first (Fireflies membership)
 - The state machine's checkpoint directory should be durable storage
+- The founders are named before the group starts, so their identities have to exist by then. All of them have to be there
+  until the genesis is formed. If one is lost for good before that, start again with another founding
+- A founder signs nothing if its block store has no file, or if its settings or genesis data are not those of the
+  founding. The log says which
 
 **Example** (the whole sequence is in [Pattern: Initialize Cluster](#pattern-initialize-cluster)). The View whose context
 CHOAM is given must be built with `.setBias(3)` or more: with the default, 2, a four-member cluster has three rings,
@@ -85,8 +99,12 @@ too few for a committee.
 
 <!-- example: choam -->
 ```java
-var params = Parameters.newBuilder().setGenesisViewId(genesisViewId).setGenerateGenesis(true);
+var params = Parameters.newBuilder().setMvBuilder(store); // a founder needs a store that outlives it
 params.getProducer().ethereal().setSigner(member); // the key this node signs consensus units with
+
+// Who forms the first block: at least four members, the same list on every node. Set it last, as it names the
+// other settings and the genesis data. The nonce tells one group of these members from the next
+params.setFounding(new Founding(founders, params.settings(joins -> genesis), nonce));
 
 var choam = new CHOAM(params.build(Parameters.RuntimeParameters.newBuilder()
                                                               .setContext(context)   // view.getContext()
@@ -910,8 +928,8 @@ var state = new SqlStateMachine(member.getId(), url, new Properties(), checkpoin
 
 // 3. Replication over it. CHOAM runs consensus (Ethereal) itself
 var choamParams = com.hellblazer.delos.choam.Parameters.newBuilder()
-                                                       .setGenesisViewId(genesisViewId) // the same on every node
-                                                       .setGenerateGenesis(true)
+                                                       // Only as these members keep nothing, and never restart
+                                                       .setFoundWithoutStore(true)
                                                        // Gossip timings for members in one process, as the tests use
                                                        .setGossipDuration(Duration.ofMillis(10))
                                                        .setProducer(ProducerParameters.newBuilder()
@@ -919,6 +937,8 @@ var choamParams = com.hellblazer.delos.choam.Parameters.newBuilder()
                                                                                       .setBatchInterval(Duration.ofMillis(15))
                                                                                       .build());
 choamParams.getProducer().ethereal().setSigner(member);
+// Who forms the first block: at least four members, the same on every node
+choamParams.setFounding(new Founding(founders, choamParams.settings(joins -> genesis), nonce));
 var choam = new CHOAM(choamParams.build(RuntimeParameters.newBuilder()
                                                          .setContext(view.getContext())
                                                          .setMember(member)

@@ -139,6 +139,7 @@ public class BlockBuilders {
         var genesis = Genesis.newBuilder()
                              .setInitialView(reconfigure(id, joins, params.checkpointBlockDelta()))
                              .addAllInitialize(initialization)
+                             .setFounding(params.founding().toProto())
                              .build();
         return Block.newBuilder()
                     .setHeader(buildHeader(params.digestAlgorithm(), genesis, head.hash, ULong.valueOf(0),

@@ -11,6 +11,7 @@ import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 // example:initialize-cluster-imports
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
@@ -24,6 +25,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.fireflies.View;
+import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.state.Mutator;
 import com.hellblazer.delos.state.SqlStateMachine;
@@ -64,7 +66,7 @@ public class ApiReferenceClusterExamplesTest {
     }
 
     private static Node node(ControlledIdentifierMember member, Router router, Verifiers verifiers, File checkpointDir,
-                             Digest genesisViewId, List<Transaction> genesis, List<View.Seed> seeds) throws Exception {
+                             List<Digest> founders, Digest nonce, List<Transaction> genesis, List<View.Seed> seeds) throws Exception {
         var endpoint = "0";    // unused by a LocalServer
         var gateway = router;  // one router carries both here
 
@@ -85,8 +87,8 @@ public class ApiReferenceClusterExamplesTest {
 
         // 3. Replication over it. CHOAM runs consensus (Ethereal) itself
         var choamParams = com.hellblazer.delos.choam.Parameters.newBuilder()
-                                                               .setGenesisViewId(genesisViewId) // the same on every node
-                                                               .setGenerateGenesis(true)
+                                                               // Only as these members keep nothing, and never restart
+                                                               .setFoundWithoutStore(true)
                                                                // Gossip timings for members in one process, as the tests use
                                                                .setGossipDuration(Duration.ofMillis(10))
                                                                .setProducer(ProducerParameters.newBuilder()
@@ -94,6 +96,8 @@ public class ApiReferenceClusterExamplesTest {
                                                                                               .setBatchInterval(Duration.ofMillis(15))
                                                                                               .build());
         choamParams.getProducer().ethereal().setSigner(member);
+        // Who forms the first block: at least four members, the same on every node
+        choamParams.setFounding(new Founding(founders, choamParams.settings(joins -> genesis), nonce));
         var choam = new CHOAM(choamParams.build(RuntimeParameters.newBuilder()
                                                                  .setContext(view.getContext())
                                                                  .setMember(member)
@@ -141,20 +145,21 @@ public class ApiReferenceClusterExamplesTest {
             members.add(member);
             routers.add(new LocalServer(network, member).router(ServerConnectionCache.newBuilder().setTarget(30)));
         }
-        var genesisViewId = DigestAlgorithm.DEFAULT.digest("genesis".getBytes(StandardCharsets.UTF_8));
+        var founders = members.stream().map(Member::getId).toList();
+        var nonce = DigestAlgorithm.DEFAULT.digest("genesis".getBytes(StandardCharsets.UTF_8));
         List<Transaction> genesis = CHOAM.toGenesisData(List.of());
         var nodes = new CopyOnWriteArrayList<Node>();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             // the first node bootstraps the cluster; the others join through it
             nodes.add(node(members.getFirst(), routers.getFirst(), Verifiers.from(kerl), new File(checkpoints, "0"),
-                           genesisViewId, genesis, List.of()));
+                           founders, nonce, genesis, List.of()));
             var seeds = List.of(new View.Seed(identities.getFirst().getIdentifier(), "0"));
             var joining = new ArrayList<Future<Node>>();
             for (var i = 1; i < 4; i++) {
                 var index = i;
                 joining.add(executor.submit(
                 () -> node(members.get(index), routers.get(index), Verifiers.from(kerl),
-                           new File(checkpoints, Integer.toString(index)), genesisViewId, genesis, seeds)));
+                           new File(checkpoints, Integer.toString(index)), founders, nonce, genesis, seeds)));
             }
             for (var j : joining) {
                 nodes.add(j.get(120, TimeUnit.SECONDS));

@@ -155,6 +155,11 @@ public class TerminalClientTest {
         }
 
         @Override
+        public FoundingAnswer found(FoundingQuery query, Digest from) {
+            return answer(FoundingAnswer::getDefaultInstance);
+        }
+
+        @Override
         public Empty join(SignedViewMember nextView, Digest from) {
             return answer(Empty::getDefaultInstance);
         }

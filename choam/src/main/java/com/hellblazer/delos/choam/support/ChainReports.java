@@ -7,89 +7,87 @@
  */
 package com.hellblazer.delos.choam.support;
 
-import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.Committee;
+import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.proto.Initial;
-import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.delos.cryptography.Verifier;
-import com.hellblazer.delos.membership.Member;
-import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
- * What the members answer when asked whether there is a chain.
+ * What the members answer when asked for the chain of the group.
  * <p>
- * There is one if a member shows a genesis block that more members have certified than can be faulty, or if more members
- * than can be faulty report the same one. The certifications do not verify any more when the founders have left, or have
- * new keys. Any other report can be made up by the member it comes from, and says nothing. A member that joins asks for
- * more: that many must report the same genesis block, and its certifications must verify if there is no checkpoint yet.
+ * There is one if a member shows a genesis of the group's founding that a quorum of the founders has certified, or if
+ * more members than can be faulty report the same one. The certifications do not verify any more when the founders have
+ * left, or have new keys. Any other report can be made up by the member it comes from, and says nothing.
  *
  * @author hal.hildebrand
  */
 public class ChainReports {
     private static final Logger log = LoggerFactory.getLogger(ChainReports.class);
 
-    private final Context<Member>          context;
-    private final DigestAlgorithm          digestAlgorithm;
-    private final Digest                   member;
-    private final Map<Digest, Set<Digest>> reports = new HashMap<>();
-    private final Set<Digest>              without = new HashSet<>();
+    private final Set<Digest>              answered = new HashSet<>();
+    private final Parameters               params;
+    private final Set<Digest>              past     = new HashSet<>(); // those with a checkpoint after the genesis
+    private final Map<Digest, Set<Digest>> reports  = new HashMap<>();
+    private       HashedCertifiedBlock     genesis;
 
-    public ChainReports(Context<Member> context, DigestAlgorithm digestAlgorithm, Digest member) {
-        this.context = context;
-        this.digestAlgorithm = digestAlgorithm;
-        this.member = member;
+    public ChainReports(Parameters params) {
+        this.params = params;
     }
 
-    /**
-     * @return whether the answers up to this one show that there is a chain
-     */
-    public synchronized boolean add(Digest from, Initial answer) {
+    /** @param answer to a request for the latest checkpoint */
+    public synchronized void add(Digest from, Initial answer) {
+        answered.add(from);
         if (!answer.hasGenesis()) {
-            without.add(from);
-            return false;
+            return;
         }
+        var member = params.member().getId();
         try {
-            var genesis = new HashedCertifiedBlock(digestAlgorithm, answer.getGenesis());
-            if (!genesis.block.hasGenesis() || !ULong.valueOf(0).equals(genesis.height())
-            || !HashedBlock.hasOwnBody(genesis.block, digestAlgorithm)) {
-                log.warn("Not a genesis block: {} from: {} on: {}", genesis.hash, from, member);
-                return false;
+            var reported = new HashedCertifiedBlock(params.digestAlgorithm(), answer.getGenesis());
+            if (!params.isGenesis(reported.block)) {
+                log.warn("Not a genesis of this group: {} from: {} on: {}", reported.hash, from, member);
+                return;
             }
-            var reporting = reports.computeIfAbsent(genesis.hash, _ -> new HashSet<>());
+            var reporting = reports.computeIfAbsent(reported.hash, _ -> new HashSet<>());
             reporting.add(from);
-            var certified = certifiers(genesis.certifiedBlock);
-            var threshold = context.toleranceLevel();
-            if (certified > threshold || reporting.size() > threshold) {
-                return true;
+            if (answer.hasCheckpoint() && answer.getCheckpoint().getBlock().getHeader().getHeight() != 0) {
+                past.add(from);
             }
-            log.warn("Genesis block: {} from: {} has: {} valid certifications and: {} reports, required: {} on: {}",
-                     genesis.hash, from, certified, reporting.size(), threshold + 1, member);
+            if (genesis != null) {
+                return;
+            }
+            if (reporting.size() > params.context().toleranceLevel() || Committee.isCertifiedGenesis(reported, params,
+                                                                                                     log)) {
+                genesis = reported;
+                return;
+            }
+            log.warn("Genesis: {} from: {} is not certified by a quorum of the founders, and has: {} reports, "
+                     + "required: {} on: {}", reported.hash, from, reporting.size(),
+                     params.context().toleranceLevel() + 1, member);
         } catch (RuntimeException | AssertionError e) { // a digest of the wrong size is an assertion
-            log.warn("Malformed genesis block from: {} on: {}", from, member, e);
+            log.warn("Malformed genesis from: {} on: {}", from, member, e);
         }
-        return false;
     }
 
-    /**
-     * @return how many members have answered that they have no chain
-     */
-    public synchronized int without() {
-        return without.size();
+    /** How many members have answered, whatever they said */
+    public synchronized int answered() {
+        return answered.size();
     }
 
-    /** The members certify a genesis with the key of their identity */
-    private int certifiers(CertifiedBlock genesis) {
-        var identities = new HashMap<Member, Verifier>();
-        context.allMembers().forEach(m -> identities.put(m, m));
-        return new BatchVerificationHelper().verifyCertifications(
-        genesis.getBlock().getHeader().toByteString().toByteArray(), genesis.getCertificationsList(), identities, member);
+    /** The genesis of the chain, if the answers show that there is one */
+    public synchronized Optional<HashedCertifiedBlock> genesis() {
+        return Optional.ofNullable(genesis);
+    }
+
+    /** Whether the group has made a checkpoint after the genesis, so that the blocks before that can be gone */
+    public synchronized boolean isPastGenesis() {
+        return past.size() > params.context().toleranceLevel();
     }
 }

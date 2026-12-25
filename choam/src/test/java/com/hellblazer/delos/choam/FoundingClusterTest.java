@@ -1,0 +1,290 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.choam;
+
+import com.google.protobuf.ByteString;
+import com.hellblazer.delos.archipelago.LocalServer;
+import com.hellblazer.delos.archipelago.Router;
+import com.hellblazer.delos.archipelago.ServerConnectionCache;
+import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
+import com.hellblazer.delos.choam.Parameters.MvStoreBuilder;
+import com.hellblazer.delos.choam.Parameters.ProducerParameters;
+import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.context.Context;
+import com.hellblazer.delos.context.StaticContext;
+import com.hellblazer.delos.context.ViewChange;
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.ethereal.Config;
+import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.test.proto.ByteMessage;
+import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.IntStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A group gets one genesis, whatever its members see of each other while it is formed. Each member has a view of its own
+ * here, and a block store in a file.
+ *
+ * @author hal.hildebrand
+ */
+public class FoundingClusterTest {
+    private static final int  FOUNDERS = 4;
+    private static final int  MOST     = 13;
+    private static final int  PATIENCE = 90_000;
+
+    private final Map<Integer, Node> nodes  = new ConcurrentHashMap<>();
+    private final Digest             origin = DigestAlgorithm.DEFAULT.getOrigin();
+    private final String             prefix = UUID.randomUUID().toString();
+    @TempDir
+    private       Path               directory;
+    private       ExecutorService    executor;
+    private       List<Member>       members;
+
+    @BeforeEach
+    public void before() throws Exception {
+        executor = Executors.newVirtualThreadPerTaskExecutor();
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
+        members = IntStream.range(0, MOST)
+                           .mapToObj(_ -> (Member) new ControlledIdentifierMember(stereotomy.newIdentifier()))
+                           .toList();
+    }
+
+    @AfterEach
+    public void after() {
+        nodes.values().forEach(Node::stop);
+        executor.shutdown();
+        FeatureFlagManager.getInstance().resetAll();
+    }
+
+    /**
+     * The newcomers are there first, and ask for the chain all the time. Each founder sees another number of them, and one
+     * founder comes late. With nine of them they can have all the seats of a committee picked from the view.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 3, 9 })
+    public void newcomersFormNoGenesis(int newcomers) throws Exception {
+        int all = FOUNDERS + newcomers;
+        for (int i = FOUNDERS; i < all; i++) {
+            new Node(i, all).start();
+        }
+        for (int i = 0; i < FOUNDERS - 1; i++) {
+            new Node(i, FOUNDERS + i * newcomers / 2).start();
+        }
+        Thread.sleep(1_000);
+        assertTrue(nodes.values().stream().allMatch(n -> n.genesis() == null), "a genesis without a founder");
+        // two changes in a row, and the late founder hears of one
+        nodes.values().forEach(n -> n.see(all - 1));
+        nodes.values().forEach(n -> n.see(all));
+        new Node(FOUNDERS - 1, all).start();
+
+        assertOneChain(nodes.values());
+    }
+
+    /** One has the genesis. Two of the others stop and come back with what they have kept */
+    @Test
+    public void foundersThatRestart() throws Exception {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> nodes.values().stream().anyMatch(n -> n.genesis() != null)),
+                   this::states);
+        var first = nodes.values().stream().filter(n -> n.genesis() != null).findFirst().orElseThrow();
+        var restarted = nodes.values().stream().filter(n -> n != first).limit(2).toList();
+        restarted.forEach(Node::stop);
+        for (var n : restarted) {
+            n.restarted().start();
+        }
+
+        assertOneChain(nodes.values());
+    }
+
+    /** All of them stop, as soon as one has the genesis */
+    @Test
+    public void allFoundersRestart() throws Exception {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> nodes.values().stream().anyMatch(n -> n.genesis() != null)),
+                   this::states);
+        var genesis = nodes.values().stream().map(Node::genesis).filter(Objects::nonNull).findFirst().orElseThrow();
+        var stopped = List.copyOf(nodes.values());
+        stopped.forEach(Node::stop);
+        for (var n : stopped) {
+            n.restarted().start();
+        }
+
+        assertOneChain(nodes.values());
+        assertEquals(genesis, nodes.get(0).genesis());
+    }
+
+    /** The first to have the genesis is gone at once. The others go on without it, and newcomers join them */
+    @Test
+    public void theFirstWithTheGenesisStops() throws Exception {
+        int all = FOUNDERS + 3;
+        for (int i = 0; i < all; i++) {
+            new Node(i, all).start();
+        }
+        assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> nodes.values().stream().anyMatch(n -> n.genesis() != null)),
+                   this::states);
+        var first = nodes.values().stream().filter(n -> n.genesis() != null).findFirst().orElseThrow();
+        first.stop();
+
+        assertOneChain(nodes.values().stream().filter(n -> n != first).toList());
+    }
+
+    /** All have the same genesis, take part or follow, and execute what one of them submits */
+    private void assertOneChain(Collection<Node> group) throws Exception {
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().allMatch(n -> n.genesis() != null)),
+                   this::states);
+        assertEquals(1, group.stream().map(Node::genesis).distinct().count());
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().allMatch(n -> n.choam.active())),
+                   this::states);
+
+        var session = group.iterator().next().choam.getSession();
+        var transaction = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("after the genesis")).build();
+        var deadline = System.currentTimeMillis() + PATIENCE;
+        while (true) {
+            try {
+                session.submit(transaction, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
+                break;
+            } catch (ExecutionException | CancellationException | TimeoutException e) { // a view change cancels it
+                if (System.currentTimeMillis() > deadline) {
+                    throw new AssertionError(states(), e);
+                }
+            }
+        }
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().noneMatch(n -> n.executed.isEmpty())),
+                   this::states);
+    }
+
+    private String states() {
+        return nodes.values().stream().map(n -> "\n" + n.index + " " + n.choam.logState()).toList().toString();
+    }
+
+    private Context<Member> view(int size) {
+        return new StaticContext<>(origin, members.subList(0, size), (short) Math.max(FOUNDERS, Math.min(size, 7)), 3,
+                                   0.99999, 0.2, size);
+    }
+
+    private class Node {
+        private final CHOAM         choam;
+        private final Queue<Digest> executed = new ConcurrentLinkedQueue<>();
+        private final Path          home;
+        private final int           index;
+        private final Router        router;
+        private volatile boolean    stopped;
+
+        private Node(int index, int seen) {
+            this(index, seen, directory.resolve("member-" + index));
+        }
+
+        private Node(int index, int seen, Path home) {
+            this.index = index;
+            this.home = home;
+            home.toFile().mkdirs();
+            var member = (SigningMember) members.get(index);
+            router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(MOST), executor);
+            var params = Parameters.newBuilder()
+                                   .setMvBuilder(
+                                   new MvStoreBuilder().setFileName(home.resolve("blocks").toFile()))
+                                   .setBootstrap(
+                                   BootstrapParameters.newBuilder().setGossipDuration(Duration.ofMillis(25)).build())
+                                   .setGossipDuration(Duration.ofMillis(25))
+                                   .setProducer(ProducerParameters.newBuilder()
+                                                                  .setGossipDuration(Duration.ofMillis(25))
+                                                                  .setBatchInterval(Duration.ofMillis(50))
+                                                                  .setEthereal(Config.newBuilder()
+                                                                                     .setSigner(member)
+                                                                                     .setNumberOfEpochs(12)
+                                                                                     .setEpochLength(33))
+                                                                  .build());
+            var founding = Founding.of(members.subList(0, FOUNDERS), params.settings(_ -> List.of()), origin);
+            if (index < FOUNDERS) {
+                params.setFounding(founding);
+            } else {
+                params.setGenesisViewId(founding.digest(DigestAlgorithm.DEFAULT));
+            }
+            var processor = new TransactionExecutor() {
+                @SuppressWarnings({ "unchecked", "rawtypes" })
+                @Override
+                public void execute(int i, Digest hash, Transaction tx, CompletableFuture onComplete) {
+                    executed.add(hash);
+                    if (onComplete != null) {
+                        onComplete.completeAsync(Object::new, executor);
+                    }
+                }
+            };
+            choam = new CHOAM(params.build(RuntimeParameters.newBuilder()
+                                                            .setMember(member)
+                                                            .setCommunications(router)
+                                                            .setProcessor(processor)
+                                                            .setRestorer(RuntimeParameters.NOOP_RESTORER)
+                                                            .setContext(view(seen))
+                                                            .build()));
+            nodes.put(index, this);
+        }
+
+        private Digest genesis() {
+            var genesis = choam.blockChainState().getGenesis();
+            return genesis == null ? null : genesis.hash;
+        }
+
+        /** With the files as they are now. A member that was stopped has them open still, as it would end with its process */
+        private Node restarted() throws IOException {
+            var copy = home.resolveSibling(home.getFileName() + "-restarted");
+            try (var files = Files.walk(home)) {
+                for (var file : files.toList()) {
+                    Files.copy(file, copy.resolve(home.relativize(file)));
+                }
+            }
+            return new Node(index, FOUNDERS, copy);
+        }
+
+        private void see(int size) {
+            choam.rotateViewKeys(new ViewChange(view(size), origin.prefix(size), List.of(), List.of()));
+        }
+
+        private void start() {
+            router.start();
+            choam.start();
+        }
+
+        private void stop() {
+            if (!stopped) {
+                stopped = true;
+                router.close(Duration.ofSeconds(0));
+                choam.stop();
+            }
+        }
+    }
+}
