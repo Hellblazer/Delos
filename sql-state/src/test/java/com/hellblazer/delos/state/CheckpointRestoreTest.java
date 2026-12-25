@@ -125,6 +125,100 @@ public class CheckpointRestoreTest {
         assertEquals(0, checkpoints.list().length, "the script is left behind");
     }
 
+    /** A table takes the place of one that was dropped before the checkpoint */
+    @Test
+    public void tablesAreInTheOrderTheyWereCreated() throws Exception {
+        checkpointsAreEqual(List.of("create table a(id int primary key)", "create table b(id int primary key)",
+                                    "create table c(id int primary key)", "drop table a", "drop table b"),
+                            List.of("create table d(id int primary key)", "create table e(id int primary key)",
+                                    "create view v as select * from e", "alter table c add column n int"));
+    }
+
+    @Test
+    public void constraintsAreInOneOrder() throws Exception {
+        var before = new ArrayList<String>();
+        before.add("create table t(id int primary key, n int)");
+        for (int i = 0; i < 200; i++) {
+            before.add("alter table t add constraint c%d check (n > %d)".formatted(i, i));
+        }
+        for (int i = 0; i < 190; i++) {
+            before.add("alter table t drop constraint c" + i);
+        }
+        checkpointsAreEqual(before, List.of("alter table t add constraint d check (n > 1000)"));
+    }
+
+    @Test
+    public void schemasAreInOneOrder() throws Exception {
+        var before = new ArrayList<String>();
+        for (int i = 0; i < 200; i++) {
+            before.add("create schema s" + i);
+        }
+        for (int i = 0; i < 190; i++) {
+            before.add("drop schema s" + i);
+        }
+        checkpointsAreEqual(before, List.of("create schema another"));
+    }
+
+    @Test
+    public void triggersAreInOneOrder() throws Exception {
+        var before = new ArrayList<String>();
+        before.add("create table t(id int primary key)");
+        for (int i = 0; i < 200; i++) {
+            before.add("create trigger g%d after insert on t for each row call '%s'".formatted(i, NoTrigger.class.getName()));
+        }
+        for (int i = 0; i < 190; i++) {
+            before.add("drop trigger g" + i);
+        }
+        checkpointsAreEqual(before, List.of("insert into t values (1)"));
+    }
+
+    /** A script adds the primary key before the rows, whenever it was added */
+    @Test
+    public void rowsAreInTheOrderTheyWereInserted() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int not null, n int)", "insert into t values (3, 1), (1, 2), (2, 3)",
+                                    "alter table t add primary key(id)", "create table s(id int, n int)"),
+                            List.of("insert into t values (0, 4)", "insert into s select * from t",
+                                    "insert into s select * from t fetch first 2 rows only"));
+    }
+
+    /** Of two indexes that cost the same H2 takes the first */
+    @Test
+    public void indexesAreInOneOrder() throws Exception {
+        checkpointsAreEqual(List.of("create table t(a int, b int, c int)", "create table s(a int, b int, c int)",
+                                    "alter table t add constraint u unique(a, c)", "create index i on t(b)",
+                                    "insert into t select 101 - x, x, x from system_range(1, 100)"),
+                            List.of("insert into s select * from t where a > 10 and b > 10"));
+    }
+
+    @Test
+    public void viewsAreMadeAgainInOneOrder() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int primary key)", "create view v1 as select id from t",
+                                    "create view v2 as select id from t", "create view v3 as select id from t",
+                                    "create or replace view v1 as select id + 1 as id from t"),
+                            List.of("alter table t add column n int before id"));
+    }
+
+    public static class NoTrigger implements org.h2.api.Trigger {
+        @Override
+        public void fire(java.sql.Connection connection, Object[] before, Object[] after) {
+        }
+    }
+
+    /** The checkpoint of one that has executed everything, and of one restored between the statements */
+    private void checkpointsAreEqual(List<String> before, List<String> after) throws Exception {
+        var full = stateMachine();
+        full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+        execute(full, 1, before.toArray(String[]::new));
+        var restored = stateMachine();
+        restored.getBootstrapper()
+                .accept(block(1), checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
+        assertEquals(script(full, 1), script(restored, 1), "right after the restore");
+        for (var state : List.of(full, restored)) {
+            execute(state, 2, after.toArray(String[]::new));
+        }
+        assertEquals(script(full, 2), script(restored, 2));
+    }
+
     /** H2 counts the changes of a table from when it was opened, and what it finds after so many is in the script */
     @Test
     public void statisticsDoNotDependOnWhenAMemberStarted(@TempDir File databases) throws Exception {

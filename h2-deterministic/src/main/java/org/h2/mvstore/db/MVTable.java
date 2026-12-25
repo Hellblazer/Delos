@@ -7,7 +7,9 @@ package org.h2.mvstore.db;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -19,6 +21,7 @@ import org.h2.constraint.Constraint;
 import org.h2.constraint.ConstraintReferential;
 import org.h2.engine.Constants;
 import org.h2.engine.Database;
+import org.h2.engine.DbObject;
 import org.h2.engine.SessionLocal;
 import org.h2.engine.SysProperties;
 import org.h2.index.Cursor;
@@ -39,6 +42,7 @@ import org.h2.table.IndexColumn;
 import org.h2.table.Table;
 import org.h2.table.TableBase;
 import org.h2.table.TableType;
+import org.h2.table.TableView;
 import org.h2.util.DebuggingThreadLocal;
 import org.h2.util.Utils;
 import org.h2.value.DataType;
@@ -340,17 +344,17 @@ public class MVTable extends TableBase {
             database.lockMeta(session);
         }
         MVIndex<?,?> index;
-        int mainIndexColumn = primaryIndex.getMainIndexColumn() != SearchRow.ROWID_INDEX
-                ? SearchRow.ROWID_INDEX : getMainIndexColumn(indexType, cols);
+        int mainIndexColumn = SearchRow.ROWID_INDEX;
         if (database.isStarting()) {
             // if index does exists as a separate map it can't be a delegate
-            if (transactionStore.hasMap("index." + indexId)) {
-                // we can not reuse primary index
-                mainIndexColumn = SearchRow.ROWID_INDEX;
+            if (primaryIndex.getMainIndexColumn() == SearchRow.ROWID_INDEX
+                    && !transactionStore.hasMap("index." + indexId)) {
+                mainIndexColumn = getMainIndexColumn(indexType, cols);
             }
-        } else if (primaryIndex.getRowCountMax() != 0) {
-            mainIndexColumn = SearchRow.ROWID_INDEX;
         }
+        // Delos: H2 keeps the rows by the primary key if the table has none yet when the key is added, and otherwise in the
+        // order they were inserted. A script adds the key first, so the rows of a table that got its key later would
+        // change their order when it is restored. They are always in the order they were inserted.
 
         if (mainIndexColumn != SearchRow.ROWID_INDEX) {
             primaryIndex.setMainIndexColumn(mainIndexColumn);
@@ -376,8 +380,43 @@ public class MVTable extends TableBase {
             }
         }
         indexes.add(index);
+        // Delos: of two indexes that cost the same a query takes the first, and a script does not keep their order
+        indexes.subList(1, indexes.size()).sort(MVTable::compareIndexes);
         setModified();
         return index;
+    }
+
+    private static int compareIndexes(Index a, Index b) {
+        IndexColumn[] first = a.getIndexColumns();
+        IndexColumn[] second = b.getIndexColumns();
+        for (int i = 0; i < Math.min(first.length, second.length); i++) {
+            int compared = Integer.compare(first[i].column.getColumnId(), second[i].column.getColumnId());
+            if (compared == 0) {
+                compared = Integer.compare(first[i].sortType, second[i].sortType);
+            }
+            if (compared != 0) {
+                return compared;
+            }
+        }
+        int compared = Integer.compare(first.length, second.length);
+        return compared != 0 ? compared
+                : Boolean.compare(b.getIndexType().isUnique(), a.getIndexType().isUnique());
+    }
+
+    @Override
+    public ArrayList<DbObject> getChildren() {
+        // Delos: ALTER TABLE makes the views again in this order
+        ArrayList<DbObject> children = super.getChildren();
+        ArrayList<DbObject> views = new ArrayList<>();
+        for (DbObject child : children) {
+            if (child instanceof TableView) {
+                views.add(child);
+            }
+        }
+        views.sort(Comparator.comparingInt(DbObject::getId));
+        Iterator<DbObject> sorted = views.iterator();
+        children.replaceAll(child -> child instanceof TableView ? sorted.next() : child);
+        return children;
     }
 
     private void rebuildIndex(SessionLocal session, MVIndex<?,?> index, String indexName) {
