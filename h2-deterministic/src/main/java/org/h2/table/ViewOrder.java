@@ -7,7 +7,9 @@
  */
 package org.h2.table;
 
+import org.h2.command.query.Query;
 import org.h2.engine.DbObject;
+import org.h2.expression.ExpressionVisitor;
 import org.h2.util.HasSQL;
 
 import java.util.ArrayList;
@@ -26,12 +28,14 @@ import java.util.Set;
  * differ in a database restored from the script.
  * <p>
  * What a table or view reads is taken from the statement that creates it, where H2 writes each table with its schema and
- * in quotes. The visitor H2 has for this does not reach all of a query.
+ * in quotes. The visitor H2 has for this does not reach all of a query. But a domain or a sequence can have the name of a
+ * table, so what the visitor does find decides where two would have to come before each other.
  */
 public final class ViewOrder {
 
     private final Map<Table, String> statements = new HashMap<>();
     private final Map<Table, String> names      = new HashMap<>();
+    private final Map<Table, Set<Table>> read   = new HashMap<>();
     private final List<Table>        ordered    = new ArrayList<>();
     private final Set<Table>         placed     = new LinkedHashSet<>();
 
@@ -70,11 +74,59 @@ public final class ViewOrder {
         if (statement != null) {
             for (var other : ordered) {
                 var name = names.get(other);
-                if (name != null && !started.contains(other) && statement.contains(name)) {
+                if (name != null && !started.contains(other) && statement.contains(name)
+                    && !surelyReads(other, table, new HashSet<>())) {
                     place(other, started);
                 }
             }
         }
         placed.add(table);
+    }
+
+    private boolean surelyReads(Table reader, Table table, Set<Table> seen) {
+        if (!seen.add(reader)) {
+            return false;
+        }
+        var found = read.computeIfAbsent(reader, this::found);
+        return found.contains(table) || found.stream().anyMatch(other -> surelyReads(other, table, seen));
+    }
+
+    /**
+     * What H2's visitor finds, and the statement names: the visitor also adds the tables that a foreign key of a table
+     * refers to
+     */
+    private Set<Table> found(Table reader) {
+        var found = new HashSet<DbObject>();
+        if (reader instanceof MaterializedView view) {
+            collect(view.getSelect(), found);
+        } else if (reader instanceof TableView view) {
+            collect(view.viewQuery, found);
+        } else {
+            for (var column : reader.getColumns()) {
+                column.isEverything(ExpressionVisitor.getDependenciesVisitor(found));
+            }
+        }
+        var tables = new HashSet<Table>();
+        var statement = statements.get(reader);
+        for (var object : found) {
+            if (object instanceof Table table && table != reader && names.containsKey(table)
+                && statement.contains(names.get(table))) {
+                tables.add(table);
+            }
+        }
+        return tables;
+    }
+
+    private static void collect(Query query, Set<DbObject> found) {
+        if (query == null) {
+            return; // the view is invalid
+        }
+        var here = new HashSet<DbObject>(query.getTables());
+        query.isEverything(ExpressionVisitor.getDependenciesVisitor(here));
+        for (var object : here) {
+            if (found.add(object) && object instanceof QueryExpressionTable derived && !(object instanceof TableView)) {
+                collect(derived.viewQuery, found);
+            }
+        }
     }
 }

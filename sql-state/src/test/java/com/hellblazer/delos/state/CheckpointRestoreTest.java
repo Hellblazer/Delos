@@ -235,6 +235,20 @@ public class CheckpointRestoreTest {
                                     "insert into c select a from t"));
     }
 
+    /** Domains, tables and views each have names of their own */
+    @Test
+    public void aDomainCanHaveTheNameOfAView() throws Exception {
+        checkpointsAreEqual(List.of("create domain status as int", "create table t(s status)",
+                                    "insert into t values (1)", "create view status as select s from t",
+                                    "create domain u as int", "create table b(x int)", "insert into b values (5)",
+                                    "create view v as select cast(x as u) x from b",
+                                    "create table a(n int default (select max(x) from v))",
+                                    "create table u(n int default (select max(x) from v), k int primary key)",
+                                    "alter table b add constraint f foreign key(x) references u nocheck"),
+                            List.of("create table s as select * from status", "insert into s select x from v",
+                                    "insert into u(k) values (1)", "insert into s select n from u"));
+    }
+
     /** The mark for the order of the rows goes with those a table has */
     @Test
     public void aTableKeepsItsParameters() throws Exception {
