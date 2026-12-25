@@ -41,6 +41,9 @@ public class BlockProcessorImpl implements BlockProcessor {
     private static final int MAX_EMPTY_POLLS      = 10; // ~5 seconds at 500ms poll + 100ms sleep
     private static final int WAIT_MS              = 10; // pause when the lowest pending block is above the next height
     private static final int WAITS_PER_EMPTY_POLL = 60; // waits that last as long as one empty poll
+    private static final int POLL_MS              = 100; // short, so that the consumer soon sees that it is to stop
+    private static final int POLLS_PER_WAIT       = 5;   // for a block, before the wait counts as an empty one
+    private static final Duration STOP_WAIT       = Duration.ofSeconds(5);
 
     private final AtomicReference<HashedCertifiedBlock> head;
     private final Consumer<HashedCertifiedBlock> blockConsumer;
@@ -121,16 +124,23 @@ public class BlockProcessorImpl implements BlockProcessor {
         }
     }
 
+    /**
+     * Wait for the consumer to end, which it does once it sees that this is no longer started. It is not interrupted: that
+     * can break off a transaction of the block it is at, which is then recorded as executed.
+     */
     @Override
     public void stop() {
-        if (linear != null) {
-            linear.interrupt();
-            try {
-                linear.join(5000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                log.warn("Interrupted waiting for consumer thread shutdown on: {}", params.member().getId());
+        var consumer = linear;
+        if (consumer == null || consumer == Thread.currentThread()) {
+            return;
+        }
+        try {
+            if (!consumer.join(STOP_WAIT)) {
+                log.warn("Consumer thread is still at a block after: {} on: {}", STOP_WAIT, params.member().getId());
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted waiting for consumer thread shutdown on: {}", params.member().getId());
         }
     }
 
@@ -138,10 +148,10 @@ public class BlockProcessorImpl implements BlockProcessor {
      * Consumer thread loop that processes blocks from the pending queue.
      * <p>
      * This method runs in a dedicated virtual thread and continuously:
-     * 1. Polls the pending queue for new blocks (500ms timeout)
+     * 1. Polls the pending queue for new blocks (500ms timeout, in waits of 100ms)
      * 2. Detects consumer stall (> 5 seconds without a block that advances the head)
      * 3. Consumes valid blocks with proper locking
-     * 4. Handles interruption gracefully during shutdown
+     * 4. Ends once this is no longer started
      */
     private void consumer() {
         int waits = 0;
@@ -153,7 +163,7 @@ public class BlockProcessorImpl implements BlockProcessor {
                 try {
                     next = stored();
                     if (next == null || next.hash.equals(refused)) {
-                        next = pending.poll(500, TimeUnit.MILLISECONDS);
+                        next = poll();
                     } else {
                         refused = next.hash; // unless it advances the head, after which another is next
                     }
@@ -208,6 +218,17 @@ public class BlockProcessorImpl implements BlockProcessor {
         } finally {
             log.debug("Consumer thread exiting on: {}", params.member().getId());
         }
+    }
+
+    /** @return the next pending block, or null if none came in the time, or this is to stop */
+    private HashedCertifiedBlock poll() throws InterruptedException {
+        for (int i = 0; i < POLLS_PER_WAIT && started.get(); i++) {
+            var next = pending.poll(POLL_MS, TimeUnit.MILLISECONDS);
+            if (next != null) {
+                return next;
+            }
+        }
+        return null;
     }
 
     /** @return the block after the head if it is in the store, or null. A store that fails must not end the consumer */

@@ -23,7 +23,7 @@ import java.util.function.Supplier;
  * <p>
  * This component is responsible for:
  * - Accepting blocks from the consensus protocol
- * - Managing the block consumer thread (start/stop/interrupt)
+ * - Managing the block consumer thread (start/stop)
  * - Tracking the current block height
  * - Handling block recovery from synchronization
  * <p>
@@ -88,9 +88,9 @@ public interface BlockProcessor {
     /**
      * Stops the block consumer thread.
      * <p>
-     * This gracefully shuts down the linear thread by:
-     * 1. Interrupting the thread
-     * 2. Waiting up to 5 seconds for it to terminate
+     * The caller has first marked this member as no longer started. The thread is not
+     * interrupted, so the block it is at is finished. This waits up to 5 seconds for the
+     * thread to terminate, and not at all if called by the thread itself.
      * <p>
      * If the thread doesn't terminate within the timeout, the method returns
      * but the thread may still be running.
