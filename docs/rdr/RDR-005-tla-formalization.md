@@ -2,12 +2,12 @@
 title: "Formalizing Delos in TLA+ with restart and recovery as the pilot"
 id: RDR-005
 type: Architecture
-status: draft
+status: accepted
 priority: medium
 author: Codex
-reviewed-by:
+reviewed-by: self
 created: 2026-12-25
-accepted_date:
+accepted_date: 2026-12-25
 related_issues: [Delos-auj0, Delos-dw6r, Delos-d44, Delos-m0um, Delos-xl0d, Delos-p11h]
 ---
 
@@ -27,7 +27,7 @@ A validator can forget its in-memory state while peers retain its messages. A te
 
 ## Relationship to Prior RDRs
 
-This draft proposes a verification method. It changes no protocol or prior RDR. [ADR-0019](../adr/0019-restart-of-a-stopped-cluster.md) supplies candidate requirements. The [follow-up record at 21528223](https://github.com/Hellblazer/Delos/blob/21528223/docs/adr/0019-restart-of-a-stopped-cluster.md) reports provisional acceptance on 2026-12-25, with review pending. The broader Fireflies work in Delos-d44 remains separate.
+This record proposes a verification method. It changes no protocol or prior RDR. [ADR-0019](../adr/0019-restart-of-a-stopped-cluster.md) supplies candidate requirements. The [follow-up record at 21528223](https://github.com/Hellblazer/Delos/blob/21528223/docs/adr/0019-restart-of-a-stopped-cluster.md) reports provisional acceptance on 2026-12-25, with review pending. The broader Fireflies work in Delos-d44 remains separate.
 
 ## Context
 
@@ -260,3 +260,4 @@ Each model has one dated note in T2, the project's working memory: source revisi
 
 - 2026-12-25: Gate round 1 — BLOCKED (1 Critical, 7 Significant, 1 ship-blocker(s)); blob `f3ec752a0626`; critique `Delos_rdr/005-gate-critique-2026-12-25-r1`.
 - 2026-12-25: Gate round 2 — PASSED (0 Critical, 1 Significant, 0 ship-blocker(s)); blob `f75881b75053`; critique `Delos_rdr/005-gate-critique-2026-12-25-r2`.
+- 2026-12-25: Accepted by the owner, with the corrections from the reviews included.
