@@ -8,6 +8,7 @@ package com.hellblazer.delos.choam;
 
 import com.chiralbehaviors.tron.Fsm;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.choam.fsm.Driven;
 import com.hellblazer.delos.choam.fsm.Driven.Earner;
@@ -48,6 +49,12 @@ import java.util.stream.Stream;
 public class Producer {
 
     private static final Logger                       log                = LoggerFactory.getLogger(Producer.class);
+    /**
+     * The most bytes of transactions in a block, unless a single one is larger. With its certifications it has to fit
+     * into a message, and gRPC refuses those over 4 MiB. It is part of the protocol: members that cut the same
+     * transactions at different places make different chains.
+     */
+    static final         int                          MAX_BLOCK_BYTES    = 3 * 1024 * 1024;
     private static final int                          MAX_PENDING_BLOCKS = 10000;  // Max pending block entries (legacy)
     private static final int                          MAX_PENDING_VALIDATIONS = 100000;  // Max orphan validations (legacy)
     private final        AtomicReference<HashedBlock> checkpoint         = new AtomicReference<>();
@@ -171,7 +178,7 @@ public class Producer {
 
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter
         final var etherealConfig = config.build();
-        var ethereal = new Ethereal(etherealConfig, params().producer().maxBatchByteSize() + (8 * 1024), ds, this::serial,
+        var ethereal = new Ethereal(etherealConfig, TxDataSource.maxUnitSize(params().producer().maxBatchByteSize()), ds, this::serial,
                                     this::epochOpened, label, view.verifiersByPid(),
                                     data -> vouches(data, t -> valid.test(t) || notes.vouches(t)), journal);
         ethereal.whenEpochBegins(this::newEpoch);
@@ -184,15 +191,7 @@ public class Producer {
 
         log.debug("Roster for: {} is: {} on: {}", getViewId(), view.roster(), params().member().getId());
 
-        var onConsensus = new CompletableFuture<ViewAssembly.Vue>();
-        onConsensus.whenComplete((v, throwable) -> {
-            if (throwable == null) {
-                produceAssemble(v);
-            } else {
-                log.warn("Error in view consensus on: {}", params.member().getId(), throwable);
-            }
-        });
-        assembly = new ViewAssembly(nextViewId, view, Producer.this::addAssembly, onConsensus) {
+        assembly = new ViewAssembly(nextViewId, view, Producer.this::addAssembly, this::produceAssemble) {
             @Override
             public boolean complete() {
                 if (super.complete()) {
@@ -260,16 +259,22 @@ public class Producer {
     }
 
     public void stop() {
+        close();
+    }
+
+    /** @return false if this was closed already */
+    private boolean close() {
         // the final block of the view has already cleared "started", which only closes the producer to transactions
         started.set(false);
         if (!stopped.compareAndSet(false, true)) {
-            return;
+            return false;
         }
         log.trace("Closing producer for: {} on: {}", getViewId(), params().member().getId());
         serialize.shutdown();
         consensusOracle.stop();  // Stops both ethereal and gossip
         journal.close();
         ds.close();
+        return true;
     }
 
     public SubmitResult submit(Transaction transaction) {
@@ -286,6 +291,13 @@ public class Producer {
                                .build();
         }
 
+        if (!ds.fits(transaction)) {
+            return SubmitResult.newBuilder()
+                               .setResult(Result.INVALID_SUBMIT)
+                               .setErrorMsg("Transaction is too large, the limit is: %s bytes".formatted(
+                               Math.min(params().producer().maxBatchByteSize(), TxDataSource.MAX_BATCH_BYTES)))
+                               .build();
+        }
         if (ds.offer(transaction)) {
             return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
         } else {
@@ -330,7 +342,7 @@ public class Producer {
 
         aggregate.stream()
                  .flatMap(e -> e.getValidationsList().stream())
-                 .map(this::validate)
+                 .map(v -> view.wellFormed("validation", () -> validate(v)))
                  .filter(Objects::nonNull)
                  .filter(p -> !p.published.get())
                  .filter(p -> p.witnesses.size() >= params().majority())
@@ -413,8 +425,31 @@ public class Producer {
         }
     }
 
+    /**
+     * Cut the transactions, in their order, into those of one block each. Every member has to cut at the same places, so
+     * nothing but the transactions may decide.
+     */
+    static List<Executions> blocksOf(List<Transaction> transactions) {
+        var blocks = new ArrayList<Executions>();
+        var block = Executions.newBuilder();
+        var size = 0;
+        for (var t : transactions) {
+            var added = CodedOutputStream.computeMessageSize(Executions.EXECUTIONS_FIELD_NUMBER, t);
+            if (size + added > MAX_BLOCK_BYTES && block.getExecutionsCount() > 0) {
+                blocks.add(block.build());
+                block = Executions.newBuilder();
+                size = 0;
+            }
+            block.addExecutions(t);
+            size += added;
+        }
+        if (block.getExecutionsCount() > 0) {
+            blocks.add(block.build());
+        }
+        return blocks;
+    }
+
     private void processTransactions(boolean last, List<UnitData> aggregate) {
-        HashedBlock lb = previousBlock.get();
         var ordered = aggregate.stream().flatMap(e -> e.getTransactionsList().stream()).toList();
         if (finalBlock.isEnding() && !ordered.isEmpty()) {
             // The last block of the view has been made. Another after it would be for the same height
@@ -437,12 +472,14 @@ public class Producer {
         }
         log.trace("transactions: {} combined hash: {} height: {} on: {}", txns.size(),
                   txns.stream().map(t -> CHOAM.hashOf(t, params().digestAlgorithm())).reduce(Digest::xor).orElse(null),
-                  lb.height().add(1), params().member().getId());
-        var builder = Executions.newBuilder();
-        txns.forEach(builder::addExecutions);
+                  previousBlock.get().height().add(1), params().member().getId());
+        blocksOf(txns).forEach(executions -> produce(last, executions));
+    }
 
+    private void produce(boolean last, Executions executions) {
+        final var lb = previousBlock.get();
         var next = new HashedBlock(params().digestAlgorithm(),
-                                   view.produce(lb.height().add(1), lb.hash, builder.build(), checkpoint.get()));
+                                   view.produce(lb.height().add(1), lb.hash, executions, checkpoint.get()));
         previousBlock.set(next);
 
         final var p = sign(next);
@@ -746,8 +783,10 @@ public class Producer {
 
         @Override
         public void fail() {
-            stop();
-            view.onFailure();
+            // What fails in a producer that is stopped is of no concern to the member: its committee has been retired
+            if (close()) {
+                view.onFailure();
+            }
         }
 
         @Override
@@ -761,6 +800,10 @@ public class Producer {
             try {
                 consensusOracle.start(params().producer().gossipDuration());  // Starts both ethereal and gossip
             } catch (RuntimeException e) {
+                if (stopped.get()) {
+                    log.info("Stopped while starting consensus of: {} on: {}", getViewId(), params().member().getId());
+                    return;
+                }
                 log.error("Cannot start consensus of: {} on: {}", getViewId(), params().member().getId(), e);
                 transitions.failed();
                 return;

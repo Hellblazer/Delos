@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.*;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -76,6 +78,48 @@ public class LifoBlockingLimiterTest {
         long duration = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start);
         assertTrue(duration >= 1);
         assertFalse(listener.isPresent());
+    }
+
+    /** The wait is over while another caller is passing its permit on */
+    @Test
+    public void aPermitReleasedAtTheTimeoutIsNotLost() throws Exception {
+        permitIsNotLost(50, _ -> {
+        });
+    }
+
+    @Test
+    public void aPermitReleasedAtAnInterruptIsNotLost() throws Exception {
+        permitIsNotLost(60_000, Thread::interrupt);
+    }
+
+    private void permitIsNotLost(long timeoutMillis, Consumer<Thread> end) throws Exception {
+        var one = SimpleLimiter.<Integer>newBuilder().limit(SettableLimit.startingAt(1)).build();
+        var waiter = new AtomicReference<Thread>();
+        // called by the one that releases, with the lock held: go on when the waiter has given up, and wants the lock
+        Limiter<Integer> slow = context -> {
+            var waiting = waiter.get();
+            if (waiting != null && waiting != Thread.currentThread()) {
+                end.accept(waiting);
+                while (waiting.getState() != Thread.State.BLOCKED) {
+                    Thread.onSpinWait();
+                }
+            }
+            return one.acquire(context);
+        };
+        var limiter = LifoBlockingLimiter.newBuilder(slow).backlogTimeoutMillis(timeoutMillis).build();
+        var held = limiter.acquire(1).orElseThrow();
+        var acquired = new CompletableFuture<Optional<Limiter.Listener>>();
+        var thread = new Thread(() -> acquired.complete(limiter.acquire(2)));
+        thread.setDaemon(true);
+        waiter.set(thread);
+        thread.start();
+        while (thread.getState() != Thread.State.TIMED_WAITING) {
+            Thread.onSpinWait();
+        }
+        held.onSuccess();
+
+        acquired.get(10, TimeUnit.SECONDS).ifPresent(Limiter.Listener::onSuccess);
+        assertTrue(one.acquire(3).isPresent(), "the permit is lost");
     }
 
     @Test

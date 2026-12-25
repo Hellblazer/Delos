@@ -33,11 +33,32 @@ import com.hellblazer.delos.utils.Entropy;
 public interface PreUnit {
 
     public static PreUnit from(PreUnit_s pu, DigestAlgorithm algo) {
-        var decoded = decode(pu.getId());
+        return from(pu, hashOf(pu, algo));
+    }
 
-        final var signature = JohnHancock.from(pu.getSignature());
-        return new preUnit(decoded.creator, decoded.epoch, decoded.height, signature.toDigest(algo),
-                           Crown.from(pu.getCrown()), pu.getData(), signature, pu.getSalt().toByteArray());
+    /** The unit, whose hash is known */
+    static preUnit from(PreUnit_s pu, Digest hash) {
+        var decoded = decode(pu.getId());
+        return new preUnit(decoded.creator, decoded.epoch, decoded.height, hash, Crown.from(pu.getCrown()),
+                           pu.getData(), JohnHancock.from(pu.getSignature()), pu.getSalt().toByteArray());
+    }
+
+    static Digest hashOf(PreUnit_s pu, DigestAlgorithm algo) {
+        return hashOf(pu.getId(), Crown.from(pu.getCrown()), pu.getData(), pu.getSalt().toByteArray(), algo);
+    }
+
+    /**
+     * The hash of a unit is that of its contents. Members agree on the hash and output the contents, so it must not
+     * depend on the signature: a signer can make one that fits two units, and anyone who passes a unit on could change
+     * it. The lengths tell where one field ends and the next begins.
+     */
+    static Digest hashOf(long id, Crown crown, ByteString data, byte[] salt, DigestAlgorithm algo) {
+        var lengths = ByteBuffer.allocate(12);
+        lengths.putInt(data == null ? 0 : data.size()).putInt(crown.heights().length).putInt(salt.length).flip();
+        var buffers = new ArrayList<ByteBuffer>();
+        buffers.add(lengths);
+        buffers.addAll(forSigning(id, crown, data, salt));
+        return algo.digest(buffers);
     }
 
     public static Comparator<PreUnit> topologicalComparator() {
@@ -107,8 +128,8 @@ public interface PreUnit {
         Entropy.nextSecureBytes(salt);
         var signature = sign(signer, id, crown, data, salt);
         var u = new freeUnit(
-        new preUnit(creator, epoch, height, signature.toDigest(algo), crown, data, signature, salt), parents, level,
-        new HashMap<>());
+        new preUnit(creator, epoch, height, hashOf(id, crown, data, salt, algo), crown, data, signature, salt), parents,
+        level, new HashMap<>());
         u.computeFloor();
         return u;
 

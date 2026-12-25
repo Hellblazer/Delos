@@ -119,6 +119,14 @@ public class MVTable extends TableBase {
 
     private Column rowIdColumn;
 
+    /** Delos: in the script of a table whose rows are not kept by its primary key, see getCreateSQL */
+    private static final String ROWS_AS_INSERTED = "DELOS_ROWS_AS_INSERTED";
+
+    private boolean rowsAsInserted;
+
+    /** Delos: other than the one above */
+    private final boolean hasEngineParams;
+
     private final MVPrimaryIndex primaryIndex;
     private final ArrayList<Index> indexes = Utils.newSmallArrayList();
     private final AtomicLong lastModificationId = new AtomicLong();
@@ -135,8 +143,33 @@ public class MVTable extends TableBase {
     private final Store store;
     private final TransactionStore transactionStore;
 
+    /**
+     * Delos: H2 keeps the rows by an integer primary key if the table has none yet when the key is added, and otherwise in
+     * the order they were inserted. A script adds the key before the rows, so it has to say so of a table of the second
+     * kind. The rows would change their order otherwise.
+     */
+    @Override
+    public String getCreateSQL() {
+        String sql = super.getCreateSQL();
+        if (sql == null || primaryIndex.getMainIndexColumn() != SearchRow.ROWID_INDEX) {
+            return sql;
+        }
+        for (Index index : indexes) {
+            if (index.getIndexType().isPrimaryKey()
+                    && getMainIndexColumn(index.getIndexType(), index.getIndexColumns()) != SearchRow.ROWID_INDEX) {
+                String after = (!isPersistIndexes() && !isPersistData() ? "\nNOT PERSISTENT" : "")
+                        + (isHidden ? "\nHIDDEN" : "");
+                return sql.substring(0, sql.length() - after.length())
+                        + (hasEngineParams ? ", " : "\nWITH ") + '"' + ROWS_AS_INSERTED + '"' + after;
+            }
+        }
+        return sql;
+    }
+
     public MVTable(CreateTableData data, Store store) {
         super(data);
+        rowsAsInserted = data.tableEngineParams != null && data.tableEngineParams.remove(ROWS_AS_INSERTED);
+        hasEngineParams = data.tableEngineParams != null && !data.tableEngineParams.isEmpty();
         this.isHidden = data.isHidden;
         boolean b = false;
         for (Column col : getColumns()) {
@@ -348,8 +381,11 @@ public class MVTable extends TableBase {
                 // we can not reuse primary index
                 mainIndexColumn = SearchRow.ROWID_INDEX;
             }
-        } else if (primaryIndex.getRowCountMax() != 0) {
+        } else if (primaryIndex.getRowCountMax() != 0 || indexType.isPrimaryKey() && rowsAsInserted) {
             mainIndexColumn = SearchRow.ROWID_INDEX;
+        }
+        if (indexType.isPrimaryKey()) {
+            rowsAsInserted = false; // that was for this key, not for another one
         }
 
         if (mainIndexColumn != SearchRow.ROWID_INDEX) {
@@ -376,8 +412,27 @@ public class MVTable extends TableBase {
             }
         }
         indexes.add(index);
+        // Delos: of two indexes that cost the same a query takes the first, and a script does not keep their order
+        indexes.subList(1, indexes.size()).sort(MVTable::compareIndexes);
         setModified();
         return index;
+    }
+
+    private static int compareIndexes(Index a, Index b) {
+        IndexColumn[] first = a.getIndexColumns();
+        IndexColumn[] second = b.getIndexColumns();
+        for (int i = 0; i < Math.min(first.length, second.length); i++) {
+            int compared = Integer.compare(first[i].column.getColumnId(), second[i].column.getColumnId());
+            if (compared == 0) {
+                compared = Integer.compare(first[i].sortType, second[i].sortType);
+            }
+            if (compared != 0) {
+                return compared;
+            }
+        }
+        int compared = Integer.compare(first.length, second.length);
+        return compared != 0 ? compared
+                : Boolean.compare(b.getIndexType().isUnique(), a.getIndexType().isUnique());
     }
 
     private void rebuildIndex(SessionLocal session, MVIndex<?,?> index, String indexName) {

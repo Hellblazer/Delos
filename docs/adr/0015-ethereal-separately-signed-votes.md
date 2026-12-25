@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented; not yet accepted by the owner.
+Implemented; provisionally accepted by the owner on 2026-12-25, review to come.
 
 The owner decided three parts on 2026-12-24: prevotes and commits are signed differently, the fault bound and quorum are defined once in `Config`, and a vote map admits new digests per voting member up to a share of the room. The fork rule and the size limits were not put to the owner as decisions.
 

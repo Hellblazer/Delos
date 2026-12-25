@@ -23,7 +23,7 @@ public class AccusationWrapper {
 
     public AccusationWrapper(SignedAccusation signedAccusation, DigestAlgorithm algo) {
         this.signedAccusation = signedAccusation;
-        this.hash = JohnHancock.from(signedAccusation.getSignature()).toDigest(algo);
+        this.hash = algo.digest(signedAccusation.getAccusation().toByteString()); // see NoteWrapper
     }
 
     public Digest currentView() {

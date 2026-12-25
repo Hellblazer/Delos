@@ -142,7 +142,7 @@ public class GenesisAssembly implements Genesis {
                  slate.keySet().stream().sorted().toList(), params().member().getId());
         ds.add(Bootstrapping_.newBuilder().addValidations(validate).build());
         witnesses.put(params().member(), validate);
-        pendingValidations.forEach(this::certify);
+        pendingValidations.forEach(this::certifies);
     }
 
     @Override
@@ -159,7 +159,7 @@ public class GenesisAssembly implements Genesis {
                 .filter(Objects::nonNull)
                 .flatMap(bs -> bs.getValidationsList().stream())
                 .filter(v -> !v.equals(Validate.getDefaultInstance()))
-                .forEach(this::certify);
+                .forEach(this::certifies);
     }
 
     @Override
@@ -186,9 +186,12 @@ public class GenesisAssembly implements Genesis {
             bs.getJoinsList()
               .stream()
               .filter(j -> !Join.getDefaultInstance().equals(j))
-              .peek(j -> log.info("Gathering: {} on: {}", Digest.from(j.getMember().getVm().getId()),
-                                  params().member().getId()))
-              .forEach(this::join);
+              .forEach(j -> view.wellFormed("join", () -> {
+                  log.info("Gathering: {} on: {}", Digest.from(j.getMember().getVm().getId()),
+                           params().member().getId());
+                  join(j);
+                  return j;
+              }));
             pendingValidations.addAll(bs.getValidationsList());
         });
         if (slate.size() == nextAssembly.size()) {
@@ -249,6 +252,13 @@ public class GenesisAssembly implements Genesis {
         log.trace("Stopping genesis assembly: {} on: {}", view.context().getId(), params().member().getId());
         coordinator.stop();
         controller.stop();
+    }
+
+    private void certifies(Validate v) {
+        view.wellFormed("validation", () -> {
+            certify(v);
+            return v;
+        });
     }
 
     private void certify(Validate v) {

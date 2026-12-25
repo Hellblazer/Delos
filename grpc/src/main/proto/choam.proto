@@ -136,6 +136,8 @@ message Views {
   repeated View views = 3;
   /* Of the proposals of a member the one with the highest number counts. Anyone can send an older one again */
   uint64 number = 4;
+  /* The choice of the next committee this is for: 0 is the first, and there is another when too few of its members join */
+  uint32 attempt = 5;
 }
 
 message View {

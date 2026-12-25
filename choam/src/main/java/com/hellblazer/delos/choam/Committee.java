@@ -48,8 +48,8 @@ public interface Committee {
      * A seat without a key stays a seat, and is one of those faults. Safety is unchanged, since every quorum is counted
      * over all n seats. Availability is not: with k keyless seats the committee tolerates f - k further faults for as
      * long as it serves, and at k = f one more failure halts production, and rotation with it, since rotation needs this
-     * committee. There is no re-selection. A selected member which never returns stays seated until a later rotation, and
-     * with f+1 selected members absent, assembly never completes. Genesis needs all n.
+     * committee. A selected member which never returns stays seated until a later rotation. With f+1 selected members
+     * absent the assembly cannot complete, and {@link ViewAssembly} selects again after a wait. Genesis needs all n.
      */
     static int quorumOf(int committeeSize) {
         return Config.quorum(committeeSize, 3);

@@ -149,14 +149,17 @@ public class BlockBuilders {
     }
 
     /**
-     * Computes the hash of a transaction using its signature.
+     * Computes the hash of a transaction from its source, nonce and content. The signature is not part of it: a signer can
+     * make one that fits several transactions, and whoever passes a transaction on could change it.
      *
      * @param transaction     the transaction to hash
      * @param digestAlgorithm the digest algorithm to use
      * @return transaction hash
      */
     public static Digest hashOf(Transaction transaction, DigestAlgorithm digestAlgorithm) {
-        return JohnHancock.from(transaction.getSignature()).toDigest(digestAlgorithm);
+        var source = transaction.getSource().toByteString();
+        var numbers = ByteBuffer.allocate(8).putInt(source.size()).putInt(transaction.getNonce()).flip();
+        return digestAlgorithm.digest(ByteString.copyFrom(numbers), source, transaction.getContent());
     }
 
     /**
@@ -227,9 +230,8 @@ public class BlockBuilders {
      * the same, so they depend on the messages and their order only.
      * <p>
      * A genesis transaction has no submitter, and no one can verify it: it is genuine because the founders certify the
-     * genesis block. Its signature serves only to tell it from others, see
-     * {@link #hashOf(Transaction, DigestAlgorithm)}. It is made of digests of the content, and of the length that the
-     * signature algorithm has.
+     * genesis block. Its signature proves nothing and is not part of its hash. It is made of digests of the content, and
+     * of the length that the signature algorithm has.
      *
      * @param initializationData messages to convert
      * @param digestAlgo         digest algorithm for transaction IDs

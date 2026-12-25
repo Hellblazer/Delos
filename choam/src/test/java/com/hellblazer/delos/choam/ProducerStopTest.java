@@ -7,22 +7,30 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.fsm.Driven;
 import com.hellblazer.delos.choam.proto.Block;
+import com.hellblazer.delos.choam.proto.Certification;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.proto.Header;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.choam.proto.UnitData;
+import com.hellblazer.delos.choam.proto.Validate;
+import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.ImmutablePendingViews;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
+import com.hellblazer.delos.cryptography.proto.Digeste;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -31,6 +39,8 @@ import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.joou.ULong;
+import org.mockito.stubbing.Answer;
 
 import java.lang.reflect.Field;
 import java.security.SecureRandom;
@@ -41,11 +51,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.*;
 
 /**
  * A producer which has emitted the final block of its view takes no more transactions, and is stopped when its committee
@@ -104,7 +115,12 @@ public class ProducerStopTest {
                                                        .build());
         var pendingViews = new PendingViews(ImmutablePendingViews.EMPTY.add(viewId, context));
         var validators = members.stream().collect(Collectors.toMap(m -> m, m -> (Verifier) m));
-        var view = new ViewContext(context, params, () -> pendingViews, self, validators, mock(BlockProducer.class));
+        Answer<Object> blocks = call -> Block.class.equals(call.getMethod().getReturnType()) && call.getArgument(
+        0) instanceof ULong height ? Block.newBuilder()
+                                          .setHeader(Header.newBuilder().setHeight(height.longValue()))
+                                          .build() : null;
+        var chain = mock(BlockProducer.class, blocks);
+        var view = new ViewContext(context, params, () -> pendingViews, self, validators, chain);
         var last = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
                                                                                    .setBlock(Block.newBuilder()
                                                                                                   .setReconfigure(
@@ -127,6 +143,36 @@ public class ProducerStopTest {
                     throw new IllegalStateException(e);
                 }
             }), "consensus did not start");
+
+            // one member's unit is ordered as it is: a malformed validation is left out by itself
+            var make = Producer.class.getDeclaredMethod("create", List.class, boolean.class);
+            make.setAccessible(true);
+            var produced = new HashedBlock[1];
+            serialize.submit(() -> {
+                var unknown = Digeste.newBuilder().setType(99);
+                var transaction = Transaction.newBuilder().setContent(ByteString.copyFromUtf8("one"));
+                make.invoke(producer, List.of(UnitData.newBuilder()
+                                                      .addValidations(Validate.newBuilder().setHash(unknown))
+                                                      .addTransactions(transaction)
+                                                      .build()
+                                                      .toByteString()), false);
+                @SuppressWarnings("unchecked") var previous = (AtomicReference<HashedBlock>) field(producer,
+                                                                                                  "previousBlock");
+                produced[0] = previous.get();
+                var malformed = Validate.newBuilder()
+                                        .setHash(produced[0].hash.toDigeste())
+                                        .setWitness(Certification.newBuilder()
+                                                                 .setId(members.get(1).getId().toDigeste())
+                                                                 .setSignature(Sig.newBuilder().setCode(99)));
+                make.invoke(producer, List.of(UnitData.newBuilder()
+                                                      .addValidations(malformed)
+                                                      .addTransactions(transaction)
+                                                      .build()
+                                                      .toByteString()), false);
+                produced[0] = previous.get();
+                return null;
+            }).get(10, TimeUnit.SECONDS);
+            assertEquals(2, produced[0].height().longValue(), "the transactions beside a malformed validation are lost");
 
             // drive the producer to the end of its view, as its consensus does
             var transitions = (Driven.Transitions) field(producer, "transitions");
@@ -153,6 +199,12 @@ public class ProducerStopTest {
             assertFalse(running(gossip), "gossip still running");
             assertFalse(running(ethereal), "consensus still running");
             assertTrue(serialize.isShutdown(), "serialize executor still running");
+
+            // what was still going on in it then fails, and the member goes on with the next one
+            var driven = Class.forName(Producer.class.getName() + "$DriveIn").getDeclaredConstructor(Producer.class);
+            driven.setAccessible(true);
+            ((Driven) driven.newInstance(producer)).fail();
+            verify(chain, never()).onFailure();
         } finally {
             producer.stop();
             router.close(Duration.ofSeconds(0));

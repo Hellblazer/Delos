@@ -15,6 +15,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.QualifiedBase64;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -150,6 +151,37 @@ public class StoredChainTest {
         assertNull(chain.getGenesis());
     }
 
+    /** The member stopped while it fetched: there is a genesis, and what follows it is neither complete nor validated */
+    @Test
+    public void whatAnUnfinishedJoinFetchedIsDiscarded() throws Exception {
+        genesis();
+        executions(1);
+        checkpoint();
+        executions(1);
+        store.setJoining(true);
+        store.remove(ULong.valueOf(1));
+
+        assertFalse(chain().restore());
+
+        assertEquals(List.of(), executor.log);
+        assertFalse(chain().exists());
+        assertFalse(store.isJoining());
+        assertEquals(0, store.createCheckpoint(checkpoint.height()).size());
+        assertNull(store.hash(ULong.valueOf(0)));
+    }
+
+    @Test
+    public void whatAFinishedJoinFetchedIsRestored() throws Exception {
+        genesis();
+        store.setJoining(true);
+        executions(1);
+        store.setJoining(false);
+
+        restored();
+
+        assertEquals(List.of("genesis", "begin 1", "execute 0", "end 1"), executor.log);
+    }
+
     @Test
     public void stateOfAnotherChainIsRefused() throws Exception {
         genesis();
@@ -255,6 +287,33 @@ public class StoredChainTest {
 
         assertThrows(IllegalStateException.class, chain()::restore);
         assertEquals(List.of(), executor.log);
+    }
+
+    @Test
+    public void aMalformedCertificationDoesNotCount() throws Exception {
+        genesis();
+        var good = executions(1).certifiedBlock;
+        // not verifiable by this method, and unknown
+        for (int code : new int[] { SignatureAlgorithm.BLS_12_381.signatureCode(), 99 }) {
+            var malformed = Certification.newBuilder()
+                                         .setId(id(0))
+                                         .setSignature(Sig.newBuilder()
+                                                          .setCode(code)
+                                                          .addSignatures(ByteString.copyFrom(new byte[64])));
+            store.put(new HashedCertifiedBlock(DIGEST, good.toBuilder().setCertifications(0, malformed).build()));
+            chain = new BlockChainStateHolder(DIGEST, 10);
+            executor.log.clear();
+            restored();
+            assertTrue(executor.log.contains("end 1"));
+
+            var few = CertifiedBlock.newBuilder()
+                                    .setBlock(good.getBlock())
+                                    .addCertifications(malformed)
+                                    .addCertifications(good.getCertifications(1));
+            store.put(new HashedCertifiedBlock(DIGEST, few.build()));
+            chain = new BlockChainStateHolder(DIGEST, 10);
+            assertThrows(IllegalStateException.class, chain()::restore);
+        }
     }
 
     @BeforeEach

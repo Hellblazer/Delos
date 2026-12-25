@@ -46,7 +46,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
@@ -83,9 +82,6 @@ public class MtlsThreeTierBootstrapTest {
     private static final double P_BYZ = 0.1;
     private static final Duration GOSSIP_DURATION = Duration.ofMillis(50);
 
-    // Network configuration
-    private static final int BASE_PORT = 52000;  // High port to avoid conflicts
-
     // Static state - certificates and endpoints
     private static Map<Digest, ControlledIdentifier<SelfAddressingIdentifier>> identities;
     private static Map<Digest, CertificateWithPrivateKey> certs = new HashMap<>();
@@ -118,16 +114,19 @@ public class MtlsThreeTierBootstrapTest {
                 TreeMap::new));
 
         // Provision certificates and allocate ports
-        var portCounter = new AtomicInteger(BASE_PORT);
+        var ports = new HashSet<Integer>();
         identities.forEach((id, identity) -> {
             // Provision X509 certificate from KERI identity
             certs.put(id, identity.provision(Instant.now(), Duration.ofDays(1), SignatureAlgorithm.DEFAULT));
-            // Allocate unique port
-            endpoints.put(id, "localhost:" + portCounter.getAndAdd(10));
+            // A free port of the system's choice, not given to another node before
+            var port = Utils.allocatePort();
+            while (!ports.add(port)) {
+                port = Utils.allocatePort();
+            }
+            endpoints.put(id, "localhost:" + port);
         });
 
-        log.info("Provisioned {} certificates, ports {}-{}",
-            certs.size(), BASE_PORT, portCounter.get() - 10);
+        log.info("Provisioned {} certificates, ports: {}", certs.size(), ports);
     }
 
     /**

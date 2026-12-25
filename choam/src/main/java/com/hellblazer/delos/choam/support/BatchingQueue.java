@@ -162,13 +162,17 @@ public class BatchingQueue<T> {
             if (taken == limit) {
                 return false;
             }
+            final var eventSize = sizer.apply(event);
+            if (eventSize > maxByteSize) {
+                log.trace("rejecting event of: {} bytes, more than a batch: {}", eventSize, maxByteSize);
+                return false;
+            }
             if (events.size() == batchSize) {
                 if (!reapCurrentBatch()) {
                     log.trace("rejecting event size: {} added: {} taken: {}", size, added, taken);
                     return false;
                 }
             }
-            final var eventSize = sizer.apply(event);
             if (byteSize + eventSize > maxByteSize) {
                 if (!reapCurrentBatch()) {
                     log.trace("rejecting event size: {} added: {} taken: {}", size, added, taken);

@@ -7,6 +7,8 @@
 package com.hellblazer.delos.choam.support;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.MessageLite;
 import com.hellblazer.delos.choam.proto.Assemblies;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.proto.UnitData;
@@ -17,10 +19,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * The data source for CHOAM. Provides back pressure to the caller when the capacity of the receiver is exceeded. This
@@ -35,8 +37,19 @@ public class TxDataSource implements DataSource {
 
     private final static Logger log = LoggerFactory.getLogger(TxDataSource.class);
 
+    /**
+     * The most bytes of transactions in one unit, whatever the parameters say: a unit, and the votes sent with it, have
+     * to fit into one message, and gRPC refuses those over 4 MiB.
+     */
+    public static final  int MAX_BATCH_BYTES = 2 * 1024 * 1024;
+    /** What a unit may hold besides its transactions: assemblies, validations, and what consensus adds to its data */
+    private static final int UNIT_OVERHEAD   = 256 * 1024;
+    /** The most of the assemblies, and of the validations, that go into one unit. The others wait for the next */
+    private static final int SHARE           = 112 * 1024;
+
     private final Duration                   batchInterval;
     private final AtomicBoolean              draining    = new AtomicBoolean();
+    private final int                        maxBatchByteSize;
     private final Member                     member;
     private final ChoamMetrics               metrics;
     private final BatchingQueue<Transaction> processing;
@@ -46,10 +59,37 @@ public class TxDataSource implements DataSource {
     public TxDataSource(Member member, int maxElements, ChoamMetrics metrics, int maxBatchByteSize,
                         Duration batchInterval, int maxBatchCount) {
         this.member = member;
+        this.maxBatchByteSize = Math.min(maxBatchByteSize, MAX_BATCH_BYTES);
         this.batchInterval = batchInterval;
-        processing = new BatchingQueue<Transaction>(maxElements, maxBatchCount, tx -> tx.toByteString().size(),
-                                                    maxBatchByteSize);
+        processing = new BatchingQueue<Transaction>(maxElements, maxBatchCount, TxDataSource::sizeOf,
+                                                    this.maxBatchByteSize);
         this.metrics = metrics;
+    }
+
+    /**
+     * The size up to which members take a unit of another, given the most bytes of transactions in one. All members of a
+     * committee have to use the same, as a unit that some of them refuse can hold up consensus.
+     */
+    public static int maxUnitSize(int maxBatchByteSize) {
+        return Math.min(maxBatchByteSize, MAX_BATCH_BYTES) + UNIT_OVERHEAD;
+    }
+
+    /** What the transaction takes in a unit, its tag and length included */
+    private static int sizeOf(Transaction txn) {
+        return CodedOutputStream.computeMessageSize(UnitData.TRANSACTIONS_FIELD_NUMBER, txn);
+    }
+
+    /** Move as many of those waiting as there is room for, and one at least */
+    private static <T extends MessageLite> void move(BlockingQueue<T> waiting, Consumer<T> taker) {
+        var room = SHARE;
+        var next = waiting.peek();
+        for (var first = true; next != null; first = false, next = waiting.peek()) {
+            room -= next.getSerializedSize() + 8; // tag and length
+            if (room < 0 && !first) {
+                return;
+            }
+            taker.accept(waiting.poll());
+        }
     }
 
     public void close() {
@@ -80,21 +120,12 @@ public class TxDataSource implements DataSource {
                 return ByteString.EMPTY;
             }
         }
-        var r = new ArrayList<Assemblies>();
-        assemblies.drainTo(r);
-        builder.addAllAssemblies(r);
-
-        var v = new ArrayList<Validate>();
-        validations.drainTo(v);
-        builder.addAllValidations(v);
-        if (draining.get() && r.isEmpty() && v.isEmpty()) {
+        fill(builder);
+        if (draining.get() && builder.getAssembliesCount() == 0 && builder.getValidationsCount() == 0) {
             var target = System.currentTimeMillis() + batchInterval.toMillis();
             while (System.currentTimeMillis() < target) {
-                assemblies.drainTo(r);
-                validations.drainTo(v);
-                builder.addAllAssemblies(r);
-                builder.addAllValidations(v);
-                if (!v.isEmpty() || !r.isEmpty()) {
+                fill(builder);
+                if (builder.getAssembliesCount() > 0 || builder.getValidationsCount() > 0) {
                     break;
                 }
                 try {
@@ -114,6 +145,11 @@ public class TxDataSource implements DataSource {
                   builder.getTransactionsCount(), builder.getValidationsCount(), builder.getAssembliesCount(),
                   bs.size(), member.getId());
         return bs;
+    }
+
+    /** Whether the transaction fits into a unit at all */
+    public boolean fits(Transaction txn) {
+        return sizeOf(txn) <= maxBatchByteSize;
     }
 
     public int getRemainingReassemblies() {
@@ -153,5 +189,10 @@ public class TxDataSource implements DataSource {
         log.debug("Resetting with remaining txns: {}({}:{}) validations: {} assemblies: {} on: {}", processing.size(),
                   processing.added(), processing.taken(), validations.size(), assemblies.size(), member.getId());
         processing.renew();
+    }
+
+    private void fill(UnitData.Builder unit) {
+        move(assemblies, unit::addAssemblies);
+        move(validations, unit::addValidations);
     }
 }

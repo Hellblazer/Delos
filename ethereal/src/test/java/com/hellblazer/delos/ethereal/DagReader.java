@@ -120,7 +120,7 @@ public class DagReader {
                                                DigestAlgorithm algo, Signer signer) {
         byte[] salt = {};
         JohnHancock signature = PreUnit.sign(signer, puCreator, crown, data, salt);
-        return new preUnit(puCreator, epoch, crown.heights()[puCreator] + 1, signature.toDigest(algo), crown, data,
-                           signature, salt);
+        return new preUnit(puCreator, epoch, crown.heights()[puCreator] + 1, PreUnit.hashOf(puCreator, crown, data, salt, algo),
+                           crown, data, signature, salt);
     }
 }

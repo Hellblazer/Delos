@@ -26,6 +26,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.zip.GZIPInputStream;
@@ -171,7 +172,7 @@ public class MigrationAccessor extends AbstractResourceAccessor implements AutoC
             }
 
             if (stream != null) {
-                if (streamPath.toLowerCase().endsWith(".gz")) {
+                if (streamPath.toLowerCase(Locale.ROOT).endsWith(".gz")) {
                     stream = new GZIPInputStream(stream);
                 }
 
@@ -290,8 +291,8 @@ public class MigrationAccessor extends AbstractResourceAccessor implements AutoC
      */
     protected boolean isCompressedFile(Path path) {
         return path != null && Files.exists(path) &&
-               (path.toString().startsWith("jar:") || path.toString().toLowerCase().endsWith(".jar") ||
-                path.toString().toLowerCase().endsWith(".zip"));
+               (path.toString().startsWith("jar:") || path.toString().toLowerCase(Locale.ROOT).endsWith(".jar") ||
+                path.toString().toLowerCase(Locale.ROOT).endsWith(".zip"));
     }
 
     @Override

@@ -10,13 +10,15 @@ import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.HexBloom;
-import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
+import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.MockMember;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.function.IntSupplier;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
@@ -90,7 +92,8 @@ public class StoredChain {
     }
 
     /**
-     * Restore this member to the last block it has.
+     * Restore this member to the last block it has. What a join had fetched when the member stopped is not validated, and
+     * is discarded.
      *
      * @return false if there is no chain to restore: the store is empty, or a join that did not complete left blocks
      * without their genesis
@@ -99,6 +102,12 @@ public class StoredChain {
      */
     public boolean restore() throws IllegalStateException {
         var executed = processor.lastExecuted();
+        if (executed == null && store.isJoining()) {
+            // the state is handed over after the join has ended, so there is nothing here that was applied
+            log.warn("Stopped while joining, discarding what was fetched on: {}", member);
+            store.clear();
+            store.setJoining(false);
+        }
         if (!exists()) {
             if (executed != null) {
                 throw failure("the state is of block: %s height: %s, and the block store is empty", executed.block(),
@@ -285,24 +294,21 @@ public class StoredChain {
         }
         Reconfigure reconfigure = view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
                                                           : view.block.getReconfigure();
-        var header = next.block.getHeader().toByteString();
-        var witnesses = new HashSet<Digest>();
+        var validators = new HashMap<Member, Verifier>();
         for (var join : reconfigure.getJoinsList()) {
             var validator = join.getMember().getVm();
-            if (!validator.hasConsensusKey()) {
-                continue;
-            }
-            var verifier = new DefaultVerifier(publicKey(validator.getConsensusKey()));
-            for (var certification : next.certifiedBlock.getCertificationsList()) {
-                if (certification.getId().equals(validator.getId()) && verifier.verify(
-                JohnHancock.from(certification.getSignature()), header)) {
-                    witnesses.add(Digest.from(validator.getId()));
-                }
+            if (validator.hasConsensusKey()) {
+                validators.put(new MockMember(Digest.from(validator.getId())),
+                               new DefaultVerifier(publicKey(validator.getConsensusKey())));
             }
         }
-        if (witnesses.size() <= tolerance.getAsInt()) {
+        // Counted as when the block was accepted: it can have been stored with certifications that are malformed
+        var valid = new BatchVerificationHelper().verifyCertifications(
+        next.block.getHeader().toByteString().toByteArray(), next.certifiedBlock.getCertificationsList(), validators,
+        member);
+        if (valid <= tolerance.getAsInt()) {
             throw failure("block: %s height: %s has: %s valid certifications, more than: %s required", next.hash,
-                          next.height(), witnesses.size(), tolerance.getAsInt());
+                          next.height(), valid, tolerance.getAsInt());
         }
     }
 }

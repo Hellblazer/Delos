@@ -230,8 +230,8 @@ public class Maat extends DelegatedKERL {
                 log.warn("Validator has no keys: {} for event: {}", r.validating.getCoordinates(), event.getCoordinates());
                 continue;
             }
-            var verifier = new DefaultVerifier(r.validating.getKeys().get(0));
-            if (verifier.verify(r.signature, serialized)) {
+            var verifier = new DefaultVerifier(r.validating.getKeys());
+            if (verifier.verify(r.validating.getSigningThreshold(), r.signature, serialized)) {
                 signers.add(r.validating.getIdentifier());
             } else {
                 log.trace("Cannot verify sig: {} of: {} by: {}", r.signature, event.getCoordinates(),

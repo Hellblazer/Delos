@@ -26,12 +26,10 @@ import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -72,25 +70,6 @@ public class BlockGossipTest {
         assertEquals(0, buffer.size());
     }
 
-    /**
-     * Earlier builds send a block again to a member whose filter does not hold the hash they know it by. The value was
-     * computed with CHOAM.signatureHash of the build at e8a4a11f.
-     */
-    @Test
-    public void formerHashIsThatOfTheEarlierBuilds() {
-        var block = CertifiedBlock.newBuilder()
-                                  .setBlock(Block.newBuilder()
-                                                 .setHeader(Header.newBuilder()
-                                                                  .setHeight(7)
-                                                                  .setBodyHash(ALGO.digest("body").toDigeste())));
-        for (int i = 0; i < 3; i++) {
-            block.addCertifications(certification(i));
-        }
-        var former = CHOAM.gossipAdapter(ALGO).formerHasher().apply(block.build().toByteString());
-        assertEquals("9f6478fbf348670106d743d73b8d3e7ceacd3eb44bacffe847ac2261775d0b51",
-                     HexFormat.of().formatHex(former.getBytes()));
-    }
-
     /** Gossip drops a block that carries the body of another kind, whatever its certifications */
     @Test
     public void dropsABlockOfAnotherKind() {
@@ -107,12 +86,13 @@ public class BlockGossipTest {
         assertFalse(verifier.test(changed.build().toByteString()));
     }
 
-    /** An earlier build throws on such a block, and does not have it */
+    /** Members look up blocks by the present hash, and find those they hold */
     @Test
-    public void blockThatEarlierBuildsCannotHashHasNoFormerHash() {
-        var block = block("genuine").toBuilder();
-        block.addCertificationsBuilder().getSignatureBuilder().setCode(99);
-        assertNull(CHOAM.gossipAdapter(ALGO).formerHasher().apply(block.build().toByteString()));
+    public void doesNotSendABlockThatTheOtherHolds() {
+        var block = block("genuine").toByteString();
+        receive(block);
+        assertEquals(List.of(block), passedOn());
+        assertFalse(buffer.reconcile(buffer.forReconcilliation(), ALGO.getOrigin()).iterator().hasNext());
     }
 
     private static CertifiedBlock block(String txn) {

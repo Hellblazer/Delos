@@ -26,23 +26,38 @@ import java.util.concurrent.TimeUnit;
  * @author hal.hildebrand
  */
 public class EntranceClient implements Entrance {
+    /**
+     * The time a seed has to answer. The seeds are asked one after the other, so one that never answers would otherwise
+     * keep a node from joining for ever. A node that got no answer asks them all again.
+     */
+    public static final Duration DEFAULT_SEED_TIMEOUT = Duration.ofSeconds(10);
+
     private static final Logger log = LoggerFactory.getLogger(EntranceClient.class);
 
     private final ManagedServerChannel            channel;
     private final EntranceGrpc.EntranceBlockingStub client;
     private final FireflyMetrics                  metrics;
     private final EntranceGrpc.EntranceStub       asyncClient;
+    private final Duration                        seedTimeout;
 
     public EntranceClient(ManagedServerChannel channel, FireflyMetrics metrics) {
+        this(channel, metrics, DEFAULT_SEED_TIMEOUT);
+    }
+
+    public EntranceClient(ManagedServerChannel channel, FireflyMetrics metrics, Duration seedTimeout) {
         this.channel = channel;
         this.client = channel.wrap(EntranceGrpc.newBlockingStub(channel));
         asyncClient = channel.wrap(EntranceGrpc.newStub(channel));
         this.metrics = metrics;
+        this.seedTimeout = seedTimeout;
     }
 
     public static CreateClientCommunications<Entrance> getCreate(FireflyMetrics metrics) {
-        return (c) -> new EntranceClient(c, metrics);
+        return getCreate(metrics, DEFAULT_SEED_TIMEOUT);
+    }
 
+    public static CreateClientCommunications<Entrance> getCreate(FireflyMetrics metrics, Duration seedTimeout) {
+        return (c) -> new EntranceClient(c, metrics, seedTimeout);
     }
 
     @Override
@@ -114,7 +129,7 @@ public class EntranceClient implements Entrance {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundSeedSize(serializedSize);
         }
-        Redirect result = client.seed(registration);
+        Redirect result = client.withDeadlineAfter(seedTimeout.toNanos(), TimeUnit.NANOSECONDS).seed(registration);
         if (metrics != null) {
             try {
                 var serializedSize = result.getSerializedSize();

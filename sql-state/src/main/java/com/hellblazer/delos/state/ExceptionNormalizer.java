@@ -10,6 +10,9 @@ package com.hellblazer.delos.state;
 import java.sql.*;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -63,6 +66,7 @@ import java.util.regex.Pattern;
  * Related: SqlStateMachine.execute() (error handling), Delos-jbsj (normalization task)
  */
 public class ExceptionNormalizer {
+    private static final int MAX_DEPTH = 32;
 
     /**
      * Pattern to match thread IDs in stack traces.
@@ -118,11 +122,27 @@ public class ExceptionNormalizer {
      *   <li>Stack trace structure (class names, method names, line numbers)</li>
      * </ul>
      *
+     * <p>
+     * The throwable can be of a class that came with a transaction. Nothing of such a class is in the answer, and
+     * whatever its methods do, this method answers.
+     *
      * @param t Original throwable
      * @return Normalized throwable with deterministic message and stack trace
      */
     public static Throwable normalize(Throwable t) {
         if (t == null) {
+            return null;
+        }
+        try {
+            return normalize(t, Collections.newSetFromMap(new IdentityHashMap<>()), 0);
+        } catch (Throwable e) { // from the methods of the throwable
+            return new RuntimeException("Failed with: " + t.getClass().getName());
+        }
+    }
+
+    /** Causes can go round in a circle, or have no end */
+    private static Throwable normalize(Throwable t, Set<Throwable> seen, int depth) {
+        if (t == null || depth > MAX_DEPTH || !seen.add(t)) {
             return null;
         }
 
@@ -133,6 +153,8 @@ public class ExceptionNormalizer {
         Throwable normalized;
         if (t instanceof SQLException sql) {
             normalized = normalized(sql, normalizedMessage);
+        } else if (!isOurs(t.getClass())) {
+            normalized = new RuntimeException(normalizedMessage);
         } else {
             try {
                 // Try to create instance of same exception class with normalized message
@@ -160,16 +182,32 @@ public class ExceptionNormalizer {
         normalized.setStackTrace(normalizedTrace);
 
         // Recursively normalize cause
-        if (t.getCause() != null) {
-            normalized.initCause(normalize(t.getCause()));
+        var cause = normalize(t.getCause(), seen, depth + 1);
+        if (cause != null) {
+            try {
+                normalized.initCause(cause);
+            } catch (IllegalStateException e) {
+                // the constructor of some classes, as of ClassNotFoundException, says that there is none
+                normalized.addSuppressed(cause);
+            }
         }
 
         // Recursively normalize suppressed exceptions
         for (Throwable suppressed : t.getSuppressed()) {
-            normalized.addSuppressed(normalize(suppressed));
+            var other = normalize(suppressed, seen, depth + 1);
+            if (other != null) {
+                normalized.addSuppressed(other);
+            }
         }
 
         return normalized;
+    }
+
+    /** @return true if the class is of the platform or of the application, and not one compiled for a transaction */
+    private static boolean isOurs(Class<?> clazz) {
+        var loader = clazz.getClassLoader();
+        return loader == null || loader == ClassLoader.getPlatformClassLoader()
+        || loader == ExceptionNormalizer.class.getClassLoader();
     }
 
     /**

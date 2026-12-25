@@ -192,9 +192,14 @@ public class ViewStateHolder {
      * @return the pending views after the update
      */
     public ImmutablePendingViews advancePendingViews() {
-        var former = pendingViews.getAndUpdate(ImmutablePendingViews::advance);
-        formerViews = former;
-        return former.advance();
+        ImmutablePendingViews former;
+        ImmutablePendingViews advanced;
+        do {
+            former = pendingViews.get();
+            advanced = former.advance();
+            formerViews = former; // first, so that whoever reads both always finds the views this drops
+        } while (!pendingViews.compareAndSet(former, advanced));
+        return advanced;
     }
 
     /**

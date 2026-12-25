@@ -309,8 +309,8 @@ class WitnessSignatureMultiSigTest {
             sig.update(testData);
             signatures[i] = sig.sign();
         }
-        signatures[3] = new byte[64]; // Invalid (proper length, all zeros)
-        signatures[4] = new byte[64]; // Invalid (proper length, all zeros)
+        signatures[3] = new byte[0]; // did not sign
+        signatures[4] = new byte[0]; // did not sign
 
         var signature = new JohnHancock(SignatureAlgorithm.ED_25519, signatures, ULong.valueOf(0));
         var collectionEpoch = 1L;

@@ -239,7 +239,7 @@ public class CHOAM implements ConsensusEngine {
         this.blockProducer = new BlockProducerImpl(params, blockChainState, checkpointManager, membershipProvider,
                                                    transitions, log, this::checkpoint);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
-        this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute);
+        this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute, () -> transitions.fail());
         this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.context()::toleranceLevel, params.member().getId());
         this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> restoredCommitteeOf(reconfigure));
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
@@ -1166,8 +1166,8 @@ public class CHOAM implements ConsensusEngine {
         // may be one of them
         for (var next = stored(view.height().add(1)); next != null; next = stored(next.height().add(1))) {
             if (next.block.hasAssemble()) {
+                // Not only the first: there is another for each committee chosen
                 committeeState.getCommittee().assemble(next.block.getAssemble());
-                break;
             }
         }
         transitions.combine();
@@ -1248,6 +1248,11 @@ public class CHOAM implements ConsensusEngine {
      * @param anchor the block elected to join from, or null if the attempt did not get that far
      */
     private void resynchronize(HashedCertifiedBlock anchor, Throwable cause) {
+        // No transition between finding this member still bootstrapping and leaving that state
+        transitions.fsm().synchonizeOnState(() -> discardAttempt(anchor, cause));
+    }
+
+    private void discardAttempt(HashedCertifiedBlock anchor, Throwable cause) {
         if (!controlState.isStarted()) {
             return;
         }
@@ -1303,8 +1308,8 @@ public class CHOAM implements ConsensusEngine {
     /**
      * Ask the other members whether there is a chain, which is whether they have a genesis block. A genesis may be formed
      * only when a quorum of the members, this one included, has answered and none has one: silence is not an answer, and
-     * the members with the chain may be the slow ones. One report of a chain is enough to refuse: a faulty member which
-     * makes one up keeps a new group from forming, as it can anyway by taking no part, since genesis needs every member.
+     * the members with the chain may be the slow ones. What shows that there is a chain is up to {@link ChainReports}: a
+     * faulty member that is not a founder could otherwise keep a group from forming by making one up.
      */
     public CompletableFuture<Boolean> membersAllowAGenesis() {
         var others = params.context()
@@ -1315,18 +1320,17 @@ public class CHOAM implements ConsensusEngine {
             return CompletableFuture.completedFuture(true);
         }
         var needed = Committee.quorumOf(others.size() + 1) - 1;
-        var without = ConcurrentHashMap.<Digest>newKeySet();
+        var reports = new ChainReports(params.context(), params.digestAlgorithm(), params.member().getId());
         var allowed = new CompletableFuture<Boolean>();
         var request = Synchronize.newBuilder().setHeight(0).build();
         new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
                             scheduler).iterate(link -> link.sync(request), (reply, _, _, member) -> {
-            if (reply.map(Initial::hasGenesis).orElse(false)) {
+            if (reply.isPresent() && reports.add(member.getId(), reply.get())) {
                 allowed.complete(false);
                 return false;
             }
-            reply.ifPresent(_ -> without.add(member.getId()));
             return true;
-        }, () -> allowed.complete(without.size() >= needed), params.gossipDuration());
+        }, () -> allowed.complete(reports.without() >= needed), params.gossipDuration());
         return allowed;
     }
 
@@ -1404,11 +1408,14 @@ public class CHOAM implements ConsensusEngine {
         };
     }
 
-    /** How gossip handles blocks */
+    /**
+     * How gossip handles blocks. None has a former hash, since no build that knew blocks by another one takes part. The
+     * function that says so has to stay: gossip looks up the present hash in another way where there is none.
+     */
     static MessageAdapter gossipAdapter(DigestAlgorithm digestAlgorithm) {
         return new MessageAdapter(any -> hasOwnBody(any, digestAlgorithm), any -> gossipHash(any, digestAlgorithm),
                                   _ -> Collections.emptyList(), (_, any) -> any, AgedMessageOrBuilder::getContent,
-                                  any -> formerGossipHash(any, digestAlgorithm));
+                                  _ -> null);
     }
 
     /** Whether the content is a block with the body that its header names. Gossip drops it if not. */
@@ -1443,26 +1450,6 @@ public class CHOAM implements ConsensusEngine {
           .map(Digest::toByteBuffer)
           .forEach(digests::add);
         return digestAlgorithm.digest(digests);
-    }
-
-    /**
-     * What gossip knew a block by in earlier builds: the hash of the body and the signatures, and nothing else of the
-     * block. It tells a member of such a build which blocks this node has. When there are none left it is to return
-     * null always, and not go: gossip looks up the present hash in another way when there is a former one.
-     *
-     * @return null if there is no such hash
-     */
-    private static Digest formerGossipHash(ByteString any, DigestAlgorithm digestAlgorithm) {
-        try {
-            var cb = CertifiedBlock.parseFrom(any);
-            return cb.getCertificationsList()
-                     .stream()
-                     .map(cert -> JohnHancock.from(cert.getSignature()).toDigest(digestAlgorithm))
-                     .reduce(Digest.from(cb.getBlock().getHeader().getBodyHash()), Digest::xor);
-        } catch (InvalidProtocolBufferException | RuntimeException e) {
-            log.trace("No former hash of block", e);
-            return null;
-        }
     }
 
     /**

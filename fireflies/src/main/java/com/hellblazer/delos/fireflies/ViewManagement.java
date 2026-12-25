@@ -426,10 +426,12 @@ public class ViewManagement {
                             .filter(java.util.Objects::nonNull)
                             .toList();
 
-        view.reset();
         final var installed = HexBloom.construct(context.memberCount(), context.allMembers().map(Participant::getId),
                                                  view.bootstrapView(), params.crowns());
         setDiadem(installed);
+        // After the view is set, as this makes the note of this member for it. The others ignore a note for another view,
+        // and accuse the epoch of the last one they took. This member would not know that epoch, and could not rebut
+        view.reset();
         // stop() resets the live identifier without the view lock, so what was installed is passed on, not re-read
         final var installedView = installed.compactWrapped();
 

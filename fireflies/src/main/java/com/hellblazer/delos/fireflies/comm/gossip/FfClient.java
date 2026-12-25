@@ -16,26 +16,41 @@ import com.hellblazer.delos.fireflies.proto.*;
 import com.hellblazer.delos.membership.Member;
 
 import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author hal.hildebrand
  * @since 220
  */
 public class FfClient implements Fireflies {
+    /**
+     * The time a member has to answer a call. One that does not is accused. It can rebut, for as long as the rebuttal
+     * timers of the others run.
+     */
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(5);
 
     private final ManagedServerChannel                channel;
     private final FirefliesGrpc.FirefliesBlockingStub client;
     private final FireflyMetrics                      metrics;
+    private final Duration                            timeout;
 
     public FfClient(ManagedServerChannel channel, FireflyMetrics metrics) {
+        this(channel, metrics, DEFAULT_TIMEOUT);
+    }
+
+    public FfClient(ManagedServerChannel channel, FireflyMetrics metrics, Duration timeout) {
         this.channel = channel;
         this.client = channel.wrap(FirefliesGrpc.newBlockingStub(channel));
         this.metrics = metrics;
+        this.timeout = timeout;
     }
 
     public static CreateClientCommunications<Fireflies> getCreate(FireflyMetrics metrics) {
-        return (c) -> new FfClient(c, metrics);
+        return getCreate(metrics, DEFAULT_TIMEOUT);
+    }
 
+    public static CreateClientCommunications<Fireflies> getCreate(FireflyMetrics metrics, Duration timeout) {
+        return (c) -> new FfClient(c, metrics, timeout);
     }
 
     @Override
@@ -45,7 +60,9 @@ public class FfClient implements Fireflies {
 
     @Override
     public Void enjoin(Join join) {
-        channel.wrap(FirefliesGrpc.newFutureStub(channel)).enjoin(join);
+        channel.wrap(FirefliesGrpc.newFutureStub(channel))
+               .withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS)
+               .enjoin(join);
         return null;
     }
 
@@ -61,7 +78,7 @@ public class FfClient implements Fireflies {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundGossipSize(serializedSize);
         }
-        var result = client.gossip(sw);
+        var result = timed().gossip(sw);
         if (metrics != null) {
             var serializedSize = result.getSerializedSize();
             metrics.recordInboundBandwidth(serializedSize);
@@ -72,7 +89,9 @@ public class FfClient implements Fireflies {
 
     @Override
     public ListenableFuture<Empty> ping(Ping ping, Duration timeout) {
-        return channel.wrap(FirefliesGrpc.newFutureStub(channel)).ping(ping);
+        return channel.wrap(FirefliesGrpc.newFutureStub(channel))
+                      .withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS)
+                      .ping(ping);
     }
 
     @Override
@@ -83,12 +102,17 @@ public class FfClient implements Fireflies {
     @Override
     public void update(State state) {
         long start = metrics != null ? System.nanoTime() : 0;
-        client.update(state);
+        timed().update(state);
         if (metrics != null) {
             var serializedSize = state.getSerializedSize();
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundUpdateSize(serializedSize);
             metrics.recordOutboundUpdateDuration(System.nanoTime() - start);
         }
+    }
+
+    /** A deadline runs from the time it is set, so each call takes its own */
+    private FirefliesGrpc.FirefliesBlockingStub timed() {
+        return client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS);
     }
 }

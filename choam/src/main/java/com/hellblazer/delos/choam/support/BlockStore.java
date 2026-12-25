@@ -229,6 +229,20 @@ public interface BlockStore {
     ULong lastViewChainFrom(ULong height);
 
     /**
+     * Whether a join was under way when this store was last written: what it holds was fetched and not yet validated.
+     */
+    boolean isJoining();
+
+    /**
+     * A join begins to store what it fetches, or has ended: all of it is validated, or removed. At the end, what is
+     * stored is on the disk itself when this returns.
+     */
+    void setJoining(boolean joining);
+
+    /** Remove all blocks and the state of all checkpoints */
+    void clear();
+
+    /**
      * Stores a hashed certified block.
      *
      * @param cb the hashed certified block to store

@@ -43,6 +43,11 @@ public class MessageBuffer {
 
     // Max messages per source per round (prevents flooding attacks)
     private static final int MAX_MESSAGES_PER_SOURCE = 100;
+    /**
+     * The most bytes of messages in one gossip message, unless a single one is larger. A block of CHOAM is cut at 3 MiB,
+     * and is to fit with its header and certifications: one that does not is sent only when it is drawn first.
+     */
+    static final int MAX_RECONCILED_BYTES = 3584 * 1024;
 
     // With the seed of a filter, what that filter holds if its sender knows messages by their present hash, and not
     // only by the former one
@@ -303,6 +308,34 @@ public class MessageBuffer {
         };
     }
 
+    /**
+     * All of these if they fit into one gossip message, else those which do, drawn at random, and one at least. gRPC
+     * refuses a message over 4 MiB, and would refuse the same ones each time. The others follow in later rounds. As a
+     * member may refuse some of them each time, in a fixed order those could keep out the rest.
+     */
+    private static List<AgedMessage> fit(List<AgedMessage> messages) {
+        if (messages.stream().mapToLong(MessageBuffer::sizeOf).sum() <= MAX_RECONCILED_BYTES) {
+            return messages;
+        }
+        var drawn = new ArrayList<>(messages);
+        Collections.shuffle(drawn, ThreadLocalRandom.current());
+        var fitting = new ArrayList<AgedMessage>();
+        var left = (long) MAX_RECONCILED_BYTES;
+        for (var message : drawn) {
+            var size = sizeOf(message);
+            if (size <= left || fitting.isEmpty()) {
+                fitting.add(message);
+                left -= size;
+            }
+        }
+        return fitting;
+    }
+
+    /** With its tag and length in the gossip message */
+    private static int sizeOf(AgedMessage message) {
+        return message.getSerializedSize() + 8;
+    }
+
     public Iterable<? extends AgedMessage> reconcile(BloomFilter<Digest> biff, Digest from) {
         // PriorityQueue sorts by age - no need to shuffle first (Delos-2ft7)
         var lacked = lackedBy(biff);
@@ -313,7 +346,7 @@ public class MessageBuffer {
              .filter(s -> s.age.get() < maxAge)
              .filter(lacked)
              .forEach(mailBox::add);
-        List<AgedMessage> reconciled = mailBox.stream().map(State::buildWithCurrentAge).toList();
+        List<AgedMessage> reconciled = fit(mailBox.stream().map(State::buildWithCurrentAge).toList());
         if (!reconciled.isEmpty()) {
             log.trace("reconciled: {} for: {} on: {}", reconciled.size(), from, memberId);
         }
