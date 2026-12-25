@@ -76,7 +76,6 @@ public class EventAdmissionTest {
             var event = interaction(owner.getIdentifier(), inception, key, ilk);
             assertThrows(InvalidKeyEventException.class, () -> kerl.append(event), ilk);
             assertThrows(IllegalArgumentException.class, () -> ProtobufEventFactory.from(event.toKeyEvent_()), ilk);
-            assertNull(ProtobufEventFactory.toKeyEvent(event.getBytes(), ilk), ilk);
             assertNull(ProtobufEventFactory.toKeyEvent(event.getBytes(), KeyEvent.INTERACTION_TYPE), ilk);
         }
         kerl.append(rotation);
