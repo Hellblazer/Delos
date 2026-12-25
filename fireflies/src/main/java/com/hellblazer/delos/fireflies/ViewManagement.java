@@ -71,6 +71,7 @@ public class ViewManagement {
     }
 
     final            AtomicReference<HexBloom>                     diadem       = new AtomicReference<>();
+    /** Those that vote on the next view. The same for all members in a view, see {@link #resetObservers()} */
     final            Set<Digest>                                   observers    = new ConcurrentSkipListSet<>();
     final            AtomicLong                                    observerVersion = new AtomicLong(0);
     final            AtomicReference<HexBloom>                     cachedDiadem = new AtomicReference<>();
@@ -276,9 +277,11 @@ public class ViewManagement {
             // This must happen unconditionally, not just for observers
             lastShunnedRound.set(view.currentRound());
 
-            if (observers.remove(member.id)) {
-                log.trace("Removed observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
-                resetObservers();
+            if (observers.contains(member.id)) {
+                log.trace("Lost observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
+                if (tooFewObservers()) {
+                    resetObservers();
+                }
                 // Schedule view change with stabilization window to allow leave/shun propagation
                 // 30 rounds provides ~1.5-2 seconds for offline status to propagate via gossip
                 // before ballot creation, preventing ballot divergence on leaves
@@ -1019,7 +1022,8 @@ public class ViewManagement {
                                               .filter(id -> !id.equals(newMember.getId()))
                                               .filter(id -> {
                                                   var observer = context.getMember(id);
-                                                  return observer != null && observer.getNote() != null;
+                                                  return observer != null && observer.getNote() != null
+                                                  && context.isActive(observer);
                                               })
                                               .collect(Collectors.toList());
             // Not the same few each time: a joiner that asks again is to be introduced to others
@@ -1204,12 +1208,29 @@ public class ViewManagement {
         }
     }
 
+    /** @return whether so many of the observers are shunned that the rest cannot agree on a view */
+    private boolean tooFewObservers() {
+        var active = observers.stream().filter(context::isActive).count();
+        return active < Math.min(observers.size(), view.viewMajority());
+    }
+
+    /**
+     * The observers of a view follow from its members, whether these are shunned here or not. Members shun at different
+     * times, and if each replaced an observer when it does, a vote of the one that is replaced would count for some and
+     * that of its replacement for others, and they could install different views. A shunned observer is one that is
+     * silent, and a vote that it has cast counts. Only when more are shunned than the vote can do without are they
+     * replaced, as there would never be another view otherwise.
+     */
     private void resetObservers() {
         observers.clear();
-        context.bftSubset(diadem.get().compact(), context::isActive)
-               .stream()
-               .map(Member::getId)
-               .forEach(observers::add);
+        context.bftSubset(diadem.get().compact()).stream().map(Member::getId).forEach(observers::add);
+        if (tooFewObservers()) {
+            observers.clear();
+            context.bftSubset(diadem.get().compact(), context::isActive)
+                   .stream()
+                   .map(Member::getId)
+                   .forEach(observers::add);
+        }
         if (observers.isEmpty()) {
             observers.add(node.getId()); // bootstrap case
         }

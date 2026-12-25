@@ -229,6 +229,45 @@ public class ViewAgreementTest {
         assertEquals(9, onlyView(o));
     }
 
+    /** One installs with the vote of an observer that then dies. The others shun that one before its vote has reached them */
+    @Test
+    public void theVoteOfAnObserverThatIsShunnedSinceStillCounts() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        split(views, o);
+        var dead = o.get(2);
+        var last = vote(dead);
+        var others = List.of(vote(o.get(0)), vote(o.get(3)));
+        observe(o.get(0), o.get(1), dead);
+        o.get(0).finalizeViewChange();
+        assertEquals(9, o.get(0).getContext().size());
+
+        var rest = views.stream().filter(v -> v != dead && v != o.get(0)).toList();
+        rest.forEach(v -> assertTrue(v.shun(dead.getNode().getId()).join()));
+        rest.forEach(v -> assertEquals(o, observers(List.of(v), views), "another observer in its place"));
+        var two = o.get(1);
+        others.forEach(v -> assertTrue(two.add(v)));
+        assertEquals(last.getChange().getJoinsList(), voteAgain(two).getChange().getJoinsList());
+        assertTrue(two.add(last));
+        two.finalizeViewChange();
+        assertEquals(o.get(0).currentView(), two.currentView());
+    }
+
+    /** With two of four gone the others could not vote for any view */
+    @Test
+    public void observersAreReplacedWhenTooManyAreLost() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var view = views.stream().filter(v -> !o.contains(v)).findFirst().orElseThrow();
+        assertTrue(view.shun(o.get(0).getNode().getId()).join());
+        assertEquals(o, observers(List.of(view), views));
+        assertTrue(view.shun(o.get(1).getNode().getId()).join());
+        var now = observers(List.of(view), views);
+        assertEquals(4, now.size());
+        assertFalse(now.contains(o.get(0)));
+        assertFalse(now.contains(o.get(1)));
+    }
+
     /** Two votes of the first attempt and one of the second, all for the same view, are no majority of either */
     @Test
     public void votesOfTwoAttemptsAreNotCountedTogether() {
@@ -529,7 +568,12 @@ public class ViewAgreementTest {
     }
 
     private static List<View> observers(List<View> views) {
-        var ids = views.getFirst().viewManagement.observers();
+        return observers(views, views);
+    }
+
+    /** @return those that the first of the views takes for the observers */
+    private static List<View> observers(List<View> of, List<View> views) {
+        var ids = of.getFirst().viewManagement.observers();
         return views.stream().filter(v -> ids.contains(v.getNode().getId())).toList();
     }
 

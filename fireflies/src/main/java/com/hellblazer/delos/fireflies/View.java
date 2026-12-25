@@ -1299,7 +1299,7 @@ public class View {
                       svu.observer, node.getId());
             return false;
         }
-        final var member = context.getActiveMember(svu.observer);
+        final var member = context.getMember(svu.observer); // which may be shunned since it has voted
         if (member == null) {
             log.trace("Cannot validate view change: {} current: {} from: {} on: {}", inView, currentView(),
                       svu.observer, node.getId());
