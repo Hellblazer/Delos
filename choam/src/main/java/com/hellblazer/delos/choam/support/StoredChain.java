@@ -5,7 +5,9 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.TransactionExecutor;
+import com.hellblazer.delos.choam.proto.Certification;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -282,6 +284,16 @@ public class StoredChain {
                               Digest.from(checkpoint.block.getHeader().getLastCheckpointHash())) ? state : null;
     }
 
+    /** A block is accepted, and stored, with a malformed certification beside enough valid ones: it does not count */
+    private boolean valid(Certification certification, DefaultVerifier verifier, ByteString header) {
+        try {
+            return verifier.verify(JohnHancock.from(certification.getSignature()), header);
+        } catch (RuntimeException e) {
+            log.debug("Malformed certification by: {} on: {}", Digest.from(certification.getId()), member, e);
+            return false;
+        }
+    }
+
     /**
      * An incomplete join leaves blocks that this member has not checked. The members of the view are known here only by
      * what the view block says of them: the membership view is not established when a member starts.
@@ -301,8 +313,7 @@ public class StoredChain {
             }
             var verifier = new DefaultVerifier(publicKey(validator.getConsensusKey()));
             for (var certification : next.certifiedBlock.getCertificationsList()) {
-                if (certification.getId().equals(validator.getId()) && verifier.verify(
-                JohnHancock.from(certification.getSignature()), header)) {
+                if (certification.getId().equals(validator.getId()) && valid(certification, verifier, header)) {
                     witnesses.add(Digest.from(validator.getId()));
                 }
             }
