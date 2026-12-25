@@ -779,6 +779,10 @@ public class SqlStateMachine {
 
     // Test accessible
     void initializeState() {
+        onPlatformThread(this::createState);
+    }
+
+    private Void createState() {
         ChangeLogHistoryServiceFactory.getInstance().register(new ReplicatedChangeLogHistoryService());
         final var database = new H2Database();
         database.setConnection(new liquibase.database.jvm.JdbcConnection(new LiquibaseConnection(connection())));
@@ -793,6 +797,7 @@ public class SqlStateMachine {
             throw new IllegalStateException("unable to initialize db state on: " + id, e);
         }
         log.debug("Initialized state: {} on: {}", url, id);
+        return null;
     }
 
     private int[] acceptBatch(Batch batch) throws SQLException {
@@ -906,6 +911,10 @@ public class SqlStateMachine {
     }
 
     private Boolean acceptMigration(Migration migration) throws SQLException {
+        return this.<Boolean, SQLException>onPlatformThread(() -> migrate(migration));
+    }
+
+    private Boolean migrate(Migration migration) throws SQLException {
         try {
             ChangeLogHistoryServiceFactory.getInstance().register(new ReplicatedChangeLogHistoryService());
             switch (migration.getCommandCase()) {
@@ -1406,6 +1415,55 @@ public class SqlStateMachine {
         }
     }
 
+    /**
+     * Run what calls Liquibase. Its classes take locks when they are initialized. A virtual thread that waits for a class
+     * or a lock then keeps its carrier, and when several members of a process are there for the first time, none may be
+     * left for the one that has the lock.
+     */
+    private <T, E extends Exception> T onPlatformThread(Action<T, E> action) throws E {
+        if (!Thread.currentThread().isVirtual()) {
+            return action.call();
+        }
+        var random = MathUtils.SECURE_RANDOM.get();
+        var time = DateTimeUtils.CLOCK.get();
+        var result = new AtomicReference<T>();
+        var failure = new AtomicReference<Throwable>();
+        var thread = Thread.ofPlatform().name("Liquibase on: " + id).daemon().start(() -> {
+            MathUtils.SECURE_RANDOM.set(random);
+            DateTimeUtils.CLOCK.set(time);
+            try {
+                result.set(action.call());
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        });
+        var interrupted = false;
+        while (true) {
+            try {
+                thread.join();
+                break;
+            } catch (InterruptedException e) { // the action ends as it would here
+                interrupted = true;
+                thread.interrupt();
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        switch (failure.get()) {
+        case null -> {
+            return result.get();
+        }
+        case RuntimeException e -> throw e;
+        case Error e -> throw e;
+        case Throwable e -> {
+            @SuppressWarnings("unchecked")
+            var checked = (E) e;
+            throw checked;
+        }
+        }
+    }
+
     private <T> T withContext(Callable<T> action) {
         SecureRandom prev = MathUtils.SECURE_RANDOM.get();
         MathUtils.SECURE_RANDOM.set(entropy.get());
@@ -1556,6 +1614,11 @@ public class SqlStateMachine {
         private void register(Consumer<List<Event>> handler) {
             this.handler = handler;
         }
+    }
+
+    @FunctionalInterface
+    private interface Action<T, E extends Exception> {
+        T call() throws E;
     }
 
     private record baseAndAccessor(Liquibase liquibase, MigrationAccessor ra) implements AutoCloseable {
