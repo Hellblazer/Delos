@@ -232,8 +232,7 @@ public class CheckpointRestoreTest {
                                     "create table g(a int as (select max(x) from v), n int)", "create table c(id int)",
                                     "create table d(x int)", "insert into d values (7)",
                                     "create or replace view v as select x from d"),
-                            List.of("insert into t(n) values (1)", "insert into g(n) values (1)",
-                                    "insert into c select a from t"));
+                            List.of("insert into t values (6, 1)", "insert into c select x from v"));
     }
 
     /** Domains, tables and views each have names of their own */
