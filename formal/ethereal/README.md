@@ -88,4 +88,39 @@ Java at `0149f59e`:
 
 `EpochOrderTest`, `EpochDealingsTest`, `EpochKeptLiveTest` and `EtherealRestartTest` test the same rules in Java.
 
-It assumes that the rounds of an epoch are the same for all, which the two models above are about, and lets a member order a round of an epoch it holds at any time. The window of three heights, the signal that a member is three epochs behind, a faulty member's shares for another end of an epoch, and progress are not in it.
+It assumes that the rounds of an epoch are the same for all, which the two models above are about, and lets a member order a round of an epoch it holds at any time. A faulty member's shares for another end of an epoch and progress are not in it. The window of three heights and the signal that a member is three epochs behind have models of their own, below.
+
+# Does a member that lags get every unit, holding only three of each creator?
+
+[Window.tla](Window.tla) has one member that starts with nothing, while the others have five heights of units from each of three creators. One creator is faulty and may push its own units in any order.
+
+**Result.** At most three units of a creator wait (FewWait), the next one lacking always has room (NextHasRoom), the window never moves back (NeverBack), and the member gets every unit in the end (GetsAll).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| WindowHolds | | all four hold |
+| WindowByCount, WindowByCountStuck | any three units of a creator are taken, not the next three heights | NextHasRoom and GetsAll are violated |
+| WindowRefuseForGood | a unit refused once is not taken later | GetsAll is violated |
+| WindowHighestFirst | a partner sends the three highest heights lacking, not the lowest, with six heights | GetsAll is violated |
+| WindowWithoutOffer, Output, Make | one fairness condition | GetsAll is violated |
+
+WindowByCountStuck, WindowRefuseForGood and WindowHighestFirst have two other creators in place of three, to keep them short.
+
+Java at `0149f59e`: Room is `Adder.beyondWindow`, Offered is `Adder.missing`, Output is `Adder.output` with the round of `advance`, and Make is the member's own unit from `Creator`. Fairness of Offer is gossip that goes on, that of Output is the votes of others arriving, and that of Make is a member that keeps making units. A partner that has every unit is assumed to stay reachable. `WaitingPerCreatorTest` and `HostileMessageTest.onlyTheHeightsThePartnerCanTakeAreSent` test the rules in Java.
+
+# When is a member told that it is too far behind?
+
+[FarBehind.tla](FarBehind.tla) has three correct members and a faulty one over four epochs, with only the first unit of each member in an epoch.
+
+**Result.** A member is told only when a correct member is three epochs ahead of it (ByACorrectOne). One that stays three epochs behind all other correct members is told (IsTold).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| FarHolds | | both hold |
+| FarOneDealer | the first unit of one member is enough, not of f + 1 | ByACorrectOne is violated |
+| FarTwoAhead | two epochs ahead count | ByACorrectOne is violated |
+| FarFourAhead | only four epochs ahead count | IsTold is violated |
+| FarWithoutTell | without fairness of Tell | IsTold is violated |
+| FarReachTold | | shows that a member is told |
+
+Java at `0149f59e`, in `Ethereal`: Tell is `countFarDealers`, Pulled is `epochFor`, and Holds is `newEpoch`, which drops the epoch before the last. Fairness of Tell is gossip that names the far epoch and brings its first units. `EpochDealingsTest.aMemberLeftTooFarBehindIsToldOnceOnTheWordOfFPlusOne` is the Java test. What a member can still do after it was told is not in this result.

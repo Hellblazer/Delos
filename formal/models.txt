@@ -70,3 +70,19 @@ ethereal/Epochs  EpochsNoHalt       Agree
 ethereal/Epochs  EpochsReachHalted  NeverHalted
 ethereal/Epochs  EpochsReachHeld    NeverHeld
 ethereal/Epochs  EpochsReachDone    AllNeverDone
+# How far ahead the units of a creator are taken
+ethereal/Window  WindowHolds           holds
+ethereal/Window  WindowByCount         NextHasRoom
+ethereal/Window  WindowByCountStuck    GetsAll
+ethereal/Window  WindowRefuseForGood   GetsAll
+ethereal/Window  WindowHighestFirst    GetsAll
+ethereal/Window  WindowWithoutOffer    GetsAll
+ethereal/Window  WindowWithoutOutput   GetsAll
+ethereal/Window  WindowWithoutMake     GetsAll
+# When a member is told that it is too far behind
+ethereal/FarBehind  FarHolds           holds
+ethereal/FarBehind  FarOneDealer       ByACorrectOne
+ethereal/FarBehind  FarTwoAhead        ByACorrectOne
+ethereal/FarBehind  FarFourAhead       IsTold
+ethereal/FarBehind  FarWithoutTell     IsTold
+ethereal/FarBehind  FarReachTold       NeverTold
