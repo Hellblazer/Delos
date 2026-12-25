@@ -61,9 +61,9 @@ public class ReconcileSizeTest {
         var from = buffer();
         from.receive(IntStream.range(0, 10).mapToObj(i -> message(i, 1024 * 1024)).toList());
         var to = buffer();
-        for (int round = 0; round < 5; round++) {
+        for (int left = 10; left > 0; left -= 3) {
             var sent = sent(from, to);
-            assertEquals(2, sent.size(), "round: " + round);
+            assertEquals(Math.min(3, left), sent.size(), "left: " + left);
             assertTrue(sizeOf(sent) < GRPC_LIMIT);
             to.receive(sent);
         }
@@ -76,6 +76,15 @@ public class ReconcileSizeTest {
         var from = buffer();
         from.receive(IntStream.range(0, 50).mapToObj(i -> message(i, 1024)).toList());
         assertEquals(50, sent(from, buffer()).size());
+    }
+
+    /** The largest block that CHOAM makes of many transactions, with its certifications */
+    @Test
+    public void aFullBlockLeavesRoomForOthers() {
+        var from = buffer();
+        from.receive(List.of(message(0, 3 * 1024 * 1024 + 64 * 1024)));
+        from.receive(IntStream.range(1, 51).mapToObj(i -> message(i, 1024)).toList());
+        assertEquals(51, sent(from, buffer()).size());
     }
 
     /** It may get there, over a transport that takes more. Held back, it would never */

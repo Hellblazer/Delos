@@ -43,8 +43,11 @@ public class MessageBuffer {
 
     // Max messages per source per round (prevents flooding attacks)
     private static final int MAX_MESSAGES_PER_SOURCE = 100;
-    /** The most bytes of messages in one gossip message, unless a single one is larger */
-    static final int MAX_RECONCILED_BYTES = 3 * 1024 * 1024;
+    /**
+     * The most bytes of messages in one gossip message, unless a single one is larger. A block of CHOAM is cut at 3 MiB,
+     * and is to fit with its header and certifications: one that does not is sent only when it is drawn first.
+     */
+    static final int MAX_RECONCILED_BYTES = 3584 * 1024;
 
     // With the seed of a filter, what that filter holds if its sender knows messages by their present hash, and not
     // only by the former one
