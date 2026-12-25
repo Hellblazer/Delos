@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. The owner has asked for the restart to be part of the next release. This record describes the design. The code is under review on its own branch and is not in the tree at the commit this file was written against. Whoever merges it has to check this record against the merged code and change the status.
+Proposed. The owner has asked for the restart to be part of the next release. This record describes the design. The code is under review on its own branch and is not in the tree at the commit this file was written against. The first review asked for changes that are not in yet, and the invariants below are what the merged code has to hold. Whoever merges it has to check this record against the merged code and change the status.
 
 ## Context
 
@@ -34,7 +34,7 @@ Nothing changes on the wire or in the certification of blocks.
 
 ### The SQL state
 
-H2 loses reserved sequence values when its process is killed, so a database that was not closed in order can differ from those of the other members. A marker beside the database records an orderly close. It is removed before the database is opened and written again after an orderly shutdown between two blocks. A database without the marker is set aside under another name and is built again from the last checkpoint, or from genesis. The one set aside is never deleted.
+H2 loses reserved sequence values when its process is killed, so a database that was not closed in order can differ from those of the other members. A marker beside the database records an orderly close. It is removed before the database is opened and written again after an orderly shutdown between two blocks. A database without the marker is set aside under another name and is built again from the last checkpoint, or from genesis, if the member holds every block since. The one set aside is never deleted.
 
 ## Files, and rules for operators
 
@@ -57,7 +57,7 @@ More than f members without their log cannot be seated. If the seated ones are t
 
 ### Invariants a change must not break
 
-1. The view key exists only in the log of its view, and is synced before its first signature.
+1. Once a seat is taken the view key exists only in the log of its view. It is synced there before its first signature.
 2. A statement is in the log, and synced, before a message that shows it leaves the member.
 3. A key signs in one committee only.
 4. A member whose log is lost or damaged does not take its seat.

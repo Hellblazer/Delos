@@ -34,11 +34,11 @@ When a second unit at a height has more than f commits and the held unit is stil
 
 A unit of a blacklisted creator is taken once more than f members have committed it. It is never prevoted by this member (`Adder.committedByAnHonestMember`, `withholdPrevote`).
 
-A held unit that is refused for any reason is not marked failed. The digest covers only the signature, so an altered copy of a good unit has the same digest. Only a unit that is refused on its own content and in every copy is forgotten with its epoch (`Adder.forgetVotes`, `failed`).
+A unit that is refused on arrival is not marked failed. A unit that was held and then fails is marked (`Adder.removeFailed`). The digest covers only the signature, so an altered copy of a good unit has the same digest. The marks are forgotten with their epoch.
 
 ### Fault bound and quorum from Config
 
-`Config` defines the committee parameters once. The fault bound is `f = Context.toleranceLevel(nProc, bias)`, which is `(nProc - 1) / bias`. The quorum is `nProc - f`. `Config.toleranceLevel()` and `Config.quorum()` return them for a configuration. Config refuses a bias below 2 and sizes that `Dag.validate` rejects. For bias 3 those are n equal to 6, 9 and 12, and the check message names the valid sizes as `bias * f + 1` or `bias * f + 2`.
+`Config` defines the committee parameters once. The fault bound is `f = Context.toleranceLevel(nProc, bias)`, which is `(nProc - 1) / bias`. The quorum is `nProc - f`. `Config.toleranceLevel()` and `Config.quorum()` return them for a configuration. Config refuses a bias below 2 and sizes that `Dag.validate` rejects. For bias 3 those are the multiples of 3 from 6 on, and the check message names the valid sizes as `bias * f + 1` or `bias * f + 2`.
 
 Each place that used the quorum reads it from Config: `Creator` (the number of parents of a unit), `Dag.isQuorum`, `Adder` (`quorum` and the parent count checked in `validateParents`), `Unit` (the level computed from parents), and the default `NoOpWeakThresholdKey`, which is sized by the same quorum.
 
@@ -48,7 +48,7 @@ With bias 3 and n = 4, the values match the previous ones. From n = 5 up, and fo
 
 A unit is refused when its serialized size exceeds `maxSize`, which CHOAM sets from the batch size, with a fixed overhead on the producer paths (`Producer`, `EtherealConsensusOracleFactory`). The size is checked on the signed part of the unit. If the unit is too large only because of a sequence number that the signature does not cover, its copies are not forgotten, since a copy without that number may be valid.
 
-A vote is verified over its serialized bytes, so extra fields make it fail verification. A digest whose length does not match the configured algorithm is refused (`aVoteForADigestOfAnotherSizeIsRefused`).
+A vote is compared with a copy rebuilt from the fields it should have, so one with extra fields is refused. A digest whose length does not match the configured algorithm is refused (`aVoteForADigestOfAnotherSizeIsRefused`).
 
 Votes of another epoch are refused before they are counted (`Adder.ofAnotherEpoch`).
 
@@ -84,7 +84,7 @@ A change must keep these true.
 4. The fault bound and quorum come from `Config` alone, and every quorum check in Ethereal uses the same numbers.
 5. A digest that is not held costs its voter one unit of that voter's share, and a held digest never does.
 6. A member's own votes are not evicted from the signature caches.
-7. A response does not exceed `RESPONSE` bytes, and its votes do not exceed `VOTES` bytes.
+7. A response does not exceed `RESPONSE` bytes, except that its first unit is always taken, and its votes do not exceed `VOTES` bytes.
 8. A vote of another epoch is not counted.
 
 ## Tests that would fail if an invariant broke

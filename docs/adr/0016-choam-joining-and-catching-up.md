@@ -52,7 +52,7 @@ When the formation is allowed, `GenesisFormation` starts `GenesisAssembly`. Each
 
 A node with state can miss blocks: a block dropped by gossip, or one refused by a full queue. `CHOAM.handleStallDetected` asks the `MissedBlocks` component to fetch them when the node has an applied head. A joining node that is short of a block does the same from `failUnlessAdvanced`, and it does not fail the join until the members asked have had a chance to answer (`cameUpEmpty`).
 
-`MissedBlocks` asks a random sample of members, without itself, for the blocks from the head plus the window, down to the head plus one. The window starts at 100. It is halved after an empty round, since a reply may be too large for one message, and doubled after a reply that is taken. Rounds back off from the gossip duration up to 10 seconds. There is no new message type: the request is the existing `fetchBlocks`.
+`MissedBlocks` asks a random sample of members, without itself, for the blocks from the head plus the window, down to the head plus one. The window starts at 100. It is halved after an empty round, and doubled after a reply that is taken. Rounds back off from the gossip duration up to 10 seconds. There is no new message type: the request is the existing `fetchBlocks`.
 
 A reply is taken only if its first block follows the head by height and by previous hash, has its own body, and is certified by the committee at hand. Later blocks in the reply need only follow each other and have their own body. The consumer validates each block with the committee of the view it is then in. Found blocks are kept in their own queue, not in the pending queue, which others can fill, and they are not stored before they are applied. A block the consumer refuses is dropped with the rest of its reply, and the members are asked again after 500 ms. The consumer remembers a refused block by its whole content and not by its block hash, because a copy without its certifications has the same block hash as the certified one.
 
@@ -70,7 +70,7 @@ The default gossip duration is one second. The election waits at least one gossi
 
 ### Positive
 
-A joiner builds its state only from blocks that more than `t` members hold, and certifies them down to genesis before it applies them. A faulty member can delay a join or force a retry, but it cannot make a joiner apply a block of its choosing. A running node that missed blocks catches up without a restart, and it never overwrites its own state with a checkpoint.
+A joiner builds its state only from blocks that more than `t` members hold, and certifies them down to genesis before it applies them. A faulty member cannot make a joiner apply a block of its choosing. A running node that missed blocks catches up without a restart, and it never overwrites its own state with a checkpoint.
 
 The header certifies the kind of body, so a re-typed body fails the same check on every path. Genesis is covered by that check, so it needs no separate rule.
 
@@ -84,12 +84,12 @@ A joiner needs more than `t` members that hold the chain, and it waits while the
 2. A genesis block whose body is re-typed is refused. `JoinFromCheckpointTest.initialViewMadeOfAGenesisBodyIsRefused` pins the case where the bytes of a genesis body are offered as a reconfiguration. `JoinerResynchronizationTest.joinsDespiteBlocksOfAnotherKind` and `joinsDespiteUnknownFieldsInHeaders` pass with or without the change, because the join already compares whole-block hashes. They guard against regressions only.
 3. A joiner takes its anchor only from a block that more than `t` members hold. `JoinFromCheckpointTest.ignoresFabricatedAnchorChain` fails when one holder is enough. `JoinerResynchronizationTest.joinsAtTheHeadWhenAForgedLowBlockIsGossiped` covers a forged low block.
 4. Every block a joiner replays is certified by the committee of its view. `ChainCertifier.check` covers each height from the checkpoint, or from genesis, to the anchor. `JoinFromCheckpointTest.asksAnotherMemberForMissingCertifications`, `asksMembersForCertificationsOfTheAnchor`, `asksMembersForCertificationsOfGenesis` and `JoinerResynchronizationTest.oneMemberThatStripsCertificationsDoesNotStopTheJoiner` cover the fetching of certifications.
-5. A node with state does not synchronize over its state. `requireRecoverable` throws, and `JoinFromCheckpointTest.aStalledNodeWithStateIsNotSynchronizedAgain` covers it.
+5. A node with state does not synchronize over its state. `requireRecoverable` throws, and `JoinFromCheckpointTest.stallOfLiveMemberIsNotReportedAsRecovered` covers it. `aStalledNodeWithStateIsNotSynchronizedAgain` covers that a stall leads to a question for the missing blocks instead.
 6. A block found by `MissedBlocks` advances the head and is validated before it is applied. `JoinerResynchronizationTest.aRunningNodeGetsTheBlocksItMissed`, `aRunningNodeAsksUntilItGetsTheBlocksItMissed` and `aRunningNodeGetsTheCertifiedCopyOfABlockItRefused` cover it, and `choam/src/test/java/com/hellblazer/delos/choam/support/MissedBlocksTest.java` covers the window and the refusals.
 7. A node that has applied no head serves no blocks. `JoinerResynchronizationTest.servesNoBlocksBeforeItHasAppliedAny` fails when the guard in `CHOAM.fetchBlocks` is removed.
 8. A forged flood does not stop a joiner. `JoinerResynchronizationTest.aFloodOfForgedBlocksDoesNotStopTheJoiner`, `appliesMoreBlocksThanTheQueueHolds` and `aFloodAtOneHeightDoesNotStopTheJoiner` cover it.
 9. A genesis is published only when every founder certifies the same block. `GenesisAssemblyTest.everyFounderPublishesTheSame` passes for equal founders, and `foundersWithOtherDataPublishNone` and `foundersOfTwoBuildsPublishNone` fail if founders with differing data or builds publish. `FoundersTest.genesisTransactionsDependOnTheirContentOnly` covers the determinism of the genesis data.
-10. A node does not form a genesis after a chain was reported. `CombinerFSMResynchronizationTest.formsGenesisWhenNoChainHasBeenSeen` and `neverFormsGenesisAfterAnAbandonedBootstrap` cover the gate with `membersAllowAGenesis` mocked.
+10. A node forms no genesis after a bootstrap that was abandoned. `CombinerFSMResynchronizationTest.neverFormsGenesisAfterAnAbandonedBootstrap` covers it, and `formsGenesisWhenNoChainHasBeenSeen` covers the case in which one is formed. Both replace `membersAllowAGenesis` with a mock.
 
 ### Upgrade effect
 
@@ -142,7 +142,7 @@ These figures come from the design and review notes for this work, made on the c
 
 A joiner joined a chain in which a block was made every 10 ms and gossiped every 5 ms. `JoinerResynchronizationTest.joinsWhileTheChainGrows` and `joinsWhileTheChainGrowsAndIsCollected` pass with this, and both fail when the climb is restored to its earlier unbounded form.
 
-A flood of 1000 forged blocks from one member did not stop a joiner (`aFloodOfForgedBlocksDoesNotStopTheJoiner`).
+A flood of 2000 forged blocks from one member did not stop a joiner (`aFloodOfForgedBlocksDoesNotStopTheJoiner`).
 
 Reverting `HashedBlock.java` to its parent made six of the tests named in invariant 1 fail, and the joins-despite tests passed both ways.
 

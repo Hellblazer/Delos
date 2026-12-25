@@ -46,7 +46,7 @@ Gossip does not use `bftSubset`: `BoundedEpidemicGossip` and `DhtReconciliationS
 
 A reconfiguration names every seat of its committee, and the committee keeps all of them. A seat whose member published no consensus key has no verifier: `Committee.validatorsOf` leaves it out of the validators, and `ViewContext.verifiersByPid` gives it a verifier that accepts nothing. Such a seat still counts in every threshold.
 
-The quorum of keys is `Committee.quorumOf(n) = n - (n - 1) / 3`, which is 3 of 4, 4 of 5, 5 of 7 and 6 of 8. `validatorsOf` throws when the keyed seats are fewer than that quorum, so no committee is formed. A view's assembly needs `max(majority, quorumOf(size))` keys (`ViewAssembly.required`). A certification counts only if more than the tolerance level of the node's context verify it (`Committee.validate`).
+The quorum of keys is `Committee.quorumOf(n) = n - (n - 1) / 3`, which is 3 of 4, 4 of 5, 5 of 7 and 6 of 8. `validatorsOf` throws when the keyed seats are fewer than that quorum, so no committee is formed. A view's assembly needs `max(majority, quorumOf(size))` keys (`ViewAssembly.required`). A block is accepted only if more certifications verify than the tolerance level of the node's context (`Committee.validate`).
 
 With `k` seats without keys, the committee tolerates `f - k` further faults. At `k = f`, one more failure halts production, and rotation with it, since rotation needs the committee. There is no re-selection: a selected member that does not return keeps its seat until a later rotation. Genesis needs all `n` founders. This margin is written into the javadoc of `quorumOf`, and the owner accepted it as built.
 
@@ -54,7 +54,7 @@ With `k` seats without keys, the committee tolerates `f - k` further faults. At 
 
 A joiner sends a `Join` that carries its view member and its consensus key. The next committee is assembled from the joins that verify (`ViewAssembly.join` and `validate`), and the joins it names are the seats of the `Reconfigure` block that the view change produces.
 
-When that reconfiguration executes, `ReconfigurationCoordinator` makes the node an `Associate` if it is among the validators and the joins pass `Dag.validate`. Otherwise it makes the node a `Client`. The node therefore takes its seat as soon as the reconfiguration that names it executes, and not before.
+When that reconfiguration executes, `ReconfigurationCoordinator` makes the node an `Associate` if it is among the validators and the joins pass `Dag.validate`. A node that is not a validator becomes a `Client`. If the number of joins fails `Dag.validate`, the reconfiguration fails and the old committee stays. The node therefore takes its seat as soon as the reconfiguration that names it executes, and not before.
 
 A node restored from a checkpoint takes part in assembling the next committee. `CHOAM.restoredCommitteeOf` passes the `Assemble` messages to a `Client` through `CommitteeSynchronizer.assemble`. Before that, such a node ignored the assembly until a reconfiguration had passed, so two restored seats could leave a committee without a quorum of keys (commit `b9148cd1`).
 
@@ -117,7 +117,7 @@ Assembling the next committee from the current members of the context instead of
 - `choam/src/main/java/com/hellblazer/delos/choam/support/Bootstrapper.java` (`sample`)
 - `choam/src/main/java/com/hellblazer/delos/choam/PendingViews.java`, `support/ImmutablePendingViews.java`
 - `leyden/src/main/java/com/hellblazer/delos/leyden/LeydenJar.java`, `thoth/src/main/java/com/hellblazer/delos/thoth/KerlDHT.java`, `thoth/src/main/java/com/hellblazer/delos/thoth/Maat.java`
-- Tests: `memberships/src/test/java/com/hellblazer/delos/context/SampleSpreadTest.java`, `StaticRingTest.java`; `choam/src/test/java/com/hellblazer/delos/choam/CommitteeValidationTest.java`, `CommitteeTest.java`, `DynamicTest.java`, `support/ViewAssemblyQuorumTest.java`
+- Tests: `memberships/src/test/java/com/hellblazer/delos/context/SampleSpreadTest.java`, `StaticRingTest.java`; `choam/src/test/java/com/hellblazer/delos/choam/CommitteeValidationTest.java`, `CommitteeTest.java`, `DynamicTest.java`, `ViewAssemblyQuorumTest.java`
 - Commits on this branch: `2ad7dc6a` (search the rings of a static context from the point asked for), `58aba876` (sample every ring of a live context), `b9148cd1` (let a node that has just joined take its seat), `c921367e` (execute an agreed reconfiguration whatever the state of the heap).
 - ADR-0004 (consensus design), ADR-0016 (joining and catching up).
 

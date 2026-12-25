@@ -29,9 +29,9 @@ The rest of the encoded event can be changed by anyone who passes it on without 
 3. A second inception for a known identifier is refused.
 4. An event that follows the current state is admitted.
 5. A rotation may follow an earlier event if only interactions come after that event. It then supersedes those interactions. This is recovery: the pre-committed next key outranks the key that signed them.
-6. Anything else conflicts with the log and is refused with `InvalidKeyEventException`.
+6. An event whose previous event is not in the log is reported as missing it. Anything else conflicts with the log and is refused with `InvalidKeyEventException`.
 
-An interaction supersedes nothing, and a rotation never supersedes a rotation. Of two conflicting events that rule 5 does not order, the one the log took first stays.
+An interaction supersedes nothing, and a rotation never supersedes a rotation.
 
 ### What is checked on every new event
 

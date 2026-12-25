@@ -46,7 +46,7 @@ A member keeps epoch `e`, with its `Adder` and `Dag`, while it holds `e`. That i
 
 Once its share of the end of `e` is published (`Creator.epochDone`), a member keeps making units of `e` for up to `Creator.LEVELS_PAST_LAST = 64` levels past `lastLevel()`. These units carry no data. A member still ordering `e` needs a quorum of parents to publish its own share, and this is how it gets them.
 
-A member which has left `e` has a round that follows the height that f+1 members have reached in the DAG (`Adder.follow`). A single member therefore moves the round at most one step past the honest members. Other members' units still advance the round as before.
+A member which has left `e` has a round that follows the height that f+1 members have reached in the DAG (`Adder.follow`). A single member therefore moves the round at most one step past the honest members.
 
 Preblocks of epoch `e+1` are held until every preblock of `e` has been delivered (`EpochOrder`). An epoch closed before all of its preblocks are ordered stops every epoch after it.
 
@@ -72,7 +72,7 @@ Or more than f members' first units of an epoch three or more ahead of the curre
 
 On halting, `Ethereal` calls the action set by `whenHalted`, once, with the epoch the member does not get past. The member then:
 
-stops producing preblocks of that epoch and of any after it, and logs an error (`HaltWatch`, in `choam`);
+logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordered here, no preblock of it or of a later epoch is produced. In the other case the member may still finish its current epoch, and goes no further;
 
 answers new transactions with `UNAVAILABLE` (`Producer.submit`), so a client tries again with another member or in the next view;
 
@@ -99,7 +99,7 @@ A change must keep these true.
 3. At most two epochs are held: the current one and the one before it.
 4. A member opens `e+1` only by its own first unit after finishing `e`, or by more than f verified first units of `e+1` from distinct, non-blacklisted creators.
 5. Preblocks of epoch `e` are delivered before any preblock of `e+1`.
-6. A halted member signals once, and produces no further preblock of the epoch that halted it.
+6. A halted member signals once. After an epoch that closed unordered it produces no preblock of that epoch or of a later one.
 7. A member which has left an epoch moves its round only to the (f+1)th highest height in the DAG.
 
 ## Tests that would fail if an invariant broke
@@ -110,7 +110,7 @@ Invariant 1: `WaitingPerCreatorTest` (`eachCreatorAdvancesOnlyOnItsOwnOutput`, `
 
 Invariant 2: `WaitingPerCreatorTest.aHeightOutputOutOfSequenceDoesNotSlideTheWindow`.
 
-Invariant 3: `EpochKeptLiveTest.tellsItsCallerWhenAnEpochIsDroppedUnfinished`, `EpochOrderTest.closingAFinishedEpochStopsNothing`.
+Invariant 3: `EpochKeptLiveTest.tellsItsCallerWhenAnEpochIsDroppedUnfinished`.
 
 Invariant 4: `EpochDealingsTest.fMembersDealingsOpenNothingAndOneMoreOpensTheEpoch`, `aBareAnnouncementOpensNoEpoch`, `oneMembersDealingWithAForgedProofOpensNoEpoch`, `theDealersOfOneEpochAreNotCountedForTheNext`, `aMemberWhichFinishesAnEpochOpensTheNextAlone`.
 
