@@ -88,6 +88,9 @@ public class View {
     // A round does not wait for longer than this, even if hardly any member answers
     private static final Duration LONGEST_ROUND = Duration.ofSeconds(5);
 
+    /** Rounds of the timers to wait for the votes that are missing, when they may decide the view change */
+    static final int MAX_UNDECIDED = 10;
+
     /**
      * A listener with more than this many notifications not yet delivered is logged as falling behind
      */
@@ -116,6 +119,8 @@ public class View {
     private final    Parameters                                  params;
     private final    ConcurrentMap<Digest, RoundScheduler.Timer> pendingRebuttals    = new ConcurrentSkipListMap<>();
     private final    RoundScheduler                              roundTimers;
+    /** How often in a row the end of the view change waited for votes that may decide it. Under the view change lock */
+    private          int                                         undecided = 0;
     private final    Set<Digest>                                 shunned             = new ConcurrentSkipListSet<>();
     // Written by gossip, scheduler and join threads, under the view change read lock, the write lock or neither
     final            Map<String, RoundScheduler.Timer>           timers              = new ConcurrentHashMap<>();
@@ -535,6 +540,12 @@ public class View {
         }
     }
 
+    /** @return the vote of the observer on the next view, or null if there is none here */
+    SignedViewChange observation(Digest observer) {
+        var svu = observations.get(observer);
+        return svu == null ? null : svu.viewChange;
+    }
+
     /**
      * Finalize the view change
      */
@@ -560,11 +571,22 @@ public class View {
                      viewManagement.observersList(), currentView(), node.getId());
             HashMultiset<Ballot> ballots = HashMultiset.create();
             observations.values().forEach(svu -> tally(svu, ballots));
-            viewManagement.clearVote();
             var max = ballots.entrySet()
                              .stream()
                              .max(Ordering.natural().onResultOf(Multiset.Entry::getCount))
                              .orElse(null);
+            // Another member may hold the votes that are missing here, and install the view they agree on. Voting again
+            // would let the rest agree on another one. Not forever, as an observer that is silent never votes
+            final var missing = viewManagement.observers().stream().filter(o -> !observations.containsKey(o)).count();
+            if (max != null && max.getCount() < majority && max.getCount() + missing >= majority
+                && ++undecided <= MAX_UNDECIDED) {
+                log.info("View consensus undecided: {} missing: {} required: {} for: {} on: {}", max.getCount(), missing,
+                         majority, currentView(), node.getId());
+                scheduleFinalizeViewChange(1);
+                return;
+            }
+            undecided = 0;
+            viewManagement.clearVote();
             if (max != null && max.getCount() >= majority) {
                 log.info("View consensus successful: {} required: {} cardinality: {} for: {} on: {}", max, majority,
                          viewManagement.cardinality(), currentView(), node.getId());
@@ -792,7 +814,7 @@ public class View {
             return false;
         }
         final var redirect = new NoteWrapper(gossip.getRedirect(), digestAlgo);
-        add(redirect);
+        addToCurrentView(redirect);
         processUpdates(gossip);
         log.debug("Redirected from: {} to: {} on ring: {} on: {}", member.getId(), redirect.getId(), ring,
                   node.getId());
@@ -1084,8 +1106,7 @@ public class View {
      */
     private boolean add(AccusationWrapper accusation, Participant accuser, Participant accused) {
         if (node.equals(accused)) {
-            node.clearAccusations();
-            node.nextNote();
+            node.rebut(accusation);
             return false;
         }
         if (!context.validRing(accusation.getRingNumber())) {
@@ -2064,6 +2085,17 @@ public class View {
             nextNote(currentView());
         }
 
+        /**
+         * Answer an accusation with a new note, that disables the ring the accuser watches this member on. One at a time,
+         * as a mask has to leave most rings enabled
+         */
+        synchronized void rebut(AccusationWrapper accusation) {
+            clearAccusations();
+            addAccusation(accusation);
+            nextNote();
+            clearAccusations();
+        }
+
         synchronized void nextNote(Digest view) {
             NoteWrapper current = note;
             long newEpoch = current == null ? 0 : note.getEpoch() + 1;
@@ -2232,10 +2264,13 @@ public class View {
          *
          * @param accusation
          */
-        void addAccusation(AccusationWrapper accusation) {
-            Integer ringNumber = accusation.getRingNumber();
-            if (accusation.getRingNumber() >= validAccusations.length) {
+        synchronized void addAccusation(AccusationWrapper accusation) {
+            var ringNumber = accusation.getRingNumber();
+            if (ringNumber < 0 || ringNumber >= context.getRingCount()) {
                 return;
+            }
+            if (ringNumber >= validAccusations.length) { // a larger view has more rings
+                validAccusations = Arrays.copyOf(validAccusations, context.getRingCount());
             }
             NoteWrapper n = getNote();
             if (n == null) {
@@ -2259,7 +2294,7 @@ public class View {
         /**
          * clear all accusations for the member
          */
-        void clearAccusations() {
+        synchronized void clearAccusations() {
             for (var acc : validAccusations) {
                 if (acc != null) {
                     log.trace("Clearing accusations for: {} context: {} on: {}", acc.getAccused(), getId(),
@@ -2271,7 +2306,8 @@ public class View {
         }
 
         AccusationWrapper getAccusation(int ring) {
-            return validAccusations[ring];
+            final var current = validAccusations;
+            return ring < current.length ? current[ring] : null;
         }
 
         Stream<AccusationWrapper> getAccusations() {
@@ -2291,8 +2327,10 @@ public class View {
             return current;
         }
 
-        void invalidateAccusationOnRing(int index) {
-            validAccusations[index] = null;
+        synchronized void invalidateAccusationOnRing(int index) {
+            if (index < validAccusations.length) {
+                validAccusations[index] = null;
+            }
             log.trace("Invalidating accusations context: {} ring: {} on: {}", getId(), index, node.getId());
         }
 
@@ -2306,13 +2344,10 @@ public class View {
         }
 
         boolean isAccusedOn(int index) {
-            if (index >= validAccusations.length) {
-                return false;
-            }
-            return validAccusations[index] != null;
+            return getAccusation(index) != null;
         }
 
-        void reset() {
+        synchronized void reset() {
             note = null;
             validAccusations = new AccusationWrapper[context.getRingCount()];
         }
