@@ -254,6 +254,7 @@ public class LeydenJar {
             if (existing == null || !existing.equals(digest)) {
                 bottled.put(hash, bound);
                 digests.put(hash, digest);
+                forgetPending(hash);
                 log.info("Add: <{}> on: {}", bound.getKey().toStringUtf8(), member.getId());
             }
         }

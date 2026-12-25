@@ -271,6 +271,30 @@ public class LeydenJarTest {
     }
 
     /**
+     * A report of an earlier value, counted before a newer one arrived, is not half of the agreement to restore it
+     */
+    @Test
+    public void aNewerValueDropsWhatWasCountedForAnEarlierOne() throws Exception {
+        for (var replicated : List.of(false, true)) {
+            var key = key("changed-" + replicated);
+            var earlier = binding(key, "earlier").getBound();
+            var newer = binding(key, "newer");
+            var holders = holders(key);
+            var jar = dhts.get(holders.getFirst());
+            replicate(jar, earlier, holders.get(1));
+            if (replicated) {
+                replicate(jar, newer.getBound(), holders.get(1));
+                replicate(jar, newer.getBound(), holders.get(2));
+            } else {
+                ((BinderService) field(jar, "borders")).bind(newer, holders.getFirst().getId());
+            }
+            replicate(jar, earlier, holders.get(2));
+            assertEquals(newer.getBound(),
+                         ((Map<?, ?>) field(jar, "bottled")).get(DigestAlgorithm.DEFAULT.digest(key.getKey())));
+        }
+    }
+
+    /**
      * A holder that a binding did not reach gets it from the others, and gets only what it holds and lacks
      */
     @Test

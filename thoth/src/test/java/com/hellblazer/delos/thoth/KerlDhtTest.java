@@ -9,6 +9,7 @@ package com.hellblazer.delos.thoth;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
@@ -73,6 +74,8 @@ public class KerlDhtTest extends AbstractDhtTest {
         name = name(interaction);
         assertEquals(name, name(interaction(interaction, sig -> sig.setSequenceNumber(42))));
         assertNotEquals(name, name(interaction(interaction, sig -> sig.setSignatures(0, forged()))));
+        assertNotEquals(name, name(interaction(interaction, sig -> sig.setCode(
+        SignatureAlgorithm.ED_448.signatureCode()))));
     }
 
     private static Object name(KeyEvent_ event) {

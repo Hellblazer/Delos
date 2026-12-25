@@ -19,6 +19,7 @@ import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.byzantine.ByzantineIntelligenceCoordinator;
@@ -72,7 +73,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.PrintStream;
-import java.nio.ByteBuffer;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -84,7 +84,6 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
 import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
@@ -715,7 +714,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
      */
     static Object nameOf(KeyEvent_ event, DigestAlgorithm algorithm) {
         record Name(EventCoordinates coordinates, EventCoordinates previous, Digest digest,
-                    List<ByteBuffer> signature) {
+                    Sig signature) {
         }
         try {
             var e = ProtobufEventFactory.from(event);
@@ -728,9 +727,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             && signature.getBytes().length <= establishment.getKeys().size() && new Verifier.DefaultVerifier(
             establishment.getKeys()).verify(establishment.getSigningThreshold(), signature, e.getSignedBytes());
             return new Name(e.getCoordinates(), e.getPrevious(), e.hash(algorithm),
-                            good ? List.of() : Stream.of(signature.getBytes())
-                                                     .map(b -> ByteBuffer.wrap(b == null ? new byte[0] : b))
-                                                     .toList());
+                            good ? null : signature.toSig().toBuilder().clearSequenceNumber().build());
         } catch (RuntimeException e) {
             log.debug("Unreadable event", e);
             return event;

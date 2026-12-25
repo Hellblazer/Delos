@@ -26,6 +26,8 @@ import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
+import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import liquibase.Liquibase;
 import liquibase.database.core.H2Database;
 import liquibase.resource.ClassLoaderResourceAccessor;
@@ -47,6 +49,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -486,12 +489,18 @@ public class KerlForkTest {
 
     @Test
     public void refusedRotationKeepsTheKeys() {
+        refusedRotationKeepsTheKeys(event -> new InvalidKeyEventException("refused"));
+        refusedRotationKeepsTheKeys(UnmetSigningThresholdException::new);
+        refusedRotationKeepsTheKeys(UnmetWitnessThresholdException::new);
+    }
+
+    private void refusedRotationKeepsTheKeys(Function<KeyEvent, RuntimeException> refusal) {
         var refuse = new AtomicBoolean();
         var kerl = new MemKERL(DigestAlgorithm.DEFAULT) {
             @Override
             public KeyState append(KeyEvent event) {
                 if (refuse.get()) {
-                    throw new InvalidKeyEventException("refused");
+                    throw refusal.apply(event);
                 }
                 return super.append(event);
             }
@@ -500,8 +509,8 @@ public class KerlForkTest {
         var identifier = stereotomy.newIdentifier();
 
         refuse.set(true);
-        assertThrows(InvalidKeyEventException.class, identifier::rotate);
-        assertThrows(InvalidKeyEventException.class,
+        assertThrows(RuntimeException.class, identifier::rotate);
+        assertThrows(RuntimeException.class,
                      () -> stereotomy.controlOf(identifier.getIdentifier()).rotate());
         refuse.set(false);
 
