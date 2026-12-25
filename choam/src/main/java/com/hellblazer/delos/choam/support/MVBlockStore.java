@@ -61,8 +61,11 @@ public class MVBlockStore implements BlockStore {
      */
     public MVBlockStore(DigestAlgorithm digestAlgorithm, MVStore store) {
         this.digestAlgorithm = digestAlgorithm;
-        hashes = store.openMap(HASHES, new MVMap.Builder<ULong, Digest>().valueType(new DigestType()));
+        // Opened first, for the sake of a commit by another thread. Such a commit takes the maps one at a time, in the
+        // order of their ids, while a put goes on. With BLOCKS taken before the maps that a put writes ahead of it, a
+        // commit that holds a block has all of that block.
         blocks = store.openMap(BLOCKS);
+        hashes = store.openMap(HASHES, new MVMap.Builder<ULong, Digest>().valueType(new DigestType()));
         hashToHeight = store.openMap(HASH_TO_HEIGHT, new MVMap.Builder<Digest, ULong>().keyType(new DigestType()));
         certifications = store.openMap(CERTIFICATIONS);
         viewChain = store.openMap(VIEW_CHAIN);
@@ -290,9 +293,9 @@ public class MVBlockStore implements BlockStore {
     @Override
     public ULong lastViewChainFrom(ULong height) {
         ULong last = height;
-        ULong next = viewChain.get(height);
+        ULong next = inViewChain(height) ? viewChain.get(height) : null;
         while (next != null && next.compareTo(ULong.valueOf(0)) >= 0) {
-            if (!viewChain.containsKey(next)) {
+            if (!inViewChain(next)) {
                 return last;
             }
             last = next;
@@ -310,8 +313,8 @@ public class MVBlockStore implements BlockStore {
             Certifications certs = Certifications.newBuilder()
                                                  .addAllCerts(cb.certifiedBlock.getCertificationsList())
                                                  .build();
-            put(cb.hash, cb.block);
             certifications.put(cb.height(), certs.toByteArray());
+            put(cb.hash, cb.block);
         });
     }
 
@@ -433,20 +436,6 @@ public class MVBlockStore implements BlockStore {
      */
     @Override
     public void validateCheckpointChain(ULong from) throws IllegalStateException {
-        // Wrap validation in transactional context to prevent race conditions
-        // with concurrent block modifications. This ensures all getBlock() calls
-        // see a consistent snapshot of the store state.
-        transactionally(() -> {
-            validateCheckpointChainTransactional(from);
-        });
-    }
-
-    /**
-     * Internal method that performs checkpoint chain validation within a transactional context.
-     * This ensures atomic reads of checkpoint blocks, preventing race conditions where
-     * concurrent modifications could cause spurious validation failures.
-     */
-    private void validateCheckpointChainTransactional(ULong from) throws IllegalStateException {
         HashedBlock current = getBlock(from);
         if (current == null) {
             throw new IllegalStateException(
@@ -494,8 +483,8 @@ public class MVBlockStore implements BlockStore {
                     String.format("Invalid checkpoint chain from: %s - prior checkpoint hash mismatch at height %s: expected %s, found %s",
                                   from, priorCheckpointHeight, priorCheckpointHash, priorCheckpoint.hash));
                 }
-                // Continue validation recursively for available checkpoints (within same transaction)
-                validateCheckpointChainTransactional(lastCheckpointHeight);
+                // Continue validation recursively for available checkpoints
+                validateCheckpointChain(lastCheckpointHeight);
             }
         }
 
@@ -514,7 +503,7 @@ public class MVBlockStore implements BlockStore {
 
             {
                 next = from;
-                if (!viewChain.containsKey(from)) {
+                if (!inViewChain(from)) {
                     next = null;
                 }
             }
@@ -534,7 +523,7 @@ public class MVBlockStore implements BlockStore {
                     next = null;
                 } else if (next.compareTo(to) >= 0) {
                     next = viewChain.get(next);
-                    if (!viewChain.containsKey(next)) {
+                    if (!inViewChain(next)) {
                         next = null;
                     }
                 } else {
@@ -579,13 +568,18 @@ public class MVBlockStore implements BlockStore {
             }
             certifications.remove(block);
             var digest = hashes.remove(block);
-            hashToHeight.remove(digest);
+            if (digest != null) {
+                hashToHeight.remove(digest);
+            }
         });
     }
 
+    /*
+     * MVStore commits by itself too, between any two of these writes, and a member starts from what was last committed.
+     * The block is written last, so that no commit holds it without the rest of what is known of it.
+     */
     private void put(Digest hash, Block block) {
         ULong height = height(block);
-        blocks.put(height, block.toByteArray());
         hashes.put(height, hash);
         hashToHeight.put(hash, height);
         if (block.hasReconfigure() || block.hasGenesis()) {
@@ -595,6 +589,15 @@ public class MVBlockStore implements BlockStore {
         } else {
             log.trace("insert: {}:{}", height, hash);
         }
+        blocks.put(height, block.toByteArray());
+    }
+
+    /**
+     * Whether the view chain holds the block at the height. A put writes the entry ahead of the block, so there can be an
+     * entry without one.
+     */
+    private boolean inViewChain(ULong height) {
+        return viewChain.containsKey(height) && blocks.containsKey(height);
     }
 
     @Override
@@ -639,24 +642,23 @@ public class MVBlockStore implements BlockStore {
         blocks.store.sync();
     }
 
+    /*
+     * Do the writes and commit them. Nothing is rolled back when they fail: a rollback takes the store back to its last
+     * commit, and with it what other threads have written since, such as the certifications of a block that one of them
+     * is putting. What a failed action leaves is what a commit in the middle of it leaves, which is allowed for anyway.
+     */
     private <T> T transactionally(Callable<T> action) throws ExecutionException {
         try {
             T result = action.call();
             blocks.store.commit();
             return result;
         } catch (Throwable t) {
-            blocks.store.rollback();
             throw new ExecutionException(t);
         }
     }
 
     private void transactionally(Runnable action) {
-        try {
-            action.run();
-            blocks.store.commit();
-        } catch (Exception t) {
-            blocks.store.rollback();
-            throw t;
-        }
+        action.run();
+        blocks.store.commit();
     }
 }

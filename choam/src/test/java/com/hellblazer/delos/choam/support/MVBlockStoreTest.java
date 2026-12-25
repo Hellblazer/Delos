@@ -12,14 +12,19 @@ import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.proto.Sig;
+import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVStore;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -56,6 +61,91 @@ public class MVBlockStoreTest {
         if (mvStore != null) {
             mvStore.close();
         }
+    }
+
+    // ============ Commits in the middle of a write ============
+
+    /**
+     * A commit by another thread takes the maps one at a time while a put goes on, so what it holds is not the store as
+     * it was at any one moment
+     */
+    @Test
+    public void aCommitByAnotherThreadHoldsOnlyWholeBlocks(@TempDir File directory) throws Exception {
+        var file = new MVStore.Builder().fileName(new File(directory, "blocks").getPath()).open();
+        var written = new MVBlockStore(digestAlgorithm, file);
+        MVMap<ULong, byte[]> blocks = file.openMap("BLOCKS");
+        MVMap<ULong, byte[]> certifications = file.openMap("CERTIFICATIONS");
+        MVMap<ULong, Digest> hashes = file.openMap("HASHES");
+        // too narrow a chance to be met below: the maps next to BLOCKS are taken only an instant apart
+        for (var other : List.of("HASHES", "HASH_TO_HEIGHT", "CERTIFICATIONS", "VIEW_CHAIN")) {
+            assertTrue(blocks.getId() < file.openMap(other).getId(), "BLOCKS is taken after " + other);
+        }
+        var stop = new AtomicBoolean();
+        var writer = Thread.ofPlatform().start(() -> {
+            for (int height = 1; !stop.get(); height++) {
+                written.put(new HashedCertifiedBlock(digestAlgorithm, createCertifiedBlock(height, createBlockBytes(
+                height, height))));
+            }
+        });
+        int commits = 0;
+        try {
+            var deadline = System.nanoTime() + 3_000_000_000L;
+            while (commits < 5_000 && System.nanoTime() < deadline) {
+                var pinned = file.registerVersionUsage();
+                try {
+                    var version = file.commit();
+                    if (version < 0) {
+                        continue;
+                    }
+                    commits++;
+                    var last = blocks.openVersion(version - 1).lastKey();
+                    if (last != null) {
+                        assertTrue(certifications.openVersion(version - 1).containsKey(last),
+                                   "commit " + commits + " holds block " + last + " without certifications");
+                        assertTrue(hashes.openVersion(version - 1).containsKey(last),
+                                   "commit " + commits + " holds block " + last + " without its hash");
+                    }
+                } finally {
+                    file.deregisterVersionUsage(pinned);
+                }
+            }
+        } finally {
+            stop.set(true);
+            writer.join();
+            file.close();
+        }
+        assertTrue(commits > 100, "commits: " + commits);
+    }
+
+    /** Such a commit can hold the removal of a hash and not that of its block */
+    @Test
+    public void aBlockWithoutItsHashIsCollected() {
+        store(1, 4, 16);
+        mvStore.openMap("HASHES").remove(ULong.valueOf(2));
+
+        store.gcFrom(ULong.valueOf(4), ULong.valueOf(1));
+
+        assertFalse(store.containsBlock(ULong.valueOf(2)));
+        assertFalse(store.containsBlock(ULong.valueOf(3)));
+    }
+
+    /** A commit in the middle of a put can hold the view chain entry of a block, and not the block */
+    @Test
+    public void aViewChainEntryWithoutItsBlockIsNoPartOfTheChain() {
+        reconfiguration(0, 0);
+        reconfiguration(3, 2);
+        mvStore.<ULong, ULong>openMap("VIEW_CHAIN").put(ULong.valueOf(2), ULong.valueOf(0));
+
+        assertFalse(store.completeFrom(ULong.valueOf(3)));
+        assertEquals(ULong.valueOf(3), store.lastViewChainFrom(ULong.valueOf(3)));
+        assertEquals(ULong.valueOf(2), store.lastViewChainFrom(ULong.valueOf(2)));
+        assertEquals(List.of(3L), viewChain(3));
+        assertEquals(List.of(), viewChain(2));
+
+        reconfiguration(2, 0);
+
+        assertTrue(store.completeFrom(ULong.valueOf(3)));
+        assertEquals(List.of(3L, 2L, 0L), viewChain(3));
     }
 
     // ============ Tests for getBlockBits ============
@@ -298,6 +388,20 @@ public class MVBlockStoreTest {
                              .build();
             store.put(new HashedCertifiedBlock(digestAlgorithm, CertifiedBlock.newBuilder().setBlock(block).build()));
         }
+    }
+
+    private void reconfiguration(int height, int lastReconfig) {
+        var block = Block.newBuilder()
+                         .setHeader(Header.newBuilder().setHeight(height).setLastReconfig(lastReconfig))
+                         .setReconfigure(Reconfigure.getDefaultInstance())
+                         .build();
+        store.put(new HashedCertifiedBlock(digestAlgorithm, CertifiedBlock.newBuilder().setBlock(block).build()));
+    }
+
+    private List<Long> viewChain(int from) {
+        var heights = new ArrayList<Long>();
+        store.viewChainFrom(ULong.valueOf(from), ULong.valueOf(0)).forEachRemaining(h -> heights.add(h.longValue()));
+        return heights;
     }
 
     private List<Long> fetched(int from, int to, boolean lowestFirst) {
