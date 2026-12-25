@@ -523,6 +523,18 @@ public class View {
         return viewManagement.currentView();
     }
 
+    /** A view change that fails is given up, and the next one scheduled. Otherwise there would never be another */
+    private void recovering(Runnable finalization) {
+        try {
+            finalization.run();
+        } catch (RuntimeException | AssertionError e) {
+            log.error("Unable to finalize the change of view: {} on: {}", currentView(), node.getId(), e);
+            viewManagement.clearVote();
+            observations.clear();
+            scheduleViewChange();
+        }
+    }
+
     /**
      * Finalize the view change
      */
@@ -532,7 +544,7 @@ public class View {
         }
         // Capture InstallResult from inside lock for post-lock completion
         var installResult = new AtomicReference<ViewManagement.InstallResult>();
-        viewChange(() -> {
+        viewChange(() -> recovering(() -> {
             removeTimer(View.FINALIZE_VIEW_CHANGE);
             final var supermajority = context.getRingCount() * 3 / 4;
             final var majority = context.size() == 1 ? 1 : supermajority;
@@ -576,7 +588,7 @@ public class View {
                     scheduleViewChange();
                 }
             }
-        });
+        }));
 
         // Complete the installation outside the write lock
         // This allows join callbacks to execute without blocking consensus
@@ -924,8 +936,9 @@ public class View {
         return roundTimers.get();
     }
 
+    /** The ids of a view's members are combined into the id of the view, so they are all of its algorithm */
     boolean validate(SelfAddressingIdentifier identifier) {
-        return validation.validate(identifier);
+        return identifier.getDigest().getAlgorithm() == digestAlgo && validation.validate(identifier);
     }
 
     void viewChange(Runnable r) {
@@ -1165,7 +1178,7 @@ public class View {
      *
      * @param observation
      */
-    private boolean add(SignedViewChange observation) {
+    boolean add(SignedViewChange observation) {
         var svu = new SVU(observation, digestAlgo);
         var highWater = viewManagement.highWater(svu.observer);
         if (highWater == null) {
@@ -1191,6 +1204,10 @@ public class View {
         }
         final var signature = JohnHancock.from(observation.getSignature());
         if (!member.verify(signature, observation.getChange().toByteString())) {
+            return false;
+        }
+        if (!namesMembers(observation.getChange())) {
+            log.warn("Malformed view change: {} from: {} on: {}", inView, svu.observer, node.getId());
             return false;
         }
         return observations.compute(svu.observer, (d, cur) -> {
@@ -1230,7 +1247,7 @@ public class View {
             return false;
         }
 
-        if (!validation.validate(note.getIdentifier())) {
+        if (!validate(note.getIdentifier())) {
             log.trace("Invalid join note from {} on: {}", note.getId(), node.getId());
             return false;
         }
@@ -1736,6 +1753,21 @@ public class View {
     private Update response(Gossip gossip) {
         processUpdates(gossip);
         return updatesForDigests(gossip);
+    }
+
+    /**
+     * Whether what joins and leaves can be the ids of members. The votes are counted together, where one that cannot be
+     * read would void them all
+     */
+    private boolean namesMembers(com.hellblazer.delos.fireflies.proto.ViewChange change) {
+        try {
+            return Stream.concat(change.getJoinsList().stream(), change.getLeavesList().stream())
+                         .map(Digest::from)
+                         .allMatch(id -> id.getAlgorithm() == digestAlgo);
+        } catch (RuntimeException e) {
+            log.debug("Not the id of a member on: {}", node.getId(), e);
+            return false;
+        }
     }
 
     private void tally(SVU svu, HashMultiset<Ballot> ballots) {

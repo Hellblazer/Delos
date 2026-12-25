@@ -20,6 +20,7 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.Verifiers;
+import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import io.grpc.Status;
@@ -59,6 +60,7 @@ public class SignatureAdmissionTest {
     private       Router                           comms;
     private       Router                           gateway;
     private       View                             view;
+    private       StereotomyImpl                   stereotomy;
 
     @AfterEach
     public void after() {
@@ -73,7 +75,7 @@ public class SignatureAdmissionTest {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
-        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
         for (int i = 0; i < CARDINALITY; i++) {
             members.add(new ControlledIdentifierMember(stereotomy.newIdentifier()));
         }
@@ -249,6 +251,70 @@ public class SignatureAdmissionTest {
         assertEquals(2, checked);
 
         assertTrue(view.addJoin(note(joiner, joiner)), "a refused join must not be left pending");
+    }
+
+    /** The id of a view combines those of its members, which takes ids of one algorithm */
+    @Test
+    public void aJoinerWithAnIdOfAnotherAlgorithmIsRefused() throws Exception {
+        start();
+        var spec = IdentifierSpecification.newBuilder().setSelfAddressingDigestAlgorithm(DigestAlgorithm.BLAKE3_256);
+        var joiner = new ControlledIdentifierMember(stereotomy.newIdentifier(spec));
+        assertNotEquals(DigestAlgorithm.DEFAULT, joiner.getId().getAlgorithm());
+        var join = Join.newBuilder().setView(view.currentView().toDigeste()).setNote(note(joiner, joiner)).build();
+
+        assertFalse(view.addJoin(join.getNote()));
+        var refused = assertThrows(StatusRuntimeException.class,
+                                   () -> view.new Service().enjoin(join, members.getFirst().getId()));
+        assertEquals("Invalid identifier", refused.getStatus().getDescription());
+        var failure = assertThrows(ExecutionException.class,
+                                   () -> join(join, joiner.getId()).get(10, TimeUnit.SECONDS));
+        assertEquals("Invalid identifier",
+                     assertInstanceOf(StatusRuntimeException.class, failure.getCause()).getStatus().getDescription());
+    }
+
+    @Test
+    public void anObservationThatDoesNotNameMembersIsRefused() throws Exception {
+        start();
+        var good = DigestAlgorithm.DEFAULT.digest("a member").toDigeste();
+        var tooLong = good.toBuilder().addHash(1).build();
+        var foreign = DigestAlgorithm.BLAKE3_256.digest("a member").toDigeste();
+        var unknown = good.toBuilder().setType(99).build();
+        for (var bad : List.of(tooLong, foreign, unknown)) {
+            assertFalse(view.add(observed(ViewChange.newBuilder().addJoins(good).addJoins(bad))));
+            assertFalse(view.add(observed(ViewChange.newBuilder().addLeaves(good).addLeaves(bad))));
+        }
+        assertTrue(view.add(observed(ViewChange.newBuilder().addJoins(good).addLeaves(good))));
+    }
+
+    @Test
+    public void aViewChangeThatFailsIsFollowedByAnother() throws Exception {
+        start();
+        var unknown = DigestAlgorithm.DEFAULT.digest("a member").toDigeste().toBuilder().setType(99);
+        view.initiate(observed(ViewChange.newBuilder().addJoins(unknown)));
+        assertTrue(view.hasOngoingViewChange());
+
+        view.finalizeViewChange();
+
+        assertFalse(view.hasOngoingViewChange());
+        assertTrue(view.isViewChangeScheduledOrOngoing(), "no further change of view is scheduled");
+    }
+
+    private SignedViewChange observed(ViewChange.Builder change) {
+        var node = members.getFirst();
+        var observation = change.setObserver(node.getId().toDigeste())
+                                .setCurrent(view.currentView().toDigeste())
+                                .setAttempt(1000)
+                                .build();
+        return SignedViewChange.newBuilder()
+                               .setChange(observation)
+                               .setSignature(node.sign(observation.toByteString()).toSig())
+                               .build();
+    }
+
+    private void start() throws InterruptedException {
+        var started = new CountDownLatch(1);
+        view.start(started::countDown, Duration.ofMillis(50), List.of());
+        assertTrue(started.await(30, TimeUnit.SECONDS));
     }
 
     private CompletableFuture<JoinResponse> join(Join join, Digest from) {
