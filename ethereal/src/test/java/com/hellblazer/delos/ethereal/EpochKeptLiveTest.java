@@ -75,7 +75,8 @@ public class EpochKeptLiveTest {
 
     @Test
     public void tellsItsCallerWhenAnEpochIsDroppedUnfinished() throws Exception {
-        var member = inEpochOne();
+        var member = new Member(0, 2);
+        member.ethereal.processor().updateFrom(carrying(member.config, 1, List.copyOf(dealings(members, 1, 2, 3))));
         var halted = new ArrayList<Integer>();
         member.ethereal.whenHalted(halted::add);
         assertEquals(List.of(), halted);
@@ -208,6 +209,85 @@ public class EpochKeptLiveTest {
         assertTrue(late.saidLast.contains(lastOfTheEpoch), "the last preblock of epoch 0 does not say so: " + late.saidLast);
     }
 
+    /** The others open an epoch only after so many more that they still hold the first which this member lacks */
+    @Test
+    public void aMemberCutOffForEpochsGetsAllOfThem() throws Exception {
+        var all = cutOffUntil(5, 4);
+        var late = all.get(3);
+        var halted = new CopyOnWriteArrayList<Integer>();
+        late.ethereal.whenHalted(halted::add);
+        var has = all.get(0).out.size();
+
+        for (var i = 0; i < 300 && late.out.size() < has; i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+
+        assertEquals(List.of(), halted);
+        assertTrue(late.out.size() >= has, "has: " + late.out.size() + " of: " + has);
+        assertEquals(all.get(0).out.subList(0, has), late.out.subList(0, has));
+        // and it is one of them again: with another gone the three go on
+        var three = List.of(all.get(0), all.get(1), late);
+        var before = late.creatorEpoch();
+        for (var i = 0; i < 300 && late.creatorEpoch() < before + 2; i++) {
+            rounds(three, null, 1, new AtomicInteger());
+        }
+        assertTrue(late.creatorEpoch() >= before + 2, "they do not go on without the fourth");
+        var common = Math.min(all.get(0).out.size(), late.out.size());
+        assertEquals(all.get(0).out.subList(0, common), late.out.subList(0, common));
+    }
+
+    /** What it lacks is gone. It is told so, and takes part from the epoch it can get */
+    @Test
+    public void aMemberCutOffForTooManyEpochsIsTold() throws Exception {
+        var all = cutOffUntil(3, 4);
+        var late = all.get(3);
+        var halted = new CopyOnWriteArrayList<Integer>();
+        late.ethereal.whenHalted(halted::add);
+        var had = List.copyOf(late.out);
+
+        for (var i = 0; i < 100 && halted.isEmpty(); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+
+        assertEquals(List.of(0), halted);
+        assertEquals(had, late.out);
+    }
+
+    @Test
+    public void gossipNamesTheNewestAndTheUnfinishedOnly() throws Exception {
+        var all = cutOffUntil(5, 4);
+
+        assertEquals(List.of(3, 4), named(all.get(0)));
+        assertEquals(Set.of(0, 1, 2, 3, 4), ((Map<?, ?>) field(Ethereal.class, all.get(0).ethereal, "epochs")).keySet());
+        assertEquals(List.of(0), named(all.get(3)));
+    }
+
+    private static List<Integer> named(Member member) {
+        return member.ethereal.processor()
+                              .gossip(DigestAlgorithm.DEFAULT.getOrigin())
+                              .getHavesList()
+                              .stream()
+                              .map(Have::getEpoch)
+                              .sorted()
+                              .toList();
+    }
+
+    /** Four members, of which the last hears nothing after a few rounds until the others all have opened the epoch */
+    private List<Member> cutOffUntil(int held, int epoch) throws Exception {
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid, held));
+        }
+        rounds(all, null, 2, new AtomicInteger());
+        var others = all.subList(0, 3);
+        for (var i = 0; i < 300 && others.stream().anyMatch(m -> !m.out.contains("begins|" + epoch)); i++) {
+            rounds(others, null, 1, new AtomicInteger());
+        }
+        assertTrue(others.stream().allMatch(m -> m.opened.getLast() == epoch), "setup: " + others.getFirst().opened);
+        assertEquals(List.of(0), all.get(3).opened);
+        return all;
+    }
+
     /** What a member had to say in an epoch is either output, by every member the same, or it is told that it is lost */
     @Test
     public void tellsWhatAnEpochEndedWithout() throws Exception {
@@ -267,11 +347,16 @@ public class EpochKeptLiveTest {
         final List<Integer> saidLast = new CopyOnWriteArrayList<>(); // indexes of preblocks which said they are the last
 
         Member(int pid) {
+            this(pid, 5);
+        }
+
+        Member(int pid, int epochsHeld) {
             config = Config.newBuilder()
                            .setnProc((short) 4)
                            .setPid((short) pid)
                            .setEpochLength(11)
                            .setNumberOfEpochs(-1)
+                           .setEpochsHeld(epochsHeld)
                            .setConsumerThreadCount(1)
                            .setSigner(members.get(pid))
                            .build();

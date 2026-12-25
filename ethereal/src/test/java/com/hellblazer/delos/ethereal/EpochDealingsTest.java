@@ -284,8 +284,8 @@ public class EpochDealingsTest {
     }
 
     /**
-     * A member three or more epochs behind can never open the next: no peer holds it. An epoch number is not evidence,
-     * f+1 signed dealings of such epochs are
+     * Members which hold three epochs and have opened the fourth no longer hold the first. An epoch number is not
+     * evidence, f+1 signed dealings of such epochs are
      */
     @ParameterizedTest
     @ValueSource(ints = { 4, 7 })
@@ -312,7 +312,7 @@ public class EpochDealingsTest {
         assertEquals(List.of(0), node.opened);
     }
 
-    /** Peers two epochs on still hold the next one, so it can still be had */
+    /** Peers two epochs on still hold the one this member is in, so it can still be had */
     @ParameterizedTest
     @ValueSource(ints = { 4, 7 })
     public void dealingsTwoEpochsOnTellNothing(int size) throws Exception {
@@ -330,7 +330,7 @@ public class EpochDealingsTest {
 
     @ParameterizedTest
     @ValueSource(ints = { 4, 7 })
-    public void farDealersAreForgottenWhenThisMemberMovesOn(int size) throws Exception {
+    public void farDealersAreForgottenWhenThisMemberHasTheEpoch(int size) throws Exception {
         var node = new Node(size, 0);
         var told = new ArrayList<Integer>();
         node.ethereal.whenHalted(told::add);
@@ -338,10 +338,22 @@ public class EpochDealingsTest {
             .updateFrom(carrying(node.config, 3,
                                  dealings(node.members, 3, IntStream.rangeClosed(1, node.f()).toArray())));
 
-        node.finishEpoch(0);
+        // all of epoch 0 is ordered: the first it lacks is epoch 1, which who has opened epoch 3 still holds
+        var order = Ethereal.class.getDeclaredField("order");
+        order.setAccessible(true);
+        var lacking = EpochOrder.class.getDeclaredField("epoch");
+        lacking.setAccessible(true);
+        lacking.set(order.get(node.ethereal), 1);
         node.processor().updateFrom(carrying(node.config, 4, dealings(node.members, 4, node.f() + 1)));
 
         assertEquals(List.of(), told);
+
+        node.processor()
+            .updateFrom(carrying(node.config, 4,
+                                 dealings(node.members, 4,
+                                          IntStream.rangeClosed(node.f() + 2, 2 * node.f() + 1).toArray())));
+
+        assertEquals(List.of(0), told);
     }
 
     /**
@@ -403,8 +415,7 @@ public class EpochDealingsTest {
             return !told.isEmpty();
         }, "the member left behind was not told");
 
-        assertEquals(List.of(0), told);
-        assertEquals(List.of(0), cut.opened);
+        assertEquals(List.of(0), told); // whether or not it has opened the next by then, which the others hold
     }
 
     @ParameterizedTest
@@ -549,6 +560,7 @@ public class EpochDealingsTest {
             config = Config.newBuilder()
                            .setnProc((short) size)
                            .setPid((short) pid)
+                           .setEpochsHeld(3)
                            .setSigner(members.get(pid))
                            .build();
             verifiers = members.stream()
