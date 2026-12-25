@@ -161,7 +161,7 @@ public class JoinerResynchronizationTest {
         var committee = new CommitteeStateHolder();
         committee.setCommittee(mock(Committee.class));
         dispatcher = new BlockDispatcher(committee, chainState, memberParams.runtime(), checkpoints, memberStore, log,
-                                         () -> {}, () -> {}, (_, _) -> {}, (_, _) -> {}, _ -> {});
+                                         () -> {}, () -> {}, (_, _) -> {}, (_, _) -> {}, _ -> {}, () -> {});
         recovery = new RecoveryCoordinator(chainState, checkpoints, memberStore, memberParams.runtime(), null, null,
                                            null, log, DigestAlgorithm.DEFAULT, null);
         chainState.setGenesis(chain.genesis().getLastBlock());

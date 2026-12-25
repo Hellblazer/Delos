@@ -21,12 +21,14 @@ import java.util.concurrent.CompletableFuture;
  */
 @FunctionalInterface
 public interface TransactionExecutor {
+    /** Throws if this executor cannot go on from its state. The member then stops, as it does if endBlock throws */
     default void beginBlock(ULong height, Digest hash) {
     }
 
     default void endBlock(ULong height, Digest hash) {
     }
 
+    /** What this throws is logged, and the block goes on. An executor that has lost its state refuses to end the block */
     @SuppressWarnings("rawtypes")
     void execute(int index, Digest hash, Transaction tx, CompletableFuture onComplete);
 

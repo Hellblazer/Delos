@@ -11,6 +11,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -202,7 +203,7 @@ public class FunctionWhitelist {
             throw new SQLException("SQL statement cannot be null or empty");
         }
 
-        String sqlUpper = sql.toUpperCase();
+        String sqlUpper = sql.toUpperCase(Locale.ROOT);
 
         // Check for forbidden functions that may not have parentheses
         for (String forbiddenFunc : FORBIDDEN_FUNCTIONS) {
@@ -238,7 +239,7 @@ public class FunctionWhitelist {
         // Extract all function calls (with parentheses) from SQL
         Matcher matcher = FUNCTION_PATTERN.matcher(sql);
         while (matcher.find()) {
-            String functionName = matcher.group(1).toUpperCase();
+            String functionName = matcher.group(1).toUpperCase(Locale.ROOT);
             int position = matcher.start();
 
             // Skip SQL keywords that look like functions but aren't
@@ -419,7 +420,7 @@ public class FunctionWhitelist {
             var matcher = TOKEN.matcher(sql);
             var end = -1;
             while (matcher.find()) {
-                var token = matcher.group().toUpperCase();
+                var token = matcher.group().toUpperCase(Locale.ROOT);
                 var comment = matcher.start() == end && (token.equals("-") && last().equals("-") || (
                 token.equals("*") || token.equals("/")) && last().equals("/"));
                 if (comment || last().equals(";") || token.contains("$$") || token.equals("`") || token.equals("'")

@@ -28,13 +28,10 @@ import com.hellblazer.delos.state.liquibase.*;
 import com.hellblazer.delos.state.proto.Statement;
 import com.hellblazer.delos.state.proto.*;
 import com.hellblazer.delos.utils.Entropy;
-import com.hellblazer.delos.utils.Utils;
 import deterministic.org.h2.api.ErrorCode;
 import deterministic.org.h2.engine.ReadOnlySession;
 import deterministic.org.h2.engine.SessionLocal;
 import deterministic.org.h2.jdbc.JdbcConnection;
-import deterministic.org.h2.jdbc.JdbcSQLNonTransientConnectionException;
-import deterministic.org.h2.jdbc.JdbcSQLNonTransientException;
 import deterministic.org.h2.message.DbException;
 import deterministic.org.h2.util.*;
 import deterministic.org.h2.value.Value;
@@ -235,6 +232,8 @@ public class SqlStateMachine {
     private       boolean                       blockOpen;
     /** guarded by lifecycle */
     private       boolean                       closed;
+    /** why the database is no longer known to hold what the chain has executed, null if it is */
+    private volatile Throwable                  broken;
     private final Map<String, CallService>      services       = new HashMap<>();
     private       PreparedStatement             deleteEvents;
     private       PreparedStatement             getEvents;
@@ -397,7 +396,7 @@ public class SqlStateMachine {
                 return;
             }
             closed = true;
-            clean = files != null && !unclean && !blockOpen;
+            clean = files != null && !unclean && !blockOpen && broken == null;
         }
         log.info("Closing: {} on: {}", url, id);
         closeStatements();
@@ -713,14 +712,42 @@ public class SqlStateMachine {
         }
     }
 
-    // Test accessible
+    /**
+     * Test accessible
+     *
+     * @throws IllegalStateException if the database did not commit. The other members have, so this one must not go on
+     */
     void commit() {
+        publishEvents();
         try {
-            publishEvents();
             connection().commit();
-            trampoline.evaluate();
         } catch (SQLException e) {
-            log.trace("unable to commit connection on:{}", id, e);
+            throw new IllegalStateException("Unable to commit on: " + id, e);
+        }
+        trampoline.evaluate();
+    }
+
+    /** Execute nothing more: the database may lack what the other members have */
+    private IllegalStateException broken(Throwable cause) {
+        boolean closing;
+        synchronized (lifecycle) {
+            closing = closed;
+            if (broken == null) {
+                broken = cause;
+            }
+        }
+        if (closing) {
+            log.debug("Closed while executing: {} on: {}", url, id, cause);
+        } else {
+            log.error("The state: {} is not that of the chain any more, and executes nothing more on: {}", url, id, cause);
+        }
+        return new IllegalStateException("The state: " + url + " cannot go on, on: " + id, cause);
+    }
+
+    private void requireIntact() {
+        var cause = broken;
+        if (cause != null) {
+            throw new IllegalStateException("The state: " + url + " cannot go on, on: " + id, cause);
         }
     }
 
@@ -796,7 +823,7 @@ public class SqlStateMachine {
                 try {
                     exec.clearBatch();
                     exec.clearParameters();
-                } catch (JdbcSQLNonTransientException | JdbcSQLNonTransientConnectionException e) {
+                } catch (SQLException e) {
                     // ignore
                 }
             }
@@ -1019,7 +1046,16 @@ public class SqlStateMachine {
     }
 
     private void beginBlock(ULong height, Digest hash) {
+        requireIntact();
         blockBegun();
+        try {
+            startBlock(height, hash);
+        } catch (RuntimeException | Error e) {
+            throw broken(e);
+        }
+    }
+
+    private void startBlock(ULong height, Digest hash) {
         begin(height, hash);
         withContext(() -> {
             try {
@@ -1089,6 +1125,7 @@ public class SqlStateMachine {
     }
 
     private void endBlock(ULong height, Digest blkHash) {
+        requireIntact();
         currentBlock.set(new Current(height, blkHash));
         blockEnded();
     }
@@ -1098,8 +1135,7 @@ public class SqlStateMachine {
             // Normalize exception to strip non-deterministic content (thread IDs, memory addresses, timestamps)
             // CRITICAL: Replicas must return identical exception messages for Byzantine consensus
             Throwable normalized = ExceptionNormalizer.normalize(e);
-            var completed = onCompletion.completeExceptionally(normalized);
-            assert completed : "Invalid state";
+            onCompletion.completeExceptionally(normalized); // the sender may have given up on it
         }
     }
 
@@ -1180,10 +1216,8 @@ public class SqlStateMachine {
                 }
             }
             updateCurrent(executing.height, executing.blkHash, index, txnHash);
-        } catch (JdbcSQLNonTransientConnectionException e) {
-            commit();
-            return;
-        } catch (Exception e) {
+        } catch (Exception | AssertionError | LinkageError | StackOverflowError e) {
+            // Whatever a sender can bring about fails the transaction alone. If the database is lost, this throws
             rollback();
             updateCurrent(executing.height, executing.blkHash, index, txnHash);
             exception(onCompletion, e);
@@ -1196,14 +1230,11 @@ public class SqlStateMachine {
             return;
         }
         // commit first: whoever is told of the result must find it in the replica
-        try {
-            commit();
-        } finally {
-            if (refusal == null) {
-                this.complete(onCompletion, results);
-            } else if (onCompletion != null) {
-                onCompletion.completeExceptionally(refusal);
-            }
+        commit();
+        if (refusal == null) {
+            this.complete(onCompletion, results);
+        } else if (onCompletion != null) {
+            onCompletion.completeExceptionally(refusal);
         }
     }
 
@@ -1265,43 +1296,31 @@ public class SqlStateMachine {
                     JsonNode body;
                     try {
                         body = MAPPER.readTree(events.getString(3));
-                    } catch (JsonProcessingException e) {
+                    } catch (JsonProcessingException | IllegalArgumentException e) { // or null
                         log.warn("cannot deserialize event: {} channel: {} on: {}", events.getInt(1), channel, id, e);
                         continue;
                     }
                     trampoline.publish(new Event(channel, body));
                 }
             }
-        } catch (JdbcSQLNonTransientException | JdbcSQLNonTransientConnectionException e) {
-            log.trace("Event retrieval failed (connection likely closed) on: {}: {}", id, e.getMessage());
         } catch (SQLException e) {
-            log.error("Error retrieving published events on: {}", id, e.getCause());
-            throw new IllegalStateException("Cannot retrieve published events", e.getCause());
+            throw new IllegalStateException("Cannot retrieve published events on: " + id, e);
         }
 
         try {
             deleteEvents.execute();
-        } catch (JdbcSQLNonTransientException | JdbcSQLNonTransientConnectionException e) {
-            log.trace("Event cleanup failed (connection likely closed) on: {}: {}", id, e.getMessage());
         } catch (SQLException e) {
-            log.error("Error cleaning published events on: {}", id, e);
-            throw new IllegalStateException("Cannot clean published events", e);
+            throw new IllegalStateException("Cannot clean published events on: " + id, e);
         }
 
     }
 
+    /** @throws IllegalStateException if it cannot: the next commit would keep a part of the transaction that failed */
     private void rollback() {
-        try {
-            if (connection().isClosed()) {
-                return;
-            }
-        } catch (SQLException e1) {
-            return; // I'm done with this shit
-        }
         try {
             connection().rollback();
         } catch (SQLException e) {
-            log.trace("unable to rollback connection on: {}", id, e);
+            throw new IllegalStateException("Unable to roll back on: " + id, e);
         }
     }
 
@@ -1361,9 +1380,6 @@ public class SqlStateMachine {
             updateCurrent.setLong(3, txn);
             updateCurrent.setString(4, QualifiedBase64.qb64(txnHash));
             updateCurrent.execute();
-        } catch (JdbcSQLNonTransientConnectionException e) {
-            log.error("Connection closed, failure to update current block: {} hash: {} txn: {} hash: {} on: {}", height,
-                      blkHash, txn, txnHash, id);
         } catch (SQLException e) {
             log.error("Failure to update current block: {} hash: {} txn: {} hash: {} on: {}", height, blkHash, txn,
                       txnHash, id);
@@ -1387,10 +1403,10 @@ public class SqlStateMachine {
     }
 
     private void withContext(Runnable action) {
-        withContext(Utils.wrapped(() -> {
+        withContext(() -> {
             action.run();
             return null;
-        }, log));
+        });
     }
 
     public interface CallService {
@@ -1556,18 +1572,30 @@ public class SqlStateMachine {
             SqlStateMachine.this.endBlock(height, hash);
         }
 
+        /**
+         * A transaction that fails is executed as well, and tells only its sender.
+         *
+         * @throws IllegalStateException if the database cannot hold what the transaction did. The end of the block is
+         *                               refused then
+         */
         @Override
         public void execute(int index, Digest txnHash, Transaction tx,
                             @SuppressWarnings("rawtypes") CompletableFuture onComplete) {
-            boolean closed;
             try {
-                closed = connection().isClosed();
-            } catch (SQLException e) {
-                return;
+                requireIntact();
+                connection(); // open
+                transact(index, txnHash, tx, onComplete);
+            } catch (RuntimeException | Error e) {
+                var failure = broken(e);
+                if (onComplete != null) {
+                    onComplete.completeExceptionally(failure);
+                }
+                throw failure;
             }
-            if (closed) {
-                return;
-            }
+        }
+
+        private void transact(int index, Digest txnHash, Transaction tx,
+                              @SuppressWarnings("rawtypes") CompletableFuture onComplete) {
             Txn txn;
             try {
                 txn = Txn.parseFrom(tx.getContent());

@@ -100,7 +100,7 @@ public class OvertakenAnchorTest {
         var committee = new CommitteeStateHolder();
         committee.setCommittee(mock(Committee.class));
         dispatcher = new BlockDispatcher(committee, chainState, params.runtime(), checkpoints, memberStore, log,
-                                         () -> {}, () -> {}, (_, _) -> {}, (_, _) -> {}, _ -> {});
+                                         () -> {}, () -> {}, (_, _) -> {}, (_, _) -> {}, _ -> {}, () -> {});
         recovery = new RecoveryCoordinator(chainState, checkpoints, memberStore, params.runtime(), null, null, null,
                                            log, DigestAlgorithm.DEFAULT, null);
         chainState.setGenesis(chain.genesis().getLastBlock());
