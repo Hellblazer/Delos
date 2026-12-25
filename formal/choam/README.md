@@ -84,3 +84,23 @@ Assumed: the three correct members can be reached, and the newcomer tries as oft
 Java at `0149f59e`: Propose and Relay are `ViewAssembly.offerAgain` and `joined`, Vote is `vote` with `newEpoch`, Choice is `mostProposed`, Taken is `relayed`, Need is `required`, and Close is `complete`.
 
 Assumed: consensus goes on, and what is offered again and again gets ordered at some time. The waits of some epochs before the slate closes are left out, so a slate can close with a quorum of joins or with more. Joins of a faulty member are not counted. A member that restarts during the assembly is not in the model.
+
+# Do the members sign one checkpoint?
+
+A view can begin with a checkpoint. In [Checkpoints.tla](Checkpoints.tla) three correct members and a faulty one each make it from their own state and sign it. A member can be slower than the others, who then go on without it, and it can be killed or lose power at any step.
+
+**Result.** A correct member signs only a checkpoint of the state after the block that began the view (RightState), and only one (SignsOne), so that no two can be certified (OneBlock). That also holds if a state that was rebuilt gives a checkpoint of other bytes. If the bytes are the same, all correct members get the checkpoint block (AllHaveIt), whether the faulty member signs or not.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| CheckpointSame | | RightState, SignsOne, OneBlock, NotRefused and AllHaveIt hold |
+| CheckpointBytes | a rebuilt state can give other bytes | RightState, SignsOne and OneBlock hold |
+| CheckpointLooksOnce | having made a checkpoint, a member does not look whether it has the block by then | RightState is violated |
+| CheckpointSignsAgain | other bytes, and a member neither notes its checkpoint nor refuses to sign a second | SignsOne is violated |
+| CheckpointReachGoneOn, CheckpointReachNoted | | show a member overtaken while it makes its checkpoint, and one that uses the checkpoint it noted |
+
+Two crashes in the first two, one in the others.
+
+Java at `0149f59e`: Look, Make and Choose are `Producer.firstCheckpoint` with `CheckpointBlockBuilder.createCheckpoint`, Sign is `ConsensusNotes.maySign`, and Send is the sync of the log before a unit leaves. No block is taken during Make because `Combine` is in CHECKPOINTING.
+
+Assumed: a member keeps the blocks it has taken, correct members have the same state after the same block, and making a checkpoint does not fail.

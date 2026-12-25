@@ -132,3 +132,9 @@ state/StateRestart  StateMarkLeft       SameState
 state/StateRestart  StateAnyDatabase    SameState
 state/StateRestart  StateReachReplaced  NeverReplaced
 state/StateRestart  StateReachGoneOn    NeverGoneOnWith
+choam/Checkpoints  CheckpointSame         holds
+choam/Checkpoints  CheckpointBytes        holds
+choam/Checkpoints  CheckpointLooksOnce    RightState
+choam/Checkpoints  CheckpointSignsAgain   SignsOne
+choam/Checkpoints  CheckpointReachGoneOn  NeverGoneOn
+choam/Checkpoints  CheckpointReachNoted   NeverNoted
