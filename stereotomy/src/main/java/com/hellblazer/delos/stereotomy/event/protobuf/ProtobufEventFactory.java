@@ -345,6 +345,7 @@ public class ProtobufEventFactory implements EventFactory {
                                                                 .stream()
                                                                 .map(i -> i.toIdent())
                                                                 .collect(Collectors.toList()))
+                           .addAllSeals(specification.getSeals().stream().map(e -> e.toSealed()).toList())
                            .build();
     }
 }

@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
-import static com.hellblazer.delos.stereotomy.schema.tables.CurrentKeyState.CURRENT_KEY_STATE;
 import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
 import static com.hellblazer.delos.utils.Utils.b64;
 
@@ -57,10 +56,7 @@ public class UniKERLDirect extends UniKERL {
                   .map(i -> b64(i.toIdent()))
                   .distinct()
                   .sorted()
-                  .forEach(prefix -> {
-                      register(context, prefix);
-                      lock(context, prefix);
-                  });
+                  .forEach(prefix -> lock(context, prefix));
             events.forEach(event -> states.add(append(context, event)));
             attachments.forEach(attach -> append(context, attach));
         });
@@ -73,7 +69,8 @@ public class UniKERLDirect extends UniKERL {
         return null;
     }
 
-    private KeyState append(DSLContext context, KeyEvent event) {
+    /** Within the transaction of the context, which is that of its caller */
+    KeyState append(DSLContext context, KeyEvent event) {
         // Appends to one identifier are serialized, so that the state an event was checked against is still current
         // when the event is written
         lock(context, b64(event.getIdentifier().toIdent()));
@@ -86,12 +83,9 @@ public class UniKERLDirect extends UniKERL {
         return newState;
     }
 
+    /** The identifier's own row, which is there before it has a state: two may bring the first event */
     private static void lock(DSLContext context, String prefix) {
-        context.select(CURRENT_KEY_STATE.IDENTIFIER)
-               .from(CURRENT_KEY_STATE)
-               .where(CURRENT_KEY_STATE.IDENTIFIER.eq(
-               context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(prefix))))
-               .forUpdate()
-               .fetch();
+        register(context, prefix);
+        context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(prefix)).forUpdate().fetch();
     }
 }

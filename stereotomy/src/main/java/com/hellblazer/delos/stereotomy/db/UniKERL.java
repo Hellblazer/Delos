@@ -246,20 +246,18 @@ abstract public class UniKERL implements DigestKERL {
     }
 
     public static void appendAttachments(Connection connection, List<byte[]> attachments) {
-        var dsl = DSL.using(connection, SQLDialect.H2);
-        dsl.transaction(ctx -> {
-            var context = DSL.using(ctx);
-            attachments.forEach(bytes -> {
-                AttachmentEvent event;
-                try {
-                    event = new AttachmentEventImpl(
-                    com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent.parseFrom(bytes));
-                } catch (InvalidProtocolBufferException e) {
-                    log.error("Error deserializing attachment event", e);
-                    return;
-                }
-                append(context, event);
-            });
+        // in the transaction of whoever calls the alias: one of its own would commit that
+        var context = DSL.using(connection, SQLDialect.H2);
+        attachments.forEach(bytes -> {
+            AttachmentEvent event;
+            try {
+                event = new AttachmentEventImpl(
+                com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent.parseFrom(bytes));
+            } catch (InvalidProtocolBufferException e) {
+                log.error("Error deserializing attachment event", e);
+                return;
+            }
+            append(context, event);
         });
     }
 
@@ -283,7 +281,12 @@ abstract public class UniKERL implements DigestKERL {
 
     public static byte[] appendEvent(Connection connection, byte[] event, String ilk, int digestCode) {
         final var uni = new UniKERLDirect(connection, DigestAlgorithm.fromDigestCode(digestCode));
-        var result = uni.append(ProtobufEventFactory.toKeyEvent(event, ilk));
+        var keyEvent = ProtobufEventFactory.toKeyEvent(event, ilk);
+        if (keyEvent == null) {
+            throw new InvalidKeyEventException("Not an event of type: %s".formatted(ilk));
+        }
+        // in the transaction of whoever calls the alias: one of its own would commit that
+        var result = uni.append(DSL.using(connection, SQLDialect.H2), keyEvent);
 
         return result == null ? null : result.getBytes();
     }

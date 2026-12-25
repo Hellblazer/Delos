@@ -404,6 +404,77 @@ public class KerlForkTest {
         assertEquals(4, replica.kerl(owner.getIdentifier()).size());
     }
 
+    /** Another may bring the first event, and the rotation after it, while this log checks the first */
+    @Test
+    public void aRepeatedInceptionDoesNotUndoARotation() throws Exception {
+        var scenario = new Scenario("memory");
+        var identifier = scenario.inception.getIdentifier();
+        var rotation = scenario.kerl.getKeyEvent(scenario.owner.getCoordinates());
+        var url = database() + ";LOCK_TIMEOUT=30000";
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var fast = new UniKERLDirect(connect(url), DigestAlgorithm.DEFAULT);
+            var slow = new UniKERLDirect(connect(url), DigestAlgorithm.DEFAULT);
+            var rotated = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<?>>();
+            var inception = new com.hellblazer.delos.stereotomy.event.protobuf.InceptionEventImpl(
+            scenario.inception.toKeyEvent_().getInception()) {
+                @Override
+                public com.hellblazer.delos.cryptography.JohnHancock getAuthentication() {
+                    if (rotated.get() == null) {
+                        rotated.set(executor.submit(() -> {
+                            fast.append(scenario.inception);
+                            fast.append(rotation);
+                        }));
+                        try {
+                            rotated.get().get(3, TimeUnit.SECONDS);
+                        } catch (java.util.concurrent.TimeoutException e) {
+                            // it waits for this one, as it should
+                        } catch (Exception e) {
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                    return super.getAuthentication();
+                }
+            };
+            slow.append(inception);
+            assertNotNull(rotated.get());
+            rotated.get().get(60, TimeUnit.SECONDS);
+            assertEquals(rotation.getCoordinates(), fast.getKeyState(identifier).getCoordinates());
+        }
+    }
+
+    /** What a block does is undone together, so an alias must not commit it */
+    @Test
+    public void theAliasesDoNotCommit() throws Exception {
+        var scenario = new Scenario("memory");
+        var url = database();
+        try (var connection = connect(url)) {
+            connection.setAutoCommit(false);
+            try (var append = connection.prepareCall("{ ? = call stereotomy.append(?, ?, ?) }")) {
+                append.registerOutParameter(1, java.sql.Types.BINARY);
+                append.setBytes(2, scenario.inception.getBytes());
+                append.setString(3, scenario.inception.getIlk());
+                append.setInt(4, DigestAlgorithm.DEFAULT.digestCode());
+                append.execute();
+                assertNotNull(append.getBytes(1));
+            }
+            var kerl = new UniKERLDirect(connection, DigestAlgorithm.DEFAULT);
+            assertNotNull(kerl.getKeyState(scenario.inception.getIdentifier()));
+            connection.rollback();
+            assertNull(kerl.getKeyState(scenario.inception.getIdentifier()));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void aRotationCarriesItsSeals(String kind) throws Exception {
+        var kerl = kerl(kind);
+        var owner = new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier();
+        var seal = Seal.DigestSeal.construct(DigestAlgorithm.DEFAULT.digest("sealed"));
+        owner.rotate(RotationSpecification.newBuilder().addSeal(seal));
+        var rotation = (com.hellblazer.delos.stereotomy.event.RotationEvent) kerl.getKeyEvent(owner.getCoordinates());
+        assertEquals(List.of(seal.toSealed()), rotation.getSeals().stream().map(Seal::toSealed).toList());
+    }
+
     @Test
     public void batchesInOppositeOrderDoNotBlockEachOther() throws Exception {
         var source = new MemKERL(DigestAlgorithm.DEFAULT);
