@@ -14,6 +14,7 @@ import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.support.CheckpointState;
 import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.state.proto.Batch;
 import com.hellblazer.delos.state.proto.Txn;
 import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVStore;
@@ -26,6 +27,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
@@ -366,7 +368,6 @@ public class CheckpointRestoreTest {
         return IntStream.range(0, 200).filter(i -> i % 20 != 3).mapToObj(i -> drop + i).toList();
     }
 
-    /** The checkpoint of one that has executed everything, and of one restored between the statements */
     /** The plan is made for the tables as they are, by a member that has executed the statement before too */
     @Test
     public void aStatementIsPlannedForTheTablesOfNow() throws Exception {
@@ -380,6 +381,34 @@ public class CheckpointRestoreTest {
                                     "delete from u where id > 2"), List.of(pick, plain));
     }
 
+    /**
+     * H2 keeps the plan of a view for ten seconds, also within a transaction, so a slow member would read by another plan
+     * than the others. The one that has not read before stands for the slow one
+     */
+    @Test
+    public void aViewIsPlannedForEachStatement() throws Exception {
+        var read = "insert into %s select id from v fetch first 1 row only";
+        var picked = new ArrayList<Integer>();
+        for (var before : List.of(read.formatted("earlier"), "insert into earlier values(1)")) {
+            var state = stateMachine();
+            state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            execute(state, 1, "create table t(id int, k int)", "create table u(k int)", "create index t_k on t(k)",
+                    "create index u_k on u(k)", "create view v as select t.id from u, t where u.k = t.k",
+                    "create table earlier(id int)", "create table picked(id int)", "insert into t values(1, 5000)");
+            execute(state, 2, Mutator.batch(before, "delete from t",
+                                            "insert into t select x, 5001 - x from system_range(1, 5000)",
+                                            "insert into u select 5001 - x from system_range(1, 3)",
+                                            read.formatted("picked")));
+            try (var connection = state.newConnection(); var statement = connection.createStatement();
+                 var found = statement.executeQuery("select id from picked")) {
+                assertTrue(found.next());
+                picked.add(found.getInt(1));
+            }
+        }
+        assertEquals(picked.getLast(), picked.getFirst());
+    }
+
+    /** The checkpoint of one that has executed everything, and of one restored between the statements */
     private void checkpointsAreEqual(List<String> before, List<String> after) throws Exception {
         var full = stateMachine();
         full.getExecutor().genesis(block(0).hash, Collections.emptyList());
@@ -442,12 +471,17 @@ public class CheckpointRestoreTest {
     }
 
     private static void execute(SqlStateMachine state, long height, String... statements) throws Exception {
+        execute(state, height, Arrays.stream(statements).map(Mutator::batch).toArray(Batch[]::new));
+    }
+
+    /** Each batch is a transaction */
+    private static void execute(SqlStateMachine state, long height, Batch... statements) throws Exception {
         var executor = state.getExecutor();
         executor.beginBlock(ULong.valueOf(height), block(height).hash);
         for (int i = 0; i < statements.length; i++) {
             var transaction = Transaction.newBuilder()
                                          .setContent(Txn.newBuilder()
-                                                        .setBatch(Mutator.batch(statements[i]))
+                                                        .setBatch(statements[i])
                                                         .build()
                                                         .toByteString())
                                          .build();

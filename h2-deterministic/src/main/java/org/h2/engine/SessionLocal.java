@@ -706,6 +706,9 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
             throw DbException.get(ErrorCode.CONNECTION_BROKEN_1,
                     "session closed");
         }
+        // The plan of a view depends on the row counts when it is made, and a kept one expires by the clock: a slow
+        // member would make another in the middle of a transaction. So none outlives the statement it was made for
+        clearViewIndexCache();
         Command command;
         if (queryCacheSize > 0) {
             if (queryCache == null) {
