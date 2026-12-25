@@ -41,12 +41,6 @@ abstract public class AbstractOracle implements Oracle {
     protected static final Field<Long>            cParent    = DSL.field(DSL.name("CANDIDATES", "PARENT"), Long.class);
     protected static final Edge                   E          = EDGE.as("E");
     protected static final Logger                 log        = LoggerFactory.getLogger(AbstractOracle.class);
-    protected static final Field<Long>            s1Child    = DSL.field(DSL.name("S1", "CHILD"), Long.class);
-    protected static final Field<Long>            s1Parent   = DSL.field(DSL.name("S1", "PARENT"), Long.class);
-    protected static final Field<Long>            s2Child    = DSL.field(DSL.name("S2", "CHILD"), Long.class);
-    protected static final Field<Long>            s2Parent   = DSL.field(DSL.name("S2", "PARENT"), Long.class);
-    protected static final Field<Long>            s3Child    = DSL.field(DSL.name("S3", "CHILD"), Long.class);
-    protected static final Field<Long>            s3Parent   = DSL.field(DSL.name("S3", "PARENT"), Long.class);
     protected static final Field<Long>            sChild     = DSL.field(DSL.name("SUSPECT", "CHILD"), Long.class);
     protected static final Field<Long>            sParent    = DSL.field(DSL.name("SUSPECT", "PARENT"), Long.class);
     protected static final Name                   suspect    = DSL.name("SUSPECT");
@@ -527,42 +521,42 @@ abstract public class AbstractOracle implements Oracle {
                       .execute();
     }
 
-    // Keep the marked edges that the unmarked ones still give by two or three steps, and delete the rest
+    // Keep the marked edges that the unmarked ones still give, and delete the rest. An unmarked edge is one the removal
+    // cannot have parted, and a direct mapping is never marked. A path that is left between the ends of a marked edge has
+    // one mapping that leads from above what was removed to outside of that, so what is before it and what is after it
+    // are unmarked. A path of two mappings is then a direct mapping and an unmarked edge, and a longer one has a direct
+    // mapping with an unmarked edge on each side: that one, or the second or last but one where it is the first or last.
+    // Either way the path has two mappings or more, so a direct mapping does not keep the edge that other paths gave.
+    // Both selects start from the marked edges and follow the ends of edges, whatever the size of the rest
     private static void rederive(DSLContext context, String type) {
-        var rows = context.select(EDGE.PARENT, EDGE.CHILD)
-                          .from(EDGE)
-                          .where(EDGE.MARK.isFalse())
-                          .and(EDGE.TYPE.eq(type));
-        var s1 = rows.asTable("S1");
-        var s2 = rows.asTable("S2");
-        var s3 = rows.asTable("S3");
+        var marked = EDGE.as("MARKED");
+        var before = EDGE.as("BEFORE");
+        var step = EDGE.as("STEP");
+        var after = EDGE.as("AFTER");
+        var remains = marked.TYPE.eq(type).and(marked.MARK.isTrue());
+
+        var stepFirst = context.select(marked.ID)
+                               .from(marked)
+                               .join(step)
+                               .on(step.PARENT.eq(marked.PARENT), step.TYPE.eq(type), step.TRANSITIVE.isFalse())
+                               .join(after)
+                               .on(after.PARENT.eq(step.CHILD), after.CHILD.eq(marked.CHILD), after.TYPE.eq(type),
+                                   after.MARK.isFalse())
+                               .where(remains);
+        var stepBetween = context.select(marked.ID)
+                                 .from(marked)
+                                 .join(before)
+                                 .on(before.PARENT.eq(marked.PARENT), before.TYPE.eq(type), before.MARK.isFalse())
+                                 .join(step)
+                                 .on(step.PARENT.eq(before.CHILD), step.TYPE.eq(type), step.TRANSITIVE.isFalse())
+                                 .join(after)
+                                 .on(after.PARENT.eq(step.CHILD), after.CHILD.eq(marked.CHILD), after.TYPE.eq(type),
+                                     after.MARK.isFalse())
+                                 .where(remains);
 
         context.update(EDGE)
                .set(EDGE.MARK, DSL.val(false))
-               .where(EDGE.ID.in(context.select(EDGE.ID)
-                                        .from(EDGE)
-                                        .innerJoin(s1)
-                                        .on(s1Parent.eq(EDGE.PARENT))
-                                        .innerJoin(s2)
-                                        .on(s1Child.eq(s2Parent))
-                                        .and(s2Child.eq(EDGE.CHILD))))
-               .and(EDGE.TYPE.eq(type))
-               .and(EDGE.MARK.isTrue())
-               .execute();
-
-        context.update(EDGE)
-               .set(EDGE.MARK, DSL.val(false))
-               .where(EDGE.ID.in(context.select(EDGE.ID)
-                                        .from(EDGE)
-                                        .innerJoin(s1)
-                                        .on(s1Parent.eq(EDGE.PARENT))
-                                        .innerJoin(s2)
-                                        .on(s1Child.eq(s2Parent))
-                                        .innerJoin(s3)
-                                        .on(s2Child.eq(s3Parent))
-                                        .and(s3Child.eq(EDGE.CHILD))))
-               .and(EDGE.TYPE.eq(type))
-               .and(EDGE.MARK.isTrue())
+               .where(EDGE.ID.in(stepFirst.union(stepBetween)))
                .execute();
 
         context.deleteFrom(EDGE).where(EDGE.MARK.isTrue()).execute();

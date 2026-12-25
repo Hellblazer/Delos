@@ -222,9 +222,18 @@
             check (type in ('s', 'r', 'o'))
         </sql>
 
+        <!-- No index on type or transitive alone: with two or three values they select little, and H2 takes one of them
+             over the index on the ends of an edge -->
         <createIndex indexName="forward_edge"
             schemaName="delphinius" tableName="edge">
             <column name="parent" />
+            <column name="child" />
+        </createIndex>
+
+        <createIndex indexName="direct_edge"
+            schemaName="delphinius" tableName="edge">
+            <column name="parent" />
+            <column name="transitive" />
             <column name="child" />
         </createIndex>
 
@@ -232,16 +241,6 @@
             schemaName="delphinius" tableName="edge">
             <column name="child" />
             <column name="parent" />
-        </createIndex>
-
-        <createIndex indexName="edge_transitive"
-            schemaName="delphinius" tableName="edge">
-            <column name="transitive" />
-        </createIndex>
-
-        <createIndex indexName="edge_type"
-            schemaName="delphinius" tableName="edge">
-            <column name="type" />
         </createIndex>
     </changeSet>
 </databaseChangeLog>
