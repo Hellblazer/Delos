@@ -114,6 +114,23 @@ public class ReceivedSignaturesTest {
         assertEquals(Map.of(by, good, another.getCoordinates(), junk), kerl.getValidations(event.getCoordinates()));
     }
 
+    /** Nothing can tell a false one from the good one here, and whoever has the good one can bring it again */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void aFalseValidationByAnUnknownValidatorCanBePutRight(String kind) throws Exception {
+        var validator = stereotomy.newIdentifier();
+        var event = source.getKeyEvent(stereotomy.newIdentifier().getCoordinates());
+        var good = validator.getSigner().sign(event.getSignedBytes());
+        var junk = stereotomy.newIdentifier().getSigner().sign(event.getSignedBytes());
+        var by = validator.getCoordinates();
+
+        var kerl = kerl(kind);
+        kerl.append(event);
+        kerl.appendValidations(event.getCoordinates(), Map.of(by, junk));
+        kerl.appendValidations(event.getCoordinates(), Map.of(by, good));
+        assertEquals(Map.of(by, good), kerl.getValidations(event.getCoordinates()));
+    }
+
     /** Members answer a read alike, whatever order they got things in */
     @Test
     public void theOrderOfArrivalDoesNotShow() throws Exception {

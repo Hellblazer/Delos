@@ -189,6 +189,33 @@ public class FormerHashTest {
         }
     }
 
+    /** A forgery with the hash of a message can be dropped while it is verified. The message itself is still new */
+    @Test
+    public void aForgeryThatWasDroppedDoesNotShutOutTheMessage() {
+        var delivered = new ArrayList<String>();
+        var buffer = new MessageBuffer[1];
+        var others = IntStream.range(0, 15)
+                              .mapToObj(i -> AgedMessage.newBuilder()
+                                                        .setContent(ByteString.copyFromUtf8("m" + i + ":1"))
+                                                        .build())
+                              .toList();
+        var adapter = new MessageAdapter(content -> {
+            if (!content.toStringUtf8().equals("a:forged")) {
+                return true;
+            }
+            buffer[0].receive(others, ID);
+            return false;
+        }, FORMER, _ -> List.of(ID), (_, any) -> any, AgedMessageOrBuilder::getContent);
+        buffer[0] = new MessageBuffer(10, 0.0000125, 100, 1024, () -> 5, adapter, null, ID, ID,
+                                      messages -> messages.forEach(m -> delivered.add(m.content().toStringUtf8())));
+
+        buffer[0].receive(
+        List.of(AgedMessage.newBuilder().setAge(4).setContent(ByteString.copyFromUtf8("a:forged")).build()), ID);
+        assertEquals(15, delivered.size());
+        receive(buffer[0], "a:genuine");
+        assertEquals("a:genuine", delivered.getLast());
+    }
+
     private static void receive(MessageBuffer buffer, String... messages) {
         receive(buffer, ID, messages);
     }

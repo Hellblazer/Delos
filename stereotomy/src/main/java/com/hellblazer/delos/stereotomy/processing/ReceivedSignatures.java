@@ -51,11 +51,14 @@ public final class ReceivedSignatures {
     /**
      * @param stored  the validation in the log, or null
      * @param offered the validation that was received
-     * @return the validation of the event by the validator to keep. One by a validator that is not in this log cannot be
-     * verified, and does not replace another
+     * @return the validation of the event by the validator to keep. When the validator is not in this log nothing can
+     * tell them apart, and it is the last one: with the first, one that is wrong could never be put right
      */
     public static JohnHancock validation(KEL log, EventCoordinates coordinates, EventCoordinates validator,
                                          JohnHancock stored, JohnHancock offered) {
+        if (stored != null && log.getKeyState(validator) == null) {
+            return offered;
+        }
         return choose(log, coordinates, stored, offered, (event, signature) -> {
             var state = log.getKeyState(validator);
             return state != null && !state.getKeys().isEmpty() && new DefaultVerifier(state.getKeys()).verify(

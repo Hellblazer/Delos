@@ -299,6 +299,7 @@ public class MessageBuffer {
         }
         if (!verified) {
             state.remove(s.hash, s);
+            evicted.remove(s.hash); // dropped before it was verified: the genuine one may have the same hash
             if (metrics != null) {
                 metrics.incrementVerificationFailure();
             }

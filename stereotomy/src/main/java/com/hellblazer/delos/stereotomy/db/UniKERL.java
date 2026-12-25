@@ -324,16 +324,8 @@ abstract public class UniKERL implements DigestKERL {
             return;
         }
         final var identBytes = b64(coordinates.getIdentifier().toIdent());
-        try {
-            dsl.mergeInto(IDENTIFIER)
-               .using(dsl.selectOne())
-               .on(IDENTIFIER.PREFIX.eq(identBytes))
-               .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
-               .values(identBytes)
-               .execute();
-        } catch (DataAccessException e) {
-            log.trace("Duplicate inserting identifier: {}", coordinates.getIdentifier());
-        }
+        // One at a time, so that what is stored is still there when the one to keep has been chosen
+        UniKERLDirect.lock(dsl, identBytes);
 
         Record1<Long> id;
         try {

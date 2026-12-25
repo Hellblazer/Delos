@@ -84,7 +84,7 @@ public class UniKERLDirect extends UniKERL {
     }
 
     /** The identifier's own row, which is there before it has a state: two may bring the first event */
-    private static void lock(DSLContext context, String prefix) {
+    static void lock(DSLContext context, String prefix) {
         register(context, prefix);
         context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(prefix)).forUpdate().fetch();
     }

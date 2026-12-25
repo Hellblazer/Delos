@@ -63,7 +63,8 @@ public class FileKeyStore extends JksKeyStore {
         save();
     }
 
-    private void save() {
+    /** One at a time, or the keys of an earlier moment could be put in place last */
+    private synchronized void save() {
         // written beside the file and put in its place, so that there is a whole one whenever this stops
         final var target = file.getAbsoluteFile().toPath();
         try {
