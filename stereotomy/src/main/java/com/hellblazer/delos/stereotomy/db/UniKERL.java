@@ -26,6 +26,7 @@ import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
 import org.bouncycastle.mime.encoding.Base64InputStream;
 import org.bouncycastle.mime.encoding.Base64OutputStream;
@@ -224,7 +225,12 @@ abstract public class UniKERL implements DigestKERL {
                    .set(EVENT.CURRENT_STATE, compress(newState.getBytes()))
                    .execute();
         } catch (DataAccessException e) {
-            // ignore
+            var stored = context.select(EVENT.DIGEST).from(EVENT).where(EVENT.COORDINATES.eq(id)).fetchOne();
+            if (stored == null || !stored.value1().equals(b64(digest.getBytes()))) {
+                // the state would be that of an event which is not in the log
+                throw new InvalidKeyEventException(
+                "Another event is stored at: %s".formatted(event.getCoordinates()));
+            }
             log.trace("already inserted event: {} : {}", e, e.toString());
         }
         context.mergeInto(CURRENT_KEY_STATE)

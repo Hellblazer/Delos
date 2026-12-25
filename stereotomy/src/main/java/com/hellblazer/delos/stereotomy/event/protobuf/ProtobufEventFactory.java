@@ -97,7 +97,7 @@ public class ProtobufEventFactory implements EventFactory {
         return switch (ke.getEventCase()) {
             case EVENT_NOT_SET -> null;
             case INCEPTION -> ProtobufEventFactory.toKeyEvent(ke.getInception());
-            case INTERACTION -> new InteractionEventImpl(ke.getInteraction());
+            case INTERACTION -> ProtobufEventFactory.toKeyEvent(ke.getInteraction());
             case ROTATION -> ProtobufEventFactory.toKeyEvent(ke.getRotation());
             default -> throw new IllegalArgumentException("Unexpected value: " + ke.getEventCase());
         };
@@ -108,30 +108,36 @@ public class ProtobufEventFactory implements EventFactory {
         var event = switch (ke.getEventCase()) {
             case EVENT_NOT_SET -> null;
             case INCEPTION -> ProtobufEventFactory.toKeyEvent(ke.getInception());
-            case INTERACTION -> new InteractionEventImpl(ke.getInteraction());
+            case INTERACTION -> ProtobufEventFactory.toKeyEvent(ke.getInteraction());
             case ROTATION -> ProtobufEventFactory.toKeyEvent(ke.getRotation());
             default -> throw new IllegalArgumentException("Unexpected value: " + ke.getEventCase());
         };
         return new EventWithAttachments(event, AttachmentEvent.Attachment.of(ke.getAttachment()));
     }
 
+    /** The event, or null if the bytes are not those of an event of the type */
     public static KeyEvent toKeyEvent(byte[] event, String ilk) {
         try {
-            return switch (ilk) {
-                case ROTATION_TYPE ->
-                new RotationEventImpl(com.hellblazer.delos.stereotomy.event.proto.RotationEvent.parseFrom(event));
-                case DELEGATED_INCEPTION_TYPE -> new DelegatedInceptionEventImpl(
-                com.hellblazer.delos.stereotomy.event.proto.InceptionEvent.parseFrom(event));
-                case DELEGATED_ROTATION_TYPE -> new DelegatedRotationEventImpl(
-                com.hellblazer.delos.stereotomy.event.proto.RotationEvent.parseFrom(event));
-                case INCEPTION_TYPE ->
-                new InceptionEventImpl(com.hellblazer.delos.stereotomy.event.proto.InceptionEvent.parseFrom(event));
-                case INTERACTION_TYPE -> new InteractionEventImpl(InteractionEvent.parseFrom(event));
+            KeyEvent keyEvent = switch (ilk) {
+                case ROTATION_TYPE, DELEGATED_ROTATION_TYPE ->
+                toKeyEvent(com.hellblazer.delos.stereotomy.event.proto.RotationEvent.parseFrom(event));
+                case INCEPTION_TYPE, DELEGATED_INCEPTION_TYPE ->
+                toKeyEvent(com.hellblazer.delos.stereotomy.event.proto.InceptionEvent.parseFrom(event));
+                case INTERACTION_TYPE -> toKeyEvent(InteractionEvent.parseFrom(event));
                 default -> null;
             };
+            return keyEvent != null && ilk.equals(keyEvent.getIlk()) ? keyEvent : null;
         } catch (Throwable e) {
             return null;
         }
+    }
+
+    public static KeyEvent toKeyEvent(InteractionEvent interaction) {
+        var ilk = interaction.getSpecification().getHeader().getIlk();
+        if (!INTERACTION_TYPE.equals(ilk)) {
+            throw new IllegalArgumentException("Unexpected value: " + ilk);
+        }
+        return new InteractionEventImpl(interaction);
     }
 
     public static InceptionEvent toKeyEvent(com.hellblazer.delos.stereotomy.event.proto.InceptionEvent inception) {

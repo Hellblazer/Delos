@@ -358,7 +358,8 @@ public class KerlSpace {
                .fetchStream()
                .forEach(r -> {
                    KeyEvent event = ProtobufEventFactory.toKeyEvent(decompress(r.value2()), r.value3());
-                   EventCoordinates coordinates = event.getCoordinates();
+                   // one that can't be read is dropped, and does not stop those after it
+                   EventCoordinates coordinates = event == null ? null : event.getCoordinates();
                    if (coordinates != null) {
                        context.select(PENDING_ATTACHMENT.ATTACHMENT)
                               .from(PENDING_ATTACHMENT)

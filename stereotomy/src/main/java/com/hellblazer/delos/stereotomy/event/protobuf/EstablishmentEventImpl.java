@@ -18,6 +18,7 @@ import com.hellblazer.delos.stereotomy.event.proto.Establishment;
 import com.hellblazer.delos.stereotomy.event.proto.EventCommon;
 import com.hellblazer.delos.stereotomy.event.proto.Header;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 
@@ -40,7 +41,9 @@ abstract public class EstablishmentEventImpl extends KeyEventImpl implements Est
 
     @Override
     public Optional<Digest> getNextKeysDigest() {
+        // NONE is what an event without next keys is made with
         return establishment.hasNextKeysDigest() ? Optional.of(digest(establishment.getNextKeysDigest()))
+                                                           .filter(d -> d.getAlgorithm() != DigestAlgorithm.NONE)
                                                  : Optional.empty();
     }
 

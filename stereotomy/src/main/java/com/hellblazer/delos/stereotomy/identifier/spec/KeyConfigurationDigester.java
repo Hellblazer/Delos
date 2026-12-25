@@ -51,8 +51,9 @@ public class KeyConfigurationDigester {
         return digest(signingThreshold, keyDigs);
     }
 
+    /** Whether the keys are those committed to. {@link Digest#NONE} is no commitment, and no keys match it */
     public static boolean matches(SigningThreshold signingThreshold, List<PublicKey> nextKeys, Digest in) {
-        return digest(signingThreshold, nextKeys, in.getAlgorithm()).equals(in);
+        return in.getAlgorithm() != DigestAlgorithm.NONE && digest(signingThreshold, nextKeys, in.getAlgorithm()).equals(in);
     }
 
     public static byte[] signingThresholdRepresentation(SigningThreshold threshold) {

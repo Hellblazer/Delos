@@ -6,6 +6,7 @@
  */
 package com.hellblazer.delos.stereotomy.processing;
 
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.SigningThreshold;
@@ -73,7 +74,21 @@ public interface Validator {
         return false;
     }
 
+    private static String ilkOf(KeyEvent event) {
+        return switch (event) {
+            case DelegatedInceptionEvent _ -> KeyEvent.DELEGATED_INCEPTION_TYPE;
+            case InceptionEvent _ -> KeyEvent.INCEPTION_TYPE;
+            case DelegatedRotationEvent _ -> KeyEvent.DELEGATED_ROTATION_TYPE;
+            case RotationEvent _ -> KeyEvent.ROTATION_TYPE;
+            case InteractionEvent _ -> KeyEvent.INTERACTION_TYPE;
+            default -> null;
+        };
+    }
+
     default void validateKeyEventData(KeyState state, KeyEvent event, KEL kel) {
+        // the coordinates name the type, so an event of one type must not take the place of one of another
+        validate(event.getIlk().equals(ilkOf(event)), "an event must be of the type it names (named: %s)",
+                 event.getIlk());
         if (event instanceof EstablishmentEvent ee) {
             validateKeyConfiguration(ee);
 
@@ -143,6 +158,9 @@ public interface Validator {
             validate(bi.getPublicKey().equals(event.getKeys().getFirst()), "basic identifier key must match event key");
 
         } else if (event.getIdentifier() instanceof SelfAddressingIdentifier sap) {
+            // everything has the same digest with it
+            validate(sap.getDigest().getAlgorithm() != DigestAlgorithm.NONE,
+                     "self-addressing identifiers must have a digest algorithm");
             var digest = sap.getDigest().getAlgorithm().digest(event.getInceptionStatement());
 
             validate(sap.getDigest().equals(digest),

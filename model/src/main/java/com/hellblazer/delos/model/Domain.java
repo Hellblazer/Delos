@@ -31,7 +31,6 @@ import com.hellblazer.delos.stereotomy.event.proto.Attachment;
 import com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachments;
-import com.hellblazer.delos.stereotomy.event.protobuf.InteractionEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
@@ -323,7 +322,7 @@ abstract public class Domain {
         var event = switch (ke.getEventCase()) {
             case EVENT_NOT_SET -> null;
             case INCEPTION -> ProtobufEventFactory.toKeyEvent(ke.getInception());
-            case INTERACTION -> new InteractionEventImpl(ke.getInteraction());
+            case INTERACTION -> ProtobufEventFactory.toKeyEvent(ke.getInteraction());
             case ROTATION -> ProtobufEventFactory.toKeyEvent(ke.getRotation());
         };
         var batch = mutator.batch();

@@ -11,6 +11,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.protobuf.Empty;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
@@ -435,7 +436,8 @@ public class DhtValidationPipeline {
                         var identifier = icp.getIdentifier();
                         if (identifier instanceof SelfAddressingIdentifier sai) {
                             var computed = sai.getDigest().getAlgorithm().digest(icp.getInceptionStatement());
-                            if (!sai.getDigest().equals(computed)) {
+                            if (sai.getDigest().getAlgorithm() == DigestAlgorithm.NONE
+                            || !sai.getDigest().equals(computed)) {
                                 var reason = "Self-addressing identifier digest mismatch for inception event "
                                              + coords;
                                 recordReconciliationRejection(peerId, reason, startTime);
