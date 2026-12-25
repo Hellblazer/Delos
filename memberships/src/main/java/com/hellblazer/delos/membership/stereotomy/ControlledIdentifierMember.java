@@ -6,6 +6,8 @@
  */
 package com.hellblazer.delos.membership.stereotomy;
 
+import com.hellblazer.delos.cryptography.Verifier;
+import java.security.PublicKey;
 import com.hellblazer.delos.cryptography.*;
 import com.hellblazer.delos.cryptography.cert.CertificateWithPrivateKey;
 import com.hellblazer.delos.membership.Member;
@@ -71,6 +73,11 @@ public class ControlledIdentifierMember implements SigningMember {
 
     public ControlledIdentifier<SelfAddressingIdentifier> getIdentifier() {
         return identifier;
+    }
+
+    @Override
+    public List<PublicKey> getKeys() {
+        return identifier.getVerifier().map(Verifier::getKeys).orElse(List.of());
     }
 
     @Override

@@ -192,7 +192,7 @@ public class ConsensusRecords {
         try {
             var entries = journal.entries();
             if (!entries.isEmpty()) {
-                var note = entries.getFirst().getEntryCase() == LogEntry.EntryCase.NOTE ? AssemblyNotes.parse(
+                var note = entries.getFirst().getEntryCase() == LogEntry.EntryCase.NOTE ? ConsensusNotes.parse(
                 entries.getFirst()) : ConsensusNote.getDefaultInstance();
                 if (!note.hasKey() || !note.getKey().getMember().getConsensusKey().equals(known)) {
                     log.error("The consensus log of view: {} is not of the key this member has in it on: {}",
@@ -205,7 +205,7 @@ public class ConsensusRecords {
                 journal.close();
                 return Optional.empty();
             } else {
-                journal.append(AssemblyNotes.entry(ConsensusNote.newBuilder().setKey(encode(key)).build()));
+                journal.append(ConsensusNotes.entry(ConsensusNote.newBuilder().setKey(encode(key)).build()));
                 journal.sync();
             }
             // From here on the log has the only copy

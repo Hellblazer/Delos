@@ -252,9 +252,21 @@ message ConsensusNote {
   oneof note {
     /* the key it has in this committee */
     ConsensusKey key = 1;
-    /* a view it held, that the next committee can be chosen from */
-    View view = 2;
-    /* a join it verified */
-    SignedViewMember join = 3;
+    /* a block it signed */
+    SignedBlock signed = 2;
+    /* the checkpoint it made at the start of the view */
+    Block checkpoint = 3;
+    /* a member it knew, that transactions can come from */
+    Source source = 4;
   }
+}
+
+message SignedBlock {
+  uint64 height = 1;
+  crypto.Digeste hash = 2;
+}
+
+message Source {
+  crypto.Digeste id = 1;
+  repeated crypto.PubKey keys = 2;
 }

@@ -101,7 +101,7 @@ public class MissedBlocksTest {
         });
         var committee = mock(Committee.class);
         when(committee.validate(any(HashedCertifiedBlock.class))).thenReturn(true);
-        missed = new MissedBlocks(params, head::get, () -> committee, comms, scheduler, () -> true);
+        missed = new MissedBlocks(params, params::context, head::get, () -> committee, comms, scheduler, () -> true);
     }
 
     @AfterEach

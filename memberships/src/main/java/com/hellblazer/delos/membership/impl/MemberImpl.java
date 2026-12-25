@@ -6,6 +6,7 @@
  */
 package com.hellblazer.delos.membership.impl;
 
+import java.util.List;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
@@ -76,6 +77,11 @@ public class MemberImpl implements Member {
     @Override
     public Digest getId() {
         return id;
+    }
+
+    @Override
+    public List<PublicKey> getKeys() {
+        return List.of(signingKey);
     }
 
     public PublicKey getPublicKey() {

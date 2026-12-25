@@ -96,8 +96,6 @@ public class CHOAM implements ConsensusEngine {
     private final    CommitteeStateHolder                                 committeeState        = new CommitteeStateHolder();
     private final    ControlStateHolder                                    controlState          = new ControlStateHolder();
     private final    ViewStateHolder                                      viewStateHolder;
-    private static final String CATCH_UP        = "CATCH_UP";
-    private static final int    CATCH_UP_BLOCKS = 50; // that a member asks another for at a time
     private static final int    RESUME_ATTEMPTS = 10; // while members of the committee are still to be heard of
 
     private final    ConsensusRecords                                      consensusRecords;
@@ -175,7 +173,7 @@ public class CHOAM implements ConsensusEngine {
                              r -> new TerminalServer(params.communications().getClientIdentityProvider(),
                                                      params.metrics(), r), TerminalClient.getCreate(params.metrics()),
                              Terminal.getLocalLoopback(params.member(), service));
-        missedBlocks = new MissedBlocks(params, blockChainState::getHead, committeeState::getCommittee, comm, scheduler,
+        missedBlocks = new MissedBlocks(params, this::newestMembership, blockChainState::getHead, committeeState::getCommittee, comm, scheduler,
                                         controlState::isStarted);
         submissionComm = params.communications()
                                .create(params.member(), params.context().getId(), txnSubmission,
@@ -1162,16 +1160,24 @@ public class CHOAM implements ConsensusEngine {
         if (committeeState.getCommittee() == null) {
             return true; // failed
         }
-        transitions.combine();
-        // The others may not have been given this member's key for the next view
+        // The others may not have been given this member's key for the next view. Before new blocks are applied, as this
+        // may be one of them
         for (var next = stored(view.height().add(1)); next != null; next = stored(next.height().add(1))) {
             if (next.block.hasAssemble()) {
                 committeeState.getCommittee().assemble(next.block.getAssemble());
                 break;
             }
         }
-        catchUp();
+        transitions.combine();
+        // Members which stopped at the end of a view can be on either side of it, with too few on each to go on
+        missedBlocks.ask();
         return true;
+    }
+
+    /** The newest membership this member has been told of. That of the committee stays as it was when it was seated */
+    private Context<Member> newestMembership() {
+        var newest = viewStateHolder.getPendingViews().last();
+        return newest == null ? params.context() : newest.context();
     }
 
     /** Take up the committee of the restored view, as part of the transition out of recovery */
@@ -1196,77 +1202,18 @@ public class CHOAM implements ConsensusEngine {
                      view.hash, params.member().getId());
             return new Client(this, validators, view.hash);
         }
-        // This member may be past the block, if it has restarted
-        var next = stored(view.height().add(1));
         var last = view.block.hasGenesis() ? view : stored(ULong.valueOf(view.block.getHeader().getLastCheckpoint()));
         try {
             return new Associate(this, view, validators, seat.get(),
                                  last == null ? checkpointManager.currentCheckpoint() : last,
-                                 next != null && next.block.hasCheckpoint() ? next : null);
+                                 () -> {
+                                     var next = stored(view.height().add(1));
+                                     return next != null && next.block.hasCheckpoint() ? next : null;
+                                 });
         } catch (Throwable t) {
             seat.get().journal().close();
             throw t;
         }
-    }
-
-    /**
-     * Get the blocks that others made or accepted and this member did not before it stopped. Members which stopped at
-     * the end of a view can be on either side of it, with too few on each to go on. Goes on until enough of the
-     * committee have no more than this member has.
-     */
-    private void catchUp() {
-        if (!controlState.isStarted()) {
-            return;
-        }
-        var view = blockChainState.getView().block;
-        var others = (view.hasGenesis() ? view.getGenesis().getInitialView() : view.getReconfigure()).getJoinsList()
-                                                                                                     .stream()
-                                                                                                     .map(
-                                                                                                     j -> Digest.from(
-                                                                                                     j.getMember()
-                                                                                                      .getVm()
-                                                                                                      .getId()))
-                                                                                                     .filter(
-                                                                                                     id -> !id.equals(
-                                                                                                     params.member()
-                                                                                                           .getId()))
-                                                                                                     .map(
-                                                                                                     context()::getMember)
-                                                                                                     .filter(
-                                                                                                     Objects::nonNull)
-                                                                                                     .toList();
-        if (others.isEmpty()) {
-            return;
-        }
-        var from = currentHeight().add(1);
-        var request = BlockReplication.newBuilder()
-                                      .setFrom(from.longValue() + CATCH_UP_BLOCKS - 1)
-                                      .setTo(from.longValue())
-                                      .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
-                                      .build();
-        var level = ConcurrentHashMap.<Digest>newKeySet();
-        var needed = Committee.quorumOf(others.size() + 1) - 1;
-        new SliceIterator<>("Catch up[%s]".formatted(params.member().getId()), params.member(), others, comm,
-                            scheduler).iterate(link -> link.fetchBlocks(request), (reply, _, _, member) -> {
-            reply.ifPresent(blocks -> {
-                if (blocks.getBlocksCount() == 0) {
-                    level.add(member.getId());
-                    return;
-                }
-                log.info("Received: {} blocks from height: {} from: {} on: {}", blocks.getBlocksCount(), from,
-                         member.getId(), params.member().getId());
-                blocks.getBlocksList()
-                      .stream()
-                      .map(b -> new HashedCertifiedBlock(params.digestAlgorithm(), b))
-                      .forEach(blockChainState::addPending);
-                transitions.combine();
-            });
-            return true;
-        }, () -> {
-            if (level.size() < needed) {
-                roundScheduler.schedule(CATCH_UP, this::catchUp, params.synchronizationCycles());
-            }
-        }, params.gossipDuration());
     }
 
     /**
@@ -1535,16 +1482,19 @@ public class CHOAM implements ConsensusEngine {
      * known until the reconfiguration after the next.
      */
     private Member sourceOf(Digest id) {
-        var member = params.context().getMember(id);
-        if (member == null) {
-            member = combine.getContext().getMember(id);
-        }
-        return member != null ? member : Stream.of(viewStateHolder.getPendingViews(), viewStateHolder.getFormerViews())
-                                               .flatMap(pending -> pending.views().values().stream())
-                                               .map(pv -> pv.context().getMember(id))
-                                               .filter(Objects::nonNull)
-                                               .findFirst()
-                                               .orElse(null);
+        return memberships().map(context -> context.getMember(id)).filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    /** The members that transactions can come from */
+    Stream<Member> knownMembers() {
+        return memberships().flatMap(Context::allMembers).distinct();
+    }
+
+    private Stream<Context<Member>> memberships() {
+        return Stream.concat(Stream.of(params.context(), combine.getContext()),
+                             Stream.of(viewStateHolder.getPendingViews(), viewStateHolder.getFormerViews())
+                                   .flatMap(pending -> pending.views().values().stream())
+                                   .map(ImmutablePendingViews.PendingView::context));
     }
 
     /**

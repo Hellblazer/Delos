@@ -13,6 +13,8 @@ import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
 
+import java.util.stream.Stream;
+
 /**
  * Lightweight wrapper for ImmutablePendingViews that maintains API compatibility.
  *
@@ -34,6 +36,11 @@ public class PendingViews {
     public PendingView get(Digest diadem) {
         var immutablePv = delegate.get(diadem);
         return immutablePv == null ? null : new PendingView(immutablePv.diadem(), immutablePv.context());
+    }
+
+    /** The membership of each of the views */
+    public Stream<Context<Member>> contexts() {
+        return delegate.views().values().stream().map(ImmutablePendingViews.PendingView::context);
     }
 
     public Views.Builder getViews(Digest hash) {

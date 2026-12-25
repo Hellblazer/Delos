@@ -260,11 +260,12 @@ public class ReconfigurationCoordinator {
             } else {
                 log.debug("No old committee to complete (recovery scenario) on: {}", params.runtime().member().getId());
             }
+            // Not if the new committee could not be made: what is kept of the old one is then still needed
+            this.callbacks.entered(hash);
         });
 
         // Callback 4: Log completion
         callbackList.add(() -> {
-            this.callbacks.entered(hash);
             if (controlState.endJoinWithCAS()) {
                 log.trace("Halting ongoing join on: {}", params.runtime().member().getId());
             }

@@ -57,6 +57,7 @@ public class ViewAssemblyQuorumTest {
     private final Digest                      nextViewId = DigestAlgorithm.DEFAULT.getOrigin().prefix("next view");
     private final Map<SigningMember, KeyPair> keys       = new LinkedHashMap<>();
     private final AtomicBoolean               completed  = new AtomicBoolean();
+    private final List<Assemblies>            offered    = new ArrayList<>(); // to consensus, by this member
     private       List<SigningMember>         members;
     private       Context<Member>             context;
     private       Parameters                  params;
@@ -150,23 +151,126 @@ public class ViewAssemblyQuorumTest {
                                                LoggerFactory.getLogger(ViewAssemblyQuorumTest.class)).size());
     }
 
-    /**
-     * A proposal is a vote for a diadem. The committee and the majority are those of the view this node holds under it,
-     * whatever the proposals say of them.
-     */
+    /** A member which holds another view under the diadem than the majority proposed still comes to their committee */
     @Test
-    public void seatsTheViewItHoldsAndNotTheOneProposed() {
-        var genuine = view(diadem);
-        var altered = genuine.toBuilder().setMajority(1).clearCommittee();
-        altered.addCommittee(members.getFirst().getId().toDigeste());
+    public void seatsTheViewThatWasProposedAndNotTheOneItHolds() {
+        var proposed = view(diadem);
+        var fewer = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
+                                              new ArrayList<Member>(members.subList(0, 3)), 3);
+        var held = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, fewer));
+        var selected = new CompletableFuture<ViewAssembly.Vue>();
+
+        assembly(() -> held, selected, everyMemberProposes(List.of(proposed)));
+
+        assertEquals(proposed.getMajority(), selected.join().majority());
+        assertEquals(proposed.getCommitteeList().stream().map(Digest::from).collect(Collectors.toSet()),
+                     selected.join().assembly());
+    }
+
+    /** What one member passes on may not verify. Another has to have passed on the same */
+    @Test
+    public void takesAJoinOnceMoreHavePassedItOnThanCanBeFaulty() {
+        var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context));
+        var join = joinOf(members.get(3));
+
+        relay(assembly, join, members.get(0));
+        relay(assembly, join, members.get(0));
+        members.subList(0, 3).forEach(m -> deliverKey(assembly, m));
+        epochs(assembly, 40);
+        assertTrue(completed.get());
+
+        assertFalse(assembly.getSlate().get(members.get(3).getId()).getMember().getVm().hasConsensusKey(),
+                    "taken from one member");
+    }
+
+    /** Consensus cannot run in three seats. A member alone with such a view proposes none, and none is chosen */
+    @Test
+    public void choosesNoViewThatIsTooSmallForACommittee() {
+        var three = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
+                                              new ArrayList<Member>(members.subList(0, 3)), 3);
+        var pending = new AtomicReference<>(new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, three)));
+        var selected = new CompletableFuture<ViewAssembly.Vue>();
+        var small = pending.get().last().getView(nextViewId);
+        assertEquals(3, small.getCommitteeCount());
+
+        var assembly = assembly(pending::get, selected, everyMemberProposes(List.of(small)));
+        epochs(assembly, 10);
+
+        assertFalse(selected.isDone());
+        assertTrue(offered.stream().flatMap(a -> a.getViewsList().stream()).allMatch(
+        v -> v.getViews().getViewsCount() == 0), "proposed it");
+
+        pending.set(new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, three).add(diadem.prefix("four"), context)));
+        epochs(assembly, 1);
+        var proposal = offered.getLast().getViews(0).getViews();
+        assertEquals(List.of(view(diadem.prefix("four"))), proposal.getViewsList(), "the member has come back");
+
+        propose(assembly, everyMemberProposes(proposal.getViewsList()));
+        epochs(assembly, 1);
+        assertEquals(diadem.prefix("four"), selected.join().diadem());
+    }
+
+    /** Members which start again at different times know different views at first. They vote until they agree */
+    @Test
+    public void votesAgainWhenNoViewHasAMajority() {
+        var one = List.of(view(diadem));
+        var other = List.of(view(diadem.prefix("other")));
         var held = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, context));
         var selected = new CompletableFuture<ViewAssembly.Vue>();
 
-        assembly(() -> held, selected, everyMemberProposes(List.of(altered.build())));
+        var assembly = assembly(() -> held, selected, List.of(one, one, other, other));
+        epochs(assembly, 5);
+        assertFalse(selected.isDone(), "two against two");
 
-        assertEquals(genuine.getMajority(), selected.join().majority());
-        assertEquals(genuine.getCommitteeList().stream().map(Digest::from).collect(Collectors.toSet()),
-                     selected.join().assembly().keySet());
+        propose(assembly, everyMemberProposes(other));
+        assertFalse(selected.isDone(), "every member votes at the same point, when an epoch begins");
+        epochs(assembly, 1);
+        assertEquals(diadem.prefix("other"), selected.join().diadem());
+    }
+
+    /** What the last units of an epoch carry can be lost, so it is offered until it has been ordered */
+    @Test
+    public void offersItsJoinsUntilTheyAreOrdered() {
+        var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context));
+        var join = joinOf(members.get(1));
+        assertTrue(assembly.joined(join));
+        assertEquals(List.of(join), offeredJoins());
+        assertTrue(assembly.joined(join), "asked again");
+        assertEquals(1, offeredJoins().size());
+
+        epochs(assembly, 1);
+        assertEquals(List.of(join, join), offeredJoins());
+
+        relay(assembly, join, members.getFirst()); // this member
+        epochs(assembly, 3);
+        assertEquals(2, offeredJoins().size(), "offered though it has been ordered");
+    }
+
+    /** This member may not know another yet, when it has just started. The other asks again */
+    @Test
+    public void refusesAJoinItCannotVerify() {
+        var three = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
+                                              new ArrayList<Member>(members.subList(0, 3)), 3);
+        var known = new AtomicReference<>(new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, three)));
+        params = Parameters.newBuilder()
+                           .build(RuntimeParameters.newBuilder()
+                                                   .setContext(three)
+                                                   .setMember(members.getFirst())
+                                                   .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                                   .setRestorer(RuntimeParameters.NOOP_RESTORER)
+                                                   .build());
+        var assembly = assembly(known::get, new CompletableFuture<>(), everyMemberProposesDiadem(diadem));
+        epochs(assembly, 2);
+        var late = joinOf(members.get(3));
+
+        assertFalse(assembly.joined(late));
+        assertTrue(offeredJoins().isEmpty());
+
+        known.set(new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, context)));
+        assertTrue(assembly.joined(late));
+        assertEquals(List.of(late), offeredJoins());
+        var forged = late.toBuilder().setSignature(members.getFirst().sign(late.getVm().toByteString()).toSig()).build();
+        assertFalse(assembly.joined(forged));
     }
 
     /** A member's join may not verify, or may arrive when the slate is made: neither disturbs the assembly */
@@ -246,34 +350,6 @@ public class ViewAssemblyQuorumTest {
                                                List.of(view(diadems.get(1))), List.of(view(diadems.get(2)))));
 
         assertFalse(selected.isDone(), () -> "selected: " + selected.join());
-    }
-
-    /**
-     * A node which does not hold the selected view does not seat another view's members in its place: it waits for the
-     * view.
-     */
-    @Test
-    public void waitsForTheSelectedViewItDoesNotHold() {
-        var later = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
-                                              new ArrayList<Member>(members.subList(0, 3)), 3);
-        var held = new AtomicReference<>(
-        new PendingViews(ImmutablePendingViews.EMPTY.add(diadem.prefix("later"), later)));
-        var consensus = new CompletableFuture<ViewAssembly.Vue>();
-        var assembly = assembly(held::get, consensus, everyMemberProposesDiadem(diadem));
-
-        keys.keySet().forEach(m -> deliverKey(assembly, m));
-        epochs(assembly, 3);
-        assertFalse(consensus.isDone(), "the node does not hold the selected view");
-
-        held.set(new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, context)
-                                                             .add(diadem.prefix("later"), later)));
-        epochs(assembly, 40);
-
-        assertTrue(consensus.isDone());
-        assertTrue(completed.get());
-        var absent = members.get(3);
-        assertTrue(assembly.getSlate().get(absent.getId()).getMember().getVm().hasConsensusKey(),
-                   "the join of a member of the selected view verifies");
     }
 
     /** A member which left and came back is seated: the view announced last is the one taken */
@@ -356,8 +432,7 @@ public class ViewAssemblyQuorumTest {
         keys.forEach((m, kp) -> validators.put(m, new DefaultVerifier(kp.getPublic())));
         var viewContext = new ViewContext(context, params, pendingViews, signer(members.getFirst()), validators,
                                           mock(BlockProducer.class));
-        var assembly = new ViewAssembly(nextViewId, viewContext, _ -> {
-        }, consensus) {
+        var assembly = new ViewAssembly(nextViewId, viewContext, offered::add, consensus) {
             @Override
             boolean complete() {
                 var result = super.complete();
@@ -366,6 +441,15 @@ public class ViewAssemblyQuorumTest {
             }
         };
         assembly.start();
+        propose(assembly, proposed);
+        return assembly;
+    }
+
+    private List<SignedViewMember> offeredJoins() {
+        return offered.stream().flatMap(a -> a.getJoinsList().stream()).map(SignedJoin::getJoin).toList();
+    }
+
+    private void propose(ViewAssembly assembly, List<List<View>> proposed) {
         var views = Assemblies.newBuilder();
         var i = 0;
         for (var m : keys.keySet()) {
@@ -379,11 +463,25 @@ public class ViewAssemblyQuorumTest {
                                       .setSignature(signer(m).sign(proposal.toByteString()).toSig()));
         }
         assembly.assemble(List.of(views.build()));
-        return assembly;
     }
 
-    /** The member's join, carried to consensus by the first member of the current committee */
+    /** The member's join, passed on by as many members of the current committee as it takes */
     private void deliverKey(ViewAssembly assembly, SigningMember member) {
+        var join = joinOf(member);
+        members.subList(0, (members.size() - 1) / 3 + 1).forEach(by -> relay(assembly, join, by));
+    }
+
+    private void relay(ViewAssembly assembly, SignedViewMember join, SigningMember by) {
+        assembly.assemble(List.of(Assemblies.newBuilder()
+                                            .addJoins(SignedJoin.newBuilder()
+                                                                .setMember(by.getId().toDigeste())
+                                                                .setJoin(join)
+                                                                .setSignature(
+                                                                signer(by).sign(join.toByteString()).toSig()))
+                                            .build()));
+    }
+
+    private SignedViewMember joinOf(SigningMember member) {
         var publicKey = bs(keys.get(member).getPublic());
         var vm = ViewMember.newBuilder()
                            .setId(member.getId().toDigeste())
@@ -391,16 +489,10 @@ public class ViewAssemblyQuorumTest {
                            .setConsensusKey(publicKey)
                            .setSignature(member.sign(publicKey.toByteString()).toSig())
                            .build();
-        var svm = SignedViewMember.newBuilder()
-                                  .setVm(vm)
-                                  .setSignature(member.sign(vm.toByteString()).toSig())
-                                  .build();
-        var join = SignedJoin.newBuilder()
-                             .setMember(members.getFirst().getId().toDigeste())
-                             .setJoin(svm)
-                             .setSignature(signer(members.getFirst()).sign(svm.toByteString()).toSig())
-                             .build();
-        assembly.assemble(List.of(Assemblies.newBuilder().addJoins(join).build()));
+        return SignedViewMember.newBuilder()
+                               .setVm(vm)
+                               .setSignature(member.sign(vm.toByteString()).toSig())
+                               .build();
     }
 
     /** A join in the name of the member, signed by another */

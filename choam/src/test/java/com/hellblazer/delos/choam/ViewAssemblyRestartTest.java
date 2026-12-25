@@ -17,8 +17,6 @@ import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
-import com.hellblazer.delos.ethereal.ConsensusLog;
-import com.hellblazer.delos.ethereal.proto.LogEntry;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -71,7 +69,7 @@ public class ViewAssemblyRestartTest {
     @Test
     public void aRestartedMemberWhichKnowsAllComesToTheSameSlate() {
         var running = running();
-        var restarted = restarted(contextOf(members), List.of());
+        var restarted = restarted(contextOf(members));
 
         everyKey().forEach(join -> deliver(join, running, restarted));
         epochs(running, restarted);
@@ -81,30 +79,16 @@ public class ViewAssemblyRestartTest {
         assertEquals(running.getSlate(), restarted.getSlate());
     }
 
-    /** The control: the member verified the join before it stopped, and noted that */
-    @Test
-    public void aJoinNotedBeforeTheRestartIsTaken() {
-        var running = running();
-        var noted = keyOf(late).getJoin();
-        var restarted = restarted(contextOf(members.subList(0, 3)), List.of(noted));
-
-        everyKey().forEach(join -> deliver(join, running, restarted));
-        epochs(running, restarted);
-
-        assertTrue(restarted.completed);
-        assertEquals(running.getSlate(), restarted.getSlate());
-    }
-
     /** The join was ordered, and the member had not verified it when it stopped */
     @Test
     public void aMemberNotKnownYetDoesNotChangeTheSlate() {
         var running = running();
-        var restarted = restarted(contextOf(members.subList(0, 3)), List.of());
+        var restarted = restarted(contextOf(members.subList(0, 3)));
 
         everyKey().forEach(join -> deliver(join, running, restarted));
         epochs(running, restarted);
 
-        assertSameSlateUnlessUndecided(running, restarted);
+        assertSameSlate(running, restarted);
     }
 
     /**
@@ -115,7 +99,7 @@ public class ViewAssemblyRestartTest {
     public void aMemberWhichIsKnownBeforeItsJoinIsOrderedIsSeated() {
         var running = running();
         var context = contextOf(members.subList(0, 3));
-        var restarted = restarted(context, List.of());
+        var restarted = restarted(context);
         assertTrue(restarted.selected.isDone());
 
         context.activate(late);
@@ -123,17 +107,16 @@ public class ViewAssemblyRestartTest {
         epochs(running, restarted);
 
         assertTrue(restarted.completed, "it knows every member of the next committee");
-        assertSameSlateUnlessUndecided(running, restarted);
+        assertSameSlate(running, restarted);
     }
 
-    private void assertSameSlateUnlessUndecided(Assembly running, Assembly restarted) {
+    private void assertSameSlate(Assembly running, Assembly restarted) {
         assertTrue(running.completed);
         assertEquals(4, withKeys(running).size(), "all four joins verify at the member that knows all");
-        if (restarted.completed) {
-            assertEquals(withKeys(running), withKeys(restarted),
-                         "the same joins in the same order, late member: " + late.getId());
-            assertEquals(running.getSlate(), restarted.getSlate());
-        }
+        assertTrue(restarted.completed, "it does not wait for the member to be known");
+        assertEquals(withKeys(running), withKeys(restarted),
+                     "the same joins in the same order, late member: " + late.getId());
+        assertEquals(running.getSlate(), restarted.getSlate());
     }
 
     private Set<Digest> withKeys(Assembly assembly) {
@@ -167,11 +150,13 @@ public class ViewAssemblyRestartTest {
     }
 
     private List<SignedJoin> everyKey() {
-        return members.stream().map(this::keyOf).toList();
+        return members.stream()
+                      .flatMap(m -> members.subList(0, 2).stream().map(by -> keyOf(m, by)))
+                      .toList();
     }
 
-    /** The member's join, carried to consensus by the first member of the current committee */
-    private SignedJoin keyOf(SigningMember member) {
+    /** The member's join, passed on by a member of the current committee */
+    private SignedJoin keyOf(SigningMember member, SigningMember by) {
         var publicKey = bs(keys.get(member).getPublic());
         var vm = ViewMember.newBuilder()
                            .setId(member.getId().toDigeste())
@@ -184,48 +169,24 @@ public class ViewAssemblyRestartTest {
                                   .setSignature(member.sign(vm.toByteString()).toSig())
                                   .build();
         return SignedJoin.newBuilder()
-                         .setMember(members.getFirst().getId().toDigeste())
+                         .setMember(by.getId().toDigeste())
                          .setJoin(svm)
-                         .setSignature(signer(members.getFirst()).sign(svm.toByteString()).toSig())
+                         .setSignature(signer(by).sign(svm.toByteString()).toSig())
                          .build();
     }
 
     /** A member that has not stopped: it holds the view it proposed */
     private Assembly running() {
         var context = contextOf(members);
-        return assembly(context, ImmutablePendingViews.EMPTY.add(diadem, context), ConsensusLog.NONE);
+        return assembly(context, ImmutablePendingViews.EMPTY.add(diadem, context));
     }
 
-    /**
-     * A member that has stopped after it proposed the view. It holds the view no longer, only its note of it, and the
-     * membership it has begun with again
-     */
-    private Assembly restarted(DynamicContextImpl<Member> context, List<SignedViewMember> verified) {
-        var entries = new ArrayList<LogEntry>();
-        entries.add(AssemblyNotes.entry(ConsensusNote.newBuilder().setView(view).build()));
-        verified.forEach(join -> entries.add(AssemblyNotes.entry(ConsensusNote.newBuilder().setJoin(join).build())));
-        var journal = new ConsensusLog() {
-            @Override
-            public void append(LogEntry entry) {
-            }
-
-            @Override
-            public void close() {
-            }
-
-            @Override
-            public List<LogEntry> entries() {
-                return entries;
-            }
-
-            @Override
-            public void sync() {
-            }
-        };
-        return assembly(context, ImmutablePendingViews.EMPTY.add(context.getId(), context), journal);
+    /** A member that has stopped after it proposed the view, and holds the membership it has begun with again */
+    private Assembly restarted(DynamicContextImpl<Member> context) {
+        return assembly(context, ImmutablePendingViews.EMPTY.add(context.getId(), context));
     }
 
-    private Assembly assembly(DynamicContextImpl<Member> context, ImmutablePendingViews pending, ConsensusLog journal) {
+    private Assembly assembly(DynamicContextImpl<Member> context, ImmutablePendingViews pending) {
         var params = Parameters.newBuilder()
                                .build(RuntimeParameters.newBuilder()
                                                        .setContext(context)
@@ -237,7 +198,7 @@ public class ViewAssemblyRestartTest {
         keys.forEach((m, kp) -> validators.put(m, new DefaultVerifier(kp.getPublic())));
         var held = new PendingViews(pending);
         var assembly = new Assembly(new ViewContext(context, params, () -> held, signer(members.getFirst()), validators,
-                                                    mock(BlockProducer.class)), new AssemblyNotes(journal));
+                                                    mock(BlockProducer.class)));
         assembly.start();
         var views = Assemblies.newBuilder();
         for (var m : members) {
@@ -265,13 +226,13 @@ public class ViewAssemblyRestartTest {
         private final CompletableFuture<Vue> selected;
         private       boolean                completed;
 
-        private Assembly(ViewContext context, AssemblyNotes notes) {
-            this(context, notes, new CompletableFuture<>());
+        private Assembly(ViewContext context) {
+            this(context, new CompletableFuture<>());
         }
 
-        private Assembly(ViewContext context, AssemblyNotes notes, CompletableFuture<Vue> selected) {
+        private Assembly(ViewContext context, CompletableFuture<Vue> selected) {
             super(nextViewId, context, _ -> {
-            }, selected, notes);
+            }, selected);
             this.selected = selected;
         }
 

@@ -22,10 +22,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static com.hellblazer.delos.choam.support.BlockBuilders.hashOf;
 import static io.grpc.Status.INVALID_ARGUMENT;
@@ -46,7 +46,10 @@ import static io.grpc.Status.INVALID_ARGUMENT;
  * @author hal.hildebrand
  */
 abstract class Administration implements Committee {
-    private static final Logger log = LoggerFactory.getLogger(Administration.class);  // F2: Own Logger
+    private static final Logger   log            = LoggerFactory.getLogger(Administration.class);  // F2: Own Logger
+    private static final Duration JOIN_DELAY     = Duration.ofMillis(50);
+    private static final Duration MAX_JOIN_DELAY = Duration.ofSeconds(1);
+    private static final Duration REJOIN_DELAY   = Duration.ofSeconds(5); // once a majority has the key
 
     protected final CHOAM                     choam;
     protected final Digest                    viewId;
@@ -166,59 +169,70 @@ abstract class Administration implements Committee {
         return validate(hb, validators);  // Calls Committee default method (no recursion: different signature)
     }
 
+    /**
+     * Have the current committee pass on this member's key for the next view. Goes on until the next view begins: the
+     * members keep the key only in memory until it is ordered, and one that starts again no longer has it. Once a majority
+     * has it, that is seldom.
+     */
     private void join(View view) {
         if (!choam.controlState().beginJoin()) {
             throw new IllegalStateException("Ongoing join should have been cancelled");
         }
-        log.trace("Joining view: {} diadem: {} on: {}", choam.viewStateHolder().getNextViewId(), Digest.from(view.getDiadem()),
-                  choam.params().member().getId());
-        var servers = new ConcurrentSkipListSet<>(validators.keySet());
-        var joined = new AtomicInteger();
-        log.trace("Starting join of: {} diadem {} on: {}", choam.viewStateHolder().getNextViewId(), Digest.from(view.getDiadem()),
-                  choam.params().member().getId());
-        var scheduler = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory());
-        AtomicReference<Runnable> action = new AtomicReference<>();
-        var attempts = new AtomicInteger();
-        action.set(() -> {
-            log.trace("Join attempt: {} ongoing: {} joined: {} majority: {} on: {}", attempts.incrementAndGet(),
-                      choam.controlState().isJoinOngoing(), joined.get(), view.getMajority(), choam.params().member().getId());
-            if (choam.controlState().isJoinOngoing() & joined.get() < view.getMajority()) {
-                join(view, servers, joined);
-                if (joined.get() >= view.getMajority()) {
-                    choam.controlState().endJoin();
-                    scheduler.shutdown();  // R12: Clean up scheduler when join succeeds
-                    log.trace("Finished join of: {} diadem: {} joins: {} on: {}", choam.viewStateHolder().getNextViewId(),
-                              Digest.from(view.getDiadem()), joined.get(), choam.params().member().getId());
-                } else if (choam.controlState().isJoinOngoing()) {
-                    log.trace("Rescheduling join of: {} diadem: {} joins: {} on: {}", choam.viewStateHolder().getNextViewId(),
-                              Digest.from(view.getDiadem()), joined.get(), choam.params().member().getId());
-                    scheduler.schedule(action.get(), 50, TimeUnit.MILLISECONDS);
-                } else {
-                    // Join was cancelled while we were waiting - clean up scheduler
-                    scheduler.shutdown();  // R12: Clean up scheduler when join cancelled during wait
-                }
-            } else {
-                // Join was cancelled before we even started - clean up scheduler
-                scheduler.shutdown();  // R12: Clean up scheduler when join cancelled immediately
-            }
-        });
-        scheduler.schedule(action.get(), 50, TimeUnit.MILLISECONDS);
-    }
-
-    private void join(View view, Collection<Member> members, AtomicInteger joined) {
-        var sampled = new ArrayList<>(members);
-        Collections.shuffle(sampled);
-        log.trace("Joining view: {} diadem: {} servers: {} on: {}", viewId, Digest.from(view.getDiadem()),
-                  sampled.stream().map(Member::getId).toList(), choam.params().member().getId());
-        final var c = (NextView) choam.viewStateHolder().getNext();
-        var inView = ViewMember.newBuilder(c.member())
+        log.trace("Joining view: {} diadem: {} on: {}", choam.viewStateHolder().getNextViewId(),
+                  Digest.from(view.getDiadem()), choam.params().member().getId());
+        var next = (NextView) choam.viewStateHolder().getNext();
+        var inView = ViewMember.newBuilder(next.member())
                                .setDiadem(view.getDiadem())
                                .setView(choam.viewStateHolder().getNextViewId().toDigeste())
                                .build();
+        // The same every time, as the committee counts who has passed on the same
         var svm = SignedViewMember.newBuilder()
                                   .setVm(inView)
                                   .setSignature(choam.params().member().sign(inView.toByteString()).toSig())
                                   .build();
+        var scheduler = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory());
+        scheduler.schedule(() -> join(view, svm, new Joining(scheduler, new ConcurrentSkipListSet<>(validators.keySet()),
+                                                             new AtomicInteger()), JOIN_DELAY),
+                           JOIN_DELAY.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    private void join(View view, SignedViewMember svm, Joining joining, Duration delay) {
+        if (!choam.controlState().isJoinOngoing()) {
+            joining.scheduler.shutdown();
+            return;
+        }
+        try {
+            join(view, joining.servers, joining.joined, svm);
+        } catch (RuntimeException e) {
+            log.warn("Failed join attempt, view: {} on: {}", viewId, choam.params().member().getId(), e);
+        }
+        if (!choam.controlState().isJoinOngoing()) {
+            joining.scheduler.shutdown();
+            return;
+        }
+        final Joining then;
+        final Duration pause;
+        if (joining.joined.get() >= view.getMajority()) {
+            log.trace("Joined: {} diadem: {} with: {} on: {}", viewId, Digest.from(view.getDiadem()), joining.joined,
+                      choam.params().member().getId());
+            then = new Joining(joining.scheduler, new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger());
+            pause = REJOIN_DELAY;
+        } else {
+            then = joining;
+            pause = delay;
+        }
+        var doubled = delay.multipliedBy(2);
+        joining.scheduler.schedule(() -> join(view, svm, then,
+                                              doubled.compareTo(MAX_JOIN_DELAY) > 0 ? MAX_JOIN_DELAY : doubled),
+                                   pause.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    private void join(View view, Collection<Member> members, AtomicInteger joined, SignedViewMember svm) {
+        var inView = svm.getVm();
+        var sampled = new ArrayList<>(members);
+        Collections.shuffle(sampled);
+        log.trace("Joining view: {} diadem: {} servers: {} on: {}", viewId, Digest.from(view.getDiadem()),
+                  sampled.stream().map(Member::getId).toList(), choam.params().member().getId());
         var countdown = new CountDownLatch(sampled.size());
         sampled.stream().map(m -> {
             var connection = choam.getComm().connect(m);
@@ -241,7 +255,8 @@ abstract class Administration implements Committee {
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     } catch (ExecutionException e) {
-                        log.error("Failed to join with: {} view: {} diadem: {} on: {}", t.m.getId(), viewId,
+                        // Asked again: it may be starting, or not know this member yet
+                        log.debug("Failed to join with: {} view: {} diadem: {} on: {}", t.m.getId(), viewId,
                                   Digest.from(view.getDiadem()), choam.params().member().getId(), e.getCause());
                     } catch (Throwable e) {
                         log.error("Failed to join with: {} view: {} diadem: {} on: {}", t.m.getId(), viewId,
@@ -279,6 +294,13 @@ abstract class Administration implements Committee {
             }
         }
         return null;
+    }
+
+    /**
+     * @param servers - the members of the committee that have not taken the key yet
+     * @param joined  - the number that have
+     */
+    private record Joining(ScheduledExecutorService scheduler, Collection<Member> servers, AtomicInteger joined) {
     }
 
     record Attempt(Member m, ListenableFuture<Empty> fs) {

@@ -51,6 +51,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
+import java.security.PublicKey;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -2024,6 +2025,11 @@ public class View {
         @Override
         public Digest getId() {
             return id;
+        }
+
+        @Override
+        public List<PublicKey> getKeys() {
+            return note == null ? List.of() : verifiers.verifierFor(getIdentifier()).map(Verifier::getKeys).orElse(List.of());
         }
 
         public SelfAddressingIdentifier getIdentifier() {

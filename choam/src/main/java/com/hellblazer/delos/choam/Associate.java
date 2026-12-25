@@ -19,6 +19,7 @@ import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.MockMember;
+import com.hellblazer.delos.utils.Utils;
 import io.grpc.StatusRuntimeException;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -27,8 +28,11 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
+import static io.grpc.Status.FAILED_PRECONDITION;
 import static io.grpc.Status.INVALID_ARGUMENT;
 
 /**
@@ -53,10 +57,11 @@ class Associate extends Administration {
      * @param validators committee member validators
      * @param seat       the key this member has in the committee, and the log of what it has done there
      * @param lastCheckpoint  the checkpoint before the view
-     * @param firstCheckpoint the checkpoint the view began with, if this member has the block already, else null
+     * @param firstCheckpoint gives the checkpoint the view began with, null while this member does not have the block
      */
     Associate(CHOAM choam, HashedCertifiedBlock viewChange, Map<Member, Verifier> validators,
-              ConsensusRecords.Seat seat, HashedCertifiedBlock lastCheckpoint, HashedCertifiedBlock firstCheckpoint) {
+              ConsensusRecords.Seat seat, HashedCertifiedBlock lastCheckpoint,
+              Supplier<HashedCertifiedBlock> firstCheckpoint) {
         super(choam, validators, new Digest(
         viewChange.block.hasGenesis() ? viewChange.block.getGenesis().getInitialView().getId()
                                       : viewChange.block.getReconfigure().getId()));
@@ -76,6 +81,18 @@ class Associate extends Administration {
                                 viewChange, lastCheckpoint, choam.getLabel(), choam.getScheduler(), choam::isValid,
                                 seat.journal(), firstCheckpoint, choam.blockChainState().getHead().height());
         producer.start();
+        keepKeys(choam::knownMembers);
+    }
+
+    /** Look up the keys of the members on a thread of its own, since this one is that which applies the blocks */
+    private void keepKeys(Supplier<Stream<Member>> members) {
+        Thread.ofVirtual().start(Utils.wrapped(() -> producer.knows(members.get()), log));
+    }
+
+    @Override
+    public void nextView(Digest diadem, Context<Member> pendingView) {
+        super.nextView(diadem, pendingView);
+        keepKeys(pendingView::allMembers);
     }
 
     private static List<Member> seatsOf(Context<Member> context, HashedCertifiedBlock viewChange,
@@ -111,7 +128,10 @@ class Associate extends Administration {
                       Digest.from(nextView.getVm().getDiadem()), choam.params().member().getId());
             throw new StatusRuntimeException(INVALID_ARGUMENT);
         }
-        producer.join(nextView);
+        if (!producer.join(nextView)) {
+            log.debug("Cannot verify the join from: {} on: {}", from, choam.params().member().getId());
+            throw new StatusRuntimeException(FAILED_PRECONDITION); // it asks again, and may be known by then
+        }
     }
 
     @Override

@@ -82,8 +82,11 @@ public class AdministrationJoinTest {
 
             asked.get(silent.getFirst()).getLast().set(Empty.getDefaultInstance());
             asked.get(silent.getLast()).getLast().set(Empty.getDefaultInstance());
-            assertTrue(Utils.waitForCondition(60_000, 5, () -> !control.isJoinOngoing()));
-            assertEquals(2, asked.get(slow.getFirst()).size(), "asked again after it had answered");
+            // A majority has it, and the members are asked anew now and then: they may have stopped and lost it
+            var before = asked.get(slow.getFirst()).size();
+            assertEquals(2, before, "asked again after it had answered");
+            await(slow, 3);
+            assertTrue(control.isJoinOngoing(), "until the next view begins");
         } finally {
             control.endJoin();
         }

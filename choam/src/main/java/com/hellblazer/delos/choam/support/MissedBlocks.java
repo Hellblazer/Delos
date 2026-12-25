@@ -15,7 +15,9 @@ import com.hellblazer.delos.choam.comm.Concierge;
 import com.hellblazer.delos.choam.comm.Terminal;
 import com.hellblazer.delos.choam.proto.BlockReplication;
 import com.hellblazer.delos.choam.proto.Blocks;
+import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -56,6 +58,7 @@ public class MissedBlocks {
     private static final Logger   log        = LoggerFactory.getLogger(MissedBlocks.class);
 
     private final Parameters                                params;
+    private final Supplier<Context<Member>>                 members;
     private final Supplier<HashedCertifiedBlock>            head;
     private final Supplier<Committee>                       committee;
     private final CommonCommunications<Terminal, Concierge> comm;
@@ -70,14 +73,16 @@ public class MissedBlocks {
     private       int                                       window = MAX_WINDOW;
 
     /**
+     * @param members   those to ask, by the newest membership this node knows
      * @param head      the last block applied
      * @param committee the committee which validates the block after it
      * @param running   whether this node has been started, and not stopped
      */
-    public MissedBlocks(Parameters params, Supplier<HashedCertifiedBlock> head, Supplier<Committee> committee,
+    public MissedBlocks(Parameters params, Supplier<Context<Member>> members, Supplier<HashedCertifiedBlock> head, Supplier<Committee> committee,
                         CommonCommunications<Terminal, Concierge> comm, ScheduledExecutorService scheduler,
                         BooleanSupplier running) {
         this.params = params;
+        this.members = members;
         this.head = head;
         this.committee = committee;
         this.comm = comm;
@@ -144,7 +149,7 @@ public class MissedBlocks {
             return;
         }
         var self = params.member().getId();
-        var sample = params.context().bftSubset(params.digestAlgorithm().random(), m -> !self.equals(m.getId()));
+        var sample = members.get().bftSubset(params.digestAlgorithm().random(), m -> !self.equals(m.getId()));
         if (retry != null) {
             retry.cancel(false);
             retry = null;

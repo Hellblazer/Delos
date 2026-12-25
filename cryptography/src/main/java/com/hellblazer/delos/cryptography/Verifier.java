@@ -79,6 +79,16 @@ public interface Verifier {
         return null;
     }
 
+    /**
+     * The keys that this verifies with now, all of which have to sign, so that they can be kept and used later.
+     *
+     * @return the keys, none if this cannot name them
+     */
+    default List<PublicKey> getKeys() {
+        var key = getKey();
+        return key == null ? List.of() : List.of(key);
+    }
+
     class DefaultVerifier implements Verifier {
         private final Map<Integer, PublicKey> keys;
 
@@ -129,6 +139,11 @@ public interface Verifier {
         public boolean verify(SigningThreshold threshold, JohnHancock signature, InputStream message) {
             // The threshold of no keys is met by any signature
             return !keys.isEmpty() && signature.verify(threshold, keys, message);
+        }
+
+        @Override
+        public List<PublicKey> getKeys() {
+            return keys.entrySet().stream().sorted(Map.Entry.comparingByKey()).map(Map.Entry::getValue).toList();
         }
 
         @Override
