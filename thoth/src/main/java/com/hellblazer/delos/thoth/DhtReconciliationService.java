@@ -186,8 +186,8 @@ class DhtReconciliationService implements Reconciliation {
             Digest end = context.hashFor(member, i);
 
             if (begin.compareTo(end) > 0) { // wrap around the origin of the ring
-                intervals.add(new KeyInterval(end, digestAlgorithm.getLast()));
-                intervals.add(new KeyInterval(digestAlgorithm.getOrigin(), begin));
+                intervals.add(new KeyInterval(begin, digestAlgorithm.getLast()));
+                intervals.add(new KeyInterval(digestAlgorithm.getOrigin(), end));
             } else {
                 intervals.add(new KeyInterval(begin, end));
             }
