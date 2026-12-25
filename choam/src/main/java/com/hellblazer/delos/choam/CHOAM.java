@@ -7,6 +7,7 @@
 package com.hellblazer.delos.choam;
 
 import com.chiralbehaviors.tron.Fsm;
+import com.google.common.base.Suppliers;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
@@ -1369,6 +1370,7 @@ public class CHOAM implements ConsensusEngine {
         } finally {
             viewStateLock.unlock();
         }
+        session.enter(blockChainState.getView());
     }
 
     /**
@@ -1407,15 +1409,16 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * The committee of the view this node has restored. Until the next reconfiguration this node is no part of it, but
-     * the next committee may be chosen from all the members, and it cannot be formed without the keys of a quorum.
+     * The committee of the view this node has restored. Until the next reconfiguration this node is no part of it, and a
+     * client of it. The next committee may be chosen from all the members, and it cannot be formed without the keys of a
+     * quorum.
      */
     private Committee restoredCommitteeOf(Reconfigure view) {
         var validators = validatorsOf(view, params.context(), params.member().getId(), log);
         var seats = view.getJoinsCount();
-        return new CommitteeSynchronizer(this, validators, seats, log,
-                                         assemble -> new Client(this, validators, seats,
-                                                                viewStateHolder.getNextViewId()).assemble(assemble));
+        // The id of the view is set once it is restored
+        return new CommitteeSynchronizer(this, validators, seats, log, Suppliers.memoize(
+        () -> new Client(this, validators, seats, viewStateHolder.getNextViewId())));
     }
 
     private void restoreFrom(HashedCertifiedBlock block, CheckpointState checkpoint) {

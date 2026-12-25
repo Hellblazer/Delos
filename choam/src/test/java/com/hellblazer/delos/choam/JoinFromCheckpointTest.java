@@ -80,6 +80,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -343,6 +344,37 @@ public class JoinFromCheckpointTest {
             return applied.contains((long) LAST);
         }), joiner.logState());
         assertReplayedFrom(LATEST);
+    }
+
+    /** The view it has joined can be a long one, so it does not wait for the next with what it submits */
+    @Test
+    public void submitsInTheViewItHasJoined() throws Exception {
+        var submitted = new LinkedBlockingQueue<Transaction>();
+        for (int i = 0; i < committee.size(); i++) {
+            var member = committee.get(i);
+            var router = routers.get(i);
+            Submitter submitter = (transaction, _) -> {
+                submitted.add(transaction);
+                return SubmitResult.newBuilder().setResult(SubmitResult.Result.PUBLISHED).build();
+            };
+            router.create(member, context.getId(), submitter, TransSubmission.class.getCanonicalName(),
+                          r -> new TxnSubmitServer(router.getClientIdentityProvider(), null, r),
+                          TxnSubmitClient.getCreate(null), TxnSubmission.getLocalLoopback(member, submitter));
+        }
+        var blocks = LongStream.range(LATEST, LAST).mapToObj(this::block).toList();
+        var before = new MVBlockStore(ALGO, new MVStore.Builder().open());
+        LongStream.range(0, LAST).mapToObj(this::block).forEach(before::put);
+        store = before; // the last block begins the next view, which is not yet
+        joinWith(blocks);
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains(LAST - 1L)),
+                   "applied: " + applied + " " + joiner.logState());
+        assertFalse(failed(), "Protocol failure, applied: " + applied);
+
+        joiner.getSession().submit(StringValue.of("early"), Duration.ofSeconds(5));
+        var transaction = submitted.poll(5, TimeUnit.SECONDS);
+        assertNotNull(transaction, "Not submitted");
+        assertEquals(StringValue.of("early"), StringValue.parseFrom(transaction.getContent()));
+        assertFalse(applied.contains((long) LAST), "The next view has begun");
     }
 
     /** The members have accepted a further checkpoint than the block the joiner heard of. It joins from the latest */

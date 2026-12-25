@@ -12,6 +12,8 @@ import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.proto.Assemble;
+import com.hellblazer.delos.choam.proto.SubmitResult;
+import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.Verifier;
@@ -19,7 +21,7 @@ import com.hellblazer.delos.membership.Member;
 import org.slf4j.Logger;
 
 import java.util.Map;
-import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Synchronizer committee implementation for CHOAM synchronization protocol
@@ -31,27 +33,27 @@ public class CommitteeSynchronizer implements Committee {
     private final Logger                  log;
     private final Map<Member, Verifier>   validators;
     private final int                     seats;
-    private final Consumer<Assemble>      assembly;
+    private final Supplier<Committee>     client;
 
     /**
      * @param seats the number of seats of the committee, with a key or without
      */
     public CommitteeSynchronizer(CHOAM choam, Map<Member, Verifier> validators, int seats, Logger log) {
-        this(choam, validators, seats, log, _ -> {
-        });
+        this(choam, validators, seats, log, null);
     }
 
     /**
-     * @param seats    - the number of seats of the committee, with a key or without
-     * @param assembly - what to do when the next committee is being assembled
+     * @param seats  - the number of seats of the committee, with a key or without
+     * @param client - what takes the submissions of this member, and its part when the next committee is being
+     *               assembled. Null if there is none yet
      */
     public CommitteeSynchronizer(CHOAM choam, Map<Member, Verifier> validators, int seats, Logger log,
-                                 Consumer<Assemble> assembly) {
+                                 Supplier<Committee> client) {
         this.choam = choam;
         this.validators = validators;
         this.seats = seats;
         this.log = log;
-        this.assembly = assembly;
+        this.client = client;
     }
 
     @Override
@@ -61,7 +63,9 @@ public class CommitteeSynchronizer implements Committee {
 
     @Override
     public void assemble(Assemble assemble) {
-        assembly.accept(assemble);
+        if (client != null) {
+            client.get().assemble(assemble);
+        }
     }
 
     @Override
@@ -88,6 +92,11 @@ public class CommitteeSynchronizer implements Committee {
     @Override
     public Parameters params() {
         return choam.params();
+    }
+
+    @Override
+    public SubmitResult submitTxn(Transaction transaction) {
+        return client == null ? Committee.super.submitTxn(transaction) : client.get().submitTxn(transaction);
     }
 
     @Override
