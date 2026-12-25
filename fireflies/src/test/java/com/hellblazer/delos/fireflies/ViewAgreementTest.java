@@ -327,6 +327,31 @@ public class ViewAgreementTest {
         }
     }
 
+    /** No ballot can win with the vote that is missing, but three know of the first joiner when it is counted */
+    @Test
+    public void aMemberWaitsForAVoteBeforeItVotesAgain() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var one = joinOf(member(), views.getFirst()).getNote();
+        var two = joinOf(member(), views.getFirst()).getNote();
+        var three = joinOf(member(), views.getFirst()).getNote();
+        assertTrue(o.get(0).addJoin(one));
+        assertTrue(o.get(1).addJoin(one));
+        assertTrue(o.get(1).addJoin(two));
+        assertTrue(o.get(2).addJoin(three));
+        assertTrue(o.get(3).addJoin(one));
+        var view = o.get(0);
+        var before = vote(view);
+        observe(view, o.get(1), o.get(2));
+
+        view.finalizeViewChange();
+        view.finalizeViewChange();
+        assertEquals(before.getChange().getAttempt(), view.viewManagement.votedIn(), "gave its vote up at once");
+        observe(view, o.get(3));
+        assertEquals(List.of(new NoteWrapper(one, ALGO).getId().toDigeste()),
+                     voteAgain(view).getChange().getJoinsList());
+    }
+
     /** Two votes of the first attempt and one of the second, all for the same view, are no majority of either */
     @Test
     public void votesOfTwoAttemptsAreNotCountedTogether() {
