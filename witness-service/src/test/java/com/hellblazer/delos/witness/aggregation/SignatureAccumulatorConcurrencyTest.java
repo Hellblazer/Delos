@@ -218,8 +218,9 @@ class SignatureAccumulatorConcurrencyTest {
         var finalCount = accumulator.signerCount();
         assertThat(finalCount).isGreaterThanOrEqualTo(10);
 
-        // Late signers should be rejected
-        assertThat(lateSignerCount.get()).isGreaterThan(0);
+        // All of them can get past the first check before the threshold is met, but none that comes after it does
+        assertThat(accumulator.accumulate(testMembers.get(20), 20, testSignatures.get(20))).isInstanceOf(
+        AccumulationResult.LateSigner.class);
 
         // Verify accounting: thresholdMet (1) + accumulated + lateSigner = 20
         assertThat(thresholdMetCount.get() + accumulatedCount.get() + lateSignerCount.get()).isEqualTo(20);
