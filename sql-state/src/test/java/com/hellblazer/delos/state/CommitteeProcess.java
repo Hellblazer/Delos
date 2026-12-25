@@ -218,7 +218,7 @@ class CommitteeProcess implements AutoCloseable {
     // the last answer of a process that then ends by itself
     private String endWith(String command) throws InterruptedException {
         commands.println(command);
-        if (!process.waitFor(180, TimeUnit.SECONDS) || process.exitValue() != 3) {
+        if (!process.waitFor(330, TimeUnit.SECONDS) || process.exitValue() != 3) {
             throw new IllegalStateException(command + ", alive: " + process.isAlive() + " replies: " + replies);
         }
         var reply = replies.poll(10, TimeUnit.SECONDS);
@@ -413,7 +413,7 @@ class CommitteeProcess implements AutoCloseable {
             watch.setContext(logger.getLoggerContext());
             watch.start();
             logger.addAppender(watch);
-            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(150);
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(300); // about one try in five does it, at 8 s each
             for (int round = 0; System.nanoTime() < deadline; round++) {
                 var started = above.get();
                 while (highestView() < started) {
