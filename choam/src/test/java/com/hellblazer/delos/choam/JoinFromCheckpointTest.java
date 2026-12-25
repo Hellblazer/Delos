@@ -683,10 +683,29 @@ public class JoinFromCheckpointTest {
                      .build();
     }
 
-    /** No view change has happened when this checkpoint is made: its view is the one the genesis block sets up */
+    /** The group is at the first checkpoint. If this member joined from that it would wait for the next view */
+    @Test
+    public void goesOnFromTheGenesisInTheFirstInterval() {
+        voters.values().forEach(v -> v.reached(1));
+        joinAt(2);
+        assertReplayed(List.of(), 0);
+    }
+
+    /**
+     * No view change has happened when this checkpoint is made: its view is the one the genesis block sets up. Two of the
+     * four members do not tell how far they are, which is too few to go on from the genesis.
+     */
     @Test
     public void restoresCheckpointInGenesisView() {
-        voters.values().forEach(v -> v.reached(1));
+        var i = new AtomicInteger();
+        voters.values().forEach(v -> {
+            v.reached(1);
+            if (i.getAndIncrement() < 2) {
+                v.initial = _ -> {
+                    throw new IllegalStateException("too slow to answer");
+                };
+            }
+        });
         joinAt(2);
         assertReplayedFrom(1);
     }

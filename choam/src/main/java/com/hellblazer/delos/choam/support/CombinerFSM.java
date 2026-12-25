@@ -11,7 +11,6 @@ package com.hellblazer.delos.choam.support;
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.fsm.Combine;
-import org.joou.ULong;
 import org.slf4j.Logger;
 
 import java.util.Optional;
@@ -26,8 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class CombinerFSM implements Combine {
     private final CHOAM  choam;
     private final Logger log;
+    // whether this member has asked for the chain on hearing of an early block, once
+    private final AtomicBoolean askedOnBlock   = new AtomicBoolean();
     // whether the members are being asked for their chain
-    private final AtomicBoolean askedOnBlock   = new AtomicBoolean(); // when it heard of the first block
     private final AtomicBoolean asking         = new AtomicBoolean();
     // whether it has been logged that this member will not take a genesis
     private final AtomicBoolean refusedGenesis = new AtomicBoolean();
@@ -50,6 +50,11 @@ public class CombinerFSM implements Combine {
         }
         HashedCertifiedBlock anchor = nextAnchor();
         if (anchor == null || heardGenesis(anchor)) {
+            return;
+        }
+        if (mayStartFromGenesis(anchor)) {
+            choam.blockChainState().addPending(anchor);
+            askOnBlock();
             return;
         }
         var pendingView = choam.getPendingViews().last();
@@ -96,12 +101,9 @@ public class CombinerFSM implements Combine {
         if (anchor != null && heardGenesis(anchor)) {
             return;
         }
-        if (anchor != null && (choam.isFounding() || anchor.height().equals(ULong.valueOf(1)))) {
-            // If it joined from this it would not be active until the next view. It may still go on from the genesis, and if
-            // the group is ahead of that the others say so
+        if (anchor != null && mayStartFromGenesis(anchor)) {
             choam.blockChainState().addPending(anchor);
-            if (askedOnBlock.compareAndSet(false, true)) {
-                askForChain();
+            if (askOnBlock()) {
                 return;
             }
         } else if (anchor != null) {
@@ -193,7 +195,9 @@ public class CombinerFSM implements Combine {
                 log.info("No chain, or too few members answer: waiting for a block on: {}", member, t);
                 awaitSynchronization();
             } else if (!choam.isFounding() && reports.isAtStart()) {
-                choam.startFrom(genesis);
+                if (!choam.startFrom(genesis)) {
+                    awaitSynchronization();
+                }
             } else if (choam.isFounding() ? reports.isPastFirstCheckpoint() : reports.isPastGenesis()) {
                 log.info("Synchronizing from the chain of genesis: {} on: {}", genesis.hash, member);
                 choam.transitionsBootstrap(genesis);
@@ -203,6 +207,24 @@ public class CombinerFSM implements Combine {
                 joinOnFirstBlock(genesis, reports.answered());
             }
         });
+    }
+
+    /**
+     * Whether this member does not join from this block, but asks the others how far they are. If it joined it would not be
+     * active until the next view, and it may still go on from the genesis: as a founder, or if the block was made before
+     * the second checkpoint.
+     */
+    private boolean mayStartFromGenesis(HashedCertifiedBlock block) {
+        return choam.isFounding() || Long.compareUnsigned(block.block.getHeader().getLastCheckpoint(), 1) <= 0;
+    }
+
+    /** Ask for the chain on the first early block. After that the timer does, as more blocks come with each round of gossip */
+    private boolean askOnBlock() {
+        if (!askedOnBlock.compareAndSet(false, true)) {
+            return false;
+        }
+        askForChain();
+        return true;
     }
 
     /** Too few have told that they have a checkpoint, as in a large group of which few others than the founders have joined */

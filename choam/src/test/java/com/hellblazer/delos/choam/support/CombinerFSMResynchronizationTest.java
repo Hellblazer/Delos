@@ -127,8 +127,7 @@ public class CombinerFSMResynchronizationTest {
     /** If it joined it would not be active until the next view */
     @Test
     public void goesOnFromTheGenesisWhileTheFoundersAreAtTheFirstBlock() {
-        var block = Block.newBuilder().setHeader(Header.newBuilder().setHeight(1)).setCheckpoint(Checkpoint.getDefaultInstance());
-        var first = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder().setBlock(block).build());
+        var first = block(1, 0);
         when(choam.blockChainState().pollPending()).thenReturn(first, (HashedCertifiedBlock) null);
         atStart = true;
         start(0, genesis, 3, true);
@@ -136,6 +135,64 @@ public class CombinerFSMResynchronizationTest {
         verify(choam.blockChainState()).addPending(first);
         verify(choam).startFrom(genesis);
         verify(choam, never()).transitionsBootstrap(any());
+    }
+
+    /** The first block is no longer gossiped, and the founders have made no other checkpoint */
+    @Test
+    public void goesOnFromTheGenesisOnABlockOfTheFirstInterval() {
+        var third = block(3, 1);
+        when(choam.blockChainState().pollPending()).thenReturn(third, (HashedCertifiedBlock) null);
+        atStart = true;
+        start(0, genesis, 3, true);
+
+        verify(choam.blockChainState()).addPending(third);
+        verify(choam).startFrom(genesis);
+        verify(choam, never()).transitionsBootstrap(any());
+    }
+
+    /** The blocks that come with the first round of gossip can be enough to join from */
+    @Test
+    public void aFounderDoesNotJoinFromManyBlocks() {
+        var late = block(9, 7);
+        when(choam.isFounding()).thenReturn(true);
+        start(0, genesis, 3, true);
+        when(choam.blockChainState().pollPending()).thenReturn(late);
+        transitions.combine();
+        transitions.combine();
+
+        verify(choam.blockChainState(), atLeast(2)).addPending(late);
+        verify(choam).askForChain(); // once, however many blocks come
+        verify(choam, never()).transitionsBootstrap(any());
+    }
+
+    @Test
+    public void goesOnFromTheGenesisOnManyEarlyBlocks() {
+        atStart = true;
+        start(0, genesis, 3, true);
+        when(choam.blockChainState().pollPending()).thenReturn(block(2, 1), (HashedCertifiedBlock) null);
+        transitions.combine();
+
+        verify(choam).startFrom(genesis);
+        verify(choam, never()).transitionsBootstrap(any());
+    }
+
+    /** No block of the first interval is among them, so there is a later checkpoint to join from */
+    @Test
+    public void joinsFromManyLaterBlocks() {
+        var late = block(9, 7);
+        start(0, genesis, 3, true);
+        when(choam.blockChainState().pollPending()).thenReturn(late);
+        transitions.combine();
+
+        verify(choam).transitionsBootstrap(late);
+        verify(choam, never()).askForChain();
+    }
+
+    private static HashedCertifiedBlock block(long height, long lastCheckpoint) {
+        var block = Block.newBuilder()
+                         .setHeader(Header.newBuilder().setHeight(height).setLastCheckpoint(lastCheckpoint))
+                         .setCheckpoint(Checkpoint.getDefaultInstance());
+        return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder().setBlock(block).build());
     }
 
     /** There is no checkpoint to join from, as far as the members that answer tell */
@@ -173,8 +230,7 @@ public class CombinerFSMResynchronizationTest {
     /** With this block a founder that has not taken the genesis yet would join, and have no seat in the first committee */
     @Test
     public void aFounderDoesNotJoinFromABlockThatItHears() {
-        var block = Block.newBuilder().setHeader(Header.newBuilder().setHeight(1)).setCheckpoint(Checkpoint.getDefaultInstance());
-        var first = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder().setBlock(block).build());
+        var first = block(1, 0);
         when(choam.blockChainState().pollPending()).thenReturn(first, (HashedCertifiedBlock) null);
         when(choam.isFounding()).thenReturn(true);
         start(0, genesis, 3, true);
@@ -217,6 +273,7 @@ public class CombinerFSMResynchronizationTest {
         when(reports.isPastGenesis()).thenReturn(past);
         when(reports.isAtStart()).thenReturn(atStart);
         when(reports.isPastFirstCheckpoint()).thenReturn(farAhead);
+        when(choam.startFrom(any())).thenReturn(true);
         when(choam.askForChain()).thenReturn(CompletableFuture.completedFuture(reports));
         when(choam.asyncOperationState().getBootstrapRestarts()).thenReturn(restarts);
         when(choam.getCurrentState()).thenReturn(Combine.Mercantile.RECOVERING);
