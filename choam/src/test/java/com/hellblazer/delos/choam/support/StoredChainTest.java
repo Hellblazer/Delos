@@ -9,6 +9,7 @@ import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.TransactionExecutor;
+import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -20,7 +21,9 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVStore;
+import org.h2.mvstore.type.DataType;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,10 +32,13 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -52,6 +58,7 @@ public class StoredChainTest {
     private       SecureRandom          entropy;
     private       HashedCertifiedBlock  head;
     private       MVStore               mvStore;
+    private       Parameters            params;
     private       List<Signer>          pending;
     private       List<Signer>          signers;
     private       MVBlockStore          store;
@@ -289,6 +296,55 @@ public class StoredChainTest {
         assertEquals(List.of(), executor.log);
     }
 
+    /**
+     * MVStore commits by itself, in the middle of a put too. Whichever write it follows, the member starts from what is
+     * then in the file.
+     */
+    @Test
+    public void aCommitAfterAnyWriteOfAPutLeavesAStoreThatRestores() throws Exception {
+        genesis();
+        var blocks = new ArrayList<>(List.of(head));
+        blocks.add(executions(1));
+        reconfigure();
+        blocks.add(head);
+        blocks.add(executions(1));
+
+        var file = new File(directory, "blocks");
+        var written = new MVStore.Builder().fileName(file.getPath()).open();
+        new MVBlockStore(DIGEST, written); // the maps, as a member creates them
+        written.close();
+        written = new MVStore.Builder().fileName(file.getPath()).open();
+        written.setAutoCommitDelay(0);
+        var putting = new HashedCertifiedBlock[1];
+        var broken = new ArrayList<String>();
+        var writes = new AtomicInteger();
+        var live = written;
+        Runnable commit = () -> {
+            live.commit();
+            var write = writes.incrementAndGet();
+            try {
+                startFrom(file, putting[0]);
+            } catch (Throwable t) {
+                broken.add("write " + write + ", in the put of " + putting[0].height() + ": " + t.getMessage());
+            }
+        };
+        written.openMap("BLOCKS", new Committing.Builder<>(commit));
+        written.openMap("HASHES", new Committing.Builder<ULong, Digest>(commit).valueType(new DigestType()));
+        written.openMap("HASH_TO_HEIGHT", new Committing.Builder<Digest, ULong>(commit).keyType(new DigestType()));
+        written.openMap("CERTIFICATIONS", new Committing.Builder<>(commit));
+        written.openMap("VIEW_CHAIN", new Committing.Builder<>(commit));
+        var writing = new MVBlockStore(DIGEST, written);
+        for (var block : blocks) {
+            putting[0] = block;
+            writing.put(block);
+        }
+        written.close();
+
+        assertEquals(List.of(), broken);
+        // four writes of each block, and one more of each view
+        assertEquals(4 * blocks.size() + 2, writes.get());
+    }
+
     @Test
     public void aMalformedCertificationDoesNotCount() throws Exception {
         genesis();
@@ -325,14 +381,14 @@ public class StoredChainTest {
         chain = new BlockChainStateHolder(DIGEST, 10);
         var member = new ControlledIdentifierMember(
         new StereotomyImpl(new MemKeyStore(), new MemKERL(DIGEST), entropy).newIdentifier());
-        checkpoints = new CheckpointManagerImpl(store, Parameters.newBuilder()
-                                                                 .build(RuntimeParameters.newBuilder()
-                                                                                         .setMember(member)
-                                                                                         .setProcessor(executor)
-                                                                                         .setRestorer(
-                                                                                         (block, _) -> executor.log.add(
-                                                                                         "restore " + block.height()))
-                                                                                         .build()));
+        params = Parameters.newBuilder()
+                           .build(RuntimeParameters.newBuilder()
+                                                   .setMember(member)
+                                                   .setProcessor(executor)
+                                                   .setRestorer(
+                                                   (block, _) -> executor.log.add("restore " + block.height()))
+                                                   .build());
+        checkpoints = new CheckpointManagerImpl(store, params);
     }
 
     @AfterEach
@@ -438,12 +494,70 @@ public class StoredChainTest {
         return restored;
     }
 
+    /** Start a member from a copy of the file, while the put of the block is under way */
+    private void startFrom(File file, HashedCertifiedBlock putting) throws Exception {
+        var copy = new File(directory, "copy");
+        Files.copy(file.toPath(), copy.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        var opened = new MVStore.Builder().fileName(copy.getPath()).open();
+        try {
+            var found = new MVBlockStore(DIGEST, opened);
+            var state = new BlockChainStateHolder(DIGEST, 10);
+            var restored = new StoredChain(found, new Executor(), new CheckpointManagerImpl(found, params), state, DIGEST,
+                                           DIGEST.getOrigin()).restore();
+            var height = putting.height().longValue();
+            if (restored) {
+                var last = state.getHead().height().longValue();
+                assertTrue(last == height || last == height - 1, "restored to: " + last);
+                var view = state.getView().height();
+                assertTrue(found.viewChainFrom(view, ULong.valueOf(0)).hasNext(), "no view chain from: " + view);
+                found.validateViewChain(view);
+            } else {
+                assertEquals(0, height, "nothing restored");
+            }
+            // as a member that joins asks for it
+            found.fetchViewChain(new BloomFilter.ULongBloomFilter(0, 1, 0.1), Blocks.newBuilder(), 100, putting.height(),
+                                 ULong.valueOf(0));
+        } finally {
+            opened.closeImmediately();
+        }
+    }
+
     private TransactionExecutor.Executed toBeBuiltAgain(HashedCertifiedBlock block) {
         return new TransactionExecutor.Executed(block.height(), block.hash, StoredChain.REBUILD);
     }
 
     private Transaction transaction(int content) {
         return Transaction.newBuilder().setContent(ByteString.copyFromUtf8("transaction: " + content)).build();
+    }
+
+    /** A map after each write of which something happens */
+    private static class Committing<K, V> extends MVMap<K, V> {
+        private final Runnable written;
+
+        private Committing(Map<String, Object> config, DataType<K> keys, DataType<V> values, Runnable written) {
+            super(config, keys, values);
+            this.written = written;
+        }
+
+        @Override
+        public V put(K key, V value) {
+            var previous = super.put(key, value);
+            written.run();
+            return previous;
+        }
+
+        private static class Builder<K, V> extends MVMap.BasicBuilder<MVMap<K, V>, K, V> {
+            private final Runnable written;
+
+            private Builder(Runnable written) {
+                this.written = written;
+            }
+
+            @Override
+            protected MVMap<K, V> create(Map<String, Object> config) {
+                return new Committing<>(config, getKeyType(), getValueType(), written);
+            }
+        }
     }
 
     private static class Executor implements TransactionExecutor {

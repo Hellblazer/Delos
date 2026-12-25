@@ -61,8 +61,11 @@ public class MVBlockStore implements BlockStore {
      */
     public MVBlockStore(DigestAlgorithm digestAlgorithm, MVStore store) {
         this.digestAlgorithm = digestAlgorithm;
-        hashes = store.openMap(HASHES, new MVMap.Builder<ULong, Digest>().valueType(new DigestType()));
+        // Opened first, for the sake of a commit by another thread. Such a commit takes the maps one at a time, in the
+        // order of their ids, while a put goes on. With BLOCKS taken before the maps that a put writes ahead of it, a
+        // commit that holds a block has all of that block.
         blocks = store.openMap(BLOCKS);
+        hashes = store.openMap(HASHES, new MVMap.Builder<ULong, Digest>().valueType(new DigestType()));
         hashToHeight = store.openMap(HASH_TO_HEIGHT, new MVMap.Builder<Digest, ULong>().keyType(new DigestType()));
         certifications = store.openMap(CERTIFICATIONS);
         viewChain = store.openMap(VIEW_CHAIN);
@@ -310,8 +313,8 @@ public class MVBlockStore implements BlockStore {
             Certifications certs = Certifications.newBuilder()
                                                  .addAllCerts(cb.certifiedBlock.getCertificationsList())
                                                  .build();
-            put(cb.hash, cb.block);
             certifications.put(cb.height(), certs.toByteArray());
+            put(cb.hash, cb.block);
         });
     }
 
@@ -554,6 +557,9 @@ public class MVBlockStore implements BlockStore {
                 continue;
             }
             var block = getCertifiedBlock(height);
+            if (block == null) {
+                continue; // the view chain can name a block that a crash kept from being written
+            }
             size += block.getSerializedSize();
             if (size > MAX_REPLY_BYTES && replication.getBlocksCount() > 0) {
                 return;
@@ -579,13 +585,18 @@ public class MVBlockStore implements BlockStore {
             }
             certifications.remove(block);
             var digest = hashes.remove(block);
-            hashToHeight.remove(digest);
+            if (digest != null) {
+                hashToHeight.remove(digest);
+            }
         });
     }
 
+    /*
+     * MVStore commits by itself too, between any two of these writes, and a member starts from what was last committed.
+     * The block is written last, so that no commit holds it without the rest of what is known of it.
+     */
     private void put(Digest hash, Block block) {
         ULong height = height(block);
-        blocks.put(height, block.toByteArray());
         hashes.put(height, hash);
         hashToHeight.put(hash, height);
         if (block.hasReconfigure() || block.hasGenesis()) {
@@ -595,6 +606,7 @@ public class MVBlockStore implements BlockStore {
         } else {
             log.trace("insert: {}:{}", height, hash);
         }
+        blocks.put(height, block.toByteArray());
     }
 
     @Override
