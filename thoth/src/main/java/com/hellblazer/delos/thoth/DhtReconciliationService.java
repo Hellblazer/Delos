@@ -14,6 +14,7 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndValidations_;
 import com.hellblazer.delos.thoth.grpc.reconciliation.Reconciliation;
 import com.hellblazer.delos.thoth.grpc.reconciliation.ReconciliationService;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
@@ -126,16 +127,20 @@ class DhtReconciliationService implements Reconciliation {
             return;
         }
 
-        // Phase A: Validate reconciliation events before insertion.
-        // A Byzantine peer can inject arbitrary KERI events via single-peer reconciliation;
-        // only validated events proceed to kerlSpace.update().
-        var validatedEvents = validationPipeline.validateReconciliationBatch(update.getEventsList(), from);
-        if (validatedEvents.isEmpty() && !update.getEventsList().isEmpty()) {
-            reconcileLog.warn("All {} reconciliation events rejected from peer: {} ring: {}",
-                              update.getEventsList().size(), from, ring);
+        take(update.getEventsList(), from);
+    }
+
+    /**
+     * What a peer sends, unasked or in reply, is not to be trusted
+     */
+    private void take(List<KeyEventWithAttachmentAndValidations_> events, Digest from) {
+        var validated = validationPipeline.validateReconciliationBatch(events, from);
+        if (validated.isEmpty() && !events.isEmpty()) {
+            reconcileLog.warn("All {} reconciliation events rejected from peer: {} on: {}", events.size(), from,
+                              member.getId());
             return;
         }
-        kerlSpace.update(validatedEvents, kerl);
+        kerlSpace.update(validated, kerl);
     }
 
     // ─── Active reconciliation (client-side) ────────────────────────────────
@@ -223,7 +228,7 @@ class DhtReconciliationService implements Reconciliation {
                 reconcileLog.trace("Received: {} events in interval reconciliation from: {} on: {}",
                                    update.getEventsCount(), link.getMember().getId(), member.getId());
                 dhtMetrics.recordReconciliationEventsReceived(update.getEventsCount());
-                kerlSpace.update(update.getEventsList(), kerl);
+                take(update.getEventsList(), link.getMember().getId());
             }
         } catch (NoSuchElementException e) {
             reconcileLog.debug("null interval reconciliation with {} : {} on: {}", link.getMember().getId(),

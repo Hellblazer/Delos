@@ -28,98 +28,18 @@
             <column name="digest"/>
         </createIndex>
 
-        <createTable tableName="pending_coordinates"
-                     schemaName="thoth">
+        <!-- What has arrived from another member ahead of the event before it, held until that one is there -->
+        <createTable tableName="pending" schemaName="thoth">
             <column generationType="ALWAYS" name="id" type="IDENTITY">
-                <constraints nullable="false" primaryKey="true"
-                             primaryKeyName="pending_coordinates_pkey"/>
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pending_pkey"/>
             </column>
-            <column name="identifier" type="INT8">
-                <constraints nullable="false"/>
+            <column name="digest" type="VARCHAR(128)">
+                <constraints nullable="false" unique="true" uniqueConstraintName="pending_digest"/>
             </column>
-            <column name="digest" type="VARCHAR(1024)">
-                <constraints nullable="false"/>
-            </column>
-            <column name="sequence_number" type="NUMERIC(20)">
-                <constraints nullable="false"/>
-            </column>
-            <column name="ilk" type="VARCHAR(3)">
+            <column name="item" type="VARBINARY(32768)">
                 <constraints nullable="false"/>
             </column>
         </createTable>
-
-        <sql>alter table thoth.pending_coordinates
-            add constraint
-                pending_coordinates_ilk_validate check (ilk in ('dip', 'drt', 'icp',
-                                                                'ixn', 'nan', 'rct', 'vrc', 'rot'))
-        </sql>
-
-        <addUniqueConstraint
-                columnNames="identifier, digest, sequence_number, ilk"
-                tableName="pending_coordinates" schemaName="thoth"/>
-
-        <addForeignKeyConstraint onDelete="CASCADE"
-                                 baseColumnNames="identifier" baseTableName="pending_coordinates"
-                                 baseTableSchemaName="thoth"
-                                 constraintName="pending_coordinates_identifier_fk"
-                                 referencedTableName="identifier" referencedColumnNames="id"
-                                 referencedTableSchemaName="stereotomy"/>
-
-        <createIndex indexName="pending_coordinates_digest"
-                     schemaName="thoth" tableName="pending_coordinates">
-            <column name="digest"/>
-        </createIndex>
-
-        <createTable tableName="pending_event" schemaName="thoth">
-            <column name="coordinates" type="INT8">
-                <constraints nullable="false" primaryKey="true"/>
-            </column>
-            <column name="digest" type="VARCHAR(1024)">
-                <constraints nullable="false"/>
-            </column>
-            <column name="event" type="VARCHAR(1048576)">
-                <constraints nullable="false"/>
-            </column>
-        </createTable>
-
-        <addForeignKeyConstraint onDelete="CASCADE"
-                                 baseColumnNames="coordinates" baseTableName="pending_event"
-                                 baseTableSchemaName="thoth"
-                                 constraintName="pending_event_coordinates_fk"
-                                 referencedTableName="pending_coordinates" referencedColumnNames="id"
-                                 referencedTableSchemaName="thoth"/>
-
-        <createTable tableName="pending_attachment" schemaName="thoth">
-            <column name="coordinates" type="INT8">
-                <constraints nullable="false"/>
-            </column>
-            <column name="attachment" type="VARCHAR(1048576)">
-                <constraints nullable="false"/>
-            </column>
-        </createTable>
-
-        <addForeignKeyConstraint onDelete="CASCADE"
-                                 baseColumnNames="coordinates" baseTableName="pending_attachment"
-                                 baseTableSchemaName="thoth"
-                                 constraintName="pending_attachment_coordinates_fk"
-                                 referencedTableName="pending_coordinates" referencedColumnNames="id"
-                                 referencedTableSchemaName="thoth"/>
-
-        <createTable tableName="pending_validations" schemaName="thoth">
-            <column name="coordinates" type="INT8">
-                <constraints nullable="false"/>
-            </column>
-            <column name="validations" type="VARCHAR(1048576)">
-                <constraints nullable="false"/>
-            </column>
-        </createTable>
-
-        <addForeignKeyConstraint onDelete="CASCADE"
-                                 baseColumnNames="coordinates" baseTableName="pending_validations"
-                                 baseTableSchemaName="thoth"
-                                 constraintName="pending_validations_coordinates_fk"
-                                 referencedTableName="pending_coordinates" referencedColumnNames="id"
-                                 referencedTableSchemaName="thoth"/>
 
     </changeSet>
 </databaseChangeLog>

@@ -10,6 +10,19 @@ package com.hellblazer.delos.thoth;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Signer;
+import com.hellblazer.delos.stereotomy.DelegatedKERL;
+import com.hellblazer.delos.stereotomy.EventCoordinates;
+import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.KeyState;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndValidations_;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
+import com.hellblazer.delos.stereotomy.event.proto.Validation_;
+import com.hellblazer.delos.stereotomy.event.proto.Validations;
+import com.hellblazer.delos.thoth.proto.Intervals;
+import org.joou.ULong;
 import com.hellblazer.delos.cryptography.proto.Biff;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
@@ -26,13 +39,18 @@ import org.h2.jdbcx.JdbcConnectionPool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 import static com.hellblazer.delos.utils.Utils.b64;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** What one member sends another so that both hold the same key logs */
@@ -70,6 +88,95 @@ public class KerlSpaceReconcileTest {
         assertTrue(claimed < 40, "claims to have %s of 2000 events that it lacks".formatted(claimed));
     }
 
+    /** A message that the store cannot take whole must not stop those after it */
+    @Test
+    public void aBadMessageDoesNotStopLaterOnes() throws Exception {
+        var node = node();
+        var bad = log(1).getFirst();
+        var one = Validation_.newBuilder()
+                             .setValidator(validator().toEventCoords())
+                             .setSignature(signature().toSig())
+                             .build();
+        var twice = Validations.newBuilder()
+                               .setCoordinates(bad.getCoordinates().toEventCoords())
+                               .addValidations(one)
+                               .addValidations(one)
+                               .build();
+        node.take(List.of(item(bad).toBuilder().setValidations(twice).build()));
+
+        var good = log(3);
+        node.take(good.stream().map(this::item).toList());
+        node.holds(good);
+    }
+
+    /** An item that cannot be read is dropped, and the rest of the message is taken */
+    @Test
+    public void anUnreadableItemDoesNotHoldBackTheOthers() throws Exception {
+        var node = node();
+        var good = log(3);
+        var items = new ArrayList<KeyEventWithAttachmentAndValidations_>();
+        items.add(KeyEventWithAttachmentAndValidations_.getDefaultInstance());
+        items.add(item(good.get(0)).toBuilder()
+                                   .setValidations(Validations.newBuilder()
+                                                              .addValidations(Validation_.getDefaultInstance()))
+                                   .build());
+        items.add(item(good.get(1)));
+        items.add(KeyEventWithAttachmentAndValidations_.newBuilder()
+                                                       .setEvent(KeyEvent_.getDefaultInstance())
+                                                       .build());
+        items.add(item(good.get(2)));
+        node.take(items);
+        node.holds(good);
+    }
+
+    /** An event that the log fails to take, for whatever reason, does not hold back the others */
+    @Test
+    public void anEventThatCannotBeStoredDoesNotHoldBackTheOthers() throws Exception {
+        var node = node();
+        var refused = log(1).getFirst();
+        var good = log(3);
+        node.refuse = e -> e.getIdentifier().equals(refused.getIdentifier());
+
+        node.take(List.of(item(refused), item(good.get(0))));
+        node.take(List.of(item(good.get(1)), item(good.get(2))));
+
+        node.holds(good);
+        assertNull(node.kerl.getKeyEvent(refused.getCoordinates()));
+    }
+
+    /** Events that arrive before the ones they follow wait for them, and are then applied together */
+    @Test
+    public void eventsThatArriveAheadWaitForTheirPredecessor() throws Exception {
+        var node = node();
+        var events = log(10);
+        node.take(events.subList(5, 10).stream().map(this::item).toList());
+        node.take(events.subList(0, 5).stream().map(this::item).toList());
+        node.holds(events);
+    }
+
+    /** What waits for a predecessor that never comes is bounded */
+    @Test
+    public void whatWaitsForItsPredecessorIsBounded() throws Exception {
+        var node = node();
+        var events = log(2200);
+        node.take(events.subList(1, 2200).stream().map(this::item).toList());
+        assertEquals(2048, node.waiting());
+    }
+
+    private KeyEventWithAttachmentAndValidations_ item(KeyEvent event) {
+        return KeyEventWithAttachmentAndValidations_.newBuilder().setEvent(event.toKeyEvent_()).build();
+    }
+
+    private JohnHancock signature() {
+        var signer = new Signer.SignerImpl(SignatureAlgorithm.DEFAULT.generateKeyPair(entropy).getPrivate(),
+                                           ULong.valueOf(0));
+        return signer.sign(ALGORITHM.getOrigin().toDigeste().toByteString());
+    }
+
+    private EventCoordinates validator() {
+        return log(1).getFirst().getCoordinates();
+    }
+
     /** One identifier's log: its inception and the interactions after it */
     private List<KeyEvent> log(int length) {
         var source = new MemKERL(ALGORITHM);
@@ -93,6 +200,8 @@ public class KerlSpaceReconcileTest {
         private final JdbcConnectionPool pool;
         private final CachingKERL        kerl;
         private final KerlSpace          space;
+        private final UniKERLDirectPooled direct;
+        private       Predicate<KeyEvent> refuse = _ -> false;
 
         private Node() throws Exception {
             pool = JdbcConnectionPool.create("jdbc:h2:mem:%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID()), "", "");
@@ -104,10 +213,10 @@ public class KerlSpaceReconcileTest {
                     liquibase.update((String) null);
                 }
             }
-            var direct = new UniKERLDirectPooled(pool, ALGORITHM);
+            direct = new UniKERLDirectPooled(pool, ALGORITHM);
             kerl = new CachingKERL(f -> {
                 try (var k = direct.create()) {
-                    return f.apply(k);
+                    return f.apply(refusing(k));
                 } catch (Exception e) {
                     throw new IllegalStateException(e);
                 }
@@ -122,6 +231,71 @@ public class KerlSpaceReconcileTest {
 
         private void hold(List<KeyEvent> events) {
             events.forEach(kerl::append);
+        }
+
+        /** As a log does that runs out of connections */
+        private KERL.AppendKERL refusing(KERL.AppendKERL log) {
+            return new DelegatedKERL(log) {
+                @Override
+                public KeyState append(KeyEvent event) {
+                    check(event);
+                    return super.append(event);
+                }
+
+                @Override
+                public List<KeyState> append(KeyEvent... events) {
+                    for (var event : events) {
+                        check(event);
+                    }
+                    return super.append(events);
+                }
+
+                @Override
+                public List<KeyState> append(List<KeyEvent> events,
+                                             List<com.hellblazer.delos.stereotomy.event.AttachmentEvent> attachments) {
+                    events.forEach(this::check);
+                    return super.append(events, attachments);
+                }
+
+                private void check(KeyEvent event) {
+                    if (refuse.test(event)) {
+                        throw new IllegalStateException("not stored: " + event.getCoordinates());
+                    }
+                }
+            };
+        }
+
+        private List<KeyEventWithAttachmentAndValidations_> answer(Biff have) throws Exception {
+            locate();
+            var intervals = Intervals.newBuilder()
+                                     .addAllIntervals(everywhere().toIntervals())
+                                     .setHave(have)
+                                     .build();
+            try (var k = direct.create()) {
+                return space.reconcile(intervals, k).build().getEventsList();
+            }
+        }
+
+        private void take(List<KeyEventWithAttachmentAndValidations_> items) {
+            try {
+                space.update(items, kerl);
+            } catch (RuntimeException e) {
+                // what matters is what the log holds afterwards
+                LoggerFactory.getLogger(KerlSpaceReconcileTest.class).warn("Message not taken", e);
+            }
+        }
+
+        private int waiting() throws Exception {
+            try (var connection = pool.getConnection(); var statement = connection.createStatement();
+                 var rows = statement.executeQuery("select count(*) from thoth.pending")) {
+                rows.next();
+                return rows.getInt(1);
+            }
+        }
+
+        private void holds(List<KeyEvent> events) {
+            events.forEach(e -> assertNotNull(kerl.getKeyEvent(e.getCoordinates()),
+                                              "lacks: %s".formatted(e.getCoordinates())));
         }
 
         private CombinedIntervals everywhere() {
