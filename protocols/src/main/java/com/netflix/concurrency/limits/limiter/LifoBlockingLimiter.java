@@ -113,7 +113,7 @@ public final class LifoBlockingLimiter<ContextT> implements Limiter<ContextT> {
     private static class ListenerHolder<ContextT> {
         private ContextT                    context;
         private final CountDownLatch        latch = new CountDownLatch(1);
-        private volatile Optional<Listener> listener;
+        private volatile Optional<Listener> listener = Optional.empty();
 
         public ListenerHolder(ContextT context) {
             this.context = context;
@@ -197,6 +197,7 @@ public final class LifoBlockingLimiter<ContextT> implements Limiter<ContextT> {
 
         // Create a holder for a listener and block until a listener is released by
         // another operation. Holders will be unblocked in LIFO order
+        final long timeout = backlogTimeoutMillis.apply(context);
         backlogCounter.incrementAndGet();
         final ListenerHolder<ContextT> event = new ListenerHolder<>(context);
 
@@ -205,14 +206,15 @@ public final class LifoBlockingLimiter<ContextT> implements Limiter<ContextT> {
                 backlog.addFirst(event);
             }
 
-            if (!event.await(backlogTimeoutMillis.apply(context), TimeUnit.MILLISECONDS)) {
+            if (!event.await(timeout, TimeUnit.MILLISECONDS)) {
                 // Remove the holder from the backlog. This item is likely to be at the end of
                 // the list so do a removeLastOccurance to minimize the number of items to
-                // traverse
+                // traverse. A listener may have been released to it in the meantime. It holds a
+                // permit, which only the caller can give back
                 synchronized (lock) {
                     backlog.removeLastOccurrence(event);
                 }
-                return Optional.empty();
+                return event.listener;
             }
             return event.listener;
         } catch (InterruptedException e) {
@@ -220,7 +222,7 @@ public final class LifoBlockingLimiter<ContextT> implements Limiter<ContextT> {
                 backlog.removeFirstOccurrence(event);
             }
             Thread.currentThread().interrupt();
-            return Optional.empty();
+            return event.listener;
         } finally {
             backlogCounter.decrementAndGet();
         }
