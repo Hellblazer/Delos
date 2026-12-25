@@ -63,4 +63,29 @@ Java at `0149f59e`:
 
 `ExtenderTest` and `ExtenderDeterminismTest` test the choice in Java, on fixed graphs.
 
-The model covers agreement only. Progress, the order of the units below a leader, and the change of epoch are not in it.
+The model covers agreement only. Progress and the order of the units below a leader are not in it. The change of epoch is the next model.
+
+# Does the order survive the change of epoch and a restart?
+
+[Epochs.tla](Epochs.tla) takes three correct members and a faulty one through three epochs of two rounds each. A member holds two epochs at most. It may fall behind, be pulled into the next epoch by the others, and stop once and start again from its log. [Order.tla](../shared/Order.tla) states what Ethereal owes to CHOAM: every member gets the rounds in one order, and one that starts again gets them from the start.
+
+**Result.** Of two members, one's output is always a prefix of the other's, also for a halted member and after a restart. A round names its epoch, so the ends of the epochs agree too.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| EpochsSafe | | Agree holds, with one crash |
+| EpochsOrder | | every step is a step of Order, with one crash |
+| EpochsNoHold | rounds of an epoch do not wait for the end of the one before | Agree is violated |
+| EpochsNoHalt | a member goes on after an epoch that closed before all of it was ordered | Agree is violated |
+| EpochsReachHalted, EpochsReachHeld, EpochsReachDone | | show that a member halts, that rounds are held back, and that all members get all rounds |
+
+Java at `0149f59e`:
+
+* Round and Release are `Extender.chooseNextTimingUnits` with `EpochOrder.offer` and `release`.
+* Share, Deal and Pulled are the share in `Creator.getData`, `Creator.newEpoch` with `Ethereal.insert`, and `Ethereal.epochFor`.
+* Open is `Ethereal.newEpoch`, which drops the epoch before the last, with `EpochOrder.closed`.
+* Crash is `Ethereal.restore`. What the log had not synced may be lost, but nothing that a statement to others depends on.
+
+`EpochOrderTest`, `EpochDealingsTest`, `EpochKeptLiveTest` and `EtherealRestartTest` test the same rules in Java.
+
+It assumes that the rounds of an epoch are the same for all, which the two models above are about, and lets a member order a round of an epoch it holds at any time. The window of three heights, the signal that a member is three epochs behind, a faulty member's shares for another end of an epoch, and progress are not in it.
