@@ -202,6 +202,9 @@ order Ethereal units differently.
 
 There is no tested upgrade procedure for an existing chain across this change.
 
+**Exception: builds before and after the commit "The header of a block names the kind of its body"** (Delos-8ktu). An
+existing chain cannot be upgraded across it. See [Node Version Mixing](#node-version-mixing).
+
 ### Step-by-Step Procedure
 
 **Step 1: Update node 1 (non-critical)**
@@ -530,10 +533,11 @@ State: NOT acceptable
 └─────────────┘
 ```
 
-**Forming a new chain needs one build on every founder.** The header of every block names the hash of the whole body and of the kind of body it is, so the certifications cover both. Earlier builds put another hash there. This matters in two cases:
+**Forming a new chain needs one build on every founder.** The header of every block names the hash of the whole body and of the kind of body it is, so the certifications cover both. Earlier builds put another hash there. This matters in three cases:
 
-- *A chain that an earlier build made* cannot go on with this one. This build refuses its blocks, and earlier builds refuse the blocks of this one. Start a new chain, with this build on every member.
+- *A chain that an earlier build made* cannot go on with this one. This build refuses its blocks. Start a new chain, with this build and an empty block store on every member. A member that keeps its old store holds on to the genesis block in it, and does not join the new chain.
 - *A new chain* forms only if all founders run the same build and make the same genesis data, to the byte. If they do not, no genesis block is published and the group waits without a time limit. Each founder then logs `certifies another genesis than`, and names the founder that differs. Every founder also logs `Certifying genesis` with the hash of its own block and the number of transactions, so the logs can be compared. Give all founders the same build and the same data, then restart all of them.
+- *Members of an earlier build that were not founders* may not be stopped from joining a new chain. Many earlier builds do not compare a block with the hash in its header, so they accept the blocks of this build, and also a certified block whose body someone has replaced. Upgrade every member, founder or not.
 
 ---
 

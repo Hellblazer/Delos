@@ -234,6 +234,7 @@ public class JoinFromCheckpointTest {
     /** The certifications cover the header, and the bytes of one kind of body can parse as another */
     @Test
     public void headerNamesTheKindOfTheBody() throws Exception {
+        var tried = 0;
         for (var height = 0L; height <= LAST; height++) {
             var genuine = block(height).block;
             var kind = Block.getDescriptor().findFieldByNumber(genuine.getBodyCase().getNumber());
@@ -250,8 +251,10 @@ public class JoinFromCheckpointTest {
                 }
                 assertFalse(HashedBlock.hasOwnBody(genuine.toBuilder().setField(other, body).build(), ALGO),
                             kind.getName() + " as " + other.getName());
+                tried++;
             }
         }
+        assertTrue(tried > 0, "no body parses as another kind");
     }
 
     @Test
@@ -275,8 +278,8 @@ public class JoinFromCheckpointTest {
     }
 
     /**
-     * The bytes of a genesis body without transactions parse as an initial view. The header names the hash of the body
-     * with its kind, which is not that of the view.
+     * The bytes of a genesis body without transactions parse as an initial view. A header that names the body does not
+     * vouch for a genesis block with that view.
      */
     @Test
     public void initialViewMadeOfAGenesisBodyIsRefused() throws Exception {
