@@ -24,7 +24,6 @@ import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.StreamSupport;
 
 import static com.hellblazer.delos.choam.support.HashedBlock.height;
 
@@ -157,21 +156,21 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
-    public void fetchBlocks(BloomFilter<ULong> blocksBff, Blocks.Builder replication, int max, ULong from, ULong to)
-    throws IllegalStateException {
-        StreamSupport.stream(((Iterable<ULong>) () -> blocksFrom(from, to, max)).spliterator(), false)
-                     .filter(s -> !blocksBff.contains(s))
-                     .map(height -> getCertifiedBlock(height))
-                     .forEach(block -> replication.addBlocks(block));
+    public void fetchBlocks(BloomFilter<ULong> blocksBff, Blocks.Builder replication, int max, ULong from, ULong to,
+                            boolean lowestFirst) throws IllegalStateException {
+        var heights = blocksFrom(from, to, max);
+        if (lowestFirst) {
+            var ascending = new ArrayList<ULong>();
+            heights.forEachRemaining(ascending::addFirst);
+            heights = ascending.iterator();
+        }
+        fill(replication, heights, blocksBff);
     }
 
     @Override
     public void fetchViewChain(BloomFilter<ULong> chainBff, Blocks.Builder replication, int maxChainCount,
                                ULong incompleteStart, ULong target) throws IllegalStateException {
-        StreamSupport.stream(((Iterable<ULong>) () -> viewChainFrom(incompleteStart, target)).spliterator(), false)
-                     .filter(s -> !chainBff.contains(s))
-                     .map(height -> getCertifiedBlock(height))
-                     .forEach(block -> replication.addBlocks(block));
+        fill(replication, viewChainFrom(incompleteStart, target), chainBff);
     }
 
     @Override
@@ -541,6 +540,23 @@ public class MVBlockStore implements BlockStore {
                 return returned;
             }
         };
+    }
+
+    /** Add the blocks that the requester lacks, in the order given, as far as the reply has room */
+    private void fill(Blocks.Builder replication, Iterator<ULong> heights, BloomFilter<ULong> held) {
+        long size = 0;
+        while (heights.hasNext()) {
+            var height = heights.next();
+            if (held.contains(height)) {
+                continue;
+            }
+            var block = getCertifiedBlock(height);
+            size += block.getSerializedSize();
+            if (size > MAX_REPLY_BYTES && replication.getBlocksCount() > 0) {
+                return;
+            }
+            replication.addBlocks(block);
+        }
     }
 
     private void delete(ULong block) {

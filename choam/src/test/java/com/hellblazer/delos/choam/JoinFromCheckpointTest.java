@@ -1737,7 +1737,7 @@ public class JoinFromCheckpointTest {
             requested.accept(request);
             var blocks = Blocks.newBuilder();
             store.fetchBlocks(BloomFilter.from(request.getBlocksBff()), blocks, 100, ULong.valueOf(request.getFrom()),
-                              ULong.valueOf(request.getTo()));
+                              ULong.valueOf(request.getTo()), request.getLowestFirst());
             return anchorChain.apply(blocks.build());
         }
 

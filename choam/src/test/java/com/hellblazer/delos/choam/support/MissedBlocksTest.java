@@ -42,6 +42,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.IntStream;
@@ -172,6 +173,25 @@ public class MissedBlocksTest {
         assertTrue(asked.get());
     }
 
+    /** Blocks can be so large that a reply has room for one. It has to be the one after the head */
+    @Test
+    public void everyReplyIsOfUseHoweverLittleItHolds() {
+        chain.userBlocks(8);
+        var asked = new AtomicInteger();
+        serve = request -> {
+            asked.incrementAndGet();
+            var blocks = held(request);
+            return blocks.getBlocksCount() == 0 ? blocks : Blocks.newBuilder().addBlocks(blocks.getBlocks(0)).build();
+        };
+        missed.ask();
+        var from = head.get().height();
+        for (int i = 1; i <= 7; i++) {
+            assertEquals(from.add(i), take().height());
+        }
+        // the block after each head, and perhaps already the last one
+        assertTrue(asked.get() <= 8, "asked: " + asked.get());
+    }
+
     private static void await(CountDownLatch latch) {
         try {
             latch.await();
@@ -183,7 +203,7 @@ public class MissedBlocksTest {
     private Blocks held(BlockReplication request) {
         var blocks = Blocks.newBuilder();
         store.fetchBlocks(BloomFilter.from(request.getBlocksBff()), blocks, 100, ULong.valueOf(request.getFrom()),
-                          ULong.valueOf(request.getTo()));
+                          ULong.valueOf(request.getTo()), request.getLowestFirst());
         return blocks.build();
     }
 

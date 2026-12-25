@@ -15,23 +15,38 @@ import com.hellblazer.delos.ethereal.proto.GossiperGrpc;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.Member;
 
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+
 /**
  * @author hal.hildebrand
  */
 public class GossiperClient implements Gossiper {
+    /** The time a member has to answer a call. Without one, a member that never answers stops the gossip of the caller */
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
 
     private final ManagedServerChannel              channel;
     private final GossiperGrpc.GossiperBlockingStub client;
     private final EtherealMetrics                   metrics;
+    private final Duration                          timeout;
 
     public GossiperClient(ManagedServerChannel channel, EtherealMetrics metrics) {
+        this(channel, metrics, DEFAULT_TIMEOUT);
+    }
+
+    public GossiperClient(ManagedServerChannel channel, EtherealMetrics metrics, Duration timeout) {
         this.channel = channel;
         this.client = channel.wrap(GossiperGrpc.newBlockingStub(channel));
         this.metrics = metrics;
+        this.timeout = timeout;
     }
 
     public static CreateClientCommunications<Gossiper> getCreate(EtherealMetrics metrics) {
-        return (c) -> new GossiperClient(c, metrics);
+        return getCreate(metrics, DEFAULT_TIMEOUT);
+    }
+
+    public static CreateClientCommunications<Gossiper> getCreate(EtherealMetrics metrics, Duration timeout) {
+        return (c) -> new GossiperClient(c, metrics, timeout);
     }
 
     @Override
@@ -51,7 +66,7 @@ public class GossiperClient implements Gossiper {
             metrics.recordOutboundGossipSize(request.getSerializedSize());
             metrics.recordOutboundBandwidth(request.getSerializedSize());
         }
-        var messages = client.gossip(request);
+        var messages = timed().gossip(request);
         var serializedSize = messages.getSerializedSize();
         if (metrics != null) {
             metrics.recordOutboundGossipDuration(System.nanoTime() - start);
@@ -76,9 +91,14 @@ public class GossiperClient implements Gossiper {
             metrics.recordOutboundUpdateSize(request.getSerializedSize());
             metrics.recordOutboundBandwidth(request.getSerializedSize());
         }
-        client.update(request);
+        timed().update(request);
         if (metrics != null) {
             metrics.recordOutboundUpdateDuration(System.nanoTime() - start);
         }
+    }
+
+    /** A deadline runs from the time it is set, so each call takes its own */
+    private GossiperGrpc.GossiperBlockingStub timed() {
+        return client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS);
     }
 }
