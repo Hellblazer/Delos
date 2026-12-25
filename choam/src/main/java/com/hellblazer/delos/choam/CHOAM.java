@@ -481,22 +481,32 @@ public class CHOAM implements ConsensusEngine {
     /**
      * Form the genesis with the founders of the present context instead. Nothing if none is being formed: a member that
      * joins has a formation too, to check the genesis of the others with
+     *
+     * @return whether another formation has taken the place of this one
      */
-    public void formAnew(GenesisFormation formation) {
+    public boolean formAnew(GenesisFormation formation) {
         if (getCurrentState() != Mercantile.REGENERATING) {
-            return;
+            return false;
+        }
+        if (formation.hasCertified()) {
+            log.warn(
+            "This member has certified the genesis of the earlier founders, and can form no other: waiting for them. If they do not come back, start all members again on: {}",
+            params.member().getId());
+            return false;
         }
         final GenesisFormation next;
         try {
             next = new GenesisFormation(this, log);
         } catch (IllegalStateException e) {
             log.warn("No genesis can be formed in this view, waiting for another on: {}", params.member().getId(), e);
-            return;
+            return false;
         }
-        if (committeeState.compareAndSetCommittee(formation, next)) {
+        if (formation.giveUp() && committeeState.compareAndSetCommittee(formation, next)) {
             formation.complete();
             next.regenerate();
+            return true;
         }
+        return false;
     }
 
     public void acceptGenesis(HashedCertifiedBlock hb) {

@@ -189,6 +189,11 @@ public interface Committee {
      * @param seats      the number of seats of the committee, with a key or without
      */
     default boolean validate(HashedCertifiedBlock hb, Map<Member, Verifier> validators, int seats) {
+        return certified(hb, validators, toleranceOf(seats) + 1);
+    }
+
+    /** @param required how many of the validators must have certified the block */
+    private boolean certified(HashedCertifiedBlock hb, Map<Member, Verifier> validators, int required) {
         Parameters params = params();
         var certifications = hb.certifiedBlock.getCertificationsList();
         log().trace("Validating block: {} hash: {} height: {} certs: {} on: {}", hb.block.getBodyCase(), hb.hash,
@@ -212,10 +217,9 @@ public interface Committee {
         byte[] message = hb.block.getHeader().toByteString().toByteArray();
         int valid = helper.verifyCertifications(message, certifications, validators, params.member().getId());
 
-        final int toleranceLevel = toleranceOf(seats);
-        log().trace("Validate: {} height: {} count: {} needed: {} on: {}", hb.hash, hb.height(), valid, toleranceLevel,
+        log().trace("Validate: {} height: {} count: {} needed: {} on: {}", hb.hash, hb.height(), valid, required,
                     params.member().getId());
-        return valid > toleranceLevel;
+        return valid >= required;
     }
 
     /**
@@ -223,6 +227,11 @@ public interface Committee {
      * vouches for: more members report it than can be faulty, or it is the first of a chain that has been checked.
      */
     default boolean validateRegeneration(HashedCertifiedBlock hb) {
+        return validateRegeneration(hb, false);
+    }
+
+    /** @param byAll whether every founder that this member knows must have certified it */
+    default boolean validateRegeneration(HashedCertifiedBlock hb, boolean byAll) {
         if (!Objects.requireNonNull(hb.block).hasGenesis()) {
             return false;
         }
@@ -232,7 +241,12 @@ public interface Committee {
         var reconfigure = hb.block.getGenesis().getInitialView();
         try {
             var validators = identityValidatorsOf(reconfigure, params().context(), params().member().getId(), log());
-            return !validators.isEmpty() && validate(hb, validators, reconfigure.getJoinsCount());
+            if (validators.isEmpty()) {
+                return false;
+            }
+            final int enough = toleranceOf(reconfigure.getJoinsCount()) + 1;
+            final int known = (int) validators.values().stream().filter(v -> v != Verifier.NO_VERIFIER).count();
+            return certified(hb, validators, byAll ? Math.max(known, enough) : enough);
         } catch (IllegalStateException e) {
             // VERIFIER_VALIDATION is enabled and a member is missing from context.
             // This indicates a Byzantine or malformed genesis block.

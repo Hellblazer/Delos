@@ -112,6 +112,23 @@ public class CommitteeSeatsTest {
         assertFalse(formation.validate(signedBy(4, genesis)), "nothing vouches for this one");
     }
 
+    /** With fewer, the others can have certified another genesis with other founders */
+    @Test
+    public void allFoundersCertifyAGenesis() {
+        var joins = Reconfigure.newBuilder();
+        members.subList(0, 4)
+               .forEach(m -> joins.addJoins(Join.newBuilder()
+                                                .setMember(SignedViewMember.newBuilder()
+                                                                           .setVm(ViewMember.newBuilder()
+                                                                                            .setId(
+                                                                                            m.getId().toDigeste())))));
+        var genesis = Block.newBuilder().setGenesis(Genesis.newBuilder().setInitialView(joins));
+        var formation = new GenesisFormation(choam(4), LoggerFactory.getLogger(CommitteeSeatsTest.class));
+
+        assertTrue(formation.validate(signedBy(4, genesis)));
+        assertFalse(formation.validate(signedBy(3, genesis)));
+    }
+
     private Committee committee(int seats, int keyed, int group) {
         var choam = choam(group);
         Map<Member, Verifier> validators = new HashMap<>();

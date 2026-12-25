@@ -38,6 +38,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
@@ -68,6 +69,7 @@ public class GenesisAssembly implements Genesis {
     private final        Set<Digest>                   absent             = ConcurrentHashMap.newKeySet();
     private final        ScheduledExecutorService      scheduler;
     private volatile     HashedBlock                   reconfiguration;
+    private final        AtomicReference<Vote>         vote               = new AtomicReference<>(Vote.OPEN);
     private final        AtomicBoolean                 begun              = new AtomicBoolean();
     private volatile     boolean                       ordering; // once the consensus has started
 
@@ -143,6 +145,9 @@ public class GenesisAssembly implements Genesis {
         if (slate.size() != nextAssembly.size()) {
             log.info("Not certifying genesis for: {} slate incomplete: {} on: {}", view.context().getId(),
                      slate.keySet().stream().sorted().toList(), params().member().getId());
+            return;
+        }
+        if (!vote.compareAndSet(Vote.OPEN, Vote.CERTIFIED)) {
             return;
         }
         reconfiguration = new HashedBlock(params().digestAlgorithm(), view.genesis(slate, view.context().getId(),
@@ -269,6 +274,25 @@ public class GenesisAssembly implements Genesis {
         controller.completeIt(epoch.get());
         log.info("Genesis block: {} published with {} witnesses for: {} on: {}", reconfiguration.hash, witnesses.size(),
                  view.context().getId(), params().member().getId());
+    }
+
+    /**
+     * Give this genesis up for one with other founders. That cannot be done once this member has certified this one: the
+     * others may complete it without this member, and then there would be two.
+     *
+     * @return false if this member has certified it
+     */
+    public boolean giveUp() {
+        return vote.compareAndSet(Vote.OPEN, Vote.GIVEN_UP) || vote.get() == Vote.GIVEN_UP;
+    }
+
+    /** Whether this member has certified the genesis */
+    public boolean hasCertified() {
+        return vote.get() == Vote.CERTIFIED;
+    }
+
+    private enum Vote {
+        OPEN, CERTIFIED, GIVEN_UP
     }
 
     /** The epoch this member's consensus did not get past, if it has halted */

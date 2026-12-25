@@ -17,6 +17,7 @@ import com.hellblazer.delos.choam.fsm.Combine.Mercantile;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.choam.support.GenesisFormation;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.membership.Member;
@@ -34,6 +35,8 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -80,6 +83,42 @@ public class GenesisViewChangeTest {
         assertTrue(Utils.waitForCondition(120_000, 100, () -> group.stream().allMatch(CHOAM::active)),
                    "no genesis: " + states());
         assertEquals(1, group.stream().map(c -> c.blockChainState().getGenesis().hash).distinct().count());
+        var founding = choams.getFirst()
+                             .blockChainState()
+                             .getGenesis().block.getGenesis()
+                                                .getInitialView()
+                                                .getJoinsList()
+                                                .stream()
+                                                .map(j -> Digest.from(j.getMember().getVm().getId()))
+                                                .collect(Collectors.toSet());
+        assertEquals(next.getAllMembers().stream().map(Member::getId).collect(Collectors.toSet()), founding);
+    }
+
+    /** The others may complete the genesis that it has certified. If it certified another too, there could be two */
+    @Test
+    public void aFounderThatHasCertifiedAGenesisFormsNoOther() throws Exception {
+        initialize();
+        var founder = choams.getFirst();
+        choams.subList(0, 3).forEach(CHOAM::start); // without the last one, so that no genesis comes of it by itself
+        assertTrue(Utils.waitForCondition(120_000, 1, () -> founder.getCurrentState() == Mercantile.REGENERATING),
+                   "setup: " + states());
+        var formation = (GenesisFormation) founder.committeeState().getCommittee();
+        var assembly = GenesisFormation.class.getDeclaredField("assembly");
+        assembly.setAccessible(true);
+        var vote = GenesisAssembly.class.getDeclaredField("vote");
+        vote.setAccessible(true);
+        @SuppressWarnings("unchecked") var cast = (AtomicReference<Object>) vote.get(assembly.get(formation));
+        cast.set(Arrays.stream(cast.get().getClass().getEnumConstants())
+                       .filter(v -> v.toString().equals("CERTIFIED"))
+                       .findFirst()
+                       .orElseThrow());
+
+        var next = new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
+                                       List.of(members.get(0), members.get(1), members.get(2), members.get(4)), 3);
+        founder.rotateViewKeys(new ViewChange(next, DigestAlgorithm.DEFAULT.digest("next"),
+                                              List.of(members.get(4).getId()), List.of(members.get(3).getId())));
+        assertSame(formation, founder.committeeState().getCommittee());
+        assertTrue(formation.hasCertified());
     }
 
     private List<Object> states() {

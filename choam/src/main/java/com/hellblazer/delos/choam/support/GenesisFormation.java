@@ -102,6 +102,15 @@ public class GenesisFormation implements Committee {
         }
     }
 
+    /** @return false if this member has certified the genesis of this formation, and has to stay with it */
+    public boolean giveUp() {
+        return assembly == null || assembly.giveUp();
+    }
+
+    public boolean hasCertified() {
+        return assembly != null && assembly.hasCertified();
+    }
+
     @Override
     public boolean isMember() {
         return formation.isMember(choam.params().member());
@@ -116,7 +125,7 @@ public class GenesisFormation implements Committee {
     public void nextView(Digest diadem, Context<Member> pendingView) {
         choam.params().context().setContext(pendingView);
         choam.addPendingView(diadem, pendingView);
-        var founders = idsOf(Committee.viewFor(choam.params().genesisViewId(), choam.params().context()));
+        var founders = founders();
         if (founders.equals(idsOf(formation))) {
             log.info("Going on with the formation in the new view, size: {} on: {}", pendingView.size(),
                      choam.params().member().getId());
@@ -135,12 +144,24 @@ public class GenesisFormation implements Committee {
 
     @Override
     public void regenerate() {
+        // The view may have changed after this was made, and before it could be replaced
+        if (!founders().equals(idsOf(formation)) && choam.formAnew(this)) {
+            return;
+        }
         if (assembly != null) {
             assembly.start();
         }
     }
 
-    /** Nothing vouches for the block but its certifications, so it may not name a smaller committee than this one */
+    private Set<Digest> founders() {
+        return idsOf(Committee.viewFor(choam.params().genesisViewId(), choam.params().context()));
+    }
+
+    /**
+     * Nothing vouches for the block but its certifications, so it may not name a smaller committee than this one, and all
+     * of its founders must have certified it, as far as this member knows them. With fewer, others of them may be forming
+     * another genesis.
+     */
     @Override
     public boolean validate(HashedCertifiedBlock hb) {
         var block = hb.block;
@@ -154,6 +175,6 @@ public class GenesisFormation implements Committee {
                      choam.params().member().getId());
             return false;
         }
-        return validateRegeneration(hb);
+        return validateRegeneration(hb, true);
     }
 }
