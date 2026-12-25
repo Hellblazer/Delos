@@ -8,3 +8,12 @@ recovery/SignedNotes        NotesDamageAccepted  NoContradiction
 # These two show that a refusal, and a reply after the last crash, are reached
 recovery/SignedNotes        NotesReachRefusal    NeverRefuses
 recovery/SignedNotes        NotesReachSend       NeverSendsAfterCrash
+recovery/CommitteeRestart   CommitteeFour          holds
+recovery/CommitteeRestart   CommitteeFive          holds
+recovery/CommitteeRestart   CommitteeTwoLost       holds
+recovery/CommitteeRestart   CommitteeOneReseated   holds
+recovery/CommitteeRestart   CommitteeGivesUp       GoesOn
+recovery/CommitteeRestart   CommitteeTwoReseated   OneChain
+recovery/CommitteeRestart   CommitteeNoQuorum      GoesOn
+# Shows that the others can go on without the member that was ahead
+recovery/CommitteeRestart   CommitteeReachAlone    NeverWithoutTheOneAhead

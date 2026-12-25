@@ -69,3 +69,25 @@ Actions and Java at `0149f59e`:
 * Damage with a refused seat is `DamagedLogException`.
 
 The loss of synced entries is assumed to be noticed. The model has no units or votes of Ethereal, no other members and no change of view, and it says nothing about progress.
+
+# Does a committee that stopped during a change of view go on?
+
+[CommitteeRestart.tla](CommitteeRestart.tla) stops all members, with block 1, which ends the view, signed by a quorum and held by some of them. They start again in any order. There are four seats and a quorum of three, as in [RestartStallTest](../../sql-state/src/test/java/com/hellblazer/delos/state/RestartStallTest.java).
+
+**Result.** All members get block 1, the same one, and the new committee makes block 2.
+
+| Configuration | Conditions | Result |
+|---|---|---|
+| CommitteeFour | 4 members, any of them ahead, up to 1 without its records or store | OneChain and GoesOn hold |
+| CommitteeFive | 5 members, one of them ahead, up to 1 without its records or store | OneChain and GoesOn hold |
+| CommitteeTwoLost | up to 2 without them, which take no seat | OneChain holds, and progress is not claimed |
+| CommitteeOneReseated | 1 without them votes all the same | OneChain holds |
+| CommitteeTwoReseated | 2 without them vote all the same | OneChain is violated |
+| CommitteeGivesUp | a member stops asking once enough others had no block (before 0.5.2) | GoesOn is violated, two members on each side of the change |
+| CommitteeNoQuorum | up to 2 without them, no condition on the start | GoesOn is violated: fewer than a quorum can sign |
+
+GoesOn is claimed only for starts with a holder of block 1 or a quorum that can still sign it, and with a quorum of the new committee that has its records. ADR-0019 gives the same limit.
+
+Actions and Java at `0149f59e`: Start is `CHOAM.resume`, Fetch is `MissedBlocks` with its `resume`, EndView is the certification of the last block by `Producer`, with the notes of the model above, and NewView the first block of the next one.
+
+Assumed: members crash and do not lie, all start in the end, a member asks until it is level, and block 1 reaches a member only by asking or by ending the view. The members of the next committee are chosen freely at the start. How they are chosen is not in this model.
