@@ -22,6 +22,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -46,7 +47,7 @@ public class MVBlockStore implements BlockStore {
 
     private final MVMap<ULong, byte[]>                   blocks;
     private final MVMap<ULong, byte[]>                   certifications;
-    private final TreeMap<ULong, MVMap<Integer, byte[]>> checkpoints = new TreeMap<>();
+    private final Map<ULong, MVMap<Integer, byte[]>>     checkpoints = new ConcurrentHashMap<>();
     private final DigestAlgorithm                        digestAlgorithm;
     private final MVMap<ULong, Digest>                   hashes;
     private final MVMap<Digest, ULong>                   hashToHeight;
@@ -243,41 +244,9 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
-    public CheckpointSegmentMap getCheckpointSegments(ULong height) {
-        var mvMap = checkpoints.get(height);
-        if (mvMap == null) {
-            mvMap = createCheckpoint(height);
-            checkpoints.put(height, mvMap);
-        }
-        var finalMvMap = mvMap;
-        return new CheckpointSegmentMap() {
-            @Override
-            public boolean containsKey(int index) {
-                return finalMvMap.containsKey(index);
-            }
-
-            @Override
-            public byte[] computeIfAbsent(int index, java.util.function.Function<Integer, byte[]> supplier) {
-                return finalMvMap.computeIfAbsent(index, supplier);
-            }
-
-            @Override
-            public int size() {
-                return finalMvMap.size();
-            }
-        };
-    }
-
-    @Override
     public HashedCertifiedBlock getLastBlock() {
         ULong lastBlock = blocks.lastKey();
         return lastBlock == null ? null : new HashedCertifiedBlock(digestAlgorithm, getCertifiedBlock(lastBlock));
-    }
-
-    @Override
-    public HashedCertifiedBlock getLastView() {
-        ULong lastView = checkpoints.lastKey();
-        return new HashedCertifiedBlock(digestAlgorithm, getCertifiedBlock(lastView));
     }
 
     @Override
