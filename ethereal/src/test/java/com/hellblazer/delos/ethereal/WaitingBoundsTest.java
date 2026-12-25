@@ -96,7 +96,7 @@ public class WaitingBoundsTest {
         assertFalse(failed.contains(unit.hash()), "a unit refused for want of room is refused for good");
     }
 
-    /** A unit whose parents never arrive is held until its epoch is retired, two epochs on */
+    /** A unit whose parents never arrive is held until its epoch is retired */
     @Test
     @Timeout(60)
     public void aUnitWhoseParentsNeverArriveIsGoneWhenItsEpochCloses() throws Exception {
@@ -112,11 +112,14 @@ public class WaitingBoundsTest {
                                    .addMissings(Missing.newBuilder().setEpoch(0).addUnits(child.toPreUnit_s()))
                                    .build());
         var first = TestMembers.adder(ethereal, 0);
-        processor.updateFrom(TestMembers.carrying(config, 1, TestMembers.dealings(members, 1, 1, 2)));
+        for (var epoch = 1; epoch < config.epochsHeld(); epoch++) {
+            processor.updateFrom(TestMembers.carrying(config, epoch, TestMembers.dealings(members, epoch, 1, 2)));
+        }
         assertTrue(first.getWaiting().containsKey(child.hash()), "setup: the unit is not waiting in epoch 0");
 
         // epoch 0 is retired
-        processor.updateFrom(TestMembers.carrying(config, 2, TestMembers.dealings(members, 2, 1, 2)));
+        final var retiring = config.epochsHeld();
+        processor.updateFrom(TestMembers.carrying(config, retiring, TestMembers.dealings(members, retiring, 1, 2)));
 
         assertTrue(first.getWaiting().isEmpty() && first.getMissing().isEmpty());
     }
