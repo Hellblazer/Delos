@@ -71,6 +71,7 @@ A coin from a shared key does not have this limit.
 - A unit is 64 bytes larger, as its salt is a signature of 96 bytes and was a hash of 32.
 - Making a value takes about 0.2 ms and checking one about 0.6 ms (Apple M-series, one core). A member makes one for each of its units, and checks one for each parent on the levels with a coin, d = 8 and up. Checking a join takes one more BLS check.
 - Members with the old rule and with the new one can decide differently, and do not take each other's units. All members of a committee change together.
+- A `.consensus` directory from before this change has keys without a value key, and a member stops at start on one. Remove it together with the block store.
 - The vote needs more levels where units have only a quorum of parents, and as many as before where they have all: 3. In graphs with as few parents as allowed, the mean went from 3.5 to 4.7 levels with 4 members and from 3.8 to 5.3 with 13.
 - With a bias of 2 and few parents fewer timing units are found in the same number of levels. `CommitteeSizeTest` expects a fifth of the levels there, where it expected half.
 

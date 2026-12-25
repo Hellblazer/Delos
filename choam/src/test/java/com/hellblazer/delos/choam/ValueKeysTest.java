@@ -16,18 +16,22 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.bls.BLSKeyPair;
 import com.hellblazer.delos.cryptography.bls.impl.TekuBLSProvider;
+import com.hellblazer.delos.ethereal.LevelValues;
+import com.hellblazer.delos.ethereal.Unit;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
  * @author hal.hildebrand
  */
 public class ValueKeysTest {
-    private static final DigestAlgorithm ALGO = DigestAlgorithm.DEFAULT;
+    private static final DigestAlgorithm    ALGO   = DigestAlgorithm.DEFAULT;
+    private static final Map<Digest, Short> ROSTER = Map.of(ALGO.digest("a"), (short) 1, ALGO.digest("b"), (short) 0);
 
     /** The same key each time for the member */
     static BLSKeyPair keyOf(Digest member) {
@@ -54,19 +58,46 @@ public class ValueKeysTest {
         assertNull(ValueKeys.of(join.clone().setValueKey(ByteString.copyFrom(new byte[48])).build()), "not a key");
     }
 
+    private static LevelValues valuesOf(String member, Reconfigure view, String block) {
+        return ValueKeys.values(view, ALGO.digest(block), ROSTER, ALGO.digest(member), keyOf(ALGO.digest(member)), ALGO);
+    }
+
+    private static Reconfigure view(ViewMember.Builder... joins) {
+        var view = Reconfigure.newBuilder();
+        for (var join : joins) {
+            view.addJoins(Join.newBuilder().setMember(SignedViewMember.newBuilder().setVm(join)));
+        }
+        return view.build();
+    }
+
+    private static Unit unit(String member, byte[] proof) {
+        var unit = mock(Unit.class);
+        when(unit.creator()).thenReturn(ROSTER.get(ALGO.digest(member)));
+        when(unit.epoch()).thenReturn(3);
+        when(unit.level()).thenReturn(5);
+        when(unit.salt()).thenReturn(proof);
+        when(unit.hash()).thenReturn(ALGO.digest(proof));
+        return unit;
+    }
+
+    @Test
+    public void theMembersOfAViewGetEachOthersValues() {
+        var view = view(join("a"), join("b"));
+        var proof = valuesOf("a", view, "block").prove(3, 5);
+        var value = valuesOf("b", view, "block").value(unit("a", proof));
+        assertNotNull(value);
+        assertEquals(value, valuesOf("a", view, "block").value(unit("a", proof)));
+
+        assertNull(valuesOf("b", view, "block").value(unit("b", proof)), "of another member");
+        assertNull(valuesOf("b", view, "another block").value(unit("a", proof)), "of another view");
+    }
+
     @Test
     public void aSeatWithoutAKeyLeavesTheOthersTheirValues() {
-        Digest a = ALGO.digest("a"), b = ALGO.digest("b");
-        var view = Reconfigure.newBuilder()
-                              .addJoins(Join.newBuilder().setMember(SignedViewMember.newBuilder().setVm(join("a"))))
-                              .addJoins(Join.newBuilder()
-                                            .setMember(SignedViewMember.newBuilder()
-                                                                       .setVm(ViewMember.newBuilder()
-                                                                                        .setId(b.toDigeste()))))
-                              .build();
-        var values = ValueKeys.values(view, ALGO.digest("block"), Map.of(a, (short) 1, b, (short) 0), a, keyOf(a),
-                                      ALGO);
-        assertEquals(values.proofLength(), values.prove(0, 1).length);
+        var view = view(join("a"), ViewMember.newBuilder().setId(ALGO.digest("b").toDigeste()));
+        var values = valuesOf("a", view, "block");
+        assertNotNull(values.value(unit("a", values.prove(3, 5))));
+        assertNull(values.value(unit("b", valuesOf("b", view, "block").prove(3, 5))));
     }
 
     @Test
@@ -77,6 +108,8 @@ public class ValueKeysTest {
         assertArrayEquals(key.sign(new byte[] { 1 }).toBytes(),
                           ValueKeys.restore(join, secret).sign(new byte[] { 1 }).toBytes());
         assertThrows(IllegalStateException.class, () -> ValueKeys.restore(join, ByteString.EMPTY));
+        var other = ByteString.copyFrom(keyOf(ALGO.digest("b")).secretKey().getScalar());
+        assertThrows(IllegalStateException.class, () -> ValueKeys.restore(join, other));
         assertThrows(IllegalStateException.class, () -> ValueKeys.restore(ViewMember.getDefaultInstance(), secret));
     }
 }

@@ -61,7 +61,12 @@ final class ValueKeys {
         if (key == null || secret.size() != BLSSecretKey.SCALAR_SIZE) {
             throw new IllegalStateException("Cannot restore the value key of: " + Digest.from(join.getId()));
         }
-        return new BLSKeyPair(key, new BLSSecretKey(secret.toByteArray(), PROVIDER));
+        var pair = new BLSKeyPair(key, new BLSSecretKey(secret.toByteArray(), PROVIDER));
+        var check = join.getId().toByteArray();
+        if (!PROVIDER.verify(key.toBytesCompressed(), check, pair.sign(check).toBytes())) {
+            throw new IllegalStateException("The secret kept is not that of the value key of: " + Digest.from(join.getId()));
+        }
+        return pair;
     }
 
     /**

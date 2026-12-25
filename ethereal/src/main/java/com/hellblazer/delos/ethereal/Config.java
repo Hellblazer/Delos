@@ -14,6 +14,8 @@ import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Signer.MockSigner;
 import com.hellblazer.delos.ethereal.WeakThresholdKey.NoOpWeakThresholdKey;
 import org.joou.ULong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
 
@@ -142,6 +144,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
     }
 
     public static class Builder implements Cloneable {
+        private static final Logger log = LoggerFactory.getLogger(Config.class);
 
         private int                    bias                         = 3;
         private ConsumerErrorHandler   consumerErrorHandler;
@@ -188,6 +191,10 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
             }
 
             // not kept in the builder, which may build for another nProc next
+            if (levelValues == null) {
+                log.warn("Members can pick their values for the vote on timing units, as these have no proofs on: {}({})",
+                         label, pid);
+            }
             var key = wtk == null ? new NoOpWeakThresholdKey(Config.quorum(nProc, bias)) : wtk;
             Objects.requireNonNull(signer, "Signer cannot be null");
             Objects.requireNonNull(digestAlgorithm, "Digest Algorithm cannot be null");

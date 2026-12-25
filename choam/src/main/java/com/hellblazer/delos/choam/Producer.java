@@ -89,9 +89,9 @@ public class Producer {
 
     public Producer(Digest nextViewId, ViewContext view, HashedCertifiedBlock lastBlock,
                     HashedCertifiedBlock checkpoint, String label, ScheduledExecutorService scheduler,
-                    Predicate<Transaction> valid) {
+                    Predicate<Transaction> valid, LevelValues values) {
         this(nextViewId, view, lastBlock, checkpoint, label, scheduler, valid, ConsensusLog.NONE, () -> null,
-             lastBlock.height(), null);
+             lastBlock.height(), values);
     }
 
     /**
@@ -101,7 +101,7 @@ public class Producer {
      *                        through the whole of the view again, up to where the member stopped
      * @param firstCheckpoint - gives the checkpoint the view began with, null while this member does not have the block
      * @param restored        - the height of the last block this member has
-     * @param values          - of the members, for the vote on timing units. Null, for tests, is values without proof
+     * @param values          - of the members, for the vote on timing units
      */
     Producer(Digest nextViewId, ViewContext view, HashedCertifiedBlock lastBlock, HashedCertifiedBlock checkpoint,
              String label, ScheduledExecutorService scheduler, Predicate<Transaction> valid, ConsensusLog journal,
@@ -175,7 +175,8 @@ public class Producer {
         serialize = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         config.setLabel("Producer" + getViewId() + " on: " + params().member().getId());
         // Use the consensus key signer for Producer phase
-        config.setSigner(view.getSigner()).setLevelValues(values);
+        config.setSigner(view.getSigner()).setLevelValues(
+        Objects.requireNonNull(values, "a committee needs the values of its members"));
         var producerMetrics = params().metrics() == null ? null : params().metrics().getProducerMetrics();
 
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter

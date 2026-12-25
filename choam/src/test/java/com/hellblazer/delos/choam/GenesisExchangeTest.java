@@ -560,6 +560,21 @@ public class GenesisExchangeTest {
         var founding = founding(4);
         var forged = join(members.get(3), founding).toBuilder();
         forged.getMemberBuilder().setSignature(members.get(2).sign(forged.getMember().getVm().toByteString()).toSig());
+        assertNotCountersigned(forged, founding);
+    }
+
+    /** Without the key the founder's units have no value for the vote on timing units */
+    @Test
+    public void aJoinWithoutAValueKey() throws Exception {
+        var founding = founding(4);
+        var join = join(members.get(3), founding).toBuilder();
+        var vm = join.getMember().getVm().toBuilder().clearValueKey().clearValueKeyProof().build();
+        join.getMemberBuilder().setVm(vm).setSignature(members.get(3).sign(vm.toByteString()).toSig());
+        assertNotCountersigned(join, founding);
+    }
+
+    /** The third founder says that it and the fourth have countersigned the join of the fourth */
+    private void assertNotCountersigned(Join.Builder forged, Founding founding) throws Exception {
         for (int i = 0; i < 3; i++) {
             new Node(i, 4).start();
         }

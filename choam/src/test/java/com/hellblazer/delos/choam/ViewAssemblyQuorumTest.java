@@ -308,6 +308,27 @@ public class ViewAssemblyQuorumTest {
         assertEquals(4, reconfigure(assembly).getJoinsCount());
     }
 
+    /** Without the key a member's units have no value for the vote on timing units */
+    @Test
+    public void ignoresAJoinWithoutAProvenValueKey() {
+        var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context));
+        members.subList(0, 3).forEach(m -> deliverKey(assembly, m));
+        var late = members.get(3);
+        var join = joinOf(late).getVm();
+        for (var vm : List.of(join.toBuilder().clearValueKey().clearValueKeyProof().build(),
+                              join.toBuilder().setValueKeyProof(joinOf(members.getFirst()).getVm().getValueKeyProof()).build())) {
+            var svm = SignedViewMember.newBuilder()
+                                      .setVm(vm)
+                                      .setSignature(late.sign(vm.toByteString()).toSig())
+                                      .build();
+            members.subList(0, 2).forEach(by -> relay(assembly, svm, by));
+        }
+        epochs(assembly, 40);
+
+        assertTrue(completed.get());
+        assertFalse(assembly.getSlate().get(late.getId()).getMember().getVm().hasConsensusKey(), "the join is taken");
+    }
+
     /** One member's unit is ordered as it is. What is ordered with it still counts */
     @Test
     public void aMalformedJoinIsLeftOutByItself() {
