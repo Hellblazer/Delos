@@ -25,6 +25,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 import java.util.List;
 
 /**
@@ -46,14 +48,17 @@ public class DhtClient implements DhtService {
     private final KerlDhtGrpc.KerlDhtBlockingStub client;
     private final StereotomyMetrics               metrics;
 
-    public DhtClient(ManagedServerChannel channel, StereotomyMetrics metrics) {
+    private final Duration                        deadline;
+
+    public DhtClient(ManagedServerChannel channel, Duration deadline, StereotomyMetrics metrics) {
         this.channel = channel;
+        this.deadline = deadline;
         this.client = channel.wrap(KerlDhtGrpc.newBlockingStub(channel));
         this.metrics = metrics;
     }
 
-    public static CreateClientCommunications<DhtService> getCreate(StereotomyMetrics metrics) {
-        return (c) -> new DhtClient(c, metrics);
+    public static CreateClientCommunications<DhtService> getCreate(Duration deadline, StereotomyMetrics metrics) {
+        return (c) -> new DhtClient(c, deadline, metrics);
     }
 
     public static DhtService getLocalLoopback(ProtoKERLService service, Member member) {
@@ -141,6 +146,11 @@ public class DhtClient implements DhtService {
         };
     }
 
+    /** A call to a member that does not answer ends too */
+    private KerlDhtGrpc.KerlDhtBlockingStub client() {
+        return client.withDeadlineAfter(deadline.toNanos(), TimeUnit.NANOSECONDS);
+    }
+
     // -------------------------------------------------------------------------
     // Write operations
     // -------------------------------------------------------------------------
@@ -154,7 +164,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundAppendKERLRequest(serializedSize);
         }
-        var result = client.appendKERL(request);
+        var result = client().appendKERL(request);
         if (metrics != null) {
             metrics.recordAppendKERLClientDuration(System.nanoTime() - startTime);
         }
@@ -169,7 +179,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(request.getSerializedSize());
             metrics.recordOutboundAppendEventsRequest(request.getSerializedSize());
         }
-        var result = client.append(request);
+        var result = client().append(request);
         if (metrics != null) {
             metrics.recordAppendEventsClientDuration(System.nanoTime() - startTime);
         }
@@ -187,7 +197,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(request.getSerializedSize());
             metrics.recordOutboundAppendWithAttachmentsRequest(request.getSerializedSize());
         }
-        var result = client.appendWithAttachments(request);
+        var result = client().appendWithAttachments(request);
         if (metrics != null) {
             metrics.recordAppendWithAttachmentsClientDuration(System.nanoTime() - startTime);
         }
@@ -202,7 +212,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(request.getSerializedSize());
             metrics.recordOutboundAppendWithAttachmentsRequest(request.getSerializedSize());
         }
-        var result = client.appendAttachments(request);
+        var result = client().appendAttachments(request);
         if (metrics != null) {
             metrics.recordAppendWithAttachmentsClientDuration(System.nanoTime() - startTime);
         }
@@ -217,7 +227,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundAppendWithAttachmentsRequest(serializedSize);
         }
-        var result = client.appendValidations(validations);
+        var result = client().appendValidations(validations);
         if (metrics != null) {
             metrics.recordAppendWithAttachmentsClientDuration(System.nanoTime() - startTime);
         }
@@ -241,7 +251,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundGetAttachmentRequest(serializedSize);
         }
-        var signed = client.getAttachment(coordinates);
+        var signed = client().getAttachment(coordinates);
         if (metrics != null) {
             metrics.recordGetAttachmentClientDuration(System.nanoTime() - startTime);
         }
@@ -263,7 +273,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundGetKERLRequest(bsize);
         }
-        var signed = client.getKERL(identifier);
+        var signed = client().getKERL(identifier);
         if (metrics != null) {
             metrics.recordGetKERLClientDuration(System.nanoTime() - startTime);
         }
@@ -284,7 +294,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundGetKeyEventCoordsRequest(bsize);
         }
-        var signed = client.getKeyEventCoords(coordinates);
+        var signed = client().getKeyEventCoords(coordinates);
         if (metrics != null) {
             metrics.recordGetKeyEventCoordsClientDuration(System.nanoTime() - startTime);
         }
@@ -306,7 +316,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(bs);
             metrics.recordOutboundGetKeyStateCoordsRequest(bs);
         }
-        var signed = client.getKeyStateCoords(coordinates);
+        var signed = client().getKeyStateCoords(coordinates);
         if (metrics != null) {
             metrics.recordGetKeyStateCoordsClientDuration(System.nanoTime() - startTime);
         }
@@ -328,7 +338,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(bs);
             metrics.recordOutboundGetKeyStateRequest(bs);
         }
-        var signed = client.getKeyState(identifier);
+        var signed = client().getKeyState(identifier);
         if (metrics != null) {
             metrics.recordGetKeyStateClientDuration(System.nanoTime() - startTime);
         }
@@ -350,7 +360,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(bs);
             metrics.recordOutboundGetKeyStateRequest(bs);
         }
-        var signed = client.getKeyStateSeqNum(identAndSeq);
+        var signed = client().getKeyStateSeqNum(identAndSeq);
         if (metrics != null) {
             metrics.recordGetKeyStateClientDuration(System.nanoTime() - startTime);
         }
@@ -372,7 +382,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundGetAttachmentRequest(serializedSize);
         }
-        var signed = client.getKeyStateWithAttachments(coordinates);
+        var signed = client().getKeyStateWithAttachments(coordinates);
         if (metrics != null) {
             metrics.recordGetAttachmentClientDuration(System.nanoTime() - startTime);
         }
@@ -394,7 +404,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundGetAttachmentRequest(serializedSize);
         }
-        var signed = client.getKeyStateWithEndorsementsAndValidations(coordinates);
+        var signed = client().getKeyStateWithEndorsementsAndValidations(coordinates);
         if (metrics != null) {
             metrics.recordGetAttachmentClientDuration(System.nanoTime() - startTime);
         }
@@ -422,7 +432,7 @@ public class DhtClient implements DhtService {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundGetAttachmentRequest(serializedSize);
         }
-        var signed = client.getValidations(coordinates);
+        var signed = client().getValidations(coordinates);
         if (metrics != null) {
             metrics.recordGetAttachmentClientDuration(System.nanoTime() - startTime);
         }
