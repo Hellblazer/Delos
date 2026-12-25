@@ -380,8 +380,12 @@ public class JoinerResynchronizationTest {
     @Test
     public void aCheckpointWithAMalformedHashDoesNotStopTheJoiner() throws Exception {
         assertJoinsDespite(cb -> {
+            if (!cb.getBlock().hasCheckpoint()) {
+                return cb; // a changed genesis is no vote, and its checkpoint is not looked at
+            }
             var changed = cb.toBuilder();
-            changed.getBlockBuilder().getHeaderBuilder().setLastCheckpointHash(Digeste.newBuilder().setType(1));
+            changed.getBlockBuilder().getHeaderBuilder().setLastCheckpointHash(
+            Digeste.newBuilder().setType(DigestAlgorithm.DEFAULT.digestCode())); // without the hash itself
             return changed.build();
         });
     }
@@ -919,6 +923,7 @@ public class JoinerResynchronizationTest {
             waitForSynchronization();
             assertEquals(current.hash, joiner.getCheckpointManager().currentCheckpoint().hash);
             assertFalse(joinerFailed.isDone());
+            assertEquals(0, joiner.asyncOperationState().getBootstrapRestarts());
         }
     }
 
