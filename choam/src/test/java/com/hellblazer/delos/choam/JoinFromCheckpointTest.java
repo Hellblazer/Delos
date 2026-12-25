@@ -83,6 +83,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -413,10 +414,10 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
-    /** One member sends each segment under the index of another */
+    /** The first member asked sends each segment under the index of another, every time */
     @Test
     public void joinsWhenAMemberSwapsTheSegments() {
-        voters.get(committee.getFirst()).sent = s -> {
+        firstAskedSends(s -> {
             var swapped = CheckpointSegments.newBuilder();
             for (int i = 0; i < s.getSegmentsCount(); i++) {
                 swapped.addSegments(s.getSegments(i)
@@ -424,24 +425,27 @@ public class JoinFromCheckpointTest {
                                      .setIndex(s.getSegments((i + 1) % s.getSegmentsCount()).getIndex()));
             }
             return swapped.build();
-        };
-        joinAt(LATEST);
-        assertReplayedFrom(LATEST);
+        });
     }
 
-    /** One member sends segments of its own making, that the crown of the checkpoint does not tell from the genuine ones */
+    /** The first member asked sends segments of its own making, every time, that the crown of the checkpoint does not tell from the genuine ones */
     @Test
     public void joinsWhenAMemberMakesUpSegments() {
         var crown = HexBloom.from(block(LATEST).block.getCheckpoint().getCrown());
         var made = CheckpointSegments.newBuilder().addSegments(CheckpointAssemblerTest.madeUp(0, crown)).build();
-        var sent = new AtomicInteger();
-        voters.get(committee.getFirst()).sent = _ -> {
-            sent.incrementAndGet();
-            return made;
-        };
+        firstAskedSends(_ -> made);
+    }
+
+    /** The joiner picks whom it asks, so it is not known before */
+    private void firstAskedSends(UnaryOperator<CheckpointSegments> lie) {
+        var liar = new AtomicReference<Voter>();
+        voters.values().forEach(v -> v.sent = segments -> {
+            liar.compareAndSet(null, v);
+            return liar.get() == v ? lie.apply(segments) : segments;
+        });
         joinAt(LATEST);
         assertReplayedFrom(LATEST);
-        assertTrue(sent.get() > 0);
+        assertNotNull(liar.get());
     }
 
     /** The joiner samples some of the members, so the forger is the first it asks */
