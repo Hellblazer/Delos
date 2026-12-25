@@ -70,9 +70,9 @@ public interface StallRecoveryStrategy {
      * <b>Diagnosis</b>: gossip reaches no more members than can be faulty
      * </p>
      * <p>
-     * <b>Not implemented</b>: {@link CHOAM#recover} synchronizes a node that has no state, and refuses one that has. A
-     * member that has processed a block is therefore not recovered by this strategy, which logs the refusal as an error.
-     * Recovery would need to detect that the partition has healed, and to fetch the blocks missed.
+     * {@link CHOAM#recover} needs a block to synchronize from, and a node without state has none until it hears of one.
+     * A node that has state asks for the blocks it missed instead, see {@link MissedBlocks}. So this strategy recovers
+     * nothing: it logs the refusal as an error.
      * </p>
      */
     class ReconnectRecovery implements StallRecoveryStrategy {
@@ -96,9 +96,10 @@ public interface StallRecoveryStrategy {
      * <b>Diagnosis</b>: no other cause was found. The consensus participation rate is not measured yet.
      * </p>
      * <p>
-     * <b>Not implemented</b>: {@link CHOAM#recover} synchronizes a node that has no state, and refuses one that has. A
-     * member that has processed a block is therefore not recovered by this strategy, which logs the refusal as an error
-     * and counts it as a failure. Recovery would need to fetch the blocks missed.
+     * {@link CHOAM#recover} needs a block to synchronize from, and a node without state has none until it hears of one.
+     * A node that has state asks for the blocks it missed instead, see {@link MissedBlocks}. So this strategy recovers
+     * nothing: it logs the refusal as an error and counts it as a
+     * failure.
      * </p>
      * <p>
      * <b>Circuit Breaker</b>: opens after 3 consecutive failures of this instance, for 5 minutes. While it is open,

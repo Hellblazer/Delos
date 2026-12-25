@@ -1040,9 +1040,9 @@ public class JoinFromCheckpointTest {
         }
     }
 
-    /** The strategies give up for a while after some failures in a row, whichever stall each of those was for */
+    /** Synchronizing would restore a checkpoint over the state of this node, so no strategy tries to */
     @Test
-    public void failedRecoveriesOfSuccessiveStallsOpenTheBreaker() {
+    public void aStalledNodeWithStateIsNotSynchronizedAgain() {
         IntStream.range(0, committee.size()).forEach(this::gossipFrom);
         joinAt(LATEST + 1);
         assertReplayedFrom(LATEST);
@@ -1052,8 +1052,9 @@ public class JoinFromCheckpointTest {
                 joiner.handleStallDetected(new StallDetectedEvent(joiner.currentHeight(), Duration.ofSeconds(6), 10,
                                                                   context));
             }
-            assertEquals(3, log.stalls.stream().filter(m -> m.contains("is unresolved")).count(), log.stalls::toString);
-            assertEquals(1, log.stalls.stream().filter(m -> m.contains("breaker OPEN")).count(), log.stalls::toString);
+            assertTrue(log.stalls.stream().noneMatch(m -> m.contains("is unresolved") || m.contains("breaker OPEN")),
+                       log.stalls::toString);
+            assertEquals(Mercantile.OPERATIONAL, joiner.getCurrentState());
         } finally {
             log.detach();
         }

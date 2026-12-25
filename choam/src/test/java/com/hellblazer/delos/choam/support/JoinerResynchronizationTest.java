@@ -7,6 +7,8 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.UnknownFieldSet;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -82,7 +84,8 @@ import static org.mockito.Mockito.mock;
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 public class JoinerResynchronizationTest {
-    private static final int VIEW_SIZE = 4;
+    private static final int             VIEW_SIZE = 4;
+    private static final UnknownFieldSet UNKNOWN   = UnknownFieldSet.newBuilder().mergeVarintField(1000, 1).build();
 
     private final List<Router>           routers       = new ArrayList<>();
     private final List<Long>             applied       = new CopyOnWriteArrayList<>();
@@ -92,6 +95,8 @@ public class JoinerResynchronizationTest {
 
     private BlockStore            memberStore;
     private TestChain             chain;
+    private SecureRandom          entropy;
+    private Map<SigningMember, KeyPair> consensusKeys;
     private BlockChainStateHolder chainState;
     private CheckpointManagerImpl checkpoints;
     private BlockDispatcher       dispatcher;
@@ -113,7 +118,7 @@ public class JoinerResynchronizationTest {
 
     @BeforeEach
     public void before() throws Exception {
-        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
         List<SigningMember> members = IntStream.range(0, VIEW_SIZE + 1)
@@ -124,7 +129,7 @@ public class JoinerResynchronizationTest {
         var origin = DigestAlgorithm.DEFAULT.getOrigin();
         var context = new StaticContext<Member>(origin, 0.2, new ArrayList<Member>(members), 3);
         var view = members.subList(1, VIEW_SIZE + 1);
-        Map<SigningMember, KeyPair> consensusKeys = new LinkedHashMap<>();
+        consensusKeys = new LinkedHashMap<>();
         view.forEach(m -> consensusKeys.put(m, SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)));
 
         var reconfigure = Reconfigure.newBuilder()
@@ -551,6 +556,197 @@ public class JoinerResynchronizationTest {
         assertTrue(Utils.waitForCondition(30_000, 10, () -> head.height().equals(joiner.currentHeight())),
                    joiner.logState());
         assertEquals(0, joiner.asyncOperationState().getBootstrapRestarts());
+    }
+
+    /** Nobody gossips these blocks any more. There are more of them than a member sends at once, across two views */
+    @Test
+    public void aRunningNodeGetsTheBlocksItMissed() {
+        joinAtTheHead();
+        gossiping.set(false);
+        produce(50);
+        newConsensusKeys();
+        produce(120);
+        gossip(chain.getLastBlock());
+        assertCatchesUp();
+    }
+
+    /** The members have nothing for it at first, and then one of them strips the certifications of all it sends */
+    @Test
+    public void aRunningNodeAsksUntilItGetsTheBlocksItMissed() {
+        joinAtTheHead();
+        gossiping.set(false);
+        faultyDeed = cb -> cb.toBuilder().clearCertifications().build();
+        var asked = new AtomicInteger();
+        serveBlocks = blocks -> asked.incrementAndGet() <= 2 * VIEW_SIZE ? Blocks.getDefaultInstance() : blocks;
+        produce(5);
+        gossip(chain.getLastBlock());
+        assertCatchesUp();
+        assertTrue(asked.get() > 2 * VIEW_SIZE);
+    }
+
+    /** The first reply starts with the block that is missing, and goes on with copies nobody has certified */
+    @Test
+    public void aRunningNodeGetsTheCertifiedCopyOfABlockItRefused() {
+        joinAtTheHead();
+        var next = joiner.currentHeight().add(1).longValue();
+        catchesUpDespite(cb -> height(cb) == next ? cb : cb.toBuilder().clearCertifications().build());
+    }
+
+    @Test
+    public void aRunningNodeRefusesABlockWithAnUnknownField() {
+        joinAtTheHead();
+        catchesUpDespite(cb -> {
+            var changed = cb.toBuilder();
+            changed.getBlockBuilder().setUnknownFields(UNKNOWN);
+            return changed.build();
+        });
+    }
+
+    @Test
+    public void aRunningNodeRefusesABlockWithAnUnknownFieldInItsHeader() {
+        joinAtTheHead();
+        catchesUpDespite(JoinerResynchronizationTest::withUnknownHeaderField);
+    }
+
+    @Test
+    public void aRunningNodeRefusesABlockOfAnotherKind() {
+        joinAtTheHead();
+        catchesUpDespite(JoinerResynchronizationTest::ofAnotherKind);
+    }
+
+    @Test
+    public void joinsDespiteBlocksOfAnotherKind() throws Exception {
+        assertJoinsDespite(JoinerResynchronizationTest::ofAnotherKind);
+    }
+
+    @Test
+    public void joinsDespiteUnknownFieldsInHeaders() throws Exception {
+        assertJoinsDespite(JoinerResynchronizationTest::withUnknownHeaderField);
+    }
+
+    /** The node misses blocks, and the first member it asks does this to all of them */
+    private void catchesUpDespite(UnaryOperator<CertifiedBlock> deed) {
+        gossiping.set(false);
+        var first = new AtomicBoolean(true);
+        serveBlocks = blocks -> first.getAndSet(false) ? each(blocks, deed) : blocks;
+        produce(10);
+        gossip(chain.getLastBlock());
+        assertCatchesUp();
+        assertFalse(first.get());
+    }
+
+    private static CertifiedBlock withUnknownHeaderField(CertifiedBlock block) {
+        var changed = block.toBuilder();
+        changed.getBlockBuilder().getHeaderBuilder().setUnknownFields(UNKNOWN);
+        return changed.build();
+    }
+
+    /** The bytes of the body, as those of another kind. The header and the certifications stay */
+    private static CertifiedBlock ofAnotherKind(CertifiedBlock block) {
+        var changed = block.toBuilder();
+        var body = changed.getBlockBuilder();
+        try {
+            switch (body.getBodyCase()) {
+            case EXECUTIONS -> body.setCheckpoint(Checkpoint.parseFrom(body.getExecutions().toByteString()));
+            case CHECKPOINT -> body.setAssemble(Assemble.parseFrom(body.getCheckpoint().toByteString()));
+            case RECONFIGURE -> body.setAssemble(Assemble.parseFrom(body.getReconfigure().toByteString()));
+            case GENESIS -> body.setReconfigure(Reconfigure.parseFrom(body.getGenesis().toByteString()));
+            default -> throw new IllegalStateException("No such block in this chain: " + body.getBodyCase());
+            }
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalStateException(e);
+        }
+        return changed.build();
+    }
+
+    /** The queue has no room for the genuine block of a height at which one member has made up as many as it holds */
+    @Test
+    public void aFloodAtOneHeightDoesNotStopTheJoiner() {
+        attempts = null;
+        checkpoint();
+        var heard = produce(3);
+        var once = new AtomicBoolean(true);
+        beforeSync = () -> {
+            if (!anchorsAsked.isEmpty() && once.getAndSet(false)) {
+                forgeAt(chain.getLastBlock().height().longValue() + 3, 1000);
+                gossiping.set(true);
+                produce(8);
+            }
+        };
+        start(heard);
+        assertCatchesUp();
+        assertFalse(once.get());
+    }
+
+    @Test
+    public void aFloodAtOneHeightDoesNotStopARunningNode() {
+        joinAtTheHead();
+        gossiping.set(false);
+        var from = chain.getLastBlock().height();
+        var flooded = from.add(3);
+        forgeAt(flooded.longValue(), 1000);
+        produce(8);
+        for (var height = from.add(1); height.compareTo(chain.getLastBlock().height()) <= 0; height = height.add(1)) {
+            // The consumer takes a block from the queue at a time, so whether this one finds room is a matter of timing
+            if (!height.equals(flooded)) {
+                gossip(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, memberStore.getCertifiedBlock(height)));
+            }
+        }
+        assertCatchesUp();
+    }
+
+    private void joinAtTheHead() {
+        attempts = null;
+        checkpoint();
+        start(produce(3));
+        gossiping.set(true);
+        assertTrue(Utils.waitForCondition(30_000, 10,
+                                          () -> joiner.getCurrentState() == Combine.Mercantile.OPERATIONAL),
+                   joiner.logState());
+        assertCatchesUp();
+        viewChange();
+        produce(1);
+        assertCatchesUp(); // and is now in a view it was told of as it ran
+    }
+
+    /** A view of the same members, who sign the blocks after it with other keys */
+    private void newConsensusKeys() {
+        var keys = new LinkedHashMap<SigningMember, KeyPair>();
+        consensusKeys.keySet().forEach(m -> keys.put(m, SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)));
+        accept(chain.viewChange(Reconfigure.newBuilder()
+                                           .setId(DigestAlgorithm.DEFAULT.getOrigin().prefix("next view").toDigeste())
+                                           .addAllJoins(keys.entrySet()
+                                                            .stream()
+                                                            .map(e -> join(e.getKey(), e.getValue()))
+                                                            .toList())
+                                           .build()).getLastBlock());
+        consensusKeys.putAll(keys);
+    }
+
+    private static long height(CertifiedBlock block) {
+        return block.getBlock().getHeader().getHeight();
+    }
+
+    private void assertCatchesUp() {
+        assertTrue(Utils.waitForCondition(45_000, 10,
+                                          () -> chain.getLastBlock().height().equals(joiner.currentHeight())),
+                   () -> "members: " + chain.getLastBlock().height() + " joiner: " + joiner.logState());
+        assertFalse(joinerFailed.isDone());
+        assertEquals(applied.stream().distinct().sorted().toList(), applied, "each block is applied once, in order");
+    }
+
+    /** Blocks of one height that claim a view made just below it, whose committee cannot be known yet */
+    private void forgeAt(long height, int count) {
+        var last = chain.getLastBlock();
+        for (var i = 0; i < count; i++) {
+            var block = last.certifiedBlock.toBuilder();
+            block.getBlockBuilder()
+                 .getHeaderBuilder()
+                 .setHeight(height)
+                 .setLastReconfig(height - 1)
+                 .setPrevious(DigestAlgorithm.DEFAULT.getOrigin().prefix("forged" + i).toDigeste());
+            gossip(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, block.build()));
+        }
     }
 
     private void assertReachesTheHead(HashedCertifiedBlock heard) {

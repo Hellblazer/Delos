@@ -32,7 +32,7 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
 public class TestChain {
 
     private final BlockStore                            store;
-    private final Reconfigure                           view;
+    private       Reconfigure                           view;
     private final Function<Header, List<Certification>> certify;
     private       HashedCertifiedBlock anchor;
     private       HashedCertifiedBlock checkpoint;
@@ -154,6 +154,12 @@ public class TestChain {
             lastBlock = userBlock();
         }
         return this;
+    }
+
+    /** The view blocks from here on seat this view */
+    public TestChain viewChange(Reconfigure next) {
+        view = next;
+        return viewChange();
     }
 
     public TestChain viewChange() {

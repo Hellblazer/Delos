@@ -29,7 +29,9 @@ package com.hellblazer.delos.choam.support;
  * </ul>
  *
  * <h2>Recovery Strategies</h2>
- * None of these recovers a node that has state yet. They log that the stall is unresolved.
+ * A node that has state asks for the blocks it missed, whatever the cause: see {@link MissedBlocks}. The strategies are
+ * for a node without state. There is nothing to synchronize it from until it hears of a block, so they only log that the
+ * stall is unresolved.
  * <ul>
  *   <li><b>PARTITION</b> → {@link StallRecoveryStrategy.ReconnectRecovery}</li>
  *   <li><b>CONSENSUS_SLOW</b> → {@link StallRecoveryStrategy.ResyncRecovery}</li>
