@@ -37,3 +37,19 @@ recovery/CommitteeRestart   CommitteeWithoutFetch  GoesOn
 # A reply that leaves before its record is synced
 recovery/SignedNotes        NotesSendFirstDurable  DurableBeforeSend
 recovery/CommitteeRestart   CommitteeFiveAny       holds
+# One slot of a faulty creator that shows two units
+ethereal/UnitVotes  VotesSafe            holds
+ethereal/UnitVotes  VotesLive            holds
+ethereal/UnitVotes  VotesTwoFaulty       OneUnit
+ethereal/UnitVotes  VotesSmallQuorum     OneCommit
+ethereal/UnitVotes  VotesNoLog           OneUnit
+ethereal/UnitVotes  VotesOneKind         OneUnit
+ethereal/UnitVotes  VotesKeepFirst       AllOutput
+ethereal/UnitVotes  VotesNoCatchUp       AllOutput
+ethereal/UnitVotes  VotesWithoutSync     AllOutput
+ethereal/UnitVotes  VotesWithoutGet      AllOutput
+ethereal/UnitVotes  VotesWithoutCommit   AllOutput
+ethereal/UnitVotes  VotesWithoutOutput   AllOutput
+# These two show that a unit gives way, and that a crash takes an output back
+ethereal/UnitVotes  VotesReachGaveWay    NeverGaveWay
+ethereal/UnitVotes  VotesReachTakenBack  NeverTakenBack
