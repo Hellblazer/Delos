@@ -207,7 +207,8 @@ public class ApiReferenceClusterExamplesTest {
                                   () -> mutator.execute(Mutator.batch("insert into nowhere values (1)"), 0,
                                                         Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS));
         // the type is not asserted: today it is a RuntimeException, and fix/sql-readonly-and-oracle-expand changes it
-        assertTrue(failed.getCause().getMessage().contains("42S02"), failed.getCause().getMessage()); // no such table
+        assertTrue(failed.getCause().getMessage().contains("Table \"NOWHERE\" not found"),
+                   failed.getCause().getMessage());
     }
 
     private void sqlStateMachine(SqlStateMachine state, CHOAM choam) throws Exception {

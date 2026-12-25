@@ -460,7 +460,7 @@ public class CheckpointRestoreTest {
         var inMemory = stateMachine();
         var onDisk = new SqlStateMachine(
         ("jdbc:h2:file:%s/other;CACHE_SIZE=4096;WRITE_DELAY=100;RETENTION_TIME=1000;TRACE_MAX_FILE_SIZE=2;DEFAULT_LOCK_TIMEOUT=3000"
-        + ";LOCK_MODE=0;MAX_LENGTH_INPLACE_LOB=100;MAX_MEMORY_UNDO=10;DEFAULT_TABLE_TYPE=MEMORY;AUTHENTICATOR=TRUE").formatted(databases.getAbsolutePath()), new Properties(), checkpoints);
+        + ";LOCK_MODE=0;MAX_LENGTH_INPLACE_LOB=100;MAX_MEMORY_UNDO=10;DEFAULT_TABLE_TYPE=MEMORY").formatted(databases.getAbsolutePath()), new Properties(), checkpoints);
         try {
             for (var state : List.of(inMemory, onDisk)) {
                 state.getExecutor().genesis(block(0).hash, Collections.emptyList());
