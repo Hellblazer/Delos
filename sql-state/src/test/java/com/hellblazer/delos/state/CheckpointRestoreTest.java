@@ -32,6 +32,7 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -122,6 +123,40 @@ public class CheckpointRestoreTest {
         assertEquals(ULong.valueOf(10), member.getCurrentBlock().height());
         assertTrue(file.delete());
         assertEquals(0, checkpoints.list().length, "the script is left behind");
+    }
+
+    /** H2 counts the changes of a table from when it was opened, and what it finds after so many is in the script */
+    @Test
+    public void statisticsDoNotDependOnWhenAMemberStarted(@TempDir File databases) throws Exception {
+        var url = "jdbc:h2:file:%s/restarted".formatted(databases.getAbsolutePath());
+        var full = stateMachine();
+        var restarted = new SqlStateMachine(url, new Properties(), checkpoints);
+        for (var state : List.of(full, restarted)) {
+            state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            execute(state, 1, "create table t(id int primary key, n int)",
+                    "insert into t select x, mod(x, 7) from system_range(1, 1500)", "delete from t where id <= 400");
+        }
+        var restored = stateMachine();
+        restored.getBootstrapper()
+                .accept(block(1), checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
+        restarted.close();
+        restarted = new SqlStateMachine(url, new Properties(), checkpoints);
+        try {
+            for (var state : List.of(full, restored, restarted)) {
+                execute(state, 2, "insert into t select x, mod(x, 7) from system_range(1501, 1700)");
+            }
+            assertEquals(script(full, 2), script(restored, 2), "restored from a checkpoint");
+            assertEquals(script(full, 2), script(restarted, 2), "restarted");
+        } finally {
+            restarted.close();
+        }
+    }
+
+    private static String script(SqlStateMachine state, long height) throws Exception {
+        var file = state.getCheckpointer().apply(ULong.valueOf(height));
+        try (var zip = new GZIPInputStream(Files.newInputStream(file.toPath()))) {
+            return new String(zip.readAllBytes());
+        }
     }
 
     private static void execute(SqlStateMachine state, long height, String... statements) throws Exception {

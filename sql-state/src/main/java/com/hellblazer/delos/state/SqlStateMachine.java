@@ -349,6 +349,10 @@ public class SqlStateMachine {
             }
         }
         this.info = (Properties) info.clone();
+        // H2 takes statistics of a table after so many changes, counted from when the database was opened or restored.
+        // They are part of the script of a checkpoint and decide which index a query uses, so they must not depend on
+        // when a member started. An ANALYZE in a transaction is executed by every member.
+        this.info.setProperty("ANALYZE_AUTO", "0");
         files = StateFiles.of(url, this.info);
         unclean = files != null && files.unclean();
         if (files != null) {
