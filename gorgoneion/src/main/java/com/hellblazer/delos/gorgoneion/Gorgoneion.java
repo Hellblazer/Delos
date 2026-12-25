@@ -31,6 +31,7 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
+import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
@@ -836,7 +837,22 @@ public class Gorgoneion implements Closeable {
             } else {
                 throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription(e.getMessage()));
             }
+        } catch (RuntimeException e) {
+            throw refusal(e);
         }
+    }
+
+    /**
+     * A log that cannot be read may hold a rotation of the keys presented, so this is not a yes. Nothing is wrong with
+     * the request either, so it can be made again.
+     */
+    private RuntimeException refusal(RuntimeException failure) {
+        if (failure instanceof Unanswered) {
+            log.warn("Cannot read the key log on: {}", member.getId(), failure);
+            return new StatusRuntimeException(
+            Status.UNAVAILABLE.withDescription("The key log cannot be read now, try again"));
+        }
+        return failure;
     }
 
     /**
@@ -916,6 +932,9 @@ public class Gorgoneion implements Closeable {
             validatedState = validateChain(kerl);
         } catch (StatusRuntimeException e) {
             log.warn("KERL chain validation failed for credentials from: {} - {}", from, e.getStatus().getDescription());
+            if (e.getStatus().getCode() == Status.Code.UNAVAILABLE) {
+                throw e; // nothing is wrong with the credentials
+            }
             return false;
         }
 
@@ -996,10 +1015,15 @@ public class Gorgoneion implements Closeable {
         @Override
         public void apply(KERL_ request, Digest from, StreamObserver<SignedNonce> responseObserver,
                           long start) {
-            if (!validate(request, from)) {
-                log.warn("Invalid application from: {} on: {}", from, member.getId());
-                responseObserver.onError(
-                new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid application")));
+            try {
+                if (!validate(request, from)) {
+                    log.warn("Invalid application from: {} on: {}", from, member.getId());
+                    responseObserver.onError(
+                    new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid application")));
+                    return;
+                }
+            } catch (StatusRuntimeException sre) {
+                responseObserver.onError(sre);
                 return;
             }
             SignedNonce sn;
@@ -1022,10 +1046,17 @@ public class Gorgoneion implements Closeable {
         @Override
         public void register(Credentials request, Digest from, StreamObserver<Establishment> responseObserver,
                              long start) {
-            if (!Gorgoneion.this.validate(request, from)) {
+            RuntimeException refusal = null;
+            try {
+                if (!Gorgoneion.this.validate(request, from)) {
+                    refusal = new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid credentials"));
+                }
+            } catch (RuntimeException e) {
+                refusal = refusal(e);
+            }
+            if (refusal != null) {
                 log.warn("Invalid credentials from: {} on: {}", from, member.getId());
-                responseObserver.onError(
-                new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid credentials")));
+                responseObserver.onError(refusal);
                 if (start > 0 && metrics != null) {
                     metrics.recordRegisterDuration(System.nanoTime() - start);
                 }
@@ -1086,6 +1117,9 @@ public class Gorgoneion implements Closeable {
             } catch (StatusRuntimeException e) {
                 log.warn("KERL validation failed from: {} - {} on: {}", from, e.getStatus().getDescription(),
                          member.getId());
+                if (e.getStatus().getCode() == Status.Code.UNAVAILABLE) {
+                    throw e; // nothing is wrong with the application
+                }
                 return false;
             } catch (Exception e) {
                 log.error("Error validating KERL from: {} on: {}", from, member.getId(), e);

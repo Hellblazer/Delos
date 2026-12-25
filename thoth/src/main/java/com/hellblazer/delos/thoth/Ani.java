@@ -16,7 +16,7 @@ import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.processing.KerlValidator;
-import com.hellblazer.delos.thoth.exception.DhtTimeoutException;
+import com.hellblazer.delos.thoth.exception.DhtException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -89,11 +89,11 @@ public class Ani {
         };
     }
 
-    /** What cannot be read in time is not validated */
+    /** What cannot be read is not validated */
     private boolean answered(BooleanSupplier validation) {
         try {
             return validation.getAsBoolean();
-        } catch (DhtTimeoutException e) {
+        } catch (DhtException e) {
             log.warn("Cannot validate on: {}", member, e);
             return false;
         }

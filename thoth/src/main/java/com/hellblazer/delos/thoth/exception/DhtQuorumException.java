@@ -7,12 +7,14 @@
  */
 package com.hellblazer.delos.thoth.exception;
 
+import com.hellblazer.delos.stereotomy.Unanswered;
+
 /**
  * Thrown when a quorum operation fails to achieve the required majority.
  *
  * @author hal.hildebrand
  */
-public final class DhtQuorumException extends DhtException {
+public final class DhtQuorumException extends DhtException implements Unanswered {
 
     private final int    required;
     private final int    achieved;
