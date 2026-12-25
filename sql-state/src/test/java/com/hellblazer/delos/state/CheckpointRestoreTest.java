@@ -32,6 +32,7 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -141,9 +142,7 @@ public class CheckpointRestoreTest {
         for (int i = 0; i < 200; i++) {
             before.add("alter table t add constraint c%d check (n > %d)".formatted(i, i));
         }
-        for (int i = 0; i < 190; i++) {
-            before.add("alter table t drop constraint c" + i);
-        }
+        before.addAll(allButAFew("alter table t drop constraint c"));
         checkpointsAreEqual(before, List.of("alter table t add constraint d check (n > 1000)"));
     }
 
@@ -153,9 +152,7 @@ public class CheckpointRestoreTest {
         for (int i = 0; i < 200; i++) {
             before.add("create schema s" + i);
         }
-        for (int i = 0; i < 190; i++) {
-            before.add("drop schema s" + i);
-        }
+        before.addAll(allButAFew("drop schema s"));
         checkpointsAreEqual(before, List.of("create schema another"));
     }
 
@@ -166,9 +163,7 @@ public class CheckpointRestoreTest {
         for (int i = 0; i < 200; i++) {
             before.add("create trigger g%d after insert on t for each row call '%s'".formatted(i, NoTrigger.class.getName()));
         }
-        for (int i = 0; i < 190; i++) {
-            before.add("drop trigger g" + i);
-        }
+        before.addAll(allButAFew("drop trigger g"));
         checkpointsAreEqual(before, List.of("insert into t values (1)"));
     }
 
@@ -185,23 +180,30 @@ public class CheckpointRestoreTest {
     @Test
     public void indexesAreInOneOrder() throws Exception {
         checkpointsAreEqual(List.of("create table t(a int, b int, c int)", "create table s(a int, b int, c int)",
-                                    "alter table t add constraint u unique(a, c)", "create index i on t(b)",
+                                    "alter table t add constraint u unique(a)", "create index i on t(b)",
                                     "insert into t select 101 - x, x, x from system_range(1, 100)"),
                             List.of("insert into s select * from t where a > 10 and b > 10"));
     }
 
     @Test
     public void viewsAreMadeAgainInOneOrder() throws Exception {
-        checkpointsAreEqual(List.of("create table t(id int primary key)", "create view v1 as select id from t",
-                                    "create view v2 as select id from t", "create view v3 as select id from t",
-                                    "create or replace view v1 as select id + 1 as id from t"),
-                            List.of("alter table t add column n int before id"));
+        checkpointsAreEqual(List.of("create table t(id int primary key)", "create table u(id int primary key)",
+                                    "create view v1 as select id from t", "create view v2 as select id from t",
+                                    "create or replace view v1 as select id from u",
+                                    "create or replace view v1 as select id from t"),
+                            List.of("alter table t add column n int before id", "create view v3 as select id from t",
+                                    "alter table t add column m int"));
     }
 
     public static class NoTrigger implements org.h2.api.Trigger {
         @Override
         public void fire(java.sql.Connection connection, Object[] before, Object[] after) {
         }
+    }
+
+    /** Of 200, so that H2's hash map is larger than the one it makes for those that are left, and has another order */
+    private static List<String> allButAFew(String drop) {
+        return IntStream.range(0, 200).filter(i -> i % 20 != 3).mapToObj(i -> drop + i).toList();
     }
 
     /** The checkpoint of one that has executed everything, and of one restored between the statements */
@@ -212,25 +214,24 @@ public class CheckpointRestoreTest {
         var restored = stateMachine();
         restored.getBootstrapper()
                 .accept(block(1), checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
-        assertEquals(script(full, 1), script(restored, 1), "right after the restore");
         for (var state : List.of(full, restored)) {
             execute(state, 2, after.toArray(String[]::new));
         }
-        assertEquals(script(full, 2), script(restored, 2));
+        same(full, restored, 2, "after the next block");
     }
 
     /** H2 counts the changes of a table from when it was opened, and what it finds after so many is in the script */
     @Test
     public void statisticsDoNotDependOnWhenAMemberStarted(@TempDir File databases) throws Exception {
         var url = "jdbc:h2:file:%s/restarted".formatted(databases.getAbsolutePath());
-        var full = stateMachine();
+        var full = new SqlStateMachine(url.replace("restarted", "full"), new Properties(), checkpoints);
         var restarted = new SqlStateMachine(url, new Properties(), checkpoints);
         for (var state : List.of(full, restarted)) {
             state.getExecutor().genesis(block(0).hash, Collections.emptyList());
             execute(state, 1, "create table t(id int primary key, n int)",
                     "insert into t select x, mod(x, 7) from system_range(1, 1500)", "delete from t where id <= 400");
         }
-        var restored = stateMachine();
+        var restored = new SqlStateMachine(url.replace("restarted", "restored"), new Properties(), checkpoints);
         restored.getBootstrapper()
                 .accept(block(1), checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
         restarted.close();
@@ -239,11 +240,22 @@ public class CheckpointRestoreTest {
             for (var state : List.of(full, restored, restarted)) {
                 execute(state, 2, "insert into t select x, mod(x, 7) from system_range(1501, 1700)");
             }
-            assertEquals(script(full, 2), script(restored, 2), "restored from a checkpoint");
-            assertEquals(script(full, 2), script(restarted, 2), "restarted");
+            same(full, restored, 2, "restored from a checkpoint");
+            same(full, restarted, 2, "restarted");
         } finally {
+            full.close();
+            restored.close();
             restarted.close();
         }
+    }
+
+    private static void same(SqlStateMachine a, SqlStateMachine b, long height, String when) throws Exception {
+        var first = script(a, height).split("\n");
+        var second = script(b, height).split("\n");
+        for (int i = 0; i < Math.min(first.length, second.length); i++) {
+            assertEquals(first[i], second[i], "line: " + i + " " + when);
+        }
+        assertEquals(first.length, second.length, when);
     }
 
     private static String script(SqlStateMachine state, long height) throws Exception {

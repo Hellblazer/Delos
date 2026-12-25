@@ -7,9 +7,7 @@ package org.h2.mvstore.db;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -21,7 +19,6 @@ import org.h2.constraint.Constraint;
 import org.h2.constraint.ConstraintReferential;
 import org.h2.engine.Constants;
 import org.h2.engine.Database;
-import org.h2.engine.DbObject;
 import org.h2.engine.SessionLocal;
 import org.h2.engine.SysProperties;
 import org.h2.index.Cursor;
@@ -42,7 +39,6 @@ import org.h2.table.IndexColumn;
 import org.h2.table.Table;
 import org.h2.table.TableBase;
 import org.h2.table.TableType;
-import org.h2.table.TableView;
 import org.h2.util.DebuggingThreadLocal;
 import org.h2.util.Utils;
 import org.h2.value.DataType;
@@ -401,22 +397,6 @@ public class MVTable extends TableBase {
         int compared = Integer.compare(first.length, second.length);
         return compared != 0 ? compared
                 : Boolean.compare(b.getIndexType().isUnique(), a.getIndexType().isUnique());
-    }
-
-    @Override
-    public ArrayList<DbObject> getChildren() {
-        // Delos: ALTER TABLE makes the views again in this order
-        ArrayList<DbObject> children = super.getChildren();
-        ArrayList<DbObject> views = new ArrayList<>();
-        for (DbObject child : children) {
-            if (child instanceof TableView) {
-                views.add(child);
-            }
-        }
-        views.sort(Comparator.comparingInt(DbObject::getId));
-        Iterator<DbObject> sorted = views.iterator();
-        children.replaceAll(child -> child instanceof TableView ? sorted.next() : child);
-        return children;
     }
 
     private void rebuildIndex(SessionLocal session, MVIndex<?,?> index, String indexName) {
