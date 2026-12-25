@@ -138,6 +138,71 @@ public class RestartStallTest {
         }
     }
 
+    /**
+     * The members stop when a view has just begun, and start with memberships that differ. With three members known there
+     * is no committee to choose, and with two and two that know the same there is no majority. Once all know the same, the
+     * view ends.
+     */
+    @ParameterizedTest(name = "members: {0}, one is not known at first at: {1}")
+    @CsvSource(delimiter = ';', value = { "4; 0,1,2", "4; 0,1", "5; 0,1" })
+    public void aViewEndsOnceTheMembersKnowTheSame(int members, String without) throws Exception {
+        var last = members - 1;
+        try (var committee = committee("before", members)) {
+            begin(committee);
+            assertEquals("loading", committee.ask("load 1000"));
+            committee.split(members);
+        }
+        try (var committee = committee("after", members)) {
+            assertEquals("ok", committee.ask("forget " + last + " at " + without));
+            assertEquals("started", committee.ask("start"));
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> ask(committee, "active").equals("true")), "not active");
+            var begun = views(committee).stream().max(Comparator.naturalOrder()).orElseThrow();
+            Thread.sleep(8_000);
+            if (members == 4) { // else the committee may be the same with and without the member
+                assertTrue(views(committee).stream().allMatch(v -> v <= begun),
+                           "nothing to choose from, began: " + begun + " views: " + views(committee));
+            }
+            assertEquals("ok", committee.ask("learn " + last + " at " + without));
+            assertViewsPass(committee, IntStream.range(0, members).boxed().toList(), begun);
+        }
+    }
+
+    /**
+     * A member has sent the transactions, and is gone for good when the others start again. What they have in their logs
+     * is from it, and none of them has it in its membership any more. They go on from view to view.
+     */
+    @Test
+    public void theOthersGoOnWithoutTheMemberThatSentTheTransactions() throws Exception {
+        long assembled;
+        try (var committee = committee("before", 5)) {
+            begin(committee);
+            assertEquals("loading", committee.ask("load 1000 by 4"));
+            assembled = committee.assembled();
+        }
+        var rest = List.of(0, 1, 2, 3);
+        try (var committee = committee("after", 5)) {
+            assertEquals("ok", committee.ask("forget 4 at 0,1,2,3"));
+            assertEquals("started", committee.ask("start " + numbers(rest)));
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> ask(committee, "active").equals("true")), "not active");
+            assertViewsPass(committee, rest, assembled);
+            var next = rest.stream().map(views(committee)::get).max(Comparator.naturalOrder()).orElseThrow();
+            assertViewsPass(committee, rest, next);
+            var inserted = "";
+            for (int i = 0; i < 5 && !inserted.equals("ok"); i++) { // a view change cancels what waits
+                inserted = committee.ask("execute merge into t values (1)");
+            }
+            assertEquals("ok", inserted);
+        }
+    }
+
+    private void assertViewsPass(CommitteeProcess committee, List<Integer> members, long height) throws Exception {
+        assertTrue(Utils.waitForCondition(90_000, 100, () -> {
+            var views = views(committee);
+            return members.stream().allMatch(i -> views.get(i) > height);
+        }), "No view after: " + height + " on: " + members + " views: " + views(committee));
+        assertEquals("ok", committee.ask("chains"));
+    }
+
     // start a new committee, and wait until it takes transactions
     private void begin(CommitteeProcess committee) throws InterruptedException {
         assertEquals("started", committee.ask("start"));

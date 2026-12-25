@@ -174,7 +174,8 @@ public class CHOAM implements ConsensusEngine {
                                                      params.metrics(), r), TerminalClient.getCreate(params.metrics()),
                              Terminal.getLocalLoopback(params.member(), service));
         missedBlocks = new MissedBlocks(params, this::newestMembership, blockChainState::getHead, committeeState::getCommittee, comm, scheduler,
-                                        controlState::isStarted);
+                                        controlState::isStarted,
+                                        this::onAnotherChain);
         submissionComm = params.communications()
                                .create(params.member(), params.context().getId(), txnSubmission,
                                        txnSubmission.getClass().getCanonicalName(),
@@ -1170,8 +1171,15 @@ public class CHOAM implements ConsensusEngine {
         }
         transitions.combine();
         // Members which stopped at the end of a view can be on either side of it, with too few on each to go on
-        missedBlocks.ask();
+        missedBlocks.resume();
         return true;
+    }
+
+    /** The members have other blocks than this one, which cannot go on from its store. Told by a thread that holds a lock */
+    private void onAnotherChain() {
+        Thread.ofVirtual().start(Utils.wrapped(() -> {
+            transitions.fail();
+        }, log));
     }
 
     /** The newest membership this member has been told of. That of the committee stays as it was when it was seated */

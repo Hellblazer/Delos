@@ -74,13 +74,25 @@ public class StoredChainTest {
     public void aBlockThatDoesNotFollowIsRefused() throws Exception {
         genesis();
         var first = executions(1);
-        head = certify(header(1).setBodyHash(DIGEST.getLast().toDigeste()),
-                       Block.newBuilder().setExecutions(Executions.getDefaultInstance()));
+        head = certify(header(1), Block.newBuilder().setExecutions(Executions.getDefaultInstance()));
         executions(1);
         executor.executed = new TransactionExecutor.Executed(first.height(), first.hash, 0);
 
         assertThrows(IllegalStateException.class, chain()::restore);
         assertNull(chain.getGenesis());
+    }
+
+    /** The certifications hold for any body under the header */
+    @Test
+    public void aBlockWithTheBodyOfAnotherIsRefused() throws Exception {
+        genesis();
+        var genuine = executions(1);
+        var forged = genuine.certifiedBlock.toBuilder();
+        forged.getBlockBuilder().setExecutions(Executions.newBuilder().addExecutions(transaction(7)));
+        store.put(new HashedCertifiedBlock(DIGEST, forged.build()));
+
+        assertThrows(IllegalStateException.class, chain()::restore);
+        assertEquals(List.of("genesis"), executor.log);
     }
 
     @Test
@@ -270,6 +282,9 @@ public class StoredChainTest {
     }
 
     private HashedCertifiedBlock certify(Header.Builder header, Block.Builder body) {
+        if (!header.hasBodyHash()) {
+            header.setBodyHash(HashedBlock.hashBody(body.build(), DIGEST).toDigeste());
+        }
         var block = body.setHeader(header).build();
         var certified = CertifiedBlock.newBuilder().setBlock(block);
         for (int i = 0; i < signers.size(); i++) {

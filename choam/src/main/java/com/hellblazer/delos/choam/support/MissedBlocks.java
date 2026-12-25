@@ -27,7 +27,9 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -64,6 +66,7 @@ public class MissedBlocks {
     private final CommonCommunications<Terminal, Concierge> comm;
     private final ScheduledExecutorService                  scheduler;
     private final BooleanSupplier                           running;
+    private final Runnable                                  otherChain;
     private final Deque<HashedCertifiedBlock>               found  = new ArrayDeque<>();
     private       Digest                                    offered; // the block last given to the consumer
     private       ULong                                     missing; // the height this node is to get past, or null
@@ -71,16 +74,21 @@ public class MissedBlocks {
     private       int                                       emptyRounds; // since the head was at the height missing
     private       ScheduledFuture<?>                        retry;
     private       int                                       window = MAX_WINDOW;
+    private       boolean                                   resuming; // until a block comes that was not found here
+    private       Digest                                    apartFrom;
+    private final Set<Digest>                               apart  = new HashSet<>(); // see adopt(Terminal, Blocks)
 
     /**
      * @param members   those to ask, by the newest membership this node knows
      * @param head      the last block applied
      * @param committee the committee which validates the block after it
      * @param running   whether this node has been started, and not stopped
+     * @param otherChain what to do when the members are on another chain than this node
      */
-    public MissedBlocks(Parameters params, Supplier<Context<Member>> members, Supplier<HashedCertifiedBlock> head, Supplier<Committee> committee,
+    public MissedBlocks(Parameters params, Supplier<Context<Member>> members, Supplier<HashedCertifiedBlock> head,
+                        Supplier<Committee> committee,
                         CommonCommunications<Terminal, Concierge> comm, ScheduledExecutorService scheduler,
-                        BooleanSupplier running) {
+                        BooleanSupplier running, Runnable otherChain) {
         this.params = params;
         this.members = members;
         this.head = head;
@@ -88,6 +96,7 @@ public class MissedBlocks {
         this.comm = comm;
         this.scheduler = scheduler;
         this.running = running;
+        this.otherChain = otherChain;
     }
 
     /**
@@ -105,6 +114,16 @@ public class MissedBlocks {
         window = MAX_WINDOW;
         log.info("Asking for the blocks after: {} on: {}", height, params.member().getId());
         round();
+    }
+
+    /**
+     * This node goes on from its store. The members can have stopped at different blocks, and start at different times, so
+     * the one that has the next block may be the last to start. As long as too few are at the same block to make another,
+     * nothing tells this node that it is behind. So ask until there is a block that was not found here.
+     */
+    public synchronized void resume() {
+        resuming = true;
+        ask();
     }
 
     /** @return whether the members have been asked for the block after this height, and those sampled did not have it */
@@ -166,14 +185,14 @@ public class MissedBlocks {
                                       .setLowestFirst(true) // the block after the head is of use without the rest
                                       .build();
         new SliceIterator<>("Missed blocks[%s]".formatted(self), params.member(), sample, comm, scheduler).iterate(
-        link -> link.fetchBlocks(request), (reply, _, _, _) -> !adopt(reply), () -> nothingFound(height),
+        link -> link.fetchBlocks(request), (reply, _, link, _) -> !adopt(reply, link), () -> nothingFound(height),
         params.gossipDuration());
     }
 
     /** @return whether the reply has the block after the head */
-    private synchronized boolean adopt(Optional<Blocks> reply) {
+    private synchronized boolean adopt(Optional<Blocks> reply, Terminal from) {
         try {
-            reply.ifPresent(this::adopt);
+            reply.ifPresent(blocks -> adopt(from, blocks));
         } catch (Throwable t) {
             // whatever a member sends, the next one is asked
             log.debug("Invalid reply on: {}", params.member().getId(), t);
@@ -189,7 +208,11 @@ public class MissedBlocks {
         return true;
     }
 
-    private void adopt(Blocks blocks) {
+    /**
+     * More members than can be faulty may have a block at the next height that does not follow the head. One of them is
+     * correct then, and this node is on another chain.
+     */
+    private void adopt(Terminal from, Blocks blocks) {
         var last = head.get();
         var above = blocks.getBlocksList()
                           .stream()
@@ -199,6 +222,11 @@ public class MissedBlocks {
         for (var block : above) {
             if (block.height().compareTo(last.height()) <= 0) {
                 continue;
+            }
+            if (found.isEmpty() && block.height().equals(last.height().add(1)) && !last.hash.equals(
+            block.getPrevious())) {
+                apart(last, from.getMember().getId());
+                return;
             }
             if (!block.height().equals(last.height().add(1)) || !last.hash.equals(block.getPrevious())
             || !HashedBlock.hasOwnBody(block.block, params.digestAlgorithm())) {
@@ -215,6 +243,19 @@ public class MissedBlocks {
         }
     }
 
+    private void apart(HashedCertifiedBlock head, Digest member) {
+        if (!head.hash.equals(apartFrom)) {
+            apart.clear();
+            apartFrom = head.hash;
+        }
+        apart.add(member);
+        if (apart.size() == members.get().toleranceLevel() + 1) {
+            log.error("The members: {} are on another chain than block: {} height: {} on: {}", apart, head.hash,
+                      head.height(), params.member().getId());
+            otherChain.run();
+        }
+    }
+
     /** None of the members sampled had the block after this height, or none answered */
     private synchronized void nothingFound(ULong asked) {
         asking = false;
@@ -224,8 +265,13 @@ public class MissedBlocks {
         }
         if (height.compareTo(missing) > 0) {
             log.info("Went on from: {} to: {} on: {}", missing, height, params.member().getId());
-            missing = null;
-            return;
+            if (!resuming || !head.get().hash.equals(offered)) {
+                resuming = false;
+                missing = null;
+                return;
+            }
+            missing = height;
+            emptyRounds = 0;
         }
         if (!height.equals(asked)) {
             round(); // this node has stalled at a later head since. Nobody has been asked for the block after it

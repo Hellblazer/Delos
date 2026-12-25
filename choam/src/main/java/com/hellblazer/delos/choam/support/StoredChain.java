@@ -149,7 +149,14 @@ public class StoredChain {
 
     private HashedCertifiedBlock block(ULong height) {
         var block = store.getCertifiedBlock(height);
-        return block == null ? null : new HashedCertifiedBlock(digestAlgorithm, block);
+        if (block == null) {
+            return null;
+        }
+        // The hash and the certifications are of the header only
+        if (!HashedBlock.hasOwnBody(block.getBlock(), digestAlgorithm)) {
+            throw failure("the block at height: %s has a body which is not its own", height);
+        }
+        return new HashedCertifiedBlock(digestAlgorithm, block);
     }
 
     private void execute(HashedCertifiedBlock next) {

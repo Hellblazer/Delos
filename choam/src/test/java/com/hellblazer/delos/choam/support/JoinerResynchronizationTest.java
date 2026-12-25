@@ -940,8 +940,8 @@ public class JoinerResynchronizationTest {
     }
 
     /**
-     * A node which stored the genesis block, and stopped before it had joined, ends its bootstrap: it synchronizes, or
-     * fails once its attempts are exhausted.
+     * A node which stored the genesis block, and stopped before it had gone on, goes on from there with the blocks of the
+     * members. It has nothing to synchronize.
      */
     @Test
     public void aJoinerWithAStoredGenesisDoesNotHang() {
@@ -961,11 +961,9 @@ public class JoinerResynchronizationTest {
         start(anchor);
 
         assertTrue(Utils.waitForCondition(50_000, 10, () -> joinerFailed.isDone()
-        || joiner.getCurrentState() == Combine.Mercantile.OPERATIONAL), "state: " + joiner.getCurrentState());
-        assertFalse(anchorsAsked.isEmpty(), "the members were asked");
-        if (joinerFailed.isDone()) {
-            assertEquals(List.of(), applied, "nothing is applied without a vote");
-        }
+        || joiner.currentHeight().compareTo(anchor.height()) >= 0), joiner.logState());
+        assertFalse(joinerFailed.isDone(), joiner.logState());
+        assertEquals(Combine.Mercantile.OPERATIONAL, joiner.getCurrentState());
     }
 
     @Test

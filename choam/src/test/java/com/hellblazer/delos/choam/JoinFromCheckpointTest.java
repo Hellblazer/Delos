@@ -1137,31 +1137,49 @@ public class JoinFromCheckpointTest {
     @Test
     public void restartsWithPersistedGenesis(@TempDir Path directory) {
         restartsWithChainTo(0, directory);
+        assertReplayed(List.of(), 0);
     }
 
     @Test
     public void restartsWithChainPersistedToEarlierCheckpoint(@TempDir Path directory) {
         restartsWithChainTo(PRECEDING + 1, directory);
+        assertReplayed(List.of(1L), 2);
     }
 
     @Test
     public void restartsWithChainPersistedToAnchor(@TempDir Path directory) {
         restartsWithChainTo(LATEST + 1, directory);
+        assertReplayed(List.of(1L), 2);
     }
 
-    /** The node has run before, and its block store holds the chain up to this height */
+    /**
+     * The node has run before, and its block store holds the chain up to this height. It goes on from there, and has the
+     * state of the first checkpoint only, which is empty
+     */
     private void restartsWithChainTo(int height, Path directory) {
         persist(directory, LongStream.rangeClosed(0, height).mapToObj(this::block).toList());
         joinAt(LATEST + 2);
-        assertReplayedFrom(LATEST);
     }
 
     /** The members this node can reach are on another chain than the one it ran on */
     @Test
     public void failsWhenPersistedGenesisIsNotThatOfTheMembers(@TempDir Path directory) {
-        persist(directory, List.of(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock))));
+        var other = block(0).certifiedBlock.toBuilder();
+        other.getBlockBuilder().getGenesisBuilder().addInitialize(Transaction.getDefaultInstance());
+        other.getBlockBuilder()
+             .getHeaderBuilder()
+             .setBodyHash(HashedBlock.hashBody(other.getBlock(), ALGO).toDigeste());
+        persist(directory, List.of(new HashedCertifiedBlock(ALGO, other.build())));
         joinAt(LATEST + 2);
-        assertFails(List.of());
+        assertFails(List.of(0L)); // its own genesis, and nothing of theirs
+    }
+
+    /** The store of this node is damaged, or was tampered with */
+    @Test
+    public void doesNotStartWithAStoredGenesisWhoseBodyIsNotItsOwn(@TempDir Path directory) {
+        persist(directory, List.of(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock))));
+        assertThrows(IllegalStateException.class, () -> joinAt(LATEST + 2));
+        assertEquals(List.of(), List.copyOf(applied));
     }
 
     private void persist(Path directory, List<HashedCertifiedBlock> blocks) {
@@ -1520,12 +1538,16 @@ public class JoinFromCheckpointTest {
     }
 
     private void assertReplayedFrom(int checkpoint) {
+        assertReplayed(List.of((long) checkpoint), checkpoint + 1);
+    }
+
+    private void assertReplayed(List<Long> restored, long first) {
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
                    "Did not reach: " + LAST + " applied: " + applied + " " + joiner.logState());
         assertFalse(failed(), "Protocol failure, applied: " + applied);
         assertEquals(block(0).hash, joiner.blockChainState().getGenesis().hash, "genesis");
-        assertEquals(List.of((long) checkpoint), restored, "restored checkpoint");
-        assertEquals(LongStream.rangeClosed(checkpoint + 1, LAST).boxed().toList(), List.copyOf(applied),
+        assertEquals(restored, this.restored, "restored checkpoint");
+        assertEquals(LongStream.rangeClosed(first, LAST).boxed().toList(), List.copyOf(applied),
                      "heights applied after the restore");
         assertEquals(ledger, List.copyOf(replica), "replicated state");
         assertEquals(LAST, joiner.currentHeight().longValue());

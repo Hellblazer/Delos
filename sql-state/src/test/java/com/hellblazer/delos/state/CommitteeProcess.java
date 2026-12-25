@@ -124,7 +124,7 @@ class CommitteeProcess implements AutoCloseable {
             try {
                 reply = switch (words[0]) {
                     case "start" -> committee.start(words.length == 1 ? "" : words[1]);
-                    case "load" -> committee.load(Integer.parseInt(words[1]));
+                    case "load" -> committee.load(words[1]);
                     case "chains" -> committee.chains();
                     case "split" -> committee.split(Integer.parseInt(words[1]));
                     case "leave-one-ahead" -> committee.leaveOneAhead();
@@ -306,8 +306,12 @@ class CommitteeProcess implements AutoCloseable {
         }
 
         private String execute(String sql) throws Exception {
-            states.get(started.first())
-                  .getMutator(choams.get(started.first()).getSession())
+            return execute(sql, started.first());
+        }
+
+        private String execute(String sql, int client) throws Exception {
+            states.get(client)
+                  .getMutator(choams.get(client).getSession())
                   .execute(Mutator.batch(sql), 3, Duration.ofSeconds(10))
                   .get(60, TimeUnit.SECONDS);
             return "ok";
@@ -347,12 +351,15 @@ class CommitteeProcess implements AutoCloseable {
             return "ok";
         }
 
-        // Insert rows from the id on, one after the other, until the process ends
-        private String load(int from) {
+        // <id>[ by <member>]: insert rows from the id on, one after the other, until the process ends
+        private String load(String how) {
+            var words = how.split(" by ");
+            var from = Integer.parseInt(words[0]);
+            var client = words.length == 1 ? started.first() : Integer.valueOf(words[1]);
             Thread.ofVirtual().start(() -> {
                 for (int id = from; ; id++) {
                     try {
-                        execute("merge into t values (" + id + ")");
+                        execute("merge into t values (" + id + ")", client);
                     } catch (Exception e) {
                         // a view change cancels what waits
                     }

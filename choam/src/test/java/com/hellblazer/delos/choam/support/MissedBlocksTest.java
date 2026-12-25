@@ -61,6 +61,7 @@ public class MissedBlocksTest {
     private final ScheduledExecutorService              scheduler = Executors.newScheduledThreadPool(1,
                                                                                                      Thread.ofVirtual()
                                                                                                            .factory());
+    private final AtomicInteger                         otherChain = new AtomicInteger();
     private volatile Function<BlockReplication, Blocks> serve;
     private          BlockStore                         store;
     private          TestChain                          chain;
@@ -101,7 +102,8 @@ public class MissedBlocksTest {
         });
         var committee = mock(Committee.class);
         when(committee.validate(any(HashedCertifiedBlock.class))).thenReturn(true);
-        missed = new MissedBlocks(params, params::context, head::get, () -> committee, comms, scheduler, () -> true);
+        missed = new MissedBlocks(params, params::context, head::get, () -> committee, comms, scheduler, () -> true,
+                                  otherChain::incrementAndGet);
     }
 
     @AfterEach
@@ -190,6 +192,50 @@ public class MissedBlocksTest {
         }
         // the block after each head, and perhaps already the last one
         assertTrue(asked.get() <= 8, "asked: " + asked.get());
+    }
+
+    /** The member that has the last block may start long after the others, which are given one of them before */
+    @Test
+    public void aResumedNodeAsksUntilABlockComesAnotherWay() {
+        chain.userBlocks(1);
+        missed.resume();
+        take();
+        assertNull(missed.next());
+        var height = head.get().height();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(height)), "it has stopped asking");
+
+        var later = chain.userBlocks(1).getLastBlock();
+        assertEquals(later.hash, take().hash);
+
+        var asked = new AtomicInteger();
+        serve = request -> {
+            asked.incrementAndGet();
+            return Blocks.getDefaultInstance();
+        };
+        head.set(chain.userBlocks(1).getLastBlock()); // as consensus makes it
+        assertNull(missed.next());
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> asked.get() > 0));
+        assertFalse(Utils.waitForCondition(1_000, 5, () -> missed.cameUpEmpty(head.get().height())), "asks still");
+        assertEquals(0, otherChain.get());
+    }
+
+    /** One member can be faulty. Two that have another block tell this node that its own chain is not theirs */
+    @Test
+    public void tellsWhenTheMembersAreOnAnotherChain() {
+        chain.userBlocks(2);
+        var genesis = head.get();
+        var header = store.getCertifiedBlock(ULong.valueOf(1)).toBuilder();
+        header.getBlockBuilder().getHeaderBuilder().setHeight(1).setPrevious(
+        DigestAlgorithm.DEFAULT.digest("another chain").toDigeste());
+        var other = Blocks.newBuilder().addBlocks(header).build();
+        var first = new AtomicBoolean(true);
+        serve = _ -> first.getAndSet(false) ? other : Blocks.getDefaultInstance();
+        missed.ask();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(genesis.height())));
+        assertEquals(0, otherChain.get(), "one member said so");
+
+        serve = _ -> other;
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> otherChain.get() > 0));
     }
 
     private static void await(CountDownLatch latch) {
