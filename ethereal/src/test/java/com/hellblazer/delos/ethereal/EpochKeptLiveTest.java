@@ -521,12 +521,11 @@ public class EpochKeptLiveTest {
             }
             for (var e : epochs.values()) {
                 var held = (Ethereal.epoch) e;
-                // the executor does not count a task between its queue and its thread, so it may not have been quiet
-                for (var i = 0; i < 500 && creatorEpoch() > held.id() != (boolean) field(Adder.class, held.adder(), "noMoreOwnUnits"); i++) {
-                    Thread.sleep(10);
+                // the creator holds its lock from when it is in an epoch until it has told those before
+                synchronized (creator()) {
+                    assertEquals(creatorEpoch() > held.id(), field(Adder.class, held.adder(), "noMoreOwnUnits"),
+                                 "epoch " + held.id() + " of " + config.logLabel());
                 }
-                assertEquals(creatorEpoch() > held.id(), field(Adder.class, held.adder(), "noMoreOwnUnits"),
-                             "epoch " + held.id() + " of " + config.logLabel());
             }
         }
 

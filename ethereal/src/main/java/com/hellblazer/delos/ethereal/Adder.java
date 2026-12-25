@@ -158,7 +158,7 @@ public class Adder {
     // unitsByCreatorHeight, so no more than WINDOW units of a creator wait. This bounds their number, not their size.
     private static final int                        WINDOW          = 3;
 
-    /** The most that a filter naming the votes held may take. A response has two of them for each epoch */
+    /** The most that a filter naming the votes, or the units, held may take. A response has three for each epoch */
     static final int VOTE_FILTER_BYTES = 160 * 1024;
 
     /** The most updates that go by before this process asks again whether it vouches for a unit */
@@ -1280,8 +1280,8 @@ public class Adder {
     }
 
     /**
-     * The false positive rate for a filter naming n votes: half a vote per filter, or what keeps the filter to
-     * VOTE_FILTER_BYTES. Each filter has a seed of its own, so a vote that one hides is sent for a later one.
+     * The false positive rate for a filter naming n votes or units: half of one per filter, or what keeps the filter to
+     * VOTE_FILTER_BYTES. Each filter has a seed of its own, so what one hides is sent for a later one.
      */
     static double voteFpr(int n) {
         var bits = VOTE_FILTER_BYTES / 10 * 64; // a word of 64 bits is sent as a varint, which can take 10 bytes
@@ -1294,7 +1294,7 @@ public class Adder {
      */
     private Biff haveUnits() {
         var n = conf.epochLength() * conf.nProc() * 4;
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, 1.0 / ((double) n * 2));
+        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
         waiting.keySet().forEach(d -> bff.add(d));
         dag.have(bff);
         return bff.toBff();

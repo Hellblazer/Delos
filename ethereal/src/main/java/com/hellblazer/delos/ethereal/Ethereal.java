@@ -50,9 +50,7 @@ import java.util.function.Predicate;
 public class Ethereal {
 
     private static final Logger                          log          = LoggerFactory.getLogger(Ethereal.class);
-    private static final int                             MOST_FAR      = 3; // the epochs out of reach asked of a peer
-    /** The epochs in one response: up to three which the partner names, and at least one this member asks for */
-    static final         int                             MOST_ANSWERED = 4;
+    private static final int                             MOST_FAR     = 3; // the epochs out of reach asked of a peer
     // CRITICAL (Delos-d1gy): Blacklist store persists across epochs and restarts
     private final        BlacklistStore                  blacklistStore;
     private final        Config                          config;
@@ -358,13 +356,10 @@ public class Ethereal {
                     }
                 });
                 final var current = currentEpoch.get();
-                epochs.entrySet()
-                      .stream()
-                      .filter(e -> !haves.contains(e.getKey()) && isNamed(e.getKey(), current))
-                      .sorted(Map.Entry.comparingByKey())
-                      .limit(Math.max(1, MOST_ANSWERED - haves.size()))
-                      .forEach(e -> builder.addMissings(
-                      Missing.newBuilder().setEpoch(e.getKey()).setHaves(e.getValue().adder().have())));
+                final var asked = epochs.values()
+                                        .stream()
+                                        .filter(e -> !haves.contains(e.id()) && isNamed(e.id(), current))
+                                        .toList();
                 if (isOvertaken(current)) {
                     builder.addMissings(Missing.newBuilder().setEpoch(current + 1).setHaves(nothingOf(current + 1)));
                 }
@@ -378,7 +373,7 @@ public class Ethereal {
                       .limit(MOST_FAR)
                       .forEach(far -> builder.addMissings(
                       Missing.newBuilder().setEpoch(far).setHaves(nothingOf(far))));
-                answer(answered, builder);
+                answer(answered, asked, builder);
                 journal.sync();
                 return builder.build();
             }
@@ -397,7 +392,7 @@ public class Ethereal {
                         haves.put(epoch.adder(), missing.getHaves());
                     }
                 });
-                answer(haves, builder);
+                answer(haves, List.of(), builder);
                 journal.sync();
                 return builder.build();
             }
@@ -422,18 +417,29 @@ public class Ethereal {
         return restoring || stopped;
     }
 
-    /** Add what the partner lacks of each epoch to a response which has all else in it */
-    private static void answer(Map<Adder, Have> partners, Update.Builder response) {
+    /**
+     * Add what the partner lacks of each epoch to a response which has all else in it, and ask for what this member lacks
+     * of others. The epochs there is no room for wait for another exchange: they are drawn at random, and there is always
+     * room for some.
+     */
+    private static void answer(Map<Adder, Have> partners, List<epoch> asked, Update.Builder response) {
         final var room = new Room();
         room.reserve(response.build());
         final var own = new HashMap<Adder, Have>();
-        partners.keySet().forEach(adder -> {
+        Room.offer(partners.keySet(), adder -> {
             var mine = adder.have();
-            room.reserve(mine);
-            own.put(adder, mine);
+            if (room.forHave(mine)) {
+                own.put(adder, mine);
+            }
         });
-        Room.offer(partners.entrySet(), e -> response.addMissings(
-        e.getKey().updateFor(e.getValue(), own.get(e.getKey()), room)));
+        Room.offer(asked, e -> {
+            var mine = e.adder().have();
+            if (room.forHave(mine)) {
+                response.addMissings(Missing.newBuilder().setEpoch(e.id()).setHaves(mine));
+            }
+        });
+        Room.offer(own.entrySet(), e -> response.addMissings(
+        e.getKey().updateFor(partners.get(e.getKey()), e.getValue(), room)));
     }
 
     public void start() {

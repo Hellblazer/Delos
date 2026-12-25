@@ -18,9 +18,9 @@ import java.util.function.Consumer;
 /**
  * The room in one gossip response, for all the epochs it answers. gRPC refuses a message over 4 MiB unless told
  * otherwise, and a response which is refused is as large the next time, so what does not fit waits for a later
- * exchange. What a member asks for takes room from the rest: the filters naming the votes it has are at most
- * {@link Adder#VOTE_FILTER_BYTES} each, so some votes and a full unit fit beside those of
- * {@link Ethereal#MOST_ANSWERED} epochs. The votes get what the unit leaves.
+ * exchange. What a member asks for takes room from the rest: the three filters naming what it has of an epoch are at most
+ * {@link Adder#VOTE_FILTER_BYTES} each. Those of three epochs always fit, and of more while some votes and a full unit
+ * fit beside them. The votes get what the unit leaves.
  */
 final class Room {
     static final int RESPONSE = 7 * 512 * 1024;
@@ -54,6 +54,15 @@ final class Room {
         left -= size;
         reserved += size;
         votes = Math.clamp(MESSAGE - UNIT - reserved, LEAST_VOTES, VOTES);
+    }
+
+    /** What this member has of an epoch, which goes with what it asks and with what it answers */
+    boolean forHave(MessageLite have) {
+        if (reserved + have.getSerializedSize() + FRAMING > MESSAGE - UNIT - LEAST_VOTES) {
+            return false;
+        }
+        reserve(have);
+        return true;
     }
 
     boolean forVote(MessageLite vote) {
