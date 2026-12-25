@@ -956,6 +956,12 @@ public class View {
                       accusation.getAccused(), accusation.getAccuser(), node.getId());
             return false;
         }
+        if (shunned.contains(accuser.getId())) {
+            // One that was only slow is refused by all when it is back, and accuses them for it
+            log.trace("Accusation discarded, accuser: {} of: {} is shunned on: {}", accuser.getId(), accused.getId(),
+                      node.getId());
+            return false;
+        }
 
         if (!context.validRing(accusation.getRingNumber())) {
             log.trace("Accusation discarded, invalid ring: {} on: {}", accusation.getRingNumber(), node.getId());
@@ -1374,7 +1380,7 @@ public class View {
     }
 
     private void gossip(Gossip gossip, Participant member, Fireflies link, int ring) {
-        if (gossip == null) {
+        if (gossip == null || shunned.contains(member.getId())) {
             return;
         }
         try {
@@ -1927,7 +1933,7 @@ public class View {
             nextNote(currentView());
         }
 
-        void nextNote(Digest view) {
+        synchronized void nextNote(Digest view) {
             NoteWrapper current = note;
             long newEpoch = current == null ? 0 : note.getEpoch() + 1;
             nextNote(newEpoch, view);

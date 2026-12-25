@@ -33,10 +33,12 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Members that do not answer, for good or for a while. The others go on, and come to the same verdict
@@ -87,29 +89,72 @@ public class SilentMemberTest {
         assertEquals(1, verdicts().size());
     }
 
+    /** They drop it, and nobody else, and go on to a view without it */
     @Test
     public void theOthersAgreeOnAMemberThatStalls() throws Exception {
-        agreeAfter(Duration.ofSeconds(8), Duration.ofMillis(10));
+        start(12, Duration.ofMillis(10));
+        var before = views.getFirst().getCurrentViewId();
+        stallTheLast(Duration.ofSeconds(8));
+        awaitOnlyTheLastShunned(Duration.ofSeconds(90), () -> verdicts().size() == 1 && others().stream().allMatch(
+        v -> !v.getCurrentViewId().equals(before) && v.getContext().size() == 11));
+        var settled = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        awaitOnlyTheLastShunned(Duration.ofSeconds(10), () -> System.nanoTime() > settled);
+        assertEquals(1, verdicts().size());
     }
 
     @Test
     public void theOthersAgreeOnAMemberThatStallsWithSlowGossip() throws Exception {
-        agreeAfter(Duration.ofSeconds(20), Duration.ofMillis(100));
+        start(12, Duration.ofMillis(100));
+        stallTheLast(Duration.ofSeconds(20));
+        var stalled = members.getLast().getId();
+        awaitOnlyTheLastShunned(Duration.ofSeconds(60),
+                                () -> others().stream().allMatch(v -> v.getShunnedMembers().contains(stalled)));
+        // it is back by the end of this
+        var settled = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        awaitOnlyTheLastShunned(Duration.ofSeconds(30), () -> System.nanoTime() > settled);
+        assertTrue(others().stream().allMatch(v -> v.getContext().activeCount() == 11), "members are missing");
     }
 
-    private void agreeAfter(Duration stall, Duration gossip) throws Exception {
-        start(12, gossip);
-        stallTheLast(stall);
-        Thread.sleep(stall.toMillis());
-        assertTrue(Utils.waitForCondition(60_000, () -> verdicts().size() == 1),
-                   () -> "they do not agree: " + verdicts());
-        Thread.sleep(10_000);
-        var verdicts = verdicts();
-        assertEquals(1, verdicts.size(), () -> "they do not agree any longer: " + verdicts);
+    /** Every member can rebut once the view has changed: the others know the epoch of its note, and it is for the view */
+    @Test
+    public void aMemberRebutsAfterAViewChange() throws Exception {
+        start(12, Duration.ofMillis(10));
+        for (var accused : views) {
+            var id = accused.getNode().getId();
+            assertEquals(accused.getCurrentViewId(), accused.getNode().getNote().currentView(), "note of: " + id);
+            assertTrue(Utils.waitForCondition(10_000, () -> views.stream().allMatch(
+            v -> v.getContext().getMember(id).getEpoch() == accused.getNode().getEpoch())), "note not taken: " + id);
+            int ring = 0;
+            while (accused.getNode().isDisabled(ring)) {
+                ring++;
+            }
+            var predecessor = accused.getContext().predecessor(ring, accused.getNode(), _ -> true).getId();
+            var accuser = views.stream().filter(v -> v.getNode().getId().equals(predecessor)).findFirst().orElseThrow();
+            var epoch = accused.getNode().getEpoch();
+            var accusation = accuser.getNode().accuse(accuser.getContext().getMember(id), ring);
+            assertTrue(views.stream().filter(v -> v != accused).filter(v -> v.add(accusation)).count() > 0,
+                       "accusation not taken: " + id);
+            assertTrue(Utils.waitForCondition(10_000, () -> views.stream().allMatch(v -> {
+                var held = v.getContext().getMember(id);
+                return held.getEpoch() > epoch && !held.isAccused();
+            })), "did not rebut: " + id);
+            assertTrue(views.stream().allMatch(v -> v.getShunnedMembers().isEmpty()), "shunned: " + id);
+        }
+    }
+
+    /** Wait for the condition or the time to pass. None but the last member may be shunned by the others meanwhile */
+    private void awaitOnlyTheLastShunned(Duration timeout, BooleanSupplier condition) throws InterruptedException {
         var stalled = members.getLast().getId();
-        assertTrue(verdicts.iterator().next().shunned.stream().allMatch(stalled::equals),
-                   () -> "another was dropped: " + verdicts);
-        assertTrue(others().stream().allMatch(v -> v.getContext().activeCount() >= 11), "members are missing");
+        var end = System.nanoTime() + timeout.toNanos();
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() > end) {
+                fail("they do not agree: " + verdicts());
+            }
+            var verdicts = verdicts();
+            assertTrue(verdicts.stream().flatMap(v -> v.shunned.stream()).allMatch(stalled::equals),
+                       () -> "another was dropped: " + verdicts);
+            Thread.sleep(20);
+        }
     }
 
     /** What a member holds of the others */
