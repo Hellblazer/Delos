@@ -607,6 +607,10 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 return maxBatchByteSize;
             }
 
+            /**
+             * The most bytes of transactions that a member puts into one unit, and so the size of the largest transaction
+             * it takes. All members have to use the same. More than {@link TxDataSource#MAX_BATCH_BYTES} counts as that.
+             */
             public Builder setMaxBatchByteSize(int maxBatchByteSize) {
                 this.maxBatchByteSize = maxBatchByteSize;
                 return this;

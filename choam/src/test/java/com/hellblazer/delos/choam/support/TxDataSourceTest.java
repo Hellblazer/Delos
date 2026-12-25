@@ -8,8 +8,11 @@ package com.hellblazer.delos.choam.support;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.hellblazer.delos.choam.proto.Assemblies;
+import com.hellblazer.delos.choam.proto.SignedJoin;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.proto.UnitData;
+import com.hellblazer.delos.choam.proto.Validate;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -43,39 +46,39 @@ public class TxDataSourceTest {
         while (ds.offer(tx)) {
             count++;
         }
-        assertEquals(2400, count);
-        assertEquals(2400, ds.getRemainingTransactions());
+        assertEquals(2300, count);
+        assertEquals(2300, ds.getRemainingTransactions());
 
         var data = ds.getData();
         assertNotNull(data);
-        assertEquals(1056, data.size());
+        assertEquals(1012, data.size());
 
         assertFalse(ds.offer(tx));
 
         data = ds.getData();
         assertNotNull(data);
-        assertEquals(1056, data.size());
+        assertEquals(1012, data.size());
 
         data = ds.getData();
         assertNotNull(data);
-        assertEquals(1056, data.size());
+        assertEquals(1012, data.size());
 
         data = ds.getData();
         assertNotNull(data);
-        assertEquals(1056, data.size());
+        assertEquals(1012, data.size());
 
         data = ds.getData();
         assertNotNull(data);
-        assertEquals(1056, data.size());
+        assertEquals(1012, data.size());
 
         data = ds.getData();
         assertNotNull(data);
-        assertEquals(1056, data.size());
+        assertEquals(1012, data.size());
 
         for (int i = 0; i < 94; i++) {
             data = ds.getData();
             assertNotNull(data);
-            assertEquals(1056, data.size());
+            assertEquals(1012, data.size());
         }
 
         assertEquals(0, ds.getRemainingTransactions());
@@ -83,6 +86,68 @@ public class TxDataSourceTest {
         data = ds.getData();
         assertNotNull(data);
         assertEquals(0, data.size());
+    }
+
+    /** Small transactions, whose tags and lengths add up. The other members refuse a unit over the limit */
+    @Test
+    public void unitOfManySmallTransactionsIsWithinTheLimit() throws Exception {
+        var limit = 1024 * 1024;
+        var ds = dataSource(2, 100_000, limit);
+        var small = tx("x".repeat(20));
+        for (int i = 0; i < 60_000; i++) {
+            assertTrue(ds.offer(small));
+        }
+        var data = ds.getData();
+        assertTrue(data.size() > limit - 100, "not filled: " + data.size());
+        assertTrue(data.size() <= limit, "too large: " + data.size());
+    }
+
+    @Test
+    public void unitIsWithinTheLimitHoweverManyValidationsWait() throws Exception {
+        var batch = 1024;
+        var ds = dataSource(100, 10, batch);
+        var validation = Validate.newBuilder()
+                                 .setHash(DigestAlgorithm.DEFAULT.digest("block").toDigeste())
+                                 .build();
+        var assembly = Assemblies.newBuilder().addJoins(SignedJoin.newBuilder().setMember(
+        DigestAlgorithm.DEFAULT.digest("member").toDigeste())).build();
+        for (int i = 0; i < 10_000; i++) {
+            ds.offer(validation);
+            ds.offer(assembly);
+        }
+        var validations = 0;
+        var assemblies = 0;
+        for (int i = 0; i < 20; i++) {
+            var data = ds.getData();
+            assertTrue(data.size() < TxDataSource.maxUnitSize(batch) - 16 * 1024, "too large: " + data.size());
+            var unit = UnitData.parseFrom(data);
+            validations += unit.getValidationsCount();
+            assemblies += unit.getAssembliesCount();
+        }
+        assertEquals(10_000, validations);
+        assertEquals(10_000, assemblies);
+    }
+
+    /** No unit can take it, so it would hold up all that is offered after it */
+    @Test
+    public void refusesATransactionThatFitsIntoNoUnit() throws Exception {
+        var ds = dataSource(10, 10, 1024);
+        var large = tx("x".repeat(1024));
+        assertFalse(ds.fits(large));
+        assertFalse(ds.offer(large));
+        assertTrue(ds.offer(tx("a")));
+        assertEquals(List.of("a"), take(ds));
+    }
+
+    @Test
+    public void unitFitsIntoAMessageWhateverTheParameters() throws Exception {
+        var ds = dataSource(10, 10, 200 * 1024 * 1024);
+        var large = tx("x".repeat(1536 * 1024));
+        assertTrue(ds.offer(large));
+        assertTrue(ds.offer(large));
+        assertEquals(1, take(ds).size());
+        assertEquals(1, take(ds).size());
+        assertTrue(TxDataSource.maxUnitSize(200 * 1024 * 1024) < 3 * 1024 * 1024);
     }
 
     /**
@@ -132,10 +197,14 @@ public class TxDataSourceTest {
     }
 
     private static TxDataSource dataSource(int maxElements, int maxBatchCount) throws Exception {
+        return dataSource(maxElements, maxBatchCount, 1024);
+    }
+
+    private static TxDataSource dataSource(int maxElements, int maxBatchCount, int maxBatchByteSize) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-        return new TxDataSource(new ControlledIdentifierMember(stereotomy.newIdentifier()), maxElements, null, 1024,
+        return new TxDataSource(new ControlledIdentifierMember(stereotomy.newIdentifier()), maxElements, null, maxBatchByteSize,
                                 Duration.ofMillis(1), maxBatchCount);
     }
 
