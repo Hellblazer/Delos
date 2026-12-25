@@ -260,16 +260,22 @@ public class Producer {
     }
 
     public void stop() {
+        close();
+    }
+
+    /** @return false if this was closed already */
+    private boolean close() {
         // the final block of the view has already cleared "started", which only closes the producer to transactions
         started.set(false);
         if (!stopped.compareAndSet(false, true)) {
-            return;
+            return false;
         }
         log.trace("Closing producer for: {} on: {}", getViewId(), params().member().getId());
         serialize.shutdown();
         consensusOracle.stop();  // Stops both ethereal and gossip
         journal.close();
         ds.close();
+        return true;
     }
 
     public SubmitResult submit(Transaction transaction) {
@@ -805,8 +811,10 @@ public class Producer {
 
         @Override
         public void fail() {
-            stop();
-            view.onFailure();
+            // What fails in a producer that is stopped is of no concern to the member: its committee has been retired
+            if (close()) {
+                view.onFailure();
+            }
         }
 
         @Override
@@ -820,6 +828,10 @@ public class Producer {
             try {
                 consensusOracle.start(params().producer().gossipDuration());  // Starts both ethereal and gossip
             } catch (RuntimeException e) {
+                if (stopped.get()) {
+                    log.info("Stopped while starting consensus of: {} on: {}", getViewId(), params().member().getId());
+                    return;
+                }
                 log.error("Cannot start consensus of: {} on: {}", getViewId(), params().member().getId(), e);
                 transitions.failed();
                 return;

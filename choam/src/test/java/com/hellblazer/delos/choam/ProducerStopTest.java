@@ -56,7 +56,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.*;
 
 /**
  * A producer which has emitted the final block of its view takes no more transactions, and is stopped when its committee
@@ -119,7 +119,8 @@ public class ProducerStopTest {
         0) instanceof ULong height ? Block.newBuilder()
                                           .setHeader(Header.newBuilder().setHeight(height.longValue()))
                                           .build() : null;
-        var view = new ViewContext(context, params, () -> pendingViews, self, validators, mock(BlockProducer.class, blocks));
+        var chain = mock(BlockProducer.class, blocks);
+        var view = new ViewContext(context, params, () -> pendingViews, self, validators, chain);
         var last = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
                                                                                    .setBlock(Block.newBuilder()
                                                                                                   .setReconfigure(
@@ -198,6 +199,12 @@ public class ProducerStopTest {
             assertFalse(running(gossip), "gossip still running");
             assertFalse(running(ethereal), "consensus still running");
             assertTrue(serialize.isShutdown(), "serialize executor still running");
+
+            // what was still going on in it then fails, and the member goes on with the next one
+            var driven = Class.forName(Producer.class.getName() + "$DriveIn").getDeclaredConstructor(Producer.class);
+            driven.setAccessible(true);
+            ((Driven) driven.newInstance(producer)).fail();
+            verify(chain, never()).onFailure();
         } finally {
             producer.stop();
             router.close(Duration.ofSeconds(0));
