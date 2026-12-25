@@ -85,6 +85,9 @@ import static com.hellblazer.delos.fireflies.comm.gossip.FfClient.getCreate;
  * @since 220
  */
 public class View {
+    // A round does not wait for longer than this, even if hardly any member answers
+    private static final Duration LONGEST_ROUND = Duration.ofSeconds(5);
+
     /**
      * A listener with more than this many notifications not yet delivered is logged as falling behind
      */
@@ -122,7 +125,7 @@ public class View {
     private final    Verifiers                                   verifiers;
     private final    ScheduledExecutorService                    scheduler;
     private volatile ScheduledFuture<?>                          futureGossip;
-    private final    Set<Exchange>                               exchanges           = ConcurrentHashMap.newKeySet();
+    private final    Map<Exchange, CompletableFuture<Void>>      exchanges           = new ConcurrentHashMap<>();
     private volatile Digest                                      announcedViewId;
 
     public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
@@ -353,7 +356,7 @@ public class View {
     /**
      * Accuse the member on the ring
      *
-     * @param member
+     * @param member - any instance with the id of the member. The connection cache may hold one from before it joined
      * @param ring
      */
     void accuse(Participant member, int ring, Throwable e) {
@@ -361,21 +364,81 @@ public class View {
             // A member alone in its view is its own successor, and fails to reach itself once its router is closed
             return;
         }
-        if (member.isAccusedOn(ring) || member.isDisabled(ring)) {
-            return; // Don't issue multiple accusations
+        stable(() -> {
+            var accused = context.getMember(member.getId());
+            if (accused == null || shunned.contains(accused.getId())) {
+                return; // An exchange can fail after its member is gone
+            }
+            synchronized (accused) {
+                if (accused.isAccusedOn(ring) || accused.isDisabled(ring)) {
+                    return; // Don't issue multiple accusations
+                }
+                if (!hold(node.accuse(accused, ring), accused)) {
+                    return;
+                }
+            }
+            log.info("Accuse: {} on ring: {} view: {} context: {} (timer started): {} on: {}", accused.getId(), ring,
+                     currentView(), context.getId(), e.getMessage(), node.getId());
+        });
+    }
+
+    /**
+     * An exchange with the member failed. This says nothing of the member once the view has changed: this node may not be
+     * the one to accuse it there, and the others would not take its accusation. The same goes for a member that is not the
+     * successor of this node on the ring any more.
+     *
+     * @param view - the view the exchange began in
+     */
+    void failed(Participant member, int ring, Digest view, Throwable e) {
+        stable(() -> {
+            if (!started.get() || !view.equals(currentView())) {
+                return;
+            }
+            // Another member can have come between, or come back, since the exchange began
+            var successor = context.successor(ring, node, context::isActive);
+            if (successor != null && successor.getId().equals(member.getId())) {
+                accuse(member, ring, e);
+            }
+        });
+    }
+
+    /**
+     * Hold the accusation against the member, and give it the time to rebut. The accusation and the timer are set and
+     * cleared as one: a timer without its accusation would shun a member that has rebut, or cut its next rebuttal short.
+     *
+     * @return false if the accusation is not for the present note of the member
+     */
+    private boolean hold(AccusationWrapper accusation, Participant accused) {
+        synchronized (accused) {
+            accused.addAccusation(accusation);
+            if (accused.getAccusation(accusation.getRingNumber()) != accusation) {
+                return false;
+            }
+            pendingRebuttals.computeIfAbsent(accused.getId(), _ -> roundTimers.schedule(() -> notRebut(accused),
+                                                                                        context.timeToLive()));
+            return true;
         }
-        if (shunned.contains(member.getId()) || context.getMember(member.getId()) != member) {
-            return; // An exchange can fail after its member is gone
-        }
-        member.addAccusation(node.accuse(member, ring));
-        pendingRebuttals.computeIfAbsent(member.getId(),
-                                         d -> roundTimers.schedule(() -> gc(member), context.timeToLive()));
-        var cv = currentView();
-        var ctx = context.getId();
-        log.info("ACCUSATION: accuser: {} accusing: {} ring: {} currentView: {} context: {} error: {} on: {}",
-                 node.getId(), member.getId(), ring, cv, ctx, e.getMessage(), node.getId());
-        log.info("Accuse: {} on ring: {} view: {} (timer started): {} on: {}", member.getId(), ring, cv,
-                 e.getMessage(), node.getId());
+    }
+
+    /** The time of the member to rebut is over */
+    private void notRebut(Participant accused) {
+        stable(() -> {
+            synchronized (accused) {
+                if (context.getMember(accused.getId()) != accused) {
+                    return;
+                }
+                if (!accused.isAccused()) {
+                    pendingRebuttals.remove(accused.getId());
+                    return;
+                }
+            }
+            gc(accused);
+        });
+    }
+
+    /** @return true if the time of the member to rebut is running */
+    boolean awaitsRebuttal(Participant member) {
+        return pendingRebuttals.containsKey(member.getId());
     }
 
     boolean addToView(NoteWrapper note) {
@@ -421,9 +484,16 @@ public class View {
                 }
                 return false;
             }
-            var accused = member.isAccused();
-            stopRebuttalTimer(member);
-            member.setNote(note);
+            boolean accused;
+            synchronized (member) {
+                var held = member.getNote();
+                if (held != note && held != null && note.getEpoch() <= held.getEpoch()) {
+                    return false; // a later one came meanwhile
+                }
+                accused = member.isAccused();
+                stopRebuttalTimer(member);
+                member.setNote(note);
+            }
             recover(member);
             if (accused) {
                 checkInvalidations(member);
@@ -573,7 +643,7 @@ public class View {
                 log.debug("Member not found for shunning: {} on: {}", memberId, node.getId());
                 return false;
             }
-            gc(member);
+            stable(() -> gc(member));
             log.info("Shunned member: {} on: {}", memberId, node.getId());
             return true;
         }, scheduler);
@@ -829,11 +899,13 @@ public class View {
      * @param m
      */
     void stopRebuttalTimer(Participant m) {
-        m.clearAccusations();
-        var timer = pendingRebuttals.remove(m.getId());
-        if (timer != null) {
-            log.info("Cancelling accusation of: {} on: {}", m.getId(), node.getId());
-            timer.cancel();
+        synchronized (m) {
+            m.clearAccusations();
+            var timer = pendingRebuttals.remove(m.getId());
+            if (timer != null) {
+                log.info("Cancelling accusation of: {} on: {}", m.getId(), node.getId());
+                timer.cancel();
+            }
         }
     }
 
@@ -875,8 +947,9 @@ public class View {
      *
      * @param ring - the index of the gossip ring the gossip is originating from in this view
      * @param link - the outbound communications to the paired member
+     * @param view - the view the exchange began in
      */
-    protected Gossip gossip(Fireflies link, int ring) {
+    protected Gossip gossip(Fireflies link, int ring, Digest view) {
         if (shunned.contains(link.getMember().getId())) {
             if (metrics != null) {
                 metrics.recordShunnedGossip();
@@ -898,7 +971,7 @@ public class View {
             case PERMISSION_DENIED:
                 log.trace("Rejected gossip: {} view: {} from: {} on: {}", sre.getStatus(), currentView(), p.getId(),
                           node.getId());
-                accuse(p, ring, sre);
+                failed(p, ring, view, sre);
                 break;
             case FAILED_PRECONDITION:
                 log.trace("Failed gossip: {} view: {} from: {} on: {}", sre.getStatus(), currentView(), p.getId(),
@@ -924,12 +997,12 @@ public class View {
                 // but these are also permanent when a server is intentionally shut down
                 log.trace("Communication unavailable for gossip view: {} from: {} on: {}", currentView(), p.getId(),
                           node.getId());
-                accuse(p, ring, sre);
+                failed(p, ring, view, sre);
                 break;
             default:
                 log.debug("Error gossiping: {} view: {} from: {} on: {}", sre.getStatus(), currentView(), p.getId(),
                           node.getId());
-                accuse(p, ring, sre);
+                failed(p, ring, view, sre);
                 break;
 
             }
@@ -937,7 +1010,7 @@ public class View {
         } catch (Throwable e) {
             log.debug("Exception gossiping joined: {} with: {} view: {} on: {}", viewManagement.joined(), p.getId(),
                       currentView(), node.getId(), e);
-            accuse(p, ring, e);
+            failed(p, ring, view, e);
             return null;
         }
 
@@ -956,13 +1029,6 @@ public class View {
                       accusation.getAccused(), accusation.getAccuser(), node.getId());
             return false;
         }
-        if (shunned.contains(accuser.getId())) {
-            // One that was only slow is refused by all when it is back, and accuses them for it
-            log.trace("Accusation discarded, accuser: {} of: {} is shunned on: {}", accuser.getId(), accused.getId(),
-                      node.getId());
-            return false;
-        }
-
         if (!context.validRing(accusation.getRingNumber())) {
             log.trace("Accusation discarded, invalid ring: {} on: {}", accusation.getRingNumber(), node.getId());
             return false;
@@ -1019,9 +1085,9 @@ public class View {
             if (currentAccuser == null || !currentAccuser.equals(accuser)) {
                 if (currentAccuser == null || context.isBetween(accusation.getRingNumber(), currentAccuser, accuser,
                                                                 accused)) {
-                    accused.addAccusation(accusation);
-                    pendingRebuttals.computeIfAbsent(accused.getId(), d -> roundTimers.schedule(() -> gc(accused),
-                                                                                                context.timeToLive()));
+                    if (!hold(accusation, accused)) {
+                        return false;
+                    }
                     log.info("{} accused by: {} on ring: {} (replacing: {}) on: {}", accused.getId(), accuser.getId(),
                              accusation.getRingNumber(), currentAccuser.getId(), node.getId());
                     if (metrics != null) {
@@ -1049,13 +1115,11 @@ public class View {
             var predecessor = context.predecessor(accusation.getRingNumber(), accused,
                                                   m -> (!m.isAccused()) || (m.equals(accuser)));
             if (accuser.equals(predecessor)) {
-                accused.addAccusation(accusation);
-                if (!accused.equals(node) && !pendingRebuttals.containsKey(accused.getId())) {
-                    log.info("{} accused by: {} on ring: {} (timer started) on: {}", accused.getId(), accuser.getId(),
-                             accusation.getRingNumber(), node.getId());
-                    pendingRebuttals.computeIfAbsent(accused.getId(), d -> roundTimers.schedule(() -> gc(accused),
-                                                                                                context.timeToLive()));
+                if (!hold(accusation, accused)) {
+                    return false;
                 }
+                log.info("{} accused by: {} on ring: {} (timer started) on: {}", accused.getId(), accuser.getId(),
+                         accusation.getRingNumber(), node.getId());
                 if (metrics != null) {
                     metrics.recordAccusation();
                 }
@@ -1320,31 +1384,36 @@ public class View {
     }
 
     /**
-     * Gossip with the member on the ring, unless the last exchange with it there is still under way. Does not wait for
-     * it: the round timers count the rounds of this member, and members tell a slow one from a dead one by them. If
-     * those that wait for its answers counted slower than the rest, they would come to another verdict.
+     * Gossip with the member on the ring, unless the last exchange with it there is still under way
+     *
+     * @return the exchange under way, complete when it has ended in whatever way
      */
-    private void exchange(Participant member, int ring) {
+    private CompletableFuture<Void> exchange(Participant member, int ring) {
         var key = new Exchange(member.getId(), ring);
-        if (!exchanges.add(key)) {
-            return;
+        var ended = new CompletableFuture<Void>();
+        var underWay = exchanges.putIfAbsent(key, ended);
+        if (underWay != null) {
+            return underWay;
         }
+        var view = currentView();
         Thread.ofVirtual().start(Utils.wrapped(() -> {
             try (var link = comm.connect(member)) {
                 if (link != null) {
-                    gossip(gossip(link, ring), member, link, ring);
+                    gossip(gossip(link, ring, view), member, link, ring, view);
                 } else {
                     // Connection failed (router closed, network unavailable, etc.)
                     // Accuse the member so failure detection proceeds
                     log.debug("Connection failed to: {} on ring: {} on: {}", member.getId(), ring, node.getId());
-                    accuse(member, ring, new IllegalStateException("Connection failed"));
+                    failed(member, ring, view, new IllegalStateException("Connection failed"));
                 }
             } catch (IOException e) {
                 log.debug("Error closing link to: {} on: {}", member.getId(), node.getId(), e);
             } finally {
                 exchanges.remove(key);
+                ended.complete(null);
             }
         }, log));
+        return ended;
     }
 
     /**
@@ -1363,15 +1432,18 @@ public class View {
                                                             .filter(s -> s.m() != null)
                                                             .toList());
             Collections.shuffle(validSuccessors);
+            var underWay = new HashMap<Digest, List<CompletableFuture<Void>>>();
             for (var successor : validSuccessors) {
                 tick();
-                exchange(successor.m(), successor.ring());
+                underWay.computeIfAbsent(successor.m().getId(), _ -> new ArrayList<>())
+                        .add(exchange(successor.m(), successor.ring()));
                 try {
                     Thread.sleep(duration.toMillis());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
             }
+            awaitHalf(underWay.values());
         } finally {
             // Tick MUST run on every gossip iteration to advance round timers
             tick();
@@ -1379,8 +1451,27 @@ public class View {
         }
     }
 
-    private void gossip(Gossip gossip, Participant member, Fireflies link, int ring) {
-        if (gossip == null || shunned.contains(member.getId())) {
+    /**
+     * Wait until half of the members have ended an exchange. The timers of the view count rounds, and members tell a slow
+     * one from a dead one by them, so a round has to stand for progress: over a slow network a rebuttal takes longer,
+     * and so must the rounds. The slower half is not waited for. If a silent member held up those that gossip with it,
+     * they would count slower than the rest, and come to another verdict about it.
+     *
+     * @param underWay the exchanges, by member
+     */
+    private void awaitHalf(Collection<List<CompletableFuture<Void>>> underWay) {
+        var half = new CountDownLatch(underWay.size() / 2);
+        underWay.forEach(exchanges -> CompletableFuture.anyOf(exchanges.toArray(CompletableFuture[]::new))
+                                                       .thenRun(half::countDown));
+        try {
+            half.await(LONGEST_ROUND.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void gossip(Gossip gossip, Participant member, Fireflies link, int ring, Digest view) {
+        if (gossip == null || !started.get()) {
             return;
         }
         try {
@@ -1397,7 +1488,7 @@ public class View {
                         State.newBuilder().setView(currentView().toDigeste()).setRing(ring).setUpdate(update).build());
                     }
                 } catch (StatusRuntimeException e) {
-                    handleSRE("update", ring, member, e);
+                    handleSRE("update", ring, member, view, e);
                 }
             } else {
                 stable(() -> processUpdates(gossip));
@@ -1408,22 +1499,22 @@ public class View {
                           node.getId());
             } else {
                 if (e.getCause() instanceof StatusRuntimeException sre) {
-                    handleSRE("gossip", ring, member, sre);
+                    handleSRE("gossip", ring, member, view, sre);
                 } else {
                     log.debug("Exception gossiping with: {} view: {} on: {}", member.getId(), currentView(),
                               node.getId(), e);
-                    accuse(member, ring, e);
+                    failed(member, ring, view, e);
                 }
             }
         }
     }
 
-    private void handleSRE(String type, int ring, final Participant member, StatusRuntimeException sre) {
+    private void handleSRE(String type, int ring, final Participant member, Digest view, StatusRuntimeException sre) {
         switch (sre.getStatus().getCode()) {
         case PERMISSION_DENIED:
             log.trace("Rejected: {}: {} view: {} from: {} on: {}", type, sre.getStatus(), currentView(), member.getId(),
                       node.getId());
-            accuse(member, ring, sre);
+            failed(member, ring, view, sre);
             break;
         case FAILED_PRECONDITION:
             log.trace("Failed: {}: {} view: {} from: {} on: {}", type, sre.getStatus(), currentView(), member.getId(),
@@ -1448,11 +1539,11 @@ public class View {
             // but these are also permanent when a server is intentionally shut down
             log.trace("Unavailable: {} view: {} from: {} on: {}", type, currentView(), member.getId(),
                       node.getId());
-            accuse(member, ring, sre);
+            failed(member, ring, view, sre);
             break;
         default:
             log.debug("Error {}: {} from: {} on: {}", type, sre.getStatus(), member.getId(), node.getId());
-            accuse(member, ring, sre);
+            failed(member, ring, view, sre);
             break;
         }
     }
@@ -1472,10 +1563,15 @@ public class View {
         Participant accuser = context.getMember(qa.getAccuser());
         Participant accused = context.getMember(qa.getAccused());
         if (ring.isBetween(accuser, q, accused)) {
-            assert q.isAccused();
-            q.invalidateAccusationOnRing(ring.getIndex());
-            if (!q.isAccused()) {
-                stopRebuttalTimer(q);
+            boolean cleared;
+            synchronized (q) {
+                q.invalidateAccusationOnRing(ring.getIndex());
+                cleared = !q.isAccused();
+                if (cleared) {
+                    stopRebuttalTimer(q);
+                }
+            }
+            if (cleared) {
                 if (context.isOffline(q)) {
                     recover(q);
                 } else {
