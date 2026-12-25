@@ -11,6 +11,7 @@ import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.support.BlockBuilders;
 import com.hellblazer.delos.choam.support.BlockChainStateHolder;
 import com.hellblazer.delos.choam.support.CheckpointManagerImpl;
+import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.MVBlockStore;
 import com.hellblazer.delos.choam.support.StoredChain;
@@ -445,6 +446,7 @@ public class ReopenedStateTest {
         }
 
         private HashedCertifiedBlock certified(Block.Builder block) {
+            block.getHeaderBuilder().setBodyHash(HashedBlock.hashBody(block.build(), DIGEST).toDigeste());
             return new HashedCertifiedBlock(DIGEST, CertifiedBlock.newBuilder().setBlock(block).build());
         }
 
