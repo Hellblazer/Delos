@@ -14,27 +14,41 @@ import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.support.ChoamMetrics;
 import com.hellblazer.delos.membership.Member;
 
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+
 /**
  * @author hal.hildebrand
  */
 public class TerminalClient implements Terminal {
+    /** The time a member has to answer a call. Without one, a member that never answers holds the caller for ever */
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
 
     private final ManagedServerChannel              channel;
     private final TerminalGrpc.TerminalBlockingStub client;
     private final TerminalGrpc.TerminalFutureStub   asyncClient;
     @SuppressWarnings("unused")
     private final ChoamMetrics                      metrics;
+    private final Duration                          timeout;
 
     public TerminalClient(ManagedServerChannel channel, ChoamMetrics metrics) {
+        this(channel, metrics, DEFAULT_TIMEOUT);
+    }
+
+    public TerminalClient(ManagedServerChannel channel, ChoamMetrics metrics, Duration timeout) {
         this.channel = channel;
         this.client = channel.wrap(TerminalGrpc.newBlockingStub(channel));
         this.asyncClient = channel.wrap(TerminalGrpc.newFutureStub(channel));
         this.metrics = metrics;
+        this.timeout = timeout;
     }
 
     public static CreateClientCommunications<Terminal> getCreate(ChoamMetrics metrics) {
-        return (c) -> new TerminalClient(c, metrics);
+        return getCreate(metrics, DEFAULT_TIMEOUT);
+    }
 
+    public static CreateClientCommunications<Terminal> getCreate(ChoamMetrics metrics, Duration timeout) {
+        return (c) -> new TerminalClient(c, metrics, timeout);
     }
 
     @Override
@@ -44,17 +58,17 @@ public class TerminalClient implements Terminal {
 
     @Override
     public CheckpointSegments fetch(CheckpointReplication request) {
-        return client.fetch(request);
+        return timed().fetch(request);
     }
 
     @Override
     public Blocks fetchBlocks(BlockReplication replication) {
-        return client.fetchBlocks(replication);
+        return timed().fetchBlocks(replication);
     }
 
     @Override
     public Blocks fetchViewChain(BlockReplication replication) {
-        return client.fetchViewChain(replication);
+        return timed().fetchViewChain(replication);
     }
 
     @Override
@@ -64,7 +78,7 @@ public class TerminalClient implements Terminal {
 
     @Override
     public ListenableFuture<Empty> join(SignedViewMember vm) {
-        return asyncClient.join(vm);
+        return asyncClient.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).join(vm);
     }
 
     public void release() {
@@ -73,6 +87,11 @@ public class TerminalClient implements Terminal {
 
     @Override
     public Initial sync(Synchronize sync) {
-        return client.sync(sync);
+        return timed().sync(sync);
+    }
+
+    /** A deadline runs from the time it is set, so each call takes its own */
+    private TerminalGrpc.TerminalBlockingStub timed() {
+        return client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS);
     }
 }
