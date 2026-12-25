@@ -91,7 +91,7 @@ abstract public class KeyEventImpl implements KeyEvent {
 
     @Override
     public Digest hash(DigestAlgorithm digest) {
-        return new Digest(digest, digest.hashOf(toByteString()));
+        return new Digest(digest, digest.hashOf(ByteString.copyFrom(getSignedBytes())));
     }
 
     @Override

@@ -19,6 +19,7 @@ import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.byzantine.ByzantineIntelligenceCoordinator;
@@ -29,8 +30,10 @@ import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled.ClosableKERL;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
 import com.hellblazer.delos.stereotomy.services.grpc.kerl.KERLAdapter;
@@ -698,10 +701,37 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         QuorumResponseTracker<KeyEvent_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
         var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
-        result = iter.voteAsync(link -> link.getKeyEvent(coordinates), context.majority(), operationsFrequency,
-                                operationTimeout);
+        result = iter.voteAsync(link -> link.getKeyEvent(coordinates), event -> nameOf(event, digestAlgorithm()),
+                                context.size() == 1 ? 1 : context.majority(), operationsFrequency, operationTimeout);
         return awaitQuorumRead(result, startNanos, "getKeyEvent", operation,
                                KeyEvent_.getDefaultInstance(), "Get key event failed");
+    }
+
+    /**
+     * Members may hold copies of one event that differ in what its signature does not cover: whoever passed the event on
+     * can have changed that. The signature itself is part of the name unless it is known to be good, so that a copy
+     * with a bad one does not count as the event.
+     */
+    static Object nameOf(KeyEvent_ event, DigestAlgorithm algorithm) {
+        record Name(EventCoordinates coordinates, EventCoordinates previous, Digest digest,
+                    Sig signature) {
+        }
+        try {
+            var e = ProtobufEventFactory.from(event);
+            if (e == null) {
+                return event;
+            }
+            var signature = e.getAuthentication();
+            // the keys that sign an establishment event are its own. A log refuses more signatures than keys
+            var good = e instanceof EstablishmentEvent establishment
+            && signature.getBytes().length <= establishment.getKeys().size() && new Verifier.DefaultVerifier(
+            establishment.getKeys()).verify(establishment.getSigningThreshold(), signature, e.getSignedBytes());
+            return new Name(e.getCoordinates(), e.getPrevious(), e.hash(algorithm),
+                            good ? null : signature.toSig().toBuilder().clearSequenceNumber().build());
+        } catch (RuntimeException e) {
+            log.debug("Unreadable event", e);
+            return event;
+        }
     }
 
     @Override

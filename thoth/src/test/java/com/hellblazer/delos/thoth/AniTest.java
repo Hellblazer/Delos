@@ -7,8 +7,12 @@
  */
 package com.hellblazer.delos.thoth;
 
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
@@ -17,6 +21,8 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -49,6 +55,22 @@ public class AniTest extends AbstractDhtTest {
 
         dht.append(Collections.singletonList(inception.toKeyEvent_()));
         assertTrue(ani.eventValidation(Duration.ofSeconds(10)).validate(inception));
+        // every member finds the event, the one that knows of no other member as well
+        for (var each : dhts.values()) {
+            assertEquals(inception.toKeyEvent_(), each.getKeyEvent(inception.getCoordinates().toEventCoords()));
+        }
     }
 
+    @Test
+    public void anUnknownIdentifierIsNotValid() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var elsewhere = new MemKERL(DigestAlgorithm.DEFAULT);
+        var identifier = new StereotomyImpl(new MemKeyStore(), elsewhere, entropy).newIdentifier();
+        var ani = new Ani(DigestAlgorithm.DEFAULT.getOrigin(), new MemKERL(DigestAlgorithm.DEFAULT));
+        var validation = ani.eventValidation(Duration.ofSeconds(10));
+
+        assertFalse(validation.validate(identifier.getIdentifier()));
+        assertFalse(validation.validate(identifier.getLastEstablishingEvent()));
+    }
 }

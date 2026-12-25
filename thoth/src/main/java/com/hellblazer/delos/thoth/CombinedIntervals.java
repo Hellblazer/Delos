@@ -45,8 +45,10 @@ public class CombinedIntervals implements Predicate<Digest> {
                 intervals.add(next);
                 current = next;
             } else {
-                // overlapping intervals
-                current = new KeyInterval(current.getBegin(), next.getEnd());
+                // overlapping intervals, of which the next may lie within the current one
+                if (next.getEnd().compareTo(current.getEnd()) > 0) {
+                    current = new KeyInterval(current.getBegin(), next.getEnd());
+                }
                 intervals.set(intervals.size() - 1, current);
             }
         }

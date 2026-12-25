@@ -320,10 +320,10 @@ public class JoinerResynchronizationTest {
         assertReachesTheHead(stale);
     }
 
-    /** Another joining node would count it as held by this one */
+    /** Another joining node would count such a block as held by this one, and take the others for all there are */
     @Test
-    public void servesNoBlockItOnlyHeardOf() {
-        var current = checkpoint();
+    public void servesNoBlocksBeforeItHasAppliedAny() {
+        checkpoint();
         produce(2);
         var head = chain.getLastBlock();
         var block = head.certifiedBlock.toBuilder();
@@ -338,22 +338,24 @@ public class JoinerResynchronizationTest {
             var none = new BloomFilter.ULongBloomFilter(1L, 100, 0.00001);
             var reply = joiner.fetchBlocks(BlockReplication.newBuilder()
                                                            .setBlocksBff(none.toBff())
-                                                           .setFrom(current.height().longValue() + 100)
-                                                           .setTo(current.height().longValue() + 1)
+                                                           .setFrom(head.height().longValue() + 10)
+                                                           .setTo(0)
                                                            .build());
-            if (reply.getBlocksList()
-                     .stream()
-                     .anyMatch(cb -> new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, cb).hash.equals(forged.hash))) {
-                served.set(true);
+            if (joiner.currentHeight() == null) {
+                if (reply.getBlocksCount() > 0) {
+                    served.set(true);
+                }
+                if (!anchorsAsked.isEmpty()) { // the block it joins from is in its store
+                    looked.set(true);
+                }
             }
-            looked.set(true);
         };
         start(forged);
         assertTrue(Utils.waitForCondition(20_000, 10,
                                           () -> joiner.getCurrentState() == Combine.Mercantile.OPERATIONAL),
                    joiner.logState());
-        assertTrue(looked.get(), "asked while it joined");
-        assertFalse(served.get(), "serves a block it only heard of");
+        assertTrue(looked.get(), "asked while it had blocks to apply");
+        assertFalse(served.get(), "serves blocks it has not applied");
         assertTrue(Utils.waitForCondition(10_000, 10, () -> head.height().equals(joiner.currentHeight())),
                    "members: " + head.height() + " joiner: " + joiner.currentHeight());
     }
@@ -381,6 +383,118 @@ public class JoinerResynchronizationTest {
         var joining = new AtomicInteger(12);
         serveBlocks = blocks -> joining.getAndDecrement() > 0 ? Blocks.getDefaultInstance() : blocks;
         assertReachesTheHead(heard);
+    }
+
+    /** Blocks keep coming, some in every round of the election */
+    @Test
+    public void joinsWhileTheChainGrows() throws Exception {
+        joinsWhileTheChainGrows(Integer.MAX_VALUE);
+    }
+
+    @Test
+    public void joinsWhileTheChainGrowsAndIsCollected() throws Exception {
+        joinsWhileTheChainGrows(10);
+    }
+
+    private void joinsWhileTheChainGrows(int period) throws Exception {
+        attempts = null;
+        checkpoint();
+        var heard = produce(3);
+        gossiping.set(true);
+        var stop = new AtomicBoolean();
+        start(heard);
+        var producer = Thread.ofPlatform().start(() -> {
+            for (var made = 1; !stop.get(); made++) {
+                synchronized (this) {
+                    if (made % period == 0) {
+                        checkpoint();
+                    } else {
+                        produce(1);
+                    }
+                }
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        });
+        try {
+            assertTrue(Utils.waitForCondition(15_000, 10,
+                                              () -> joiner.getCurrentState() == Combine.Mercantile.OPERATIONAL),
+                       joiner.logState());
+        } finally {
+            stop.set(true);
+            producer.join();
+        }
+        assertAtTheHead();
+    }
+
+    /** Between the vote and the look above it, the members reach checkpoints beyond what one request looks through */
+    @Test
+    public void joinsAtTheHeadWhenTheMembersLeaveTheCheckpointBehind() {
+        checkpoint();
+        var heard = produce(3);
+        var once = new AtomicBoolean(true);
+        serveBlocks = blocks -> {
+            synchronized (this) {
+                if (once.getAndSet(false)) {
+                    for (var i = 0; i < 3; i++) {
+                        produce(150);
+                        checkpoint();
+                    }
+                    produce(3);
+                }
+            }
+            return blocks;
+        };
+        assertReachesTheHead(heard);
+    }
+
+    /** One member can make up any number of blocks of a view to come, which cannot be told from genuine ones yet */
+    @Test
+    public void aFloodOfForgedBlocksDoesNotStopTheJoiner() {
+        attempts = null;
+        checkpoint();
+        var heard = produce(3);
+        var once = new AtomicBoolean(true);
+        beforeSync = () -> {
+            if (!anchorsAsked.isEmpty() && once.getAndSet(false)) {
+                flood();
+                gossiping.set(true);
+                produce(5);
+            }
+        };
+        start(heard);
+        assertTrue(Utils.waitForCondition(30_000, 10,
+                                          () -> joiner.getCurrentState() == Combine.Mercantile.OPERATIONAL),
+                   joiner.logState());
+        assertAtTheHead();
+        flood();
+        produce(5);
+        assertAtTheHead();
+    }
+
+    private void flood() {
+        var head = chain.getLastBlock();
+        for (var i = 0; i < 2_000; i++) {
+            var block = head.certifiedBlock.toBuilder();
+            block.getBlockBuilder().getHeaderBuilder().setHeight(1_000_000 + i).setLastReconfig(999_999);
+            gossip(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, block.build()));
+        }
+    }
+
+    /** The chain from the checkpoint to the block joined from is longer than the queue for blocks that come by gossip */
+    @Test
+    public void appliesMoreBlocksThanTheQueueHolds() {
+        checkpoint();
+        assertReachesTheHead(produce(1_200));
+    }
+
+    private void assertAtTheHead() {
+        assertTrue(Utils.waitForCondition(10_000, 10,
+                                          () -> chainState.getHead().height().equals(joiner.currentHeight())),
+                   "members: " + chainState.getHead().height() + " joiner: " + joiner.currentHeight());
     }
 
     /** No chain can be followed down from such a block. There can be any number of them */

@@ -41,7 +41,7 @@ public abstract class KeyStateVerifier<D extends Identifier> implements Verifier
 
     protected Optional<Verifier> verifierFor(ULong sequenceNumber) {
         KeyState keyState = getKeyState(sequenceNumber);
-        if (keyState == null) {
+        if (keyState == null || keyState.getKeys().isEmpty()) {
             return Optional.empty();
         }
         return Optional.of(new DefaultVerifier(keyState.getKeys()));

@@ -16,6 +16,8 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author hal.hildebrand
@@ -24,15 +26,21 @@ public class Reckoning implements ReconciliationClient {
     private final ManagedServerChannel                          channel;
     private final ReconciliationGrpc.ReconciliationBlockingStub client;
     private final Member                                        member;
+    private final Duration                                      timeout;
 
-    public Reckoning(ManagedServerChannel channel, Member member, ReconciliationMetrics metrics) {
+    /**
+     * @param timeout how long the member may take to answer a call
+     */
+    public Reckoning(ManagedServerChannel channel, Member member, ReconciliationMetrics metrics, Duration timeout) {
         this.channel = channel;
         this.client = channel.wrap(ReconciliationGrpc.newBlockingStub(channel));
         this.member = member;
+        this.timeout = timeout;
     }
 
-    public static ReconciliationClient getCreate(ManagedServerChannel channel, ReconciliationMetrics metrics) {
-        return new Reckoning(channel, channel.getMember(), metrics);
+    public static ReconciliationClient getCreate(ManagedServerChannel channel, ReconciliationMetrics metrics,
+                                                 Duration timeout) {
+        return new Reckoning(channel, channel.getMember(), metrics, timeout);
     }
 
     public static ReconciliationClient getLocalLoopback(ReconciliationService service, SigningMember member) {
@@ -71,11 +79,11 @@ public class Reckoning implements ReconciliationClient {
 
     @Override
     public Update reconcile(Intervals intervals) {
-        return client.reconcile(intervals);
+        return client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).reconcile(intervals);
     }
 
     @Override
     public void update(Updating updating) {
-        client.update(updating);
+        client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).update(updating);
     }
 }

@@ -17,6 +17,7 @@ import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.KeyConfigurationDigester;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
@@ -90,6 +91,80 @@ public class WeightedThresholdTest {
             var event = inception(threshold, 3);
             assertThrows(InvalidKeyEventException.class, () -> new MemKERL(DigestAlgorithm.DEFAULT).append(event));
         }
+    }
+
+    @Test
+    public void aThresholdThatNeedsNoSignatureIsRefused() {
+        var event = inception(SigningThreshold.unweighted(0), 1);
+        assertThrows(InvalidKeyEventException.class, () -> new MemKERL(DigestAlgorithm.DEFAULT).append(event));
+    }
+
+    @Test
+    public void aRepeatedKeyIsRefused() {
+        var key = keys.getFirst();
+        var specification = IdentifierSpecification.newBuilder()
+                                                   .setKeys(List.of(key.getPublic(), key.getPublic()))
+                                                   .setNextKeys(List.of(key.getPublic()))
+                                                   .setSigningThreshold(SigningThreshold.unweighted(2))
+                                                   .setSigner(new Signer.SignerImpl(
+                                                   List.of(key.getPrivate(), key.getPrivate()), ULong.MIN))
+                                                   .build();
+        var event = new ProtobufEventFactory().inception(Identifier.NONE, specification);
+        assertThrows(InvalidKeyEventException.class, () -> new MemKERL(DigestAlgorithm.DEFAULT).append(event));
+    }
+
+    @Test
+    public void theNextThresholdIsForTheNextKeys() {
+        var one = List.of(keys.getFirst().getPublic());
+        var three = keys.stream().map(KeyPair::getPublic).toList();
+        var threshold = weighted("1/2", "1/2", "1/2");
+        // one key now, three next
+        IdentifierSpecification.newBuilder()
+                               .setKeys(one)
+                               .setNextKeys(three)
+                               .setNextSigningThreshold(threshold)
+                               .setSigner(signer(1))
+                               .build();
+        // three keys now, one next
+        assertThrows(IllegalArgumentException.class, () -> IdentifierSpecification.newBuilder()
+                                                                                  .setKeys(three)
+                                                                                  .setNextKeys(one)
+                                                                                  .setNextSigningThreshold(threshold)
+                                                                                  .setSigner(signer(3))
+                                                                                  .build());
+        assertThrows(IllegalArgumentException.class, () -> IdentifierSpecification.newBuilder()
+                                                                                  .setKeys(three)
+                                                                                  .setNextKeys(one)
+                                                                                  .setNextSigningThreshold(2)
+                                                                                  .setSigner(signer(3))
+                                                                                  .build());
+    }
+
+    /** One key is rotated to three, which have to sign the next event as their threshold says */
+    @Test
+    public void aRotationTakesAThresholdForMoreKeys() {
+        var first = keys.getFirst();
+        var three = keys.stream().map(KeyPair::getPublic).toList();
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var state = kerl.append(new ProtobufEventFactory().inception(Identifier.NONE, IdentifierSpecification.newBuilder()
+            .setKeys(List.of(first.getPublic()))
+            .setNextKeys(List.of(first.getPublic()))
+            .setSigner(signer(1))
+            .build()));
+        var rotation = RotationSpecification.newBuilder()
+                                            .setSigningThreshold(SigningThreshold.unweighted(1))
+                                            .setIdentifier(state.getIdentifier())
+                                            .setDigestAlgorithm(DigestAlgorithm.DEFAULT)
+                                            .setCurrentCoords(state.getCoordinates())
+                                            .setCurrentDigest(state.getDigest())
+                                            .setKey(first.getPublic())
+                                            .setNextKeys(three)
+                                            .setNextSigningThreshold(weighted("1/2", "1/2", "1/2"))
+                                            .setSigner(signer(1));
+        assertNotNull(kerl.append(new ProtobufEventFactory().rotation(rotation.build(), false)));
+
+        var fewer = rotation.clone().setNextKeys(three.subList(0, 2));
+        assertThrows(IllegalArgumentException.class, fewer::build);
     }
 
     @Test

@@ -135,17 +135,7 @@ public class ServerConnectionCache {
             // thread executor. The actual factory.connectTo() runs asynchronously
             // AFTER the lock is released.
             future = connecting.computeIfAbsent(to,
-                                                target_ -> CompletableFuture.supplyAsync(() -> {
-                                                    log.debug("Establishing connection to: {} on: {}", to.getId(),
-                                                              member);
-                                                    try {
-                                                        return factory.connectTo(to);
-                                                    } catch (Throwable t) {
-                                                        log.error("Cannot connect to: {} on: {}", to.getId(), member,
-                                                                  t);
-                                                        return null;
-                                                    }
-                                                }, connectionExecutor));
+                                                target_ -> connect(to));
         } finally {
             lock.unlock();
         }
@@ -203,6 +193,11 @@ public class ServerConnectionCache {
         // share the same future and wake up in sequence.
         lock.lock();
         try {
+            if (!open.get()) {
+                // Closed while we waited: nothing would ever close a channel cached now
+                channel.shutdown();
+                return null;
+            }
             // Double-check: while we waited, another waiter may have already
             // registered this connection.
             var existing = cache.get(to);
@@ -225,24 +220,50 @@ public class ServerConnectionCache {
                 return new ManagedServerChannel(context, existing, credentials);
             }
 
-            // We are the first thread to register this connection.
-            var conn = new ReleasableManagedChannel(to, channel, member);
-            cache.put(to, conn);
-            conn.incrementBorrow();
-            connecting.remove(to); // Cleanup pending entry
+            // We are the first thread to register this connection, unless another waiter on this attempt cached the
+            // channel and it has since been closed. Such a channel is not cached again.
+            if (!channel.isShutdown()) {
+                var conn = new ReleasableManagedChannel(to, channel, member);
+                cache.put(to, conn);
+                conn.incrementBorrow();
+                connecting.remove(to); // Cleanup pending entry
 
-            if (metrics != null) {
-                metrics.incrementCreateConnection();
-                metrics.incrementOpenConnections();
-                metrics.recordBorrow();
+                if (metrics != null) {
+                    metrics.incrementCreateConnection();
+                    metrics.incrementOpenConnections();
+                    metrics.recordBorrow();
+                }
+                circuitBreaker.recordSuccess(to);
+
+                log.debug("New connection cached for: {} on: {}", to.getId(), member);
+                return new ManagedServerChannel(context, conn, credentials);
             }
-            circuitBreaker.recordSuccess(to);
-
-            log.debug("New connection cached for: {} on: {}", to.getId(), member);
-            return new ManagedServerChannel(context, conn, credentials);
+            connecting.remove(to, future);
         } finally {
             lock.unlock();
         }
+        return borrow(context, to); // Connect afresh, without the lock
+    }
+
+    /**
+     * Start to connect to the member. A channel that arrives after the attempt has timed out, or was cancelled, belongs
+     * to nobody and is shut down.
+     */
+    private CompletableFuture<ManagedChannel> connect(Member to) {
+        var attempt = new CompletableFuture<ManagedChannel>();
+        connectionExecutor.execute(() -> {
+            log.debug("Establishing connection to: {} on: {}", to.getId(), member);
+            ManagedChannel channel = null;
+            try {
+                channel = factory.connectTo(to);
+            } catch (Throwable t) {
+                log.error("Cannot connect to: {} on: {}", to.getId(), member, t);
+            }
+            if (!attempt.complete(channel) && channel != null) {
+                channel.shutdown();
+            }
+        });
+        return attempt;
     }
 
     /**

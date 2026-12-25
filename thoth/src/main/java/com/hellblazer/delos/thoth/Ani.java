@@ -58,7 +58,11 @@ public class Ani {
             public boolean validate(Identifier identifier) {
                 log.trace("Validating identifier: {} on: {}", identifier, member);
                 var ks = kerl.getKeyState(identifier);
-                var ke = kerl.getKeyEvent(ks.getLastEstablishmentEvent());
+                var ke = ks == null ? null : kerl.getKeyEvent(ks.getLastEstablishmentEvent());
+                if (ke == null) {
+                    log.info("Validating identifier: {}: not found on: {}", identifier, member);
+                    return false;
+                }
                 var result = Ani.this.validateKerl(ke, timeout);
                 log.info("Validating identifier: {}:{} on: {}", identifier, result, member);
                 return result;
@@ -100,6 +104,10 @@ public class Ani {
     private boolean performKerlValidation(EventCoordinates coord, Duration timeout) {
         var event = kerl.getKeyEvent(coord);
         var ksa = kerl.getKeyStateWithAttachments(coord);
+        if (event == null || ksa == null || ksa.state() == null) {
+            log.info("Kerl validation: {} not found on: {}", coord, member);
+            return false;
+        }
         return kerlValidate(timeout, ksa, event);
     }
 

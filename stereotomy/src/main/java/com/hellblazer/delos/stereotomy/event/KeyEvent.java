@@ -45,8 +45,18 @@ public interface KeyEvent {
 
     ULong getSequenceNumber();
 
+    /**
+     * @return the bytes that the authentication of this event signs. They hold everything the event decides. The rest
+     * of the encoded event can be changed by anyone who passes it on.
+     */
+    byte[] getSignedBytes();
+
     Version getVersion();
 
+    /**
+     * The digest that later events and seals name this event by. It covers the signed bytes only, so that every copy of
+     * an event has the same digest, however it is encoded.
+     */
     Digest hash(DigestAlgorithm digest);
 
     void setEventOf(Builder builder);

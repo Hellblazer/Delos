@@ -163,11 +163,12 @@ public class ViewListenerTest {
 
     @Test
     public void stopDuringBootstrapLeavesViewIdAndListenersAlone() throws Exception {
+        var atStop = new ArrayList<Digest>();
+        var late = new AtomicInteger();
         for (var i = 0; i < 50; i++) {
             create(1);
             var view = views.getLast();
             var stopped = new AtomicBoolean();
-            var late = new AtomicInteger();
             view.register("test", viewChange -> {
                 if (stopped.get()) {
                     late.incrementAndGet();
@@ -177,13 +178,12 @@ public class ViewListenerTest {
             view.start(joined, GOSSIP, Collections.emptyList());
             view.stop();
             stopped.set(true);
-            var atStop = view.getCurrentViewId();
-
-            joined.get(60, TimeUnit.SECONDS); // the bootstrap that stop() overtook has now finished
-
-            assertEquals(atStop, view.getCurrentViewId(), "iteration " + i);
-            assertEquals(0, late.get(), "iteration " + i);
+            atStop.add(view.getCurrentViewId());
+            assertTrue(joined.isDone(), "whoever waits for the join is told, iteration " + i);
         }
+        Thread.sleep(1_000); // the bootstraps that stop() overtook finish
+        assertEquals(atStop, views.stream().map(View::getCurrentViewId).toList());
+        assertEquals(0, late.get());
     }
 
     @Test

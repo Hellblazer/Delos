@@ -68,8 +68,8 @@ import static com.hellblazer.delos.utils.Utils.b64;
  * @author hal.hildebrand
  */
 abstract public class UniKERL implements DigestKERL {
-    public static final String DIGEST_NONE_ENCODED = b64(Digest.NONE.getBytes());
 
+    public static final String DIGEST_NONE_ENCODED = b64(Digest.NONE.getBytes());
     private static final Logger            log = LoggerFactory.getLogger(UniKERL.class);
     protected final      DigestAlgorithm   digestAlgorithm;
     protected final      DSLContext        dsl;
@@ -145,6 +145,23 @@ abstract public class UniKERL implements DigestKERL {
                  attachment.attachments().endorsements().size(), coordinates);
     }
 
+    public static void register(DSLContext context, String identBytes) {
+        try {
+            context.mergeInto(IDENTIFIER)
+                   .using(context.selectOne())
+                   .on(IDENTIFIER.PREFIX.eq(identBytes))
+                   .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
+                   .values(identBytes)
+                   .execute();
+        } catch (DataAccessException e) {
+            if (e.getCause() instanceof JdbcSQLIntegrityConstraintViolationException icv) {
+                log.trace("Constraint violation ignored: {}", icv.toString());
+            } else {
+                throw e;
+            }
+        }
+    }
+
     public static void append(DSLContext context, KeyEvent event, KeyState newState, DigestAlgorithm digestAlgorithm) {
         assert newState != null;
         final EventCoordinates prevCoords = event.getPrevious();
@@ -163,26 +180,8 @@ abstract public class UniKERL implements DigestKERL {
             throw new IllegalArgumentException(
             "Cannot find previous coordinates: " + prevCoords + " for inserted event");
         }
-        final var prevDigest = context.select(EVENT.DIGEST)
-                                      .from(EVENT)
-                                      .where(EVENT.COORDINATES.eq(prev.value1()))
-                                      .fetchOne();
-
         final var identBytes = b64(event.getIdentifier().toIdent());
-        try {
-            context.mergeInto(IDENTIFIER)
-                   .using(context.selectOne())
-                   .on(IDENTIFIER.PREFIX.eq(identBytes))
-                   .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
-                   .values(identBytes)
-                   .execute();
-        } catch (DataAccessException e) {
-            if (e.getCause() instanceof JdbcSQLIntegrityConstraintViolationException icv) {
-                log.trace("Constraint violation ignored: {}", icv.toString());
-            } else {
-                throw e;
-            }
-        }
+        register(context, identBytes);
 
         var identifierId = context.select(IDENTIFIER.ID)
                                   .from(IDENTIFIER)
@@ -191,7 +190,8 @@ abstract public class UniKERL implements DigestKERL {
         long id;
         try {
             id = context.insertInto(COORDINATES)
-                        .set(COORDINATES.DIGEST, prevDigest == null ? DIGEST_NONE_ENCODED : prevDigest.value1())
+                        // as the event names it: a rotation may retire a conflicting event with the same coordinates
+                        .set(COORDINATES.DIGEST, b64(event.getCoordinates().getDigest().getBytes()))
                         .set(COORDINATES.IDENTIFIER,
                              context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(identBytes)))
                         .set(COORDINATES.ILK, event.getIlk())

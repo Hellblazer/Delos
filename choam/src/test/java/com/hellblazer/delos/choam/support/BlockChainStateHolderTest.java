@@ -144,37 +144,35 @@ public class BlockChainStateHolderTest {
         assertEquals(100, holder.getPendingSize(), "Size should remain at capacity");
     }
 
-    /** A node which has applied nothing takes its anchor from the queue: the newest blocks are the ones to keep */
+    /** The lowest blocks are needed next, and anyone can make up a high one */
     @Test
-    public void testAJoiningNodeKeepsTheNewestBlocks() {
-        holder.setHead(new HashedCertifiedBlock.NullBlock(DigestAlgorithm.DEFAULT));
+    public void testTheHighestBlockMakesRoom() {
         for (int i = 0; i < 100; i++) {
-            assertTrue(holder.addPending(createBlock(i)));
+            assertTrue(holder.addPending(createBlock(1000 + i)));
         }
 
-        assertTrue(holder.addPending(createBlock(100)), "the newest block is kept");
+        assertTrue(holder.addPending(createBlock(51)), "the highest makes room");
         assertEquals(100, holder.getPendingSize());
-        assertEquals(ULong.valueOf(1), holder.pollPending().height(), "the oldest made room");
-        assertTrue(holder.addPending(createBlock(101)));
-        assertFalse(holder.addPending(createBlock(0)), "an older block does not displace a newer one");
+        assertFalse(holder.addPending(createBlock(1099)), "the highest was given up");
+        assertEquals(ULong.valueOf(51), holder.pollPending().height());
     }
 
-    /** A node which is applying blocks needs the lowest it holds: only blocks it already has make room */
+    /** Blocks this node has, or is about to join from, are given up before any other */
     @Test
-    public void testAFollowingNodeDropsOnlyBlocksItHas() {
-        holder.setHead(createBlock(50));
+    public void testBlocksItHasMakeRoomFirst() {
+        holder.joiningFrom(ULong.valueOf(50));
         for (int i = 1; i <= 100; i++) {
             assertTrue(holder.addPending(createBlock(i)));
         }
-
-        assertTrue(holder.addPending(createBlock(101)), "blocks at or below the head make room");
+        assertTrue(holder.addPending(createBlock(101)), "blocks at or below the one it joins from make room");
         assertEquals(51, holder.getPendingSize());
-        assertEquals(ULong.valueOf(51), holder.pollPending().height());
-        holder.addPending(createBlock(51));
+
+        holder.setHead(createBlock(80));
         for (int i = 102; holder.getPendingSize() < 100; i++) {
             holder.addPending(createBlock(i));
         }
-        assertFalse(holder.addPending(createBlock(1000)), "nothing it has is left to drop");
+        assertTrue(holder.addPending(createBlock(1000)), "blocks at or below the head make room");
+        assertEquals(ULong.valueOf(81), holder.pollPending().height());
     }
 
     /**

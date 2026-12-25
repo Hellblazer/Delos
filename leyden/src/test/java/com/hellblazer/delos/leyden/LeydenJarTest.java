@@ -13,7 +13,9 @@ import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.leyden.comm.binding.BinderService;
 import com.hellblazer.delos.leyden.proto.Binding;
 import com.hellblazer.delos.leyden.proto.Bound;
 import com.hellblazer.delos.leyden.proto.Key;
@@ -58,6 +60,7 @@ public class LeydenJarTest {
     private final        AtomicInteger                     released = new AtomicInteger();
     /** The members that were asked to remove a binding */
     private final        Set<Member>                       unbound  = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private              Duration                          retention = Duration.ofMinutes(10);
 
     @AfterEach
     public void after() {
@@ -128,6 +131,334 @@ public class LeydenJarTest {
             var holders = context.bftSubset(DigestAlgorithm.DEFAULT.digest(key.getKey()));
             assertTrue(holders.containsAll(unbound), "key: " + i + " asked a member that does not hold it");
         }
+    }
+
+    @Test
+    public void operationsOnAJarThatIsNotRunningFail() {
+        routers.values().forEach(r -> r.start());
+        var jar = dhts.firstEntry().getValue();
+        assertNotRunning(jar);
+        jar.start(Duration.ofDays(1));
+        jar.stop();
+        assertNotRunning(jar);
+    }
+
+    @Test
+    public void operationsThatNobodyAnswersTimeOut() {
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofDays(1)));
+        var release = new CountDownLatch(1);
+        validator = stalling(new CountDownLatch(1), release);
+        var jar = dhts.firstEntry().getValue();
+        var key = key("unanswered");
+        try {
+            // the operation timeout of the jar is 5 seconds
+            assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+                assertThrows(NoSuchElementException.class, () -> jar.bind(binding(key, "v")));
+                assertThrows(NoSuchElementException.class, () -> jar.get(key));
+                assertThrows(NoSuchElementException.class, () -> jar.unbind(key));
+            });
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    public void interruptedOperationsDoNotReturnAsIfTheyHadSucceeded() throws Exception {
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofDays(1)));
+        var jar = dhts.firstEntry().getValue();
+        var key = key("interrupted");
+        List<Runnable> operations = List.of(() -> jar.bind(binding(key, "v")), () -> jar.get(key),
+                                            () -> jar.unbind(key));
+        for (var operation : operations) {
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            validator = stalling(entered, release);
+            var thrown = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            var interrupted = new java.util.concurrent.atomic.AtomicBoolean();
+            var caller = Thread.ofPlatform().start(() -> {
+                try {
+                    operation.run();
+                } catch (Throwable t) {
+                    thrown.set(t);
+                }
+                interrupted.set(Thread.currentThread().isInterrupted());
+            });
+            try {
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                caller.interrupt();
+                assertTrue(caller.join(Duration.ofSeconds(10)));
+                assertInstanceOf(java.util.concurrent.CancellationException.class, thrown.get());
+                assertTrue(interrupted.get(), "the interrupt status of the caller was lost");
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    /**
+     * An unbind that succeeds leaves the value with no member that bind() gave it to
+     */
+    @Test
+    public void unbindRemovesFromEveryHolder() {
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofDays(1)));
+        var jar = dhts.firstEntry().getValue();
+        for (int i = 0; i < 5; i++) {
+            var key = key("removed-" + i);
+            var holders = holders(key);
+            jar.bind(binding(key, "v"));
+            assertTrue(Utils.waitForCondition(5_000, () -> holders.stream().allMatch(m -> holds(m, key))));
+            jar.unbind(key);
+            assertTrue(Utils.waitForCondition(5_000, () -> holders.stream().noneMatch(m -> holds(m, key))),
+                       "key " + i + " is still held after the unbind");
+        }
+    }
+
+    /**
+     * A member does not take back what it was told to remove, however many other members still offer it
+     */
+    @Test
+    public void aRemovedBindingIsNotTakenBackFromOtherMembers() throws Exception {
+        var key = key("kept elsewhere");
+        var holders = holders(key);
+        var remover = holders.getFirst();
+        var jar = dhts.get(remover);
+        var binding = binding(key, "v");
+        var borders = (BinderService) field(jar, "borders");
+        borders.bind(binding, holders.get(1).getId());
+        borders.unbind(key, holders.get(1).getId());
+
+        replicate(jar, binding.getBound(), holders.get(1));
+        replicate(jar, binding.getBound(), holders.get(2));
+
+        assertFalse(holds(remover, key), "a removed binding came back through reconciliation");
+    }
+
+    /**
+     * unbind() reaches the members that bind() chose, so no other member takes a binding from reconciliation
+     */
+    @Test
+    public void onlyHoldersTakeABindingFromReconciliation() throws Exception {
+        var key = key("replicated");
+        var bound = binding(key, "v").getBound();
+        var holders = holders(key);
+        var other = dhts.keySet().stream().filter(m -> !holders.contains(m)).findFirst().orElseThrow();
+
+        replicate(dhts.get(other), bound, holders.get(0));
+        replicate(dhts.get(other), bound, holders.get(1));
+        assertFalse(holds(other, key), "a member that does not hold the key took it");
+
+        replicate(dhts.get(holders.get(2)), bound, holders.get(0));
+        replicate(dhts.get(holders.get(2)), bound, holders.get(1));
+        assertTrue(holds(holders.get(2), key), "a member that holds the key did not take it");
+    }
+
+    /** However many other members offer a binding, only those that hold the key are counted */
+    @Test
+    public void onlyWhatHoldersSayCounts() throws Exception {
+        var key = key("offered");
+        var bound = binding(key, "v").getBound();
+        var holders = holders(key);
+        for (var other : dhts.keySet()) {
+            if (!holders.contains(other)) {
+                replicate(dhts.get(holders.getFirst()), bound, other);
+            }
+        }
+        replicate(dhts.get(holders.getFirst()), bound, holders.get(1));
+        assertFalse(holds(holders.getFirst(), key));
+    }
+
+    /**
+     * A report of an earlier value, counted before a newer one arrived, is not half of the agreement to restore it
+     */
+    @Test
+    public void aNewerValueDropsWhatWasCountedForAnEarlierOne() throws Exception {
+        for (var replicated : List.of(false, true)) {
+            var key = key("changed-" + replicated);
+            var earlier = binding(key, "earlier").getBound();
+            var newer = binding(key, "newer");
+            var holders = holders(key);
+            var jar = dhts.get(holders.getFirst());
+            replicate(jar, earlier, holders.get(1));
+            if (replicated) {
+                replicate(jar, newer.getBound(), holders.get(1));
+                replicate(jar, newer.getBound(), holders.get(2));
+            } else {
+                ((BinderService) field(jar, "borders")).bind(newer, holders.getFirst().getId());
+            }
+            replicate(jar, earlier, holders.get(2));
+            assertEquals(newer.getBound(),
+                         ((Map<?, ?>) field(jar, "bottled")).get(DigestAlgorithm.DEFAULT.digest(key.getKey())));
+        }
+    }
+
+    /**
+     * A holder that a binding did not reach gets it from the others, and gets only what it holds and lacks
+     */
+    @Test
+    public void aHolderIsGivenTheBindingsItLacks() throws Exception {
+        var missed = new HashMap<Key, Member>();
+        for (int i = 0; i < 20; i++) {
+            var key = key("missed-" + i);
+            var holders = holders(key);
+            missed.put(key, holders.getFirst());
+            for (var holder : holders.subList(1, holders.size())) {
+                ((BinderService) field(dhts.get(holder), "borders")).bind(binding(key, "v"), holder.getId());
+            }
+        }
+        var before = missed.entrySet().stream().filter(e -> holds(e.getValue(), e.getKey())).count();
+        assertEquals(0, before);
+
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofMillis(5)));
+
+        assertTrue(Utils.waitForCondition(30_000, () -> missed.entrySet()
+                                                              .stream()
+                                                              .allMatch(e -> holds(e.getValue(), e.getKey()))),
+                   () -> "not replicated: " + missed.entrySet()
+                                                    .stream()
+                                                    .filter(e -> !holds(e.getValue(), e.getKey()))
+                                                    .count());
+        for (var key : missed.keySet()) {
+            var holders = holders(key);
+            dhts.keySet().stream().filter(m -> !holders.contains(m)).forEach(m -> assertFalse(holds(m, key)));
+        }
+    }
+
+    /** One member that accepts calls and never answers does not keep the others from repairing and changing bindings */
+    @Test
+    public void aSilentMemberDoesNotStopTheOthers() throws Exception {
+        var silent = dhts.lastKey();
+        var release = new CountDownLatch(1);
+        var held = new CountDownLatch(1);
+        var lock = field(dhts.get(silent), "mvMapLock");
+        var holder = Thread.ofPlatform().daemon().start(() -> {
+            synchronized (lock) {
+                held.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        try {
+            assertTrue(held.await(10, TimeUnit.SECONDS));
+            routers.values().forEach(r -> r.start());
+            dhts.values().forEach(lj -> lj.start(Duration.ofMillis(5)));
+
+            var missed = new HashMap<Key, Member>();
+            for (int i = 0; missed.size() < 4; i++) {
+                var key = key("late-" + i);
+                var holders = holders(key);
+                if (!holders.contains(silent)) {
+                    for (var other : holders.subList(1, holders.size())) {
+                        ((BinderService) field(dhts.get(other), "borders")).bind(binding(key, "v"), other.getId());
+                    }
+                    missed.put(key, holders.getFirst());
+                }
+            }
+            assertTrue(Utils.waitForCondition(60_000, () -> missed.entrySet()
+                                                                  .stream()
+                                                                  .allMatch(e -> holds(e.getValue(), e.getKey()))));
+
+            var jar = dhts.firstEntry().getValue();
+            for (int i = 0, changed = 0; changed < 4; i++) {
+                var key = key("changed-" + i);
+                var holders = holders(key);
+                if (holders.contains(silent)) {
+                    changed++;
+                    jar.bind(binding(key, "v"));
+                    jar.unbind(key);
+                    assertTrue(holders.stream().filter(m -> !silent.equals(m)).noneMatch(m -> holds(m, key)));
+                }
+            }
+        } finally {
+            release.countDown();
+            holder.join(10_000);
+        }
+    }
+
+    @Test
+    public void onlyValidBindingsAreTakenFromReconciliation() throws Exception {
+        var accepts = validator;
+        var key = key("not valid");
+        validator = new LeydenJar.OpValidator() {
+            @Override
+            public boolean validateBind(Bound bound) {
+                return false;
+            }
+
+            @Override
+            public boolean validateGet(byte[] k) {
+                return accepts.validateGet(k);
+            }
+
+            @Override
+            public boolean validateUnbind(byte[] k) {
+                return accepts.validateUnbind(k);
+            }
+        };
+        var holders = holders(key);
+        var bound = binding(key, "v").getBound();
+        for (var from : holders.subList(1, holders.size())) {
+            replicate(dhts.get(holders.getFirst()), bound, from);
+        }
+        assertFalse(holds(holders.getFirst(), key));
+    }
+
+    /**
+     * What was counted towards a replicated binding before its removal does not count after it
+     */
+    @Test
+    public void replicasSeenBeforeARemovalDoNotCountAfterIt() throws Exception {
+        rebuild(Duration.ofMillis(1));
+        var key = key("counted");
+        var bound = binding(key, "v").getBound();
+        var holders = holders(key);
+        var holder = holders.getFirst();
+        var jar = dhts.get(holder);
+        replicate(jar, bound, holders.get(1));
+        ((BinderService) field(jar, "borders")).unbind(key, holders.get(1).getId());
+        Thread.sleep(20); // the record of the removal lapses, so only what was counted remains
+        replicate(jar, bound, holders.get(2));
+        assertFalse(holds(holder, key));
+
+        replicate(jar, bound, holders.get(1));
+        assertTrue(holds(holder, key), "once the record lapses a majority binds the key again");
+    }
+
+    @Test
+    public void aRemovedKeyCanBeBoundAgain() {
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofMillis(10)));
+        var jar = dhts.firstEntry().getValue();
+        var key = key("again");
+        var holders = holders(key);
+        jar.bind(binding(key, "first"));
+        jar.unbind(key);
+        jar.bind(binding(key, "second"));
+        assertEquals(ByteString.copyFromUtf8("second"), jar.get(key).getValue());
+        assertTrue(Utils.waitForCondition(5_000, () -> holders.stream().allMatch(m -> holds(m, key))));
+    }
+
+    @Test
+    public void recordsOfRemovalsLapse() throws Exception {
+        rebuild(Duration.ofMillis(500));
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofMillis(10)));
+        var jar = dhts.firstEntry().getValue();
+        for (int i = 0; i < 10; i++) {
+            jar.unbind(key("lapses-" + i));
+        }
+        assertTrue(dhts.values().stream().anyMatch(lj -> !((Map<?, ?>) field(lj, "tombstones")).isEmpty()),
+                   "no removal was recorded");
+        assertTrue(Utils.waitForCondition(10_000, () -> dhts.values()
+                                                             .stream()
+                                                             .allMatch(lj -> ((Map<?, ?>) field(lj,
+                                                                                                "tombstones")).isEmpty())));
     }
 
     @Test
@@ -408,6 +739,91 @@ public class LeydenJarTest {
         jar.stop();
     }
 
+    private void assertNotRunning(LeydenJar jar) {
+        var key = key("not running");
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            assertThrows(IllegalStateException.class, () -> jar.bind(binding(key, "v")));
+            assertThrows(IllegalStateException.class, () -> jar.get(key));
+            assertThrows(IllegalStateException.class, () -> jar.unbind(key));
+        });
+    }
+
+    private static Binding binding(Key key, String value) {
+        return Binding.newBuilder()
+                      .setBound(Bound.newBuilder().setKey(key.getKey()).setValue(ByteString.copyFromUtf8(value)))
+                      .build();
+    }
+
+    private static Object field(Object target, String name) {
+        try {
+            var field = LeydenJar.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(target);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Key key(String name) {
+        return Key.newBuilder().setKey(ByteString.copyFromUtf8(name)).build();
+    }
+
+    /** The members that bind() gives the key to */
+    private List<Member> holders(Key key) {
+        return new ArrayList<>(context.bftSubset(DigestAlgorithm.DEFAULT.digest(key.getKey())));
+    }
+
+    private boolean holds(Member member, Key key) {
+        return ((Map<?, ?>) field(dhts.get(member), "bottled")).containsKey(
+        DigestAlgorithm.DEFAULT.digest(key.getKey()));
+    }
+
+    /** Hand the jar a binding as reconciliation with the other member would */
+    private void replicate(LeydenJar jar, Bound bound, Member from) throws Exception {
+        var update = LeydenJar.class.getDeclaredMethod("update", List.class,
+                                                       Digest.class);
+        update.setAccessible(true);
+        update.invoke(jar, List.of(bound), from.getId());
+    }
+
+    private void rebuild(Duration tombstoneRetention) {
+        after();
+        retention = tombstoneRetention;
+        prefix = UUID.randomUUID().toString();
+        var members = context.allMembers().map(m -> (SigningMember) m).toList();
+        members.forEach(m -> instantiate(m, context));
+    }
+
+    /** A validator that does not answer until released */
+    private static LeydenJar.OpValidator stalling(CountDownLatch entered, CountDownLatch release) {
+        return new LeydenJar.OpValidator() {
+            private boolean stall() {
+                entered.countDown();
+                try {
+                    release.await(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return true;
+            }
+
+            @Override
+            public boolean validateBind(Bound bound) {
+                return stall();
+            }
+
+            @Override
+            public boolean validateGet(byte[] key) {
+                return stall();
+            }
+
+            @Override
+            public boolean validateUnbind(byte[] key) {
+                return stall();
+            }
+        };
+    }
+
     protected void instantiate(SigningMember member, Context<Member> context) {
         final var url = String.format("jdbc:h2:mem:%s-%s;DB_CLOSE_ON_EXIT=FALSE", member.getId(), prefix);
         JdbcConnectionPool connectionPool = JdbcConnectionPool.create(url, "", "");
@@ -418,7 +834,7 @@ public class LeydenJarTest {
         routers.put(member, router);
         dhts.put(member,
                  new LeydenJar(recording(member), Duration.ofSeconds(5), member, context, Duration.ofMillis(10), router, 0.0125,
-                               DigestAlgorithm.DEFAULT, new MVStore.Builder().open(), null, null));
+                               DigestAlgorithm.DEFAULT, new MVStore.Builder().open(), null, null, retention));
     }
 
     private LeydenJar.OpValidator recording(Member member) {

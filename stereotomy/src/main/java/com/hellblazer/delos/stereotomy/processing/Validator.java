@@ -10,6 +10,7 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
+import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KEL;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.*;
@@ -82,6 +83,8 @@ public interface Validator {
             if (event instanceof InceptionEvent icp) {
                 validate(icp.getSequenceNumber().equals(ULong.valueOf(0)),
                          "inception events must have a sequence number of 0");
+                // no signature covers it, and a log follows it to the events before this one
+                validate(EventCoordinates.NONE.equals(icp.getPrevious()), "inception events have no previous event");
                 validateIdentifier(icp);
                 validateInceptionWitnesses(icp);
             } else if (event instanceof RotationEvent rot) {
@@ -115,6 +118,8 @@ public interface Validator {
             if (event instanceof DelegatedInceptionEvent dee) {
                 validate(dee.getDelegatingPrefix() != null,
                          "delegated establishment event must contain referenced delegating identifier");
+                validate(!(dee.getIdentifier() instanceof BasicIdentifier),
+                         "a delegated identifier must be derived from the inception statement that names its delegator");
             }
         } else if (event instanceof InteractionEvent ixn) {
             validate(ixn.getSequenceNumber().compareTo(ULong.valueOf(0)) > 0,
@@ -175,8 +180,11 @@ public interface Validator {
 
     private void validateKeyConfiguration(EstablishmentEvent ee) {
         validate(!ee.getKeys().isEmpty(), "establishment events must have at least one key");
+        validate(distinct(ee.getKeys()), "establishment events must not repeat a key");
 
         if (ee.getSigningThreshold() instanceof SigningThreshold.Unweighted) {
+            validate(((SigningThreshold.Unweighted) ee.getSigningThreshold()).getThreshold() > 0,
+                     "unweighted signing threshold must be greater than 0");
             validate(ee.getKeys().size() >= ((SigningThreshold.Unweighted) ee.getSigningThreshold()).getThreshold(),
                      "unweighted signing threshold must be less than or equals to the number of keys");
         } else if (ee.getSigningThreshold() instanceof SigningThreshold.Weighted weightedThreshold) {

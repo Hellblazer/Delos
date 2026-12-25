@@ -15,6 +15,7 @@ import org.joou.ULong;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.PublicKey;
@@ -94,15 +95,22 @@ public class JohnHancock {
         return true;
     }
 
-    public Filtered filter(SigningThreshold threshold, Map<Integer, PublicKey> keys, InputStream message) {
+    /** The signature without those that do not verify, which are left empty so that the others keep their positions */
+    public Filtered filter(SigningThreshold threshold, Map<Integer, PublicKey> keys, InputStream input) {
+        byte[] message;
+        try {
+            message = input.readAllBytes(); // every signature is over the whole message
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read the message", e);
+        }
         var verifiedSignatures = new ArrayList<Integer>();
-        byte[][] filtered = new byte[bytes.length][];
+        byte[][] filtered = new byte[bytes.length][0];
         var keyIndex = 0;
         for (byte[] signature : bytes) {
             var publicKey = keys.get(keyIndex);
             if (publicKey != null) {
                 var ops = SignatureAlgorithm.lookup(publicKey);
-                if (ops.verify(publicKey, signature, message)) {
+                if (ops.verify(publicKey, signature, new ByteArrayInputStream(message))) {
                     verifiedSignatures.add(keyIndex);
                     filtered[keyIndex] = signature;
                 }

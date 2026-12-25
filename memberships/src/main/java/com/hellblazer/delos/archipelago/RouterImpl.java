@@ -278,9 +278,12 @@ public class RouterImpl implements Router {
             routing.unbind(context);
         }
 
+        /**
+         * Serve the context with the service. Without a validator the router's own applies.
+         */
         public void register(Digest context, Service service,
                              Predicate<FernetServerInterceptor.HashedToken> validator) {
-            routing.bind(context, service, validator);
+            routing.bind(context, service, validator == null ? RouterImpl.this.validator : validator);
         }
     }
 }

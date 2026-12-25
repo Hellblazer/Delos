@@ -133,13 +133,13 @@ public class NotarizationMajorityTest {
 
     private void enroll(List<ControlledIdentifierMember> validators) {
         var kerl = client.kerl();
-        var event = ((InceptionEvent) ProtobufEventFactory.from(kerl.getEvents(0)).event()).toKeyEvent_();
+        var event = (InceptionEvent) ProtobufEventFactory.from(kerl.getEvents(0)).event();
         var validations = Validations.newBuilder();
         for (var validator : validators) {
             validations.addValidations(Validation_.newBuilder()
                                                   .setValidator(
                                                   validator.getIdentifier().getCoordinates().toEventCoords())
-                                                  .setSignature(validator.sign(event.toByteString()).toSig()));
+                                                  .setSignature(validator.sign(event.getSignedBytes()).toSig()));
         }
         endorsement.enroll(Notarization.newBuilder().setKerl(kerl).setValidations(validations).build(),
                            Duration.ofSeconds(10));

@@ -49,7 +49,9 @@ public class AnchorElection {
     private static final int    MAX_ROUNDS   = 10;
     /* The heights a member looks through for one request */
     private static final int    WINDOW       = 100;
-    private static final ULong  LATEST       = ULong.MAX;
+    private static final Synchronize LATEST_CHECKPOINT = Synchronize.newBuilder()
+                                                                   .setHeight(ULong.MAX.longValue())
+                                                                   .build();
 
     private final HashedCertifiedBlock                      genesis;
     private final Parameters                                params;
@@ -122,8 +124,7 @@ public class AnchorElection {
             new Bootstrapper.Unobtainable("No agreement on a checkpoint after " + MAX_ATTEMPTS + " attempts"));
             return;
         }
-        var latest = Synchronize.newBuilder().setHeight(LATEST.longValue()).build();
-        ask(link -> link.sync(latest), answers -> count(answers.values()));
+        ask(link -> link.sync(LATEST_CHECKPOINT), answers -> count(answers.values()));
     }
 
     private void count(Collection<Initial> answers) {
@@ -146,30 +147,43 @@ public class AnchorElection {
     }
 
     /**
-     * Look above a block that is held for a higher one that is. That none is found means that there is none only if
-     * enough members answered: a node that joins below the head may find the blocks between collected. The members are
-     * asked for the held block too, since one that has no chain, as when it is joining as well, also has nothing above.
+     * Look above a block that is held for the highest one that is. The chain may grow all the while: the block elected
+     * need not be the head, as the blocks after it come by gossip. It must not be one that the members have left behind,
+     * since they collect the blocks between their checkpoints. So each member says, with the blocks it holds, which
+     * checkpoint is its latest. If more members than can be faulty have one above the highest block found, the vote is
+     * taken again.
+     * <p>
+     * The members are asked for the held block too, since one that has no chain, as when it is joining as well, also has
+     * nothing above.
      *
      * @param answers what members with the chain have answered about this block so far
      */
-    private void climb(HashedCertifiedBlock held, Map<Member, Blocks> answers, int round) {
+    private void climb(HashedCertifiedBlock held, Map<Member, Holding> answers, int round) {
         var none = new BloomFilter.ULongBloomFilter(Entropy.nextBitsStreamLong(), WINDOW,
                                                     params.combine().falsePositiveRate());
+        var top = held.height().add(WINDOW - 1);
         var fromHeld = BlockReplication.newBuilder()
                                        .setBlocksBff(none.toBff())
-                                       .setFrom(held.height().add(WINDOW - 1).longValue())
+                                       .setFrom(top.longValue())
                                        .setTo(held.height().longValue())
                                        .build();
-        ask(link -> link.fetchBlocks(fromHeld), (Map<Member, Blocks> latest) -> {
-            latest.forEach((member, blocks) -> {
-                if (blocks.getBlocksCount() > 0) {
-                    answers.put(member, blocks);
+        // The checkpoint is asked for after the blocks, so that it shows if they were collected in the meantime
+        ask(link -> {
+            var blocks = link.fetchBlocks(fromHeld);
+            return new Holding(blocks, link.sync(LATEST_CHECKPOINT));
+        }, (Map<Member, Holding> latest) -> {
+            latest.forEach((member, holding) -> {
+                if (holding.blocks.getBlocksCount() > 0 || holding.isPast(held.height())) {
+                    answers.put(member, holding);
                 }
             });
-            var higher = highestHeld(held.height(), answers);
+            var highest = highestHeld(held.height(), answers).orElse(held);
             var threshold = params.context().toleranceLevel();
-            if (higher.isPresent()) {
-                climb(higher.get(), new HashMap<>(), 1);
+            if (answers.values().stream().filter(h -> h.isPast(highest.height())).count() > threshold) {
+                log.info("The members have left height: {} behind on: {}", highest.height(), params.member().getId());
+                schedule(this::vote);
+            } else if (highest.height().equals(top)) {
+                climb(highest, new HashMap<>(), 1);
             } else if (answers.size() < 2 * threshold + 1 && round < MAX_ROUNDS) {
                 // Of 2t + 1 members, more than t are correct, and would have shown a block that all of them hold
                 climb(held, answers, round + 1);
@@ -177,16 +191,17 @@ public class AnchorElection {
                 elected.completeExceptionally(new Bootstrapper.Unobtainable(
                 "Only %s members say what they hold from: %s".formatted(answers.size(), held.height())));
             } else {
-                log.info("Elected anchor: {} height: {} on: {}", held.hash, held.height(), params.member().getId());
-                elected.complete(held);
+                log.info("Elected anchor: {} height: {} on: {}", highest.hash, highest.height(),
+                         params.member().getId());
+                elected.complete(highest);
             }
         });
     }
 
-    private Optional<HashedCertifiedBlock> highestHeld(ULong floor, Map<Member, Blocks> answers) {
+    private Optional<HashedCertifiedBlock> highestHeld(ULong floor, Map<Member, Holding> answers) {
         var offered = new HashMap<Digest, HashedCertifiedBlock>();
         var holders = new HashMap<Digest, Set<Member>>();
-        answers.forEach((member, blocks) -> blocks.getBlocksList().forEach(cb -> {
+        answers.forEach((member, holding) -> holding.blocks.getBlocksList().forEach(cb -> {
             var block = new HashedCertifiedBlock(params.digestAlgorithm(), cb);
             if (block.height().compareTo(floor) > 0 && block.height().compareTo(floor.add(WINDOW)) < 0) {
                 offered.put(block.hash, block);
@@ -197,5 +212,13 @@ public class AnchorElection {
                       .stream()
                       .filter(b -> holders.get(b.hash).size() > params.context().toleranceLevel())
                       .max(Comparator.comparing(HashedCertifiedBlock::height));
+    }
+
+    /** The blocks a member holds of those asked for, and its latest checkpoint */
+    private record Holding(Blocks blocks, Initial latest) {
+        private boolean isPast(ULong height) {
+            return latest.hasCheckpoint()
+            && ULong.valueOf(latest.getCheckpoint().getBlock().getHeader().getHeight()).compareTo(height) > 0;
+        }
     }
 }

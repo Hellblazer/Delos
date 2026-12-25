@@ -8,12 +8,20 @@
 package com.hellblazer.delos.state;
 
 import com.google.protobuf.ByteString;
+import deterministic.org.h2.engine.SessionLocal;
+import deterministic.org.h2.jdbc.JdbcConnection;
 import deterministic.org.h2.value.*;
+import deterministic.org.h2.value.lob.LobDataDatabase;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.StringReader;
+import java.util.List;
+import java.util.Properties;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -73,6 +81,61 @@ public class StreamTransferTest {
                                  .concat(ByteString.copyFrom(whole.substring(i).toByteArray()));
             assertArrayEquals(values, read(rope), "split at: " + i);
         }
+    }
+
+    /** A large object which the sender holds in its database is sent as its content: no one else has that database */
+    @Test
+    public void largeObjectsAreSentByContent() throws Exception {
+        var bytes = new byte[10_000];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) i;
+        }
+        var chars = "a character large object. ".repeat(500);
+        try (var sender = database(); var receiver = database()) {
+            // as a Mutator converts the arguments of a transaction
+            var blob = ValueToObjectConverter.objectToValue(session(sender), new ByteArrayInputStream(bytes),
+                                                            Value.UNKNOWN);
+            var clob = ValueToObjectConverter.objectToValue(session(sender), new StringReader(chars), Value.UNKNOWN);
+            assertInstanceOf(LobDataDatabase.class, ((ValueLob) blob).getLobData());
+            assertInstanceOf(LobDataDatabase.class, ((ValueLob) clob).getLobData());
+
+            var sent = new StreamTransfer(session(sender)).write(List.of(blob, clob));
+            var read = new StreamTransfer(session(receiver)).read(sent);
+
+            assertArrayEquals(bytes, read[0].getBytes());
+            assertEquals(chars, read[1].getString());
+        }
+    }
+
+    /** An id in the sender's claim would name whatever the reading member has under that id */
+    @Test
+    public void referencesToLargeObjectsAreRefused() throws Exception {
+        try (var receiver = database()) {
+            var transfer = new StreamTransfer(session(receiver));
+            for (int type : new int[] { BLOB, CLOB }) {
+                var bytes = new ByteArrayOutputStream();
+                var out = new DataOutputStream(bytes);
+                out.writeInt(1); // one value
+                out.writeInt(type);
+                out.writeLong(-1); // a reference
+                out.writeInt(1); // table
+                out.writeLong(1); // id
+                out.writeInt(32);
+                out.write(new byte[32]);
+                out.writeLong(10); // lengths
+                out.writeLong(10);
+                var reference = ByteString.copyFrom(bytes.toByteArray());
+                assertThrows(IllegalStateException.class, () -> transfer.read(reference));
+            }
+        }
+    }
+
+    private static JdbcConnection database() throws Exception {
+        return new JdbcConnection("jdbc:h2:mem:transfer-" + UUID.randomUUID(), new Properties(), "", "", false);
+    }
+
+    private static SessionLocal session(JdbcConnection connection) {
+        return (SessionLocal) connection.getSession();
     }
 
     private static ByteString ints(int... values) throws IOException {
