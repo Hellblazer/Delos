@@ -17,10 +17,14 @@ import com.hellblazer.delos.stereotomy.DelegatedKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.KeyState;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndValidations_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
 import com.hellblazer.delos.stereotomy.event.proto.Validation_;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
 import com.hellblazer.delos.thoth.proto.Intervals;
 import org.joou.ULong;
 import com.hellblazer.delos.cryptography.proto.Biff;
@@ -43,7 +47,9 @@ import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Predicate;
 
@@ -163,6 +169,102 @@ public class KerlSpaceReconcileTest {
         assertEquals(2048, node.waiting());
     }
 
+    /** A committee of validators signs one event */
+    @Test
+    public void manyValidatorsOfOneEventAreCopied() throws Exception {
+        var source = node();
+        var replica = node();
+        var event = log(1).getFirst();
+        source.hold(List.of(event));
+        var validations = new LinkedHashMap<EventCoordinates, JohnHancock>();
+        for (int i = 0; i < 40; i++) {
+            validations.put(validator(), signature());
+        }
+        source.kerl.appendValidations(event.getCoordinates(), validations);
+
+        converge(source, replica);
+
+        assertSame(source, replica, List.of(event));
+    }
+
+    /** Every member ends with the validations and endorsements of every event, not only of the first */
+    @Test
+    public void validationsAndEndorsementsAreCopiedWithTheirEvents() throws Exception {
+        var source = node();
+        var replica = node();
+        var events = rotations(20);
+        source.hold(events);
+        events.forEach(e -> endorseAndValidate(source, e));
+
+        var rounds = converge(source, replica);
+
+        assertSame(source, replica, events);
+        assertTrue(rounds <= 3, "%s rounds".formatted(rounds));
+    }
+
+    /** What is added to an event after a member has the event still reaches that member */
+    @Test
+    public void whatIsAddedToAnEventLaterIsCopiedToo() throws Exception {
+        var source = node();
+        var replica = node();
+        var events = rotations(3);
+        source.hold(events);
+        replica.hold(events);
+        events.forEach(e -> endorseAndValidate(source, e));
+
+        converge(source, replica);
+
+        assertSame(source, replica, events);
+    }
+
+    /** A member that lacks many events is not sent them two at a time */
+    @Test
+    public void aLongLogIsCopiedInAFewRounds() throws Exception {
+        var source = node();
+        var replica = node();
+        var events = log(200);
+        source.hold(events);
+
+        var rounds = converge(source, replica);
+
+        replica.holds(events);
+        assertTrue(rounds <= 4, "%s rounds".formatted(rounds));
+    }
+
+    /** @return the number of messages the replica took before the source had nothing more for it */
+    private int converge(Node source, Node replica) throws Exception {
+        for (int round = 0; round < 500; round++) {
+            var answer = source.answer(replica.have(round, 0.001));
+            if (answer.isEmpty()) {
+                return round;
+            }
+            replica.take(answer);
+        }
+        throw new AssertionError("the replica never has what the source has");
+    }
+
+    private void assertSame(Node source, Node replica, List<KeyEvent> events) {
+        var one = new ProtoKERLAdapter(source.kerl);
+        var other = new ProtoKERLAdapter(replica.kerl);
+        for (var event : events) {
+            var coordinates = event.getCoordinates().toEventCoords();
+            var at = "at: %s".formatted(event.getSequenceNumber());
+            assertEquals(one.getKeyEvent(coordinates), other.getKeyEvent(coordinates), at);
+            assertEquals(one.getValidations(coordinates), other.getValidations(coordinates), at);
+            assertEquals(one.getAttachment(coordinates), other.getAttachment(coordinates), at);
+            assertEquals(one.getKeyState(coordinates), other.getKeyState(coordinates), at);
+        }
+        var identifier = events.getFirst().getIdentifier().toIdent();
+        assertEquals(one.getKERL(identifier), other.getKERL(identifier));
+    }
+
+    private void endorseAndValidate(Node node, KeyEvent event) {
+        node.kerl.appendValidations(event.getCoordinates(), Map.of(validator(), signature()));
+        node.kerl.append(List.of(ProtobufEventFactory.INSTANCE.attachment((EstablishmentEvent) event,
+                                                                          new AttachmentImpl(
+                                                                          Map.of(0, signature())))));
+    }
+
     private KeyEventWithAttachmentAndValidations_ item(KeyEvent event) {
         return KeyEventWithAttachmentAndValidations_.newBuilder().setEvent(event.toKeyEvent_()).build();
     }
@@ -175,6 +277,19 @@ public class KerlSpaceReconcileTest {
 
     private EventCoordinates validator() {
         return log(1).getFirst().getCoordinates();
+    }
+
+    /** One identifier's log: its inception and the rotations after it */
+    private List<KeyEvent> rotations(int length) {
+        var source = new MemKERL(ALGORITHM);
+        var identifier = new StereotomyImpl(new MemKeyStore(), source, entropy).newIdentifier();
+        var events = new ArrayList<KeyEvent>();
+        events.add(source.getKeyEvent(identifier.getCoordinates()));
+        for (int i = 1; i < length; i++) {
+            identifier.rotate();
+            events.add(source.getKeyEvent(identifier.getCoordinates()));
+        }
+        return events;
     }
 
     /** One identifier's log: its inception and the interactions after it */

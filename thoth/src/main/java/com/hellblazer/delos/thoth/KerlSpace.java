@@ -38,13 +38,14 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.Random;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.stream.Stream;
 
+import static com.hellblazer.delos.stereotomy.schema.tables.Attachment.ATTACHMENT;
 import static com.hellblazer.delos.stereotomy.schema.tables.Coordinates.COORDINATES;
 import static com.hellblazer.delos.stereotomy.schema.tables.Event.EVENT;
-import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
+import static com.hellblazer.delos.stereotomy.schema.tables.Receipt.RECEIPT;
+import static com.hellblazer.delos.stereotomy.schema.tables.Validation.VALIDATION;
 import static com.hellblazer.delos.thoth.schema.tables.IdentifierLocationHash.IDENTIFIER_LOCATION_HASH;
 import static com.hellblazer.delos.thoth.schema.tables.Pending.PENDING;
 import static com.hellblazer.delos.utils.Utils.b64;
@@ -59,6 +60,8 @@ public class KerlSpace {
     static final int MAX_PENDING       = 2048;
     /** An event with what belongs to it that is larger than this does not wait */
     static final int MAX_PENDING_BYTES = 32 * 1024;
+    /** What a reply carries, at most, below what gRPC takes in one message; the rest goes in later rounds */
+    static final int MAX_REPLY_BYTES   = 2 * 1024 * 1024;
 
     private static final Logger             log = LoggerFactory.getLogger(KerlSpace.class);
     private final        JdbcConnectionPool connectionPool;
@@ -74,7 +77,8 @@ public class KerlSpace {
     }
 
     /**
-     * Answer the bloom filter encoding the key events contained within the combined intervals
+     * Answer the bloom filter of what is held for the identifiers in the combined intervals: the events, and each
+     * endorsement, seal and validation of them, as well as what still waits for the event before it
      *
      * @param seed      - the seed for the bloom filter's hash generator
      * @param intervals - the combined intervals containing the identifier location hashes.
@@ -82,56 +86,63 @@ public class KerlSpace {
      * @return the bloom filter of Digests bounded by the identifier location hash intervals
      */
     public Biff populate(long seed, CombinedIntervals intervals, double fpr) {
-        List<Digest> digests = Collections.emptyList();
+        var elements = new ArrayList<Digest>();
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
-            digests = eventDigestsIn(intervals, dsl).toList();
+            held(intervals, dsl).values().forEach(held -> {
+                elements.add(element("event", held.digest()));
+                elements.addAll(held.parts());
+            });
+            dsl.selectFrom(PENDING).fetch().forEach(r -> addWaiting(r.getItem(), elements));
         } catch (SQLException e) {
             log.error("Unable populate bloom filter, cannot acquire JDBC connection on: {}", member, e);
         }
         // sized by what goes into it: an identifier's log has any number of events
-        DigestBloomFilter bff = new DigestBloomFilter(seed, Math.max(digests.size(), 100), fpr);
-        digests.forEach(d -> {
-            log.trace("Adding reconcile digest: {} on: {}", d, member);
-            bff.add(d);
-        });
+        DigestBloomFilter bff = new DigestBloomFilter(seed, Math.max(elements.size(), 100), fpr);
+        elements.forEach(bff::add);
         return bff.toBff();
     }
 
     /**
      * Reconcile the intervals for our partner
      *
-     * @param intervals - the relevant intervals of identifiers and the event digests of these identifiers the partner
-     *                  already have
+     * @param intervals - the relevant intervals of identifiers and what the partner already has of them
      * @param kerl
-     * @return the Update.Builder of missing key events, based on the supplied intervals
+     * @return the Update.Builder of the events that the partner lacks something of, each log from its earliest such
+     *         event, no more than fits in one message
      */
     public Update.Builder reconcile(Intervals intervals, DigestKERL kerl) {
-        var biff = BloomFilter.from(intervals.getHave());
+        BloomFilter<Digest> have = BloomFilter.from(intervals.getHave());
         var update = Update.newBuilder();
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
+            var logs = new LinkedHashMap<Long, List<Held>>();
             intervals.getIntervalsList()
                      .stream()
                      .map(KeyInterval::new)
-                     .flatMap(i -> eventDigestsIn(i, dsl))
-                     .peek(d -> log.trace("reconcile digest: {} on: {}", d, member))
-                     .filter(d -> !biff.contains(d))
-                     .peek(d -> log.trace("filtered reconcile digest: {} on: {}", d, member))
-                     .map(d -> {
-                         try {
-                             return event(d, dsl, kerl);
-                         } catch (RuntimeException e) {
-                             log.error("Cannot send: {} on: {}", d, member, e);
-                             return null;
-                         }
-                     })
-                     .filter(Objects::nonNull)
-                     .forEach(update::addEvents);
+                     .flatMap(i -> held(new CombinedIntervals(i), dsl).values().stream())
+                     .forEach(h -> logs.computeIfAbsent(h.identifier(), _ -> new ArrayList<>()).add(h));
+            // another order for every request, so that what does not fit this time is not always the same
+            var order = new ArrayList<>(logs.values());
+            Collections.shuffle(order, new Random(intervals.getHave().getSeed()));
+            var size = 0;
+            for (var events : order) {
+                events.sort(Comparator.comparing(Held::sequenceNumber));
+                for (var held : events) {
+                    var item = missing(held, have, kerl);
+                    if (item == null) {
+                        continue;
+                    }
+                    if (size > 0 && size + item.getSerializedSize() > MAX_REPLY_BYTES) {
+                        return update;
+                    }
+                    size += item.getSerializedSize();
+                    update.addEvents(item);
+                }
+            }
         } catch (SQLException e) {
-            log.error("Unable to provide estimated cardinality, cannot acquire JDBC connection on: {}", member, e);
-            throw new IllegalStateException(
-            "Unable to provide estimated cardinality, cannot acquire JDBC connection on:" + member, e);
+            log.error("Unable to reconcile, cannot acquire JDBC connection on: {}", member, e);
+            throw new IllegalStateException("Unable to reconcile, cannot acquire JDBC connection on:" + member, e);
         }
         return update;
     }
@@ -267,7 +278,28 @@ public class KerlSpace {
         }
     }
 
-    private KeyEventWithAttachmentAndValidations_ event(Digest d, DSLContext dsl, DigestKERL kerl) {
+    /**
+     * @return the event with its attachment and validations, if the filter shows that the partner lacks any of it; null
+     *         if it does not, or if this one cannot be sent
+     */
+    private KeyEventWithAttachmentAndValidations_ missing(Held held, BloomFilter<Digest> have, DigestKERL kerl) {
+        var complete = held.parts().stream().allMatch(have::contains);
+        if (complete && have.contains(element("event", held.digest()))) {
+            return null;
+        }
+        try {
+            var item = event(new Digest(algorithm, b64(held.digest())), kerl);
+            if (item == null || complete && have.contains(waiting(ProtobufEventFactory.from(item.getEvent())))) {
+                return null;
+            }
+            return item;
+        } catch (RuntimeException e) {
+            log.error("Cannot send: {} on: {}", held.digest(), member, e);
+            return null;
+        }
+    }
+
+    private KeyEventWithAttachmentAndValidations_ event(Digest d, DigestKERL kerl) {
         final var builder = KeyEventWithAttachmentAndValidations_.newBuilder();
         KeyEvent event = kerl.getKeyEvent(d);
         if (event == null) {
@@ -292,26 +324,81 @@ public class KerlSpace {
         return builder.build();
     }
 
-    private Stream<Digest> eventDigestsIn(CombinedIntervals intervals, DSLContext dsl) {
-        return intervals.intervals().flatMap(interval -> eventDigestsIn(interval, dsl));
+    private Digest element(String... parts) {
+        return algorithm.digest(String.join("|", parts));
     }
 
-    private Stream<Digest> eventDigestsIn(KeyInterval interval, DSLContext dsl) {
-        var begin = b64(interval.getBegin().getBytes());
-        var end = b64(interval.getEnd().getBytes());
-        return dsl.select(EVENT.DIGEST)
-                  .from(EVENT)
-                  .join(COORDINATES)
-                  .on(EVENT.COORDINATES.eq(COORDINATES.ID))
-                  .join(IDENTIFIER)
-                  .on(COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
-                  .join(IDENTIFIER_LOCATION_HASH)
-                  .on(IDENTIFIER.ID.eq(IDENTIFIER_LOCATION_HASH.IDENTIFIER))
-                  .where(IDENTIFIER_LOCATION_HASH.DIGEST.ge(begin))
-                  .and(IDENTIFIER_LOCATION_HASH.DIGEST.le(end))
-                  .stream()
-                  .map(r -> new Digest(algorithm, b64(r.value1())))
-                  .filter(Objects::nonNull);
+    /** An event that waits is held as it arrived, signature and all, which nothing has checked */
+    private Digest waiting(KeyEvent event) {
+        return element("waiting", b64(event.getBytes()));
+    }
+
+    private void addWaiting(byte[] bytes, List<Digest> elements) {
+        try {
+            var item = KeyEventWithAttachmentAndValidations_.parseFrom(bytes);
+            var event = ProtobufEventFactory.from(item.getEvent());
+            var digest = b64(event.hash(algorithm).getBytes());
+            elements.add(waiting(event));
+            item.getAttachment()
+                .getEndorsementsMap()
+                .forEach((witness, signature) -> elements.add(
+                element("endorsement", digest, Integer.toString(witness), b64(signature.toByteArray()))));
+            item.getAttachment()
+                .getSealsList()
+                .forEach(seal -> elements.add(element("seal", digest, b64(seal.toByteArray()))));
+            item.getValidations()
+                .getValidationsList()
+                .forEach(v -> elements.add(
+                element("validation", digest, b64(v.getValidator().toByteArray()),
+                        b64(v.getSignature().toByteArray()))));
+        } catch (InvalidProtocolBufferException | RuntimeException e) {
+            log.debug("Cannot read pending item on: {}", member, e);
+        }
+    }
+
+    /**
+     * @return the events held for the identifiers in the intervals, keyed by the row of their coordinates
+     */
+    private Map<Long, Held> held(CombinedIntervals intervals, DSLContext dsl) {
+        var held = new LinkedHashMap<Long, Held>();
+        intervals.intervals()
+                 .forEach(interval -> dsl.select(EVENT.COORDINATES, COORDINATES.IDENTIFIER,
+                                                 COORDINATES.SEQUENCE_NUMBER, EVENT.DIGEST)
+                                         .from(EVENT)
+                                         .join(COORDINATES)
+                                         .on(EVENT.COORDINATES.eq(COORDINATES.ID))
+                                         .join(IDENTIFIER_LOCATION_HASH)
+                                         .on(COORDINATES.IDENTIFIER.eq(IDENTIFIER_LOCATION_HASH.IDENTIFIER))
+                                         .where(IDENTIFIER_LOCATION_HASH.DIGEST.ge(
+                                         b64(interval.getBegin().getBytes())))
+                                         .and(IDENTIFIER_LOCATION_HASH.DIGEST.le(b64(interval.getEnd().getBytes())))
+                                         .forEach(r -> held.put(r.value1(),
+                                                                new Held(r.value2(),
+                                                                         ULong.valueOf(r.value3().toString()),
+                                                                         r.value4(), new ArrayList<>()))));
+        dsl.select(RECEIPT.FOR, RECEIPT.WITNESS, RECEIPT.SIGNATURE).from(RECEIPT).forEach(r -> {
+            var event = held.get(r.value1());
+            if (event != null) {
+                event.parts().add(element("endorsement", event.digest(), r.value2().toString(), r.value3()));
+            }
+        });
+        dsl.select(ATTACHMENT.FOR, ATTACHMENT.SEAL).from(ATTACHMENT).forEach(r -> {
+            var event = held.get(r.value1());
+            if (event != null) {
+                event.parts().add(element("seal", event.digest(), r.value2()));
+            }
+        });
+        dsl.select(VALIDATION.FOR, VALIDATION.VALIDATOR, VALIDATION.SIGNATURE).from(VALIDATION).forEach(r -> {
+            var event = held.get(r.value1());
+            if (event != null) {
+                event.parts().add(element("validation", event.digest(), r.value2(), r.value3()));
+            }
+        });
+        return held;
+    }
+
+    /** A stored event: its digest, and an element for each endorsement, seal and validation of it */
+    private record Held(long identifier, ULong sequenceNumber, String digest, List<Digest> parts) {
     }
 
     /** An item, its event, and the row it waits in, if it has waited */

@@ -397,8 +397,7 @@ public class DhtValidationPipeline {
      * Converts proto event to domain object, then validates:
      * <ul>
      *   <li>Structural validity (event type present, identifier set)</li>
-     *   <li>EstablishmentEvent: Ani validation if event is in local KERL</li>
-     *   <li>InceptionEvent: Self-addressing identifier digest check</li>
+     *   <li>InceptionEvent not held yet: Self-addressing identifier digest check</li>
      *   <li>Interaction events: accepted (no independent cryptographic check without prior state)</li>
      * </ul>
      * </p>
@@ -445,26 +444,9 @@ public class DhtValidationPipeline {
                             }
                         }
                     }
-                    // New event accepted — let kerlSpace.update() do full insertion validation
-                    metrics.recordValidationLatency("reconciliation", System.nanoTime() - startTime);
-                    return true;
                 }
-
-                // Event is already in local KERL — validate via Ani
-                if (!(localEvent instanceof EstablishmentEvent localEst)) {
-                    var reason = "Expected EstablishmentEvent in local KERL but got "
-                                 + localEvent.getClass().getSimpleName() + " for " + coords;
-                    recordReconciliationRejection(peerId, reason, startTime);
-                    return false;
-                }
-                var validation = ani.eventValidation(validationTimeout);
-                if (!validation.validate(localEst)) {
-                    var reason = "Establishment event validation failed for " + coords;
-                    recordReconciliationRejection(peerId, reason, startTime);
-                    circuitBreaker.recordSuccess(); // Validation executed — infrastructure is OK
-                    return false;
-                }
-                circuitBreaker.recordSuccess();
+                // An event that is held was checked when it was stored. What arrives for it may be the endorsements it
+                // lacks, which the log checks as it takes them: judging the local copy would keep them out for good.
                 metrics.recordValidationLatency("reconciliation", System.nanoTime() - startTime);
                 return true;
             }

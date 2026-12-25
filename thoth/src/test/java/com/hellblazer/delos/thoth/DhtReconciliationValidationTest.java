@@ -129,23 +129,27 @@ public class DhtReconciliationValidationTest {
     }
 
     // -----------------------------------------------------------------------
-    // Invalid events rejected; Byzantine signal recorded
+    // What arrives for an event that is held is not judged by the held copy
     // -----------------------------------------------------------------------
 
     @Test
-    void testInvalidEventRejectedAndByzantineSignalRecorded() {
-        // Ani rejects the event
+    void testWhatArrivesForAnEventThatIsNotYetEndorsedIsTaken() {
+        // Ani rejects the held copy, which lacks its endorsements: the item may bring them
         when(ani.eventValidation(validationTimeout)).thenReturn(validation);
         when(kerl.getKeyEvent(any(EventCoordinates.class))).thenReturn(establishmentEvent);
         when(validation.validate(establishmentEvent)).thenReturn(false);
 
-        var events = List.of(makeInceptionEvent(0));
+        var events = List.of(makeInceptionEvent(0), makeRotationEvent(1));
         var result = pipeline.validateReconciliationBatch(events, peerId);
 
-        assertThat(result).isEmpty();
-        // Byzantine signal must be recorded for the peer
-        verify(byzantineProvider, atLeastOnce()).recordValidationFailure(eq(peerId), any(String.class));
+        assertThat(result).containsExactlyElementsOf(events);
+        // nothing is held against the peer for what this member lacks
+        verifyNoInteractions(byzantineProvider);
     }
+
+    // -----------------------------------------------------------------------
+    // New events
+    // -----------------------------------------------------------------------
 
     @Test
     void testNewEventNotInKerlAccepted() {
@@ -181,17 +185,14 @@ public class DhtReconciliationValidationTest {
 
     @Test
     void testMixedBatchOnlyValidEventsPassThrough() {
-        when(ani.eventValidation(validationTimeout)).thenReturn(validation);
-        when(kerl.getKeyEvent(any(EventCoordinates.class))).thenReturn(establishmentEvent);
-        // First call (inception) validates OK; second call (rotation) fails
-        when(validation.validate(establishmentEvent)).thenReturn(true).thenReturn(false);
+        when(kerl.getKeyEvent(any(EventCoordinates.class))).thenReturn(null);
 
         var inception = makeInceptionEvent(0);
         var rotation = makeRotationEvent(1);
         var result = pipeline.validateReconciliationBatch(List.of(inception, rotation), peerId);
 
-        assertThat(result).hasSize(1);
-        assertThat(result.get(0)).isSameAs(inception);
+        // the inception's identifier is not the digest of its statement
+        assertThat(result).containsExactly(rotation);
         // One failure → one Byzantine signal
         verify(byzantineProvider, times(1)).recordValidationFailure(eq(peerId), any(String.class));
     }
