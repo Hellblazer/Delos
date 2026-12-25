@@ -146,7 +146,10 @@ public class ViewAssembly {
         log.debug("Assemblies: {} joins: {} views: {} on: {}", asses.size(), joinz.size(), viewz.size(),
                   params().member().getId());
 
-        joinz.stream().filter(SignedJoin::hasJoin).forEach(this::relayed);
+        joinz.stream().filter(SignedJoin::hasJoin).forEach(join -> view.wellFormed("join", () -> {
+            relayed(join);
+            return join;
+        }));
         if (selected != null && !joinz.isEmpty()) {
             transitions.checkAssembly();
         }
@@ -161,22 +164,10 @@ public class ViewAssembly {
             log.trace("Already voted, ignoring views: {} on: {}", views.size(), params().member().getId());
             return;
         }
-        views.forEach(svs -> {
-            if (svs.getViews().getAttempt() != attempt) {
-                log.trace("Views of: {} for attempt: {} in: {} on: {}", Digest.from(svs.getViews().getMember()),
-                          svs.getViews().getAttempt(), attempt, params().member().getId());
-            } else if (view.validate(svs)) {
-                log.debug("Adding views: {} from: {} on: {}",
-                          svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
-                          Digest.from(svs.getViews().getMember()), params().member().getId());
-                viewProposals.merge(Digest.from(svs.getViews().getMember()), svs.getViews(),
-                                    (held, v) -> v.getNumber() > held.getNumber() ? v : held);
-            } else {
-                log.warn("Invalid views: {} from: {} on: {}",
-                         svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
-                         Digest.from(svs.getViews().getMember()), params().member().getId());
-            }
-        });
+        views.forEach(svs -> view.wellFormed("views", () -> {
+            proposed(svs);
+            return svs;
+        }));
         if (viewProposals.size() >= majority()) {
             if (selected == null) {
                 transitions.proposed();
@@ -185,6 +176,25 @@ public class ViewAssembly {
             log.trace("Incomplete view proposals: {} is less than majority: {} views: {} on: {}", viewProposals.size(),
                       majority(), viewProposals.keySet().stream().sorted().toList(),
                       params().member().getId());
+        }
+    }
+
+    private void proposed(SignedViews svs) {
+        if (svs.getViews().getAttempt() != attempt) {
+            log.trace("Views of: {} for attempt: {} in: {} on: {}", Digest.from(svs.getViews().getMember()),
+                      svs.getViews().getAttempt(), attempt, params().member().getId());
+        } else if (view.validate(svs)) {
+            // read here, where a malformed one does no harm, and not first when the vote is counted
+            svs.getViews().getViewsList().forEach(v -> v.getCommitteeList().forEach(Digest::from));
+            log.debug("Adding views: {} from: {} on: {}",
+                      svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
+                      Digest.from(svs.getViews().getMember()), params().member().getId());
+            viewProposals.merge(Digest.from(svs.getViews().getMember()), svs.getViews(),
+                                (held, v) -> v.getNumber() > held.getNumber() ? v : held);
+        } else {
+            log.warn("Invalid views: {} from: {} on: {}",
+                     svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
+                     Digest.from(svs.getViews().getMember()), params().member().getId());
         }
     }
 

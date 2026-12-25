@@ -336,7 +336,7 @@ public class Producer {
 
         aggregate.stream()
                  .flatMap(e -> e.getValidationsList().stream())
-                 .map(this::validate)
+                 .map(v -> view.wellFormed("validation", () -> validate(v)))
                  .filter(Objects::nonNull)
                  .filter(p -> !p.published.get())
                  .filter(p -> p.witnesses.size() >= params().majority())

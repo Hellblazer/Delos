@@ -209,6 +209,22 @@ public class ViewContext {
         return signer.sign(views.toByteString());
     }
 
+    /**
+     * Take one item of what another member had ordered. Consensus orders what a member puts in its units as it is, so an
+     * item can be malformed in any way. It is then left out, by every member, and what was ordered with it is not.
+     *
+     * @return what is made of the item, null if it is malformed
+     */
+    <T> T wellFormed(String item, Supplier<T> take) {
+        try {
+            return take.get();
+        } catch (RuntimeException | AssertionError e) { // a digest of the wrong size is an assertion
+            log.warn("Malformed {}, ignored: {} on: {}", item, e.toString(), params.member().getId());
+            log.debug("Malformed {} on: {}", item, params.member().getId(), e);
+            return null;
+        }
+    }
+
     public boolean validate(HashedBlock block, Validate validate) {
         Verifier v = verifierOf(validate);
         if (v == null) {
@@ -245,17 +261,11 @@ public class ViewContext {
         var nonBlsValidations = new ArrayList<ValidationEntry>();
 
         for (var v : validations) {
-            // Check witness is present before accessing its fields
             var witness = v.getWitness();
-            if (witness == null) {
-                log.trace("No witness certification in validation on: {}", params.member().getId());
-                continue;
-            }
-            var verifier = verifierOf(v);
+            var verifier = wellFormed("validation", () -> verifierOf(v));
             if (verifier == null) {
                 if (log.isDebugEnabled()) {
-                    log.debug("no validation witness: {} for: {} block: {} on: {}",
-                              Digest.from(witness.getId()), block.block.getBodyCase(), block.hash,
+                    log.debug("no validation witness for: {} block: {} on: {}", block.block.getBodyCase(), block.hash,
                               params.member().getId());
                 }
                 continue;
@@ -319,8 +329,8 @@ public class ViewContext {
     }
 
     private boolean verifyIndividual(ValidationEntry entry, byte[] message) {
-        var sig = JohnHancock.from(entry.validate.getWitness().getSignature());
-        return entry.verifier.verify(sig, message);
+        return Boolean.TRUE.equals(wellFormed("validation", () -> entry.verifier.verify(
+        JohnHancock.from(entry.validate.getWitness().getSignature()), message)));
     }
 
     private record ValidationEntry(Validate validate, Member member, Verifier verifier) {}
