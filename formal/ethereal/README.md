@@ -38,4 +38,29 @@ The Java tests of the same rules are `HostileMessageTest` (giving way, more comm
 * The parents of both units are output already, and the round has come. The waiting states of `Adder`, the vouching for data, and the limits on units and votes held are left out.
 * For AllOutput: Get stands for gossip, by which a correct member that holds a unit offers it until the others have it. Sync stands for a log that can be written. Commit and Output stand for the votes of correct members arriving in the end. The votes of the faulty member are not counted on.
 
-It covers one unit of one creator. The order of units and the change of epoch are the next models.
+It covers one unit of one creator. The next model takes from it that a creator has one unit at a height, the same for all.
+
+# Do correct members choose the same leader unit?
+
+Each round of the order has a leader (the timing unit). [LeaderVote.tla](LeaderVote.tla) takes one candidate. The units on the levels above it vote on it, and a member decides from the units it has.
+
+**Result.** No two units lead to different decisions (OneDecision). A member passes over a candidate it does not have, and nobody makes that candidate the leader once the member is far enough to look for one (NoneWithoutIt). Members try the candidates of a level in the same order and stop at the first one undecided. Two members that choose a leader for the same round after the same rounds therefore choose the same one. This last step is an argument, not something TLC checks.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| LeaderSafe, LeaderSafeFive | committees of four and of five, f = 1 | both hold, up to 14 levels above the candidate |
+| LeaderSmallQuorum | two parents and two votes are enough, not three | OneDecision is violated |
+| LeaderOneVote | one vote is enough | OneDecision is violated |
+| LeaderFewParents | two parents on the level below are enough | NoneWithoutIt is violated |
+| LeaderEarly | a member looks for a leader two levels up, not three | NoneWithoutIt is violated |
+| LeaderReachYes, LeaderReachNo | | show that a candidate is accepted, and that one is refused |
+
+Java at `0149f59e`:
+
+* Make is a unit as `Adder.validateParents` accepts it: a quorum of parents on the level below, one of them by the same creator. Any member may choose any such parents, so nothing here depends on who is faulty.
+* Vote and Decides are `voteUsing` and `decide` of [UnanimousVoter.java](../../ethereal/src/main/java/com/hellblazer/delos/ethereal/linear/UnanimousVoter.java), and Common is its `commonVote`.
+* FirstLevel is `FIRST_DECIDED_ROUND` of [Extender.java](../../ethereal/src/main/java/com/hellblazer/delos/ethereal/linear/Extender.java), and `absent` its step over a creator that has no unit on the level.
+
+`ExtenderTest` and `ExtenderDeterminismTest` test the choice in Java, on fixed graphs.
+
+The model covers agreement only. Progress, the order of the units below a leader, and the change of epoch are not in it.

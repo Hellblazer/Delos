@@ -53,3 +53,12 @@ ethereal/UnitVotes  VotesWithoutOutput   AllOutput
 # These two show that a unit gives way, and that a crash takes an output back
 ethereal/UnitVotes  VotesReachGaveWay    NeverGaveWay
 ethereal/UnitVotes  VotesReachTakenBack  NeverTakenBack
+# The vote on one candidate for leader
+ethereal/LeaderVote  LeaderSafe          holds
+ethereal/LeaderVote  LeaderSafeFive      holds
+ethereal/LeaderVote  LeaderSmallQuorum   OneDecision
+ethereal/LeaderVote  LeaderOneVote       OneDecision
+ethereal/LeaderVote  LeaderFewParents    NoneWithoutIt
+ethereal/LeaderVote  LeaderEarly         NoneWithoutIt
+ethereal/LeaderVote  LeaderReachYes      NeverYes
+ethereal/LeaderVote  LeaderReachNo       NeverNo
