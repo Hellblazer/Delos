@@ -218,7 +218,7 @@ abstract class Administration implements Committee {
         }
         final Joining then;
         final Duration pause;
-        if (joining.joined.get() >= view.getMajority()) {
+        if (joining.joined.get() >= Committee.quorumOf(seats)) {
             log.trace("Joined: {} diadem: {} with: {} on: {}", viewId, Digest.from(view.getDiadem()), joining.joined,
                       choam.params().member().getId());
             then = new Joining(joining.scheduler, new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger());

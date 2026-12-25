@@ -67,7 +67,8 @@ public class AdministrationJoinTest {
         administration.assemble(Assemble.newBuilder()
                                         .setView(View.newBuilder()
                                                      .setDiadem(ALGO.getOrigin().toDigeste())
-                                                     .setMajority(3)
+                                                     // that of the next committee, which may be the larger
+                                                     .setMajority(9)
                                                      .addAllCommittee(
                                                      members.stream().map(m -> m.getId().toDigeste()).toList()))
                                         .build());

@@ -12,8 +12,14 @@ import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.Certification;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.Executions;
+import com.hellblazer.delos.choam.proto.Genesis;
 import com.hellblazer.delos.choam.proto.Header;
+import com.hellblazer.delos.choam.proto.Join;
+import com.hellblazer.delos.choam.proto.Reconfigure;
+import com.hellblazer.delos.choam.proto.SignedViewMember;
+import com.hellblazer.delos.choam.proto.ViewMember;
 import com.hellblazer.delos.choam.support.CommitteeSynchronizer;
+import com.hellblazer.delos.choam.support.GenesisFormation;
 import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.context.StaticContext;
@@ -87,10 +93,37 @@ public class CommitteeSeatsTest {
                      IntStream.of(1, 4, 6, 7, 9, 10, 13).mapToObj(Committee::toleranceOf).toList());
     }
 
+    /** A member that joins has checked the chain down to its genesis. That was made when the group was small */
+    @Test
+    public void genesisOfASmallerGroup() {
+        var joins = Reconfigure.newBuilder();
+        members.subList(0, 4)
+               .forEach(m -> joins.addJoins(Join.newBuilder()
+                                                .setMember(SignedViewMember.newBuilder()
+                                                                           .setVm(ViewMember.newBuilder()
+                                                                                            .setId(
+                                                                                            m.getId().toDigeste())))));
+        var genesis = Block.newBuilder().setGenesis(Genesis.newBuilder().setInitialView(joins));
+        var choam = choam(13);
+        var formation = new GenesisFormation(choam, LoggerFactory.getLogger(CommitteeSeatsTest.class));
+
+        assertTrue(formation.validateRegeneration(signedBy(2, genesis)));
+        assertFalse(formation.validateRegeneration(signedBy(1, genesis)));
+        assertFalse(formation.validate(signedBy(4, genesis)), "nothing vouches for this one");
+    }
+
     private Committee committee(int seats, int keyed, int group) {
+        var choam = choam(group);
+        Map<Member, Verifier> validators = new HashMap<>();
+        members.subList(0, keyed).forEach(m -> validators.put(m, m));
+        return new CommitteeSynchronizer(choam, validators, seats, LoggerFactory.getLogger(CommitteeSeatsTest.class));
+    }
+
+    private CHOAM choam(int group) {
         var context = new StaticContext<>(ALGO.getOrigin(), List.<Member>copyOf(members.subList(0, group)),
                                                   (short) group, 3, 0.99999, 0.2, group);
         var params = Parameters.newBuilder()
+                               .setGenesisViewId(ALGO.getLast())
                                .build(RuntimeParameters.newBuilder()
                                                        .setContext(context)
                                                        .setMember(members.getFirst())
@@ -99,13 +132,14 @@ public class CommitteeSeatsTest {
                                                        .build());
         var choam = mock(CHOAM.class);
         when(choam.params()).thenReturn(params);
-        Map<Member, Verifier> validators = new HashMap<>();
-        members.subList(0, keyed).forEach(m -> validators.put(m, m));
-        return new CommitteeSynchronizer(choam, validators, seats, LoggerFactory.getLogger(CommitteeSeatsTest.class));
+        return choam;
     }
 
     private HashedCertifiedBlock signedBy(int count) {
-        var body = Block.newBuilder().setExecutions(Executions.getDefaultInstance());
+        return signedBy(count, Block.newBuilder().setExecutions(Executions.getDefaultInstance()));
+    }
+
+    private HashedCertifiedBlock signedBy(int count, Block.Builder body) {
         var header = Header.newBuilder().setHeight(1).setBodyHash(HashedBlock.hashBody(body.build(), ALGO).toDigeste());
         var block = body.setHeader(header).build();
         var certified = CertifiedBlock.newBuilder().setBlock(block);

@@ -15,7 +15,6 @@ import com.hellblazer.delos.choam.GenesisAssembly;
 import com.hellblazer.delos.choam.GenesisContext;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.comm.Terminal;
-import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.SignedViewMember;
 import com.hellblazer.delos.choam.proto.ViewMember;
 import com.hellblazer.delos.context.Context;
@@ -97,12 +96,6 @@ public class GenesisFormation implements Committee {
         }
     }
 
-    /** Nothing vouches for the block but its certifications yet, so it may not name a smaller committee than this one */
-    @Override
-    public int genesisSeats(Reconfigure initialView) {
-        return Math.max(formation.size(), initialView.getJoinsCount());
-    }
-
     @Override
     public boolean isMember() {
         return formation.isMember(choam.params().member());
@@ -135,11 +128,18 @@ public class GenesisFormation implements Committee {
         }
     }
 
+    /** Nothing vouches for the block but its certifications, so it may not name a smaller committee than this one */
     @Override
     public boolean validate(HashedCertifiedBlock hb) {
         var block = hb.block;
         if (!block.hasGenesis()) {
             log.debug("Invalid genesis block: {} on: {}", hb.hash, choam.params().member().getId());
+            return false;
+        }
+        var seats = block.getGenesis().getInitialView().getJoinsCount();
+        if (seats < formation.size()) {
+            log.warn("Genesis: {} of: {} seats, there should be: {} on: {}", hb.hash, seats, formation.size(),
+                     choam.params().member().getId());
             return false;
         }
         return validateRegeneration(hb);

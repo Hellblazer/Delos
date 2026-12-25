@@ -219,13 +219,9 @@ public interface Committee {
     }
 
     /**
-     * The seats of the committee that certifies a genesis block. This is what the block says of itself, which will do for
-     * one that more members report than can be faulty.
+     * Whether the committee that a genesis block names has certified it. That will do for a block that something else
+     * vouches for: more members report it than can be faulty, or it is the first of a chain that has been checked.
      */
-    default int genesisSeats(Reconfigure initialView) {
-        return initialView.getJoinsCount();
-    }
-
     default boolean validateRegeneration(HashedCertifiedBlock hb) {
         if (!Objects.requireNonNull(hb.block).hasGenesis()) {
             return false;
@@ -236,7 +232,7 @@ public interface Committee {
         var reconfigure = hb.block.getGenesis().getInitialView();
         try {
             var validators = identityValidatorsOf(reconfigure, params().context(), params().member().getId(), log());
-            return !validators.isEmpty() && validate(hb, validators, genesisSeats(reconfigure));
+            return !validators.isEmpty() && validate(hb, validators, reconfigure.getJoinsCount());
         } catch (IllegalStateException e) {
             // VERIFIER_VALIDATION is enabled and a member is missing from context.
             // This indicates a Byzantine or malformed genesis block.
