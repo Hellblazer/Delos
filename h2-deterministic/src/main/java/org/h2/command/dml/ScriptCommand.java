@@ -822,7 +822,7 @@ public class ScriptCommand extends ScriptBase {
     private void reset() {
         result = null;
         buffer = null;
-        lineSeparatorString = System.lineSeparator();
+        lineSeparatorString = "\n"; // of every platform, as the members compare their scripts
         lineSeparator = lineSeparatorString.getBytes(charset);
     }
 

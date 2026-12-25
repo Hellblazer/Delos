@@ -235,6 +235,50 @@ public class CheckpointRestoreTest {
                             List.of("insert into t values (6, 1)", "insert into c select x from v"));
     }
 
+    /** What reads a view reads the one of now, also if it was there before the view was replaced */
+    @Test
+    public void storedExpressionsReadTheViewOfNow() throws Exception {
+        checkpointsAreEqual(List.of("create table b(x int)", "insert into b values (5)",
+                                    "create view v as select x from b",
+                                    "create table t(a int default (select max(x) from v), n int, k int)",
+                                    "create table g(a int as (n + (select max(x) from v)), n int)",
+                                    "alter table t add constraint most check (k < (select max(x) from v))",
+                                    "create table d(x int)", "insert into d values (7)",
+                                    "create or replace view v as select x from d"),
+                            List.of("insert into t(n, k) values (1, 6)", "insert into g(n) values (1)",
+                                    "update t set n = a"));
+    }
+
+    /** A member that was restored does not have what the statements before set for the session */
+    @Test
+    public void aSettingEndsWithItsTransaction() throws Exception {
+        checkpointsAreEqual(List.of("create schema app", "create table app.x(id int)", "create table x(id int)",
+                                    "create table p(id int primary key)",
+                                    "create table r(id int references p)", "create sequence s", "set schema app",
+                                    "set @a = 5", "set default_null_ordering high", "set time zone '+05:00'",
+                                    "set truncate_large_length true"),
+                            List.of("insert into x values (1)", "insert into public.x values (coalesce(@a, 9))",
+                                    "create table n(v varchar)",
+                                    "insert into n select cast(localtime as varchar) from x"));
+    }
+
+    @Test
+    public void whatATransactionSetsIsGoneInTheNext() throws Exception {
+        execute(member, 1, "create table p(id int primary key)", "create table r(id int references p)",
+                "create sequence s", "create table n(id int)");
+        for (var set : List.of("create local temporary table n2(id int)", "set referential_integrity false",
+                               "set mode MySQL", "set non_keywords value", "set @a = 1", "set autocommit true",
+                               "insert into n values (next value for s)")) {
+            execute(member, 2, set);
+        }
+        for (var fails : List.of("insert into n2 values (1)", "insert into r values (1)",
+                                 "insert into n(id) values (1) on duplicate key update id = 2",
+                                 "create table value(id int)", "insert into n values (current value for s)")) {
+            assertThrows(java.util.concurrent.ExecutionException.class, () -> execute(member, 3, fails), fails);
+        }
+        assertFalse(member.connection().getAutoCommit());
+    }
+
     /** Domains, tables and views each have names of their own */
     @Test
     public void aDomainCanHaveTheNameOfAView() throws Exception {
