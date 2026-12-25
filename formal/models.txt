@@ -127,3 +127,8 @@ keys/KeyHistory  KeysNextStolen       OnlyOwnKeys
 keys/KeyHistory  KeysAnySupersedes    NeverBack
 keys/KeyHistory  KeysReachForged      NeverForged
 keys/KeyHistory  KeysReachSuperseded  NeverSuperseded
+state/StateRestart  StateKill           holds
+state/StateRestart  StateMarkLeft       SameState
+state/StateRestart  StateAnyDatabase    SameState
+state/StateRestart  StateReachReplaced  NeverReplaced
+state/StateRestart  StateReachGoneOn    NeverGoneOnWith
