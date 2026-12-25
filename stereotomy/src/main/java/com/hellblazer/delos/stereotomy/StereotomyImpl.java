@@ -13,6 +13,7 @@ import com.hellblazer.delos.cryptography.cert.CertExtension;
 import com.hellblazer.delos.cryptography.cert.CertificateWithPrivateKey;
 import com.hellblazer.delos.cryptography.cert.Certificates;
 import com.hellblazer.delos.stereotomy.KERL.EventWithAttachments;
+import com.hellblazer.delos.stereotomy.StereotomyKeyStore.UnconfirmedRotation;
 import com.hellblazer.delos.stereotomy.event.*;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.InceptionEvent.ConfigurationTrait;
@@ -40,7 +41,6 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static com.hellblazer.delos.cryptography.SigningThreshold.unweighted;
@@ -58,8 +58,6 @@ public class StereotomyImpl implements Stereotomy {
     final                KERL.AppendKERL    kerl;
     private final        SecureRandom       entropy;
     private final        StereotomyKeyStore keyStore;
-    // Rotations that may have reached some replicas of the log, but were not confirmed
-    private final        Map<Identifier, Attempt> attempts = new ConcurrentHashMap<>();
 
     public StereotomyImpl(StereotomyKeyStore keyStore, KERL.AppendKERL kerl, SecureRandom entropy) {
         this(keyStore, kerl, entropy, new ProtobufEventFactory());
@@ -254,42 +252,50 @@ public class StereotomyImpl implements Stereotomy {
      * @return the state after the rotation, or empty if there is none or the log has refused it
      */
     private Optional<KeyState> finish(Identifier identifier) {
-        var attempt = attempts.get(identifier);
+        var attempt = keyStore.getUnconfirmed(identifier).orElse(null);
         if (attempt == null) {
             return Optional.empty();
         }
+        var replaced = kerl.getKeyState(attempt.rotation().getPrevious());
+        if (replaced == null) {
+            throw new IllegalStateException(
+            "Unable to find the state before: " + attempt.rotation().getCoordinates());
+        }
         try {
-            return Optional.of(append(attempt));
+            return Optional.of(append(attempt, replaced));
         } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
-            log.info("Rotation: {} is refused", attempt.rotation.getCoordinates(), e);
+            log.info("Rotation: {} is refused", attempt.rotation().getCoordinates(), e);
             return Optional.empty();
         }
     }
 
     /**
      * Append a rotation, and forget the keys it replaces. Unless the log accepts or refuses it, the rotation is kept,
-     * and is appended again before any other event of the identifier.
+     * and is appended again before any other event of the identifier. It is kept with the keys, so that this holds when
+     * the process stops as well.
+     *
+     * @param replaced the state the rotation was built on
      */
-    private KeyState append(Attempt attempt) {
-        var identifier = attempt.rotation.getIdentifier();
-        attempts.put(identifier, attempt);
+    private KeyState append(UnconfirmedRotation attempt, KeyState replaced) {
+        var identifier = attempt.rotation().getIdentifier();
+        keyStore.storeUnconfirmed(attempt);
         KeyState state;
         try {
-            if (attempt.attachments.isEmpty()) {
-                state = append(attempt.rotation);
+            if (attempt.attachments().isEmpty()) {
+                state = append(attempt.rotation());
             } else {
-                var states = kerl.append(Collections.singletonList(attempt.rotation), attempt.attachments);
+                var states = kerl.append(Collections.singletonList(attempt.rotation()), attempt.attachments());
                 if (states == null || states.isEmpty() || states.getFirst() == null) {
-                    throw new IllegalStateException("Unable to append event: " + attempt.rotation.getCoordinates());
+                    throw new IllegalStateException("Unable to append event: " + attempt.rotation().getCoordinates());
                 }
                 state = states.getFirst();
             }
         } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
-            attempts.remove(identifier, attempt);
+            keyStore.removeUnconfirmed(identifier);
             throw e;
         }
-        retireKeys(attempt.replaced);
-        attempts.remove(identifier, attempt);
+        retireKeys(replaced);
+        keyStore.removeUnconfirmed(identifier);
         return state;
     }
 
@@ -417,7 +423,7 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     private KeyState rotateDelegated(KeyState state, RotationSpecification.Builder spec) {
-        var ks = append(new Attempt(rotate(spec, state, true), Collections.emptyList(), state));
+        var ks = append(new UnconfirmedRotation(rotate(spec, state, true), Collections.emptyList()), state);
         var delegator = ks.getDelegatingIdentifier();
         log.info("Rotated delegated: {} identifier: {} coordinates: {} old coordinates: {}", delegator.get(),
                  state.getIdentifier(), ks.getCoordinates(), state.getCoordinates());
@@ -425,7 +431,7 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     private KeyState rotateUndelegated(KeyState state, RotationSpecification.Builder spec) {
-        var ks = append(new Attempt(rotate(spec, state, false), Collections.emptyList(), state));
+        var ks = append(new UnconfirmedRotation(rotate(spec, state, false), Collections.emptyList()), state);
 
         log.info("Rotated identifier: {} coordinates: {} old coordinates: {}", state.getIdentifier(),
                  ks.getCoordinates(), state.getCoordinates());
@@ -434,14 +440,6 @@ public class StereotomyImpl implements Stereotomy {
 
     private KeyState seal(KeyState state, InteractionSpecification.Builder spec) {
         return append(interaction(state, spec));
-    }
-
-    /**
-     * @param rotation    the event
-     * @param attachments what is appended with it
-     * @param replaced    the state the rotation was built on
-     */
-    private record Attempt(RotationEvent rotation, List<AttachmentEvent> attachments, KeyState replaced) {
     }
 
     private abstract static class AbstractCtrlId implements KeyState {
@@ -621,8 +619,8 @@ public class StereotomyImpl implements Stereotomy {
             try {
                 // the log may hold the rotation already, so the state it replaces is the one it was built on
                 var replaced = kerl.getKeyState(delegation.getPrevious());
-                setState(append(new Attempt(delegation, Collections.singletonList(commitment),
-                                            replaced == null ? getState() : replaced)));
+                setState(append(new UnconfirmedRotation(delegation, Collections.singletonList(commitment)),
+                                replaced == null ? getState() : replaced));
                 return null;
             } finally {
                 stateLock.unlock();
@@ -633,8 +631,8 @@ public class StereotomyImpl implements Stereotomy {
         public DelegatedRotationEvent delegateRotate(Builder spec) {
             stateLock.lock();
             try {
-                var attempt = attempts.get(getIdentifier());
-                if (attempt != null && attempt.rotation instanceof DelegatedRotationEvent delegated) {
+                var attempt = keyStore.getUnconfirmed(getIdentifier()).orElse(null);
+                if (attempt != null && attempt.rotation() instanceof DelegatedRotationEvent delegated) {
                     // the commit of this one was not confirmed, and any other would conflict with it
                     return delegated;
                 }

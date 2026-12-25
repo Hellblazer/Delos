@@ -8,6 +8,7 @@ package com.hellblazer.delos.stereotomy.mem;
 
 import com.hellblazer.delos.stereotomy.KeyCoordinates;
 import com.hellblazer.delos.stereotomy.StereotomyKeyStore;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,6 +28,7 @@ public class MemKeyStore implements StereotomyKeyStore {
     private final Map<KeyCoordinates, KeyPair> keys        = new ConcurrentHashMap<>();
     private final Map<KeyCoordinates, KeyPair> nextKeys    = new ConcurrentHashMap<>();
     private final Map<String, KeyPair>         aliasedKeys = new ConcurrentHashMap<>();
+    private final Map<Identifier, UnconfirmedRotation> unconfirmed = new ConcurrentHashMap<>();
 
     @Override
     public Optional<KeyPair> getKey(String alias) {
@@ -113,6 +115,21 @@ public class MemKeyStore implements StereotomyKeyStore {
     @Override
     public void storeNextKey(KeyCoordinates coordinates, KeyPair keyPair) {
         this.nextKeys.put(coordinates, keyPair);
+    }
+
+    @Override
+    public Optional<UnconfirmedRotation> getUnconfirmed(Identifier identifier) {
+        return Optional.ofNullable(unconfirmed.get(identifier));
+    }
+
+    @Override
+    public void removeUnconfirmed(Identifier identifier) {
+        unconfirmed.remove(identifier);
+    }
+
+    @Override
+    public void storeUnconfirmed(UnconfirmedRotation rotation) {
+        unconfirmed.put(rotation.rotation().getIdentifier(), rotation);
     }
 
 }

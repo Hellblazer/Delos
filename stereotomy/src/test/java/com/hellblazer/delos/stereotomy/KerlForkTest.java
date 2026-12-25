@@ -23,6 +23,7 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
+import com.hellblazer.delos.stereotomy.jks.FileKeyStore;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
@@ -35,10 +36,12 @@ import org.h2.jdbc.JdbcConnection;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.KeyPair;
+import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.util.Collections;
 import java.util.List;
@@ -61,6 +64,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author hal.hildebrand
  */
 public class KerlForkTest {
+    @TempDir
+    private java.io.File keys;
     private SecureRandom entropy;
 
     private static KERL.AppendKERL kerl(String kind) throws Exception {
@@ -402,6 +407,67 @@ public class KerlForkTest {
 
         assertEquals(kerl.getKeyState(owner.getIdentifier()), replica.getKeyState(owner.getIdentifier()));
         assertEquals(4, replica.kerl(owner.getIdentifier()).size());
+    }
+
+    /** The same when the process that made the rotation has stopped, whatever it does first and whatever the rotation had */
+    @ParameterizedTest
+    @ValueSource(strings = { "seal", "rotate", "rotate with a specification" })
+    public void anUnconfirmedRotationIsKeptOverARestart(String next) throws Exception {
+        var fail = new AtomicBoolean();
+        var replica = new MemKERL(DigestAlgorithm.DEFAULT);
+        var file = new java.io.File(keys, "keys");
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                replica.append(event);
+                if (fail.get()) {
+                    throw new IllegalStateException("too few replicas");
+                }
+                return super.append(event);
+            }
+        };
+        var owner = new StereotomyImpl(keyStore(file), kerl, entropy).newIdentifier();
+        var first = KeyCoordinates.of(owner.getLastEstablishingEvent(), 0);
+        fail.set(true);
+        assertThrows(IllegalStateException.class, () -> owner.rotate(sealing("first")));
+        fail.set(false);
+        var rotation = replica.getKeyState(owner.getIdentifier());
+        assertEquals(1, rotation.getSequenceNumber().intValue());
+
+        var keyStore = keyStore(file);
+        var restarted = new StereotomyImpl(keyStore, kerl, entropy).controlOf(owner.getIdentifier());
+        switch (next) {
+        case "seal" -> restarted.seal(InteractionSpecification.newBuilder());
+        case "rotate" -> restarted.rotate();
+        default -> restarted.rotate(sealing("second"));
+        }
+
+        assertNotNull(kerl.getKeyEvent(rotation.getCoordinates()), "the first rotation is not in the log");
+        assertEquals(kerl.getKeyState(owner.getIdentifier()), replica.getKeyState(owner.getIdentifier()));
+        assertTrue(keyStore.getKey(first).isEmpty(), "the replaced key is kept");
+        // and it is over: another restart rotates once more
+        var before = kerl.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue();
+        new StereotomyImpl(keyStore(file), kerl, entropy).controlOf(owner.getIdentifier()).rotate();
+        assertEquals(before + 1, replica.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
+    }
+
+    private static RotationSpecification.Builder sealing(String content) {
+        return RotationSpecification.newBuilder()
+                                    .addAllSeals(List.of(Seal.DigestSeal.construct(DigestAlgorithm.DEFAULT.digest(content))));
+    }
+
+    /** What a process that starts reads from the file of the one before it */
+    private static FileKeyStore keyStore(java.io.File file) throws Exception {
+        var password = "foo".toCharArray();
+        var keys = KeyStore.getInstance("jceks");
+        if (file.exists()) {
+            try (var in = new java.io.FileInputStream(file)) {
+                keys.load(in, password);
+            }
+        } else {
+            keys.load(null, password);
+        }
+        return new FileKeyStore(keys, () -> password, file);
     }
 
     /** Another may bring the first event, and the rotation after it, while this log checks the first */

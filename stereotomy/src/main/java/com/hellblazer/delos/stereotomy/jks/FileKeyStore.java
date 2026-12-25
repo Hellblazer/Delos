@@ -7,6 +7,7 @@
 package com.hellblazer.delos.stereotomy.jks;
 
 import com.hellblazer.delos.stereotomy.KeyCoordinates;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -60,6 +61,18 @@ public class FileKeyStore extends JksKeyStore {
     @Override
     public void storeKey(String alias, KeyPair keyPair) {
         super.storeKey(alias, keyPair);
+        save();
+    }
+
+    @Override
+    public void removeUnconfirmed(Identifier identifier) {
+        super.removeUnconfirmed(identifier);
+        save();
+    }
+
+    @Override
+    public void storeUnconfirmed(UnconfirmedRotation rotation) {
+        super.storeUnconfirmed(rotation);
         save();
     }
 
