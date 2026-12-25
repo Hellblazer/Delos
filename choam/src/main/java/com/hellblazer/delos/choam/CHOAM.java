@@ -711,6 +711,11 @@ public class CHOAM implements ConsensusEngine {
         } catch (Throwable e) {
             // ignore
         }
+        try {
+            store.sync(); // the state may be made to last once this has stopped, and must not be ahead of the blocks
+        } catch (RuntimeException e) {
+            log.warn("Cannot sync the block store on: {}", params.member().getId(), e);
+        }
     }
 
     @Override
@@ -1545,6 +1550,9 @@ public class CHOAM implements ConsensusEngine {
                                           .setSignature(signed.toSig())
                                           .build(), keyPair);
         try {
+            // The block that names the key before this one has to last at least as long as this one. A member that comes
+            // back without the block, and with this key, would drop the key of its seat
+            store.sync();
             consensusRecords.add(next);
         } catch (RuntimeException e) {
             // Going on, it would offer a key it has used
