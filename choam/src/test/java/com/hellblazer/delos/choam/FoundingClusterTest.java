@@ -211,6 +211,24 @@ public class FoundingClusterTest {
         assertOneChain(List.of(others.get(1), others.get(2), back));
     }
 
+    /** The others have made blocks and gossip them no more. The end of the view tells it that it lacks some */
+    @Test
+    public void aFounderThatIsLateGetsTheBlocksItMissed() throws Exception {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> nodes.values().stream().anyMatch(n -> n.genesis() != null)),
+                   this::states);
+        var late = nodes.values().stream().filter(n -> n.genesis() == null).findFirst().orElse(nodes.get(3));
+        late.stop();
+        assertOneChain(nodes.values().stream().filter(n -> n != late).toList());
+        Thread.sleep(5_000); // until the last block is gossiped no more
+
+        var back = late.restarted();
+        back.start();
+        assertTrue(Utils.waitForCondition(PATIENCE, 10, () -> !back.executed.isEmpty()), this::states);
+    }
+
     /** All have the same genesis, take part or follow, and execute what one of them submits */
     private void assertOneChain(Collection<Node> group) throws Exception {
         assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().allMatch(n -> n.genesis() != null)),

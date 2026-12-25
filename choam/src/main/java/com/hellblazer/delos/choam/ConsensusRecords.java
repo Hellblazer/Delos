@@ -314,7 +314,6 @@ public class ConsensusRecords {
         write(directory.resolve(KEYS), encoded.build().toByteArray());
     }
 
-    /** The file has the old content or the new, whenever this member stops, and the new one once this is done */
     /** The entries of a directory outlast a power failure */
     private static void force(Path directory) throws IOException {
         try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
@@ -322,6 +321,7 @@ public class ConsensusRecords {
         }
     }
 
+    /** The file has the old content or the new, whenever this member stops, and the new one once this is done */
     private void write(Path file, byte[] content) {
         var written = file.resolveSibling(file.getFileName() + ".new");
         try {
