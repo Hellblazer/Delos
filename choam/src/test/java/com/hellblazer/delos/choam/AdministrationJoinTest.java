@@ -140,7 +140,7 @@ public class AdministrationJoinTest {
         when(choam.viewStateHolder()).thenReturn(views);
         doReturn(comms).when(choam).getComm();
         Map<Member, Verifier> validators = members.stream().collect(Collectors.toMap(m -> m, m -> m));
-        return new Administration(choam, validators, new Digest(ALGO, new byte[ALGO.digestLength()])) {
+        return new Administration(choam, validators, validators.size(), new Digest(ALGO, new byte[ALGO.digestLength()])) {
             @Override
             public boolean validate(HashedCertifiedBlock hb) {
                 return true;

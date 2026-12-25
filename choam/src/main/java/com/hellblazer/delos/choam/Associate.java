@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.SignedViewMember;
 import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.choam.proto.Transaction;
@@ -62,9 +63,7 @@ class Associate extends Administration {
     Associate(CHOAM choam, HashedCertifiedBlock viewChange, Map<Member, Verifier> validators,
               ConsensusRecords.Seat seat, HashedCertifiedBlock lastCheckpoint,
               Supplier<HashedCertifiedBlock> firstCheckpoint) {
-        super(choam, validators, new Digest(
-        viewChange.block.hasGenesis() ? viewChange.block.getGenesis().getInitialView().getId()
-                                      : viewChange.block.getReconfigure().getId()));
+        super(choam, validators, viewOf(viewChange).getJoinsCount(), new Digest(viewOf(viewChange).getId()));
         var nextView = seat.key();
         // Every seat of the committee, with or without a key: the consensus thresholds are those of the committee's size
         var seats = seatsOf(choam.params().context(), viewChange, validators);
@@ -95,12 +94,15 @@ class Associate extends Administration {
         keepKeys(pendingView::allMembers);
     }
 
+    static Reconfigure viewOf(HashedCertifiedBlock viewChange) {
+        return viewChange.block.hasGenesis() ? viewChange.block.getGenesis().getInitialView()
+                                             : viewChange.block.getReconfigure();
+    }
+
     private static List<Member> seatsOf(Context<Member> context, HashedCertifiedBlock viewChange,
                                         Map<Member, Verifier> validators) {
-        var reconfigure = viewChange.block.hasGenesis() ? viewChange.block.getGenesis().getInitialView()
-                                                        : viewChange.block.getReconfigure();
         var keyed = validators.keySet().stream().collect(Collectors.toMap(Member::getId, m -> m));
-        return reconfigure.getJoinsList()
+        return viewOf(viewChange).getJoinsList()
                           .stream()
                           .map(j -> Digest.from(j.getMember().getVm().getId()))
                           .map(id -> {

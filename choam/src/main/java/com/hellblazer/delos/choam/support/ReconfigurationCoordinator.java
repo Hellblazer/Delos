@@ -151,7 +151,9 @@ public class ReconfigurationCoordinator {
         var validators = validatorsOf(reconfigure, params.runtime().context(), params.runtime().member().getId(), log);
         var committee = validators.containsKey(params.runtime().member()) ? callbacks.createAssociate(view, validators,
                                                                                                       (NextView) viewStateHolder.getNext())
-                                                                          : callbacks.createClient(validators, view.hash);
+                                                                          : callbacks.createClient(validators,
+                                                                                                   reconfigure.getJoinsCount(),
+                                                                                                   view.hash);
         committeeState.setCommittee(committee);
         callbacks.entered(view.hash);
         log.info("Resumed view: {} height: {} committee: {} on: {}", view.hash, view.height(),
@@ -236,7 +238,8 @@ public class ReconfigurationCoordinator {
                         return; // Keep old committee active
                     }
                 } else {
-                    newCommittee = callbacks.createClient(validators, viewStateHolder.getNextViewId());
+                    newCommittee = callbacks.createClient(validators, reconfigure.getJoinsCount(),
+                                                          viewStateHolder.getNextViewId());
                 }
             } catch (Throwable e) {
                 log.error("Failed to create new committee on: {}", params.runtime().member().getId(), e);

@@ -5,6 +5,7 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.cryptography.Digest;
@@ -19,7 +20,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
-import java.util.function.IntSupplier;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
 
@@ -49,20 +49,14 @@ public class StoredChain {
     private final Digest                member;
     private final TransactionExecutor   processor;
     private final BlockStore            store;
-    private final IntSupplier           tolerance;
 
-    /**
-     * @param tolerance - a block needs more certifications than this
-     */
     public StoredChain(BlockStore store, TransactionExecutor processor, CheckpointManagerImpl checkpointManager,
-                       BlockChainStateHolder blockChainState, DigestAlgorithm digestAlgorithm, IntSupplier tolerance,
-                       Digest member) {
+                       BlockChainStateHolder blockChainState, DigestAlgorithm digestAlgorithm, Digest member) {
         this.store = store;
         this.processor = processor;
         this.checkpointManager = checkpointManager;
         this.blockChainState = blockChainState;
         this.digestAlgorithm = digestAlgorithm;
-        this.tolerance = tolerance;
         this.member = member;
     }
 
@@ -306,9 +300,10 @@ public class StoredChain {
         var valid = new BatchVerificationHelper().verifyCertifications(
         next.block.getHeader().toByteString().toByteArray(), next.certifiedBlock.getCertificationsList(), validators,
         member);
-        if (valid <= tolerance.getAsInt()) {
+        var tolerance = Committee.toleranceOf(reconfigure.getJoinsCount());
+        if (valid <= tolerance) {
             throw failure("block: %s height: %s has: %s valid certifications, more than: %s required", next.hash,
-                          next.height(), valid, tolerance.getAsInt());
+                          next.height(), valid, tolerance);
         }
     }
 }

@@ -339,7 +339,7 @@ public class Producer {
                  .map(v -> view.wellFormed("validation", () -> validate(v)))
                  .filter(Objects::nonNull)
                  .filter(p -> !p.published.get())
-                 .filter(p -> p.witnesses.size() >= params().majority())
+                 .filter(p -> p.witnesses.size() >= majority())
                  .forEach(this::publish);
         return aggregate;
     }
@@ -412,7 +412,7 @@ public class Producer {
             // Use batch verification for better performance with BLS signatures
             var validWitnesses = view.validateBatch(p.block, pending);
             p.witnesses.putAll(validWitnesses);
-            if (p.witnesses.size() >= params().majority()) {
+            if (p.witnesses.size() >= majority()) {
                 publish(p);
                 pendingValidations.remove(block.hash);
             }
@@ -577,6 +577,11 @@ public class Producer {
         assembly.offerAgain();
     }
 
+    /** Of the seats of this committee. The group it was chosen from may be larger by now, and have more in a majority */
+    private int majority() {
+        return Committee.quorumOf(view.roster().size());
+    }
+
     private boolean isReplaying() {
         synchronized (replay) {
             return replaying;
@@ -588,7 +593,7 @@ public class Producer {
     }
 
     private void publish(PendingBlock p, boolean beacon) {
-        assert p.witnesses.size() >= params().majority() : "Attempt to publish non majority block";
+        assert p.witnesses.size() >= majority() : "Attempt to publish non majority block";
         var publish = p.published.compareAndSet(false, true);
         if (!publish && !beacon) {
             log.trace("Already published: {} hash: {} height: {} witnesses: {} on: {}", p.block.block.getBodyCase(),

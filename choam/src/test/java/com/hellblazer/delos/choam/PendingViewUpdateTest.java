@@ -105,7 +105,7 @@ public class PendingViewUpdateTest {
     public void administrationKeepsAConcurrentUpdate() {
         var validators = new HashMap<Member, Verifier>();
         validators.put(params.member(), params.member());
-        var committee = new Administration(observed, validators, initial) {
+        var committee = new Administration(observed, validators, validators.size(), initial) {
             @Override
             public void complete() {
             }
@@ -137,7 +137,7 @@ public class PendingViewUpdateTest {
 
     @Test
     public void synchronizerKeepsAConcurrentUpdate() {
-        var committee = new CommitteeSynchronizer(observed, new HashMap<>(),
+        var committee = new CommitteeSynchronizer(observed, new HashMap<>(), 0,
                                                   LoggerFactory.getLogger(PendingViewUpdateTest.class));
 
         committee.nextView(newer, context);

@@ -357,7 +357,7 @@ public class StoredChainTest {
     }
 
     private StoredChain chain() {
-        return new StoredChain(store, executor, checkpoints, chain, DIGEST, () -> 1, DIGEST.getOrigin());
+        return new StoredChain(store, executor, checkpoints, chain, DIGEST, DIGEST.getOrigin());
     }
 
     private void checkpoint() throws Exception {

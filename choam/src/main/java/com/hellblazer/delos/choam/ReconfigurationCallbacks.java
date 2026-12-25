@@ -40,10 +40,11 @@ public interface ReconfigurationCallbacks {
      * Create a Client committee member (non-producing).
      *
      * @param validators committee member validators
+     * @param seats      the number of seats of the committee, with a key or without
      * @param viewId     view identifier
      * @return new Client committee instance
      */
-    Committee createClient(Map<Member, Verifier> validators, Digest viewId);
+    Committee createClient(Map<Member, Verifier> validators, int seats, Digest viewId);
 
     /**
      * The committee of the view has taken over from the one before it, which has been stopped.

@@ -56,6 +56,15 @@ public interface Committee {
     }
 
     /**
+     * The faults that a committee of n seats tolerates. The signatures of more members than that are those of a correct one
+     * at least. This is of the seats of the committee and not of the group it was chosen from: the group may have another
+     * size by the time a block is made, and any size by the time that it is checked.
+     */
+    static int toleranceOf(int committeeSize) {
+        return committeeSize - quorumOf(committeeSize);
+    }
+
+    /**
      * The verifiers of the seated members which published a consensus key. The committee keeps every seat of the
      * reconfiguration: a member without a key has no verifier and signs nothing.
      *
@@ -175,7 +184,11 @@ public interface Committee {
         return verified;
     }
 
-    default boolean validate(HashedCertifiedBlock hb, Map<Member, Verifier> validators) {
+    /**
+     * @param validators the seated members that have a key
+     * @param seats      the number of seats of the committee, with a key or without
+     */
+    default boolean validate(HashedCertifiedBlock hb, Map<Member, Verifier> validators, int seats) {
         Parameters params = params();
         var certifications = hb.certifiedBlock.getCertificationsList();
         log().trace("Validating block: {} hash: {} height: {} certs: {} on: {}", hb.block.getBodyCase(), hb.hash,
@@ -199,10 +212,18 @@ public interface Committee {
         byte[] message = hb.block.getHeader().toByteString().toByteArray();
         int valid = helper.verifyCertifications(message, certifications, validators, params.member().getId());
 
-        final int toleranceLevel = params.context().toleranceLevel();
+        final int toleranceLevel = toleranceOf(seats);
         log().trace("Validate: {} height: {} count: {} needed: {} on: {}", hb.hash, hb.height(), valid, toleranceLevel,
                     params.member().getId());
         return valid > toleranceLevel;
+    }
+
+    /**
+     * The seats of the committee that certifies a genesis block. This is what the block says of itself, which will do for
+     * one that more members report than can be faulty.
+     */
+    default int genesisSeats(Reconfigure initialView) {
+        return initialView.getJoinsCount();
     }
 
     default boolean validateRegeneration(HashedCertifiedBlock hb) {
@@ -215,7 +236,7 @@ public interface Committee {
         var reconfigure = hb.block.getGenesis().getInitialView();
         try {
             var validators = identityValidatorsOf(reconfigure, params().context(), params().member().getId(), log());
-            return !validators.isEmpty() && validate(hb, validators);
+            return !validators.isEmpty() && validate(hb, validators, genesisSeats(reconfigure));
         } catch (IllegalStateException e) {
             // VERIFIER_VALIDATION is enabled and a member is missing from context.
             // This indicates a Byzantine or malformed genesis block.

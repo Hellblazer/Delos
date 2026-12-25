@@ -34,9 +34,10 @@ class Client extends Administration {
      *
      * @param choam      CHOAM coordinator instance
      * @param validators committee member validators
+     * @param seats      the number of seats of the committee, with a key or without
      * @param viewId     view identifier
      */
-    public Client(CHOAM choam, Map<Member, Verifier> validators, Digest viewId) {
-        super(choam, validators, viewId);
+    public Client(CHOAM choam, Map<Member, Verifier> validators, int seats, Digest viewId) {
+        super(choam, validators, seats, viewId);
     }
 }

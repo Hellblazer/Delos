@@ -240,7 +240,7 @@ public class CHOAM implements ConsensusEngine {
                                                    transitions, log, this::checkpoint);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute, () -> transitions.fail());
-        this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.context()::toleranceLevel, params.member().getId());
+        this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.member().getId());
         this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> restoredCommitteeOf(reconfigure));
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
                                             params.context().timeToLive());
@@ -262,8 +262,8 @@ public class CHOAM implements ConsensusEngine {
                 }
 
                 @Override
-                public Committee createClient(Map<Member, Verifier> validators, Digest viewId) {
-                    return new Client(CHOAM.this, validators, viewId);
+                public Committee createClient(Map<Member, Verifier> validators, int seats, Digest viewId) {
+                    return new Client(CHOAM.this, validators, seats, viewId);
                 }
 
                 @Override
@@ -1209,7 +1209,7 @@ public class CHOAM implements ConsensusEngine {
         if (seat.isEmpty()) {
             log.warn("No consensus key of view: {}, or no record of its use: taking no part in its committee on: {}",
                      view.hash, params.member().getId());
-            return new Client(this, validators, view.hash);
+            return new Client(this, validators, Associate.viewOf(view).getJoinsCount(), view.hash);
         }
         var last = view.block.hasGenesis() ? view : stored(ULong.valueOf(view.block.getHeader().getLastCheckpoint()));
         try {
@@ -1336,7 +1336,8 @@ public class CHOAM implements ConsensusEngine {
 
     /** The committee that certifies the blocks of the view, for a node that is catching up */
     private Committee committeeOf(Reconfigure view) {
-        return new CommitteeSynchronizer(this, validatorsOf(view, params.context(), params.member().getId(), log), log);
+        return new CommitteeSynchronizer(this, validatorsOf(view, params.context(), params.member().getId(), log),
+                                         view.getJoinsCount(), log);
     }
 
     /**
@@ -1345,9 +1346,10 @@ public class CHOAM implements ConsensusEngine {
      */
     private Committee restoredCommitteeOf(Reconfigure view) {
         var validators = validatorsOf(view, params.context(), params.member().getId(), log);
-        return new CommitteeSynchronizer(this, validators, log, assemble -> new Client(this, validators,
-                                                                                       viewStateHolder.getNextViewId()).assemble(
-        assemble));
+        var seats = view.getJoinsCount();
+        return new CommitteeSynchronizer(this, validators, seats, log,
+                                         assemble -> new Client(this, validators, seats,
+                                                                viewStateHolder.getNextViewId()).assemble(assemble));
     }
 
     private void restoreFrom(HashedCertifiedBlock block, CheckpointState checkpoint) {

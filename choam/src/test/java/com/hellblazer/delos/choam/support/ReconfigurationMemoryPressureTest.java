@@ -29,6 +29,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.*;
 
 /**
@@ -72,7 +73,7 @@ public class ReconfigurationMemoryPressureTest {
         when(committeeState.getCommittee()).thenReturn(mock(Committee.class));
         var callbacks = mock(ReconfigurationCallbacks.class);
         var next = mock(Committee.class);
-        when(callbacks.createClient(any(), any())).thenReturn(next);
+        when(callbacks.createClient(any(), anyInt(), any())).thenReturn(next);
         var coordinator = new ReconfigurationCoordinator(viewState, new ReentrantLock(), committeeState,
                                                          mock(BlockChainStateHolder.class),
                                                          mock(ControlStateHolder.class), mock(Session.class), params,

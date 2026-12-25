@@ -30,20 +30,26 @@ public class CommitteeSynchronizer implements Committee {
     private final CHOAM                   choam;
     private final Logger                  log;
     private final Map<Member, Verifier>   validators;
+    private final int                     seats;
     private final Consumer<Assemble>      assembly;
 
-    public CommitteeSynchronizer(CHOAM choam, Map<Member, Verifier> validators, Logger log) {
-        this(choam, validators, log, _ -> {
+    /**
+     * @param seats the number of seats of the committee, with a key or without
+     */
+    public CommitteeSynchronizer(CHOAM choam, Map<Member, Verifier> validators, int seats, Logger log) {
+        this(choam, validators, seats, log, _ -> {
         });
     }
 
     /**
+     * @param seats    - the number of seats of the committee, with a key or without
      * @param assembly - what to do when the next committee is being assembled
      */
-    public CommitteeSynchronizer(CHOAM choam, Map<Member, Verifier> validators, Logger log,
+    public CommitteeSynchronizer(CHOAM choam, Map<Member, Verifier> validators, int seats, Logger log,
                                  Consumer<Assemble> assembly) {
         this.choam = choam;
         this.validators = validators;
+        this.seats = seats;
         this.log = log;
         this.assembly = assembly;
     }
@@ -86,6 +92,6 @@ public class CommitteeSynchronizer implements Committee {
 
     @Override
     public boolean validate(HashedCertifiedBlock hb) {
-        return validate(hb, validators);  // Calls Committee default method (no recursion: different signature)
+        return validate(hb, validators, seats);  // Calls Committee default method (no recursion: different signature)
     }
 }

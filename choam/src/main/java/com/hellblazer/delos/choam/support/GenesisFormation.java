@@ -15,6 +15,7 @@ import com.hellblazer.delos.choam.GenesisAssembly;
 import com.hellblazer.delos.choam.GenesisContext;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.comm.Terminal;
+import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.proto.SignedViewMember;
 import com.hellblazer.delos.choam.proto.ViewMember;
 import com.hellblazer.delos.context.Context;
@@ -94,6 +95,12 @@ public class GenesisFormation implements Committee {
         if (assembly != null) {
             assembly.stop();
         }
+    }
+
+    /** Nothing vouches for the block but its certifications yet, so it may not name a smaller committee than this one */
+    @Override
+    public int genesisSeats(Reconfigure initialView) {
+        return Math.max(formation.size(), initialView.getJoinsCount());
     }
 
     @Override

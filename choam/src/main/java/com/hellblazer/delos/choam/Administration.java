@@ -55,16 +55,19 @@ abstract class Administration implements Committee {
     protected final Digest                    viewId;
     private final   SubmissionTargets         servers;
     private final   Map<Member, Verifier>     validators;
+    private final   int                       seats;
 
     /**
      * Construct an Administration instance.
      *
      * @param choam      CHOAM coordinator instance for accessing state
      * @param validators map of committee members to their verifiers
+     * @param seats      the number of seats of the committee, with a key or without
      * @param viewId     view identifier for this committee
      */
-    Administration(CHOAM choam, Map<Member, Verifier> validators, Digest viewId) {
+    Administration(CHOAM choam, Map<Member, Verifier> validators, int seats, Digest viewId) {
         this.choam = choam;
+        this.seats = seats;
         this.validators = validators;
         this.viewId = viewId;
         servers = new SubmissionTargets(validators.keySet(), System::nanoTime);
@@ -166,7 +169,7 @@ abstract class Administration implements Committee {
 
     @Override
     public boolean validate(HashedCertifiedBlock hb) {
-        return validate(hb, validators);  // Calls Committee default method (no recursion: different signature)
+        return validate(hb, validators, seats);  // Calls Committee default method (no recursion: different signature)
     }
 
     /**
