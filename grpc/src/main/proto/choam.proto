@@ -275,6 +275,8 @@ message FoundingQuery {
   crypto.Digeste founding = 1;
   /* the founders whose join is fixed for the one that asks */
   repeated crypto.Digeste fixed = 2;
+  /* the hash of the genesis, if the one that asks has accepted it */
+  crypto.Digeste genesis = 3;
 }
 
 message FoundingAnswer {
@@ -285,6 +287,8 @@ message FoundingAnswer {
   CertifiedBlock accepted = 3;
   /* the height of the latest checkpoint of the member */
   uint64 checkpoint = 4;
+  /* its hash and not the block, if the one that asks has the same */
+  crypto.Digeste genesis = 5;
 }
 
 /* What a member keeps to take up its seat in a committee again after a restart. Holds a private key */

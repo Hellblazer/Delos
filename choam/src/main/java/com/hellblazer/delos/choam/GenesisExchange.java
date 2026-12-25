@@ -23,6 +23,7 @@ import io.grpc.Status;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -53,6 +54,15 @@ public class GenesisExchange {
     private static final Logger log     = LoggerFactory.getLogger(GenesisExchange.class);
     /** Of the joins in an answer, together. The transport takes no more than 4 MB */
     static final         int    MAX_JOINS = 3 * 1024 * 1024;
+    /** Of the key events in the joins of all founders. Each can become a transaction of the genesis */
+    static final         int    MAX_EVENTS = 4096;
+    /** Of a signature with the id of who made it, which is passed on and kept as it came */
+    static final         int    MAX_CERTIFICATION = 4096;
+    /**
+     * How long an answer tells how far a founder is, from when it was asked. A group works for whole views before it
+     * drops a block
+     */
+    static final         Duration MAX_AGE = Duration.ofSeconds(5);
     private static final String PURPOSE   = "the join of a founder";
 
     private final DigestAlgorithm                   algorithm;
@@ -74,6 +84,7 @@ public class GenesisExchange {
     private final Map<Digest, Map<Digest, Certification>> certified = new HashMap<>(); // by the hash of the block
     private final Map<Digest, Member>                     known     = new HashMap<>();
     private final Map<Digest, Map<Digest, Offer>>         offers    = new TreeMap<>(); // by founder, and digest of the join
+    private final Map<Digest, Long>                       asked     = new HashMap<>(); // when, for the last answer of each
     private final Set<Digest>                             silent    = new HashSet<>(); // when last asked
     private final Set<String>                             told      = new HashSet<>(); // the warnings given, see warnOnce
     private       HashedCertifiedBlock                    accepted;
@@ -120,22 +131,26 @@ public class GenesisExchange {
 
     /**
      * Whether this member may go on from the genesis alone. It may not when the group has gone past its first checkpoint,
-     * as the blocks after the genesis can be gone by then. It has to join the group instead.
+     * as the blocks after the genesis can be gone by then. It has to join the group instead, and has no seat in the
+     * committee until the next view. The first checkpoint is the block after the genesis, and nothing is gone at that.
      * <p>
-     * It takes a quorum of the founders to get to a checkpoint, and a correct one of these is in any quorum that says it
-     * has the genesis and no checkpoint. So only those that have the genesis count, and only what they answered when last
-     * asked.
+     * It takes a quorum of the founders to get to a later checkpoint, and a correct one of these is in any quorum that says
+     * it has the genesis and no later checkpoint. So only those that have the genesis count, and only what they answered
+     * when last asked, a short time ago.
      */
     public synchronized Onset onset() {
         if (accepted == null) {
             return Onset.UNKNOWN;
         }
+        var time = System.nanoTime();
+        var age = Math.max(MAX_AGE.toNanos(), 10 * params.gossipDuration().toNanos());
         var now = answers.entrySet()
                          .stream()
-                         .filter(e -> !silent.contains(e.getKey()) && e.getValue().hasAccepted())
+                         .filter(e -> !silent.contains(e.getKey()) && time - asked.get(e.getKey()) < age)
+                         .filter(e -> hasGenesis(e.getValue()))
                          .map(Map.Entry::getValue)
                          .toList();
-        var past = now.stream().filter(a -> a.getCheckpoint() > 0).count();
+        var past = now.stream().filter(a -> a.getCheckpoint() > 1).count();
         if (past > tolerance()) {
             return Onset.PAST;
         }
@@ -155,7 +170,7 @@ public class GenesisExchange {
             return answer.build();
         }
         if (accepted != null) {
-            return answer.setAccepted(accepted.certifiedBlock).build();
+            return answerWith(accepted, 0, query);
         }
         var fixed = Set.copyOf(query.getFixedList());
         var joins = new ArrayList<FoundingJoin>();
@@ -177,6 +192,19 @@ public class GenesisExchange {
             answer.setVote(vote.certifiedBlock.getCertifications(0));
         }
         return answer.build();
+    }
+
+    /** The block is large, and is sent only to those that do not have it */
+    static FoundingAnswer answerWith(HashedCertifiedBlock genesis, long checkpoint, FoundingQuery query) {
+        var answer = FoundingAnswer.newBuilder().setCheckpoint(checkpoint);
+        if (query.getGenesis().equals(genesis.hash.toDigeste())) {
+            return answer.setGenesis(query.getGenesis()).build();
+        }
+        return answer.setAccepted(genesis.certifiedBlock).build();
+    }
+
+    private boolean hasGenesis(FoundingAnswer answer) {
+        return answer.hasAccepted() || answer.getGenesis().equals(accepted.hash.toDigeste());
     }
 
     public synchronized void start() {
@@ -209,16 +237,21 @@ public class GenesisExchange {
     }
 
     /** Take what a founder has answered. This member has kept all that it says because of it when this returns */
-    void adopt(Digest from, FoundingAnswer answer) {
+    void adopt(Digest from, FoundingAnswer answer, long askedAt) {
         synchronized (this) {
             if (!running || !founding.founders().contains(from)) {
                 return;
+            }
+            if (answer.getJoinsCount() > founding.founders().size() * founding.founders().size()) {
+                warnOnce(from, "passes on more joins than there can be");
+                answer = answer.toBuilder().clearJoins().build();
             }
             if (answer.hasAccepted() && !isOfThis(answer.getAccepted())) {
                 warnOnce(from, "offers a genesis that is not of this founding");
                 answer = answer.toBuilder().clearAccepted().clearCheckpoint().build();
             }
             var last = answers.put(from, answer);
+            asked.put(from, askedAt);
             silent.remove(from);
             if (accepted != null) {
                 return; // the answers still tell how far the others are
@@ -261,10 +294,12 @@ public class GenesisExchange {
         }
     }
 
-    /** Each certification is verified, so there are no more of them than founders */
+    /** Each certification is verified and kept, so there are no more of them than founders */
     private boolean isOfThis(CertifiedBlock genesis) {
-        return genesis.getCertificationsCount() <= founding.founders().size() && Founding.isGenesisOf(id, genesis.getBlock(),
-                                                                                                      algorithm);
+        var certifications = genesis.getCertificationsList();
+        return certifications.size() <= founding.founders().size()
+        && certifications.stream().allMatch(c -> c.getSerializedSize() <= MAX_CERTIFICATION)
+        && Founding.isGenesisOf(id, genesis.getBlock(), algorithm);
     }
 
     /** The founders are asked over and over, and what is wrong with an answer is in the next one too */
@@ -313,10 +348,13 @@ public class GenesisExchange {
             if (accepted == null) {
                 offer();
             }
-            query = FoundingQuery.newBuilder()
-                                 .setFounding(id.toDigeste())
-                                 .addAllFixed(fixed().keySet().stream().map(Digest::toDigeste).toList())
-                                 .build();
+            var ask = FoundingQuery.newBuilder()
+                                   .setFounding(id.toDigeste())
+                                   .addAllFixed(fixed().keySet().stream().map(Digest::toDigeste).toList());
+            if (accepted != null) {
+                ask.setGenesis(accepted.hash.toDigeste());
+            }
+            query = ask.build();
             others = founding.founders().stream().filter(f -> !f.equals(member)).toList();
         }
         found.run(); // it may have the genesis in another way
@@ -336,11 +374,12 @@ public class GenesisExchange {
         }
         Thread.ofVirtual().start(() -> {
             try {
+                var askedAt = System.nanoTime();
                 var answer = answerOf(to, query);
                 if (answer == null) {
                     unanswered(founder);
                 } else {
-                    adopt(founder, answer);
+                    adopt(founder, answer, askedAt);
                 }
             } catch (UnkeptException e) {
                 stop();
@@ -401,10 +440,11 @@ public class GenesisExchange {
                                   .setVm(vm)
                                   .setSignature(params.member().sign(vm.toByteString()).toSig());
         var offer = new Offer(Join.newBuilder().setMember(svm).setKerl(params.kerl().get()).build());
-        if (offer.join.getSerializedSize() > maxJoin()) {
+        if (isTooLarge(offer.join)) {
             if (told.add("size")) {
-                log.error("The key event log of this member is too long to found a group, its join has: {} bytes and may have: {} on: {}",
-                          offer.join.getSerializedSize(), maxJoin(), member);
+                log.error("The key event log of this member is too long to found a group, its join has: {} bytes of: {} and: {} events of: {} on: {}",
+                          offer.join.getSerializedSize(), maxJoin(), offer.join.getKerl().getEventsCount(), maxEvents(),
+                          member);
             }
             return;
         }
@@ -423,7 +463,7 @@ public class GenesisExchange {
             return;
         }
         if (from.getCountersignaturesCount() > founding.founders().size()
-        || join.getSerializedSize() > maxJoin()) {
+        || isTooLarge(join)) {
             warnOnce(founder, "has a join that is too large, or it was passed on with too many countersignatures");
             return;
         }
@@ -611,6 +651,9 @@ public class GenesisExchange {
     }
 
     private boolean verified(Digest founder, Certification c, ByteString signed) {
+        if (c.getSerializedSize() > MAX_CERTIFICATION) {
+            return false;
+        }
         Verifier from = founding.founders().contains(founder) ? known(founder) : null;
         return from != null && from.verify(signature(c.getSignature()), signed);
     }
@@ -665,6 +708,14 @@ public class GenesisExchange {
     /** The genesis has the joins of all, and the events in them can be in its transactions again */
     private int maxJoin() {
         return MAX_JOINS / founding.founders().size() / 2;
+    }
+
+    private int maxEvents() {
+        return MAX_EVENTS / founding.founders().size();
+    }
+
+    private boolean isTooLarge(Join join) {
+        return join.getSerializedSize() > maxJoin() || join.getKerl().getEventsCount() > maxEvents();
     }
 
     private int tolerance() {

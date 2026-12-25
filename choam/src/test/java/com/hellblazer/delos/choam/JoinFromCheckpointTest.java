@@ -938,6 +938,24 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
+    /** It makes this member join, so it has to be certified by the founders, and follow the genesis */
+    @Test
+    public void takesNoOtherFirstBlock() throws Exception {
+        answerWithoutAChain(voters.size(), new AtomicInteger());
+        joinWith(List.of());
+        assertEquals(block(1).hash, joiner.askForFirstBlock(block(0)).get(10, TimeUnit.SECONDS).orElseThrow().hash);
+        assertTrue(joiner.askForFirstBlock(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock)))
+                         .get(10, TimeUnit.SECONDS)
+                         .isEmpty());
+
+        voters.values().forEach(v -> v.anchorChain = b -> uncertified(b));
+        assertTrue(joiner.askForFirstBlock(block(0)).get(10, TimeUnit.SECONDS).isEmpty());
+        voters.values().forEach(v -> v.anchorChain = b -> forged(b));
+        assertTrue(joiner.askForFirstBlock(block(0)).get(10, TimeUnit.SECONDS).isEmpty());
+        voters.values().forEach(v -> v.anchorChain = _ -> Blocks.newBuilder().addBlocks(block(2).certifiedBlock).build());
+        assertTrue(joiner.askForFirstBlock(block(0)).get(10, TimeUnit.SECONDS).isEmpty());
+    }
+
     /** One member cannot send this one after a chain that nobody else has */
     @Test
     public void aGenesisHeardByGossipIsNoAnchor() {

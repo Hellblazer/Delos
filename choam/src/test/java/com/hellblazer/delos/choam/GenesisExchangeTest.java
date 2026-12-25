@@ -28,6 +28,7 @@ import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachments;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.Status;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -64,6 +65,7 @@ public class GenesisExchangeTest {
     private static final int             DEADLINE_MS = 20_000;
 
     private final Map<Digest, Set<Certification>> countersigned = new ConcurrentHashMap<>(); // by join, and who
+    private final Map<Integer, Integer>           asked         = new ConcurrentHashMap<>(); // see late
     private final Set<Digest>                     signers       = ConcurrentHashMap.newKeySet(); // of joins or blocks
     private final Map<Integer, Node>              nodes         = new ConcurrentHashMap<>();
     private final Set<Digest>                     taken         = ConcurrentHashMap.newKeySet();
@@ -388,12 +390,81 @@ public class GenesisExchangeTest {
         assertTrue(IntStream.range(0, 3).allMatch(i -> nodes.get(i).joinsOf(forger).isEmpty()));
     }
 
+    /** It is passed on and kept as it came. No answer of those that keep it could have the join, or none at all get through */
+    @Test
+    public void aCountersignatureThatIsTooLarge() {
+        var founding = founding(4);
+        var faulty = members.get(3);
+        for (int i = 0; i < 4; i++) {
+            new Node(i, 4);
+        }
+        var forger = nodes.get(3);
+        forger.faulty = true;
+        forger.lies = (_, answer) -> {
+            var lie = answer.toBuilder().clearJoins();
+            answer.getJoinsList().forEach(j -> lie.addJoins(
+            FoundingJoin.newBuilder()
+                        .setJoin(j.getJoin())
+                        .addAllCountersignatures(j.getCountersignaturesList()
+                                                  .stream()
+                                                  .filter(c -> !c.getId().equals(faulty.getId().toDigeste()))
+                                                  .toList())
+                        .addCountersignatures(countersignature(faulty, member(founderOf(j)), j.getJoin(), founding)
+                                              .toBuilder()
+                                              .setUnknownFields(padding(GenesisExchange.MAX_JOINS)))));
+            return lie.addAllJoins(answer.getJoinsList().stream().filter(j -> founderOf(j).equals(faulty.getId())).toList())
+                      .build();
+        };
+        nodes.values().forEach(Node::start);
+        assertFounded(List.of(nodes.get(0), nodes.get(1), nodes.get(2)));
+    }
+
+    /** Each of them becomes a transaction, and the genesis would be much larger than the join */
+    @Test
+    public void aJoinWithTooManyEvents() throws Exception {
+        var founding = founding(4);
+        var faulty = members.get(3);
+        var lengthy = join(faulty, founding).toBuilder()
+                                          .setKerl(KERL_.newBuilder()
+                                                        .addAllEvents(Collections.nCopies(GenesisExchange.MAX_EVENTS,
+                                                                                          KeyEventWithAttachments.getDefaultInstance())))
+                                          .build();
+        var forger = new Node(3, 4);
+        forger.faulty = true;
+        forger.lies = (_, _) -> answerWith(lengthy, countersignature(faulty, faulty, lengthy, founding));
+        for (int i = 0; i < 3; i++) {
+            new Node(i, 4).start();
+        }
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> IntStream.range(0, 3).allMatch(
+        i -> IntStream.range(0, 3).allMatch(j -> nodes.get(i).fixed(nodes.get(j))))));
+        Thread.sleep(100);
+        assertTrue(IntStream.range(0, 3).allMatch(i -> nodes.get(i).joinsOf(forger).isEmpty()));
+    }
+
+    /** How far the others are must be heard, however large the genesis is */
+    @Test
+    public void theGenesisIsNotSentToThoseThatHaveIt() {
+        start(4);
+        assertFounded(nodes.values());
+        var genesis = nodes.get(0).genesis();
+        var query = FoundingQuery.newBuilder().setFounding(founding(4).digest(ALGO).toDigeste());
+        var from = members.get(1).getId();
+        assertTrue(nodes.get(0).exchange.answer(query.build(), from).hasAccepted());
+        var answer = nodes.get(0).exchange.answer(query.setGenesis(genesis.hash.toDigeste()).build(), from);
+        assertFalse(answer.hasAccepted());
+        assertEquals(genesis.hash.toDigeste(), answer.getGenesis());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> nodes.values()
+                                                                     .stream()
+                                                                     .allMatch(n -> n.exchange.onset()
+                                                                     == GenesisExchange.Onset.GENESIS)));
+    }
+
     /**
      * What the others say of themselves decides whether a founder that comes late goes on from the genesis: -1 is nothing,
      * -2 that it has no genesis, and else its latest checkpoint
      */
     @ParameterizedTest
-    @CsvSource({ "0,0,0,GENESIS", "0,0,-1,GENESIS", "0,0,100,GENESIS", "0,0,-2,GENESIS", "0,100,-1,UNKNOWN",
+    @CsvSource({ "0,0,0,GENESIS", "0,0,-1,GENESIS", "0,0,100,GENESIS", "0,0,-2,GENESIS", "1,1,1,GENESIS", "1,1,-1,GENESIS", "1,100,-1,UNKNOWN", "0,100,-1,UNKNOWN",
                  "0,100,-2,UNKNOWN", "0,-2,-2,UNKNOWN", "0,-1,-1,UNKNOWN", "100,100,-1,PAST", "100,100,0,PAST",
                  "100,-2,-2,UNKNOWN" })
     public void goesOnFromTheGenesisWhileItCan(long one, long two, long three, GenesisExchange.Onset expected)
@@ -405,6 +476,8 @@ public class GenesisExchangeTest {
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> late.exchange.onset() == expected),
                    () -> late.exchange.onset().toString());
         if (expected == GenesisExchange.Onset.UNKNOWN) {
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> IntStream.range(1, 4)
+                                                                             .allMatch(i -> asked.getOrDefault(i, 0) > 2)));
             for (int i = 0; i < 100; i++) {
                 assertEquals(expected, late.exchange.onset());
                 Thread.sleep(1);
@@ -423,13 +496,32 @@ public class GenesisExchangeTest {
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> late.exchange.onset() == GenesisExchange.Onset.UNKNOWN));
     }
 
+    /** An answer counts until the next, and that may take long */
+    @Test
+    public void anOldAnswerTellsNothing() {
+        start(4);
+        assertFounded(nodes.values());
+        var late = late(List.of(0L, 0L, 0L));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> late.exchange.onset() == GenesisExchange.Onset.GENESIS));
+        late.exchange.stop();
+        var genesis = late.genesis().certifiedBlock;
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> late.exchange.onset() == GenesisExchange.Onset.UNKNOWN));
+        assertEquals(genesis, late.genesis().certifiedBlock);
+    }
+
+    private Member member(Digest id) {
+        return members.stream().filter(m -> m.getId().equals(id)).findFirst().orElseThrow();
+    }
+
     private Node late(List<Long> checkpoints) {
         var genesis = nodes.get(0).genesis().certifiedBlock;
         nodes.get(0).stop();
         for (int i = 1; i < 4; i++) {
             var checkpoint = checkpoints.get(i - 1);
+            var index = i;
             nodes.get(i).faulty = true;
-            nodes.get(i).lies = (_, _) -> {
+            nodes.get(i).lies = (to, _) -> {
+                asked.merge(to * 10 + index, 1, Integer::sum);
                 if (checkpoint == -1) {
                     throw new IllegalStateException("no answer");
                 }
@@ -502,10 +594,10 @@ public class GenesisExchangeTest {
 
         var late = new Node(0, 4, new File(directory.toFile(), "late"), Integer.MAX_VALUE, true);
         late.start();
-        late.exchange.adopt(members.get(1).getId(), FoundingAnswer.newBuilder().setAccepted(genesis).build());
-        late.exchange.adopt(members.get(1).getId(), FoundingAnswer.newBuilder().setAccepted(genesis).build());
+        late.exchange.adopt(members.get(1).getId(), FoundingAnswer.newBuilder().setAccepted(genesis).build(), System.nanoTime());
+        late.exchange.adopt(members.get(1).getId(), FoundingAnswer.newBuilder().setAccepted(genesis).build(), System.nanoTime());
         assertNull(late.genesis());
-        late.exchange.adopt(members.get(2).getId(), FoundingAnswer.newBuilder().setAccepted(genesis).build());
+        late.exchange.adopt(members.get(2).getId(), FoundingAnswer.newBuilder().setAccepted(genesis).build(), System.nanoTime());
         assertNotNull(late.genesis());
     }
 
@@ -522,7 +614,7 @@ public class GenesisExchangeTest {
         node.start();
         for (int i = 1; i < 4; i++) {
             node.exchange.adopt(members.get(i).getId(),
-                                FoundingAnswer.newBuilder().setAccepted(earlier.certifiedBlock).build());
+                                FoundingAnswer.newBuilder().setAccepted(earlier.certifiedBlock).build(), System.nanoTime());
         }
         node.exchange.heard(earlier);
         assertNull(node.genesis());
@@ -540,7 +632,7 @@ public class GenesisExchangeTest {
         var late = new Node(0, 4, new File(directory.toFile(), "late"), Integer.MAX_VALUE, true);
         late.start();
         for (int i = 1; i < 4; i++) {
-            late.exchange.adopt(members.get(i).getId(), FoundingAnswer.newBuilder().setAccepted(forged).build());
+            late.exchange.adopt(members.get(i).getId(), FoundingAnswer.newBuilder().setAccepted(forged).build(), System.nanoTime());
         }
         late.exchange.heard(new HashedCertifiedBlock(ALGO, forged.build()));
         assertNull(late.genesis());
@@ -712,8 +804,12 @@ public class GenesisExchangeTest {
                     || unreachable.contains(to)) {
                         throw new IllegalStateException("unreachable");
                     }
-                    return heard(to, other.lies.of(index, other.exchange.answer(ask.getArgument(0),
-                                                                         members.get(index).getId())));
+                    var answer = other.lies.of(index, other.exchange.answer(ask.getArgument(0),
+                                                                            members.get(index).getId()));
+                    if (answer.getSerializedSize() > 4 * 1024 * 1024) {
+                        throw Status.RESOURCE_EXHAUSTED.asRuntimeException(); // as the transport does
+                    }
+                    return heard(to, answer);
                 });
                 return client;
             });

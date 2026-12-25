@@ -37,7 +37,7 @@ A founder takes no part either if its own settings and genesis data do not have 
 
 ### Asking
 
-Nothing is sent of its own accord. A founder asks each of the others once per gossip interval for what it has, until it has applied the genesis. Every member answers as long as it runs, from the block store once it has the genesis. An answer holds the joins of the other founders too, with their countersignatures, as those they come from may be gone. The transport takes messages of up to 4 MB, so a join may have at most 3 MB divided by twice the number of founders (`GenesisExchange.MAX_JOINS`), and one that is larger is not taken in. That is 384 KB with four founders. A founder whose own key event log is longer says so in the log. So a founder that was away, restarted or cut off for any time catches up by asking.
+Nothing is sent of its own accord. A founder asks each of the others once per gossip interval for what it has, until it has applied the genesis. Every member answers as long as it runs, from the block store once it has the genesis. An answer holds the joins of the other founders too, with their countersignatures, as those they come from may be gone. The transport takes messages of up to 4 MB, so a join may have at most 3 MB divided by twice the number of founders (`GenesisExchange.MAX_JOINS`), and one that is larger is not taken in. That is 384 KB with four founders. All joins together may have 4096 key events, since each can become a transaction of the genesis (`MAX_EVENTS`). A founder whose own key event log is longer says so in the log. Once a founder has the genesis the others send it the hash and not the block. So a founder that was away, restarted or cut off for any time catches up by asking.
 
 The exchange starts with the member. It does not wait for the answer to the question of whether there is a chain, because founders that restart while others have the genesis already would then wait for each other.
 
@@ -45,7 +45,7 @@ The exchange starts with the member. It does not wait for the answer to the ques
 
 A member takes a genesis if it is one of its founding, and either a quorum of the founders has certified it or more than `t` members report it. The second is for a member that does not know enough of the founders to check the certifications, as they may have left. A genesis heard by gossip counts for nothing without these.
 
-A member that has applied the genesis cannot join from a checkpoint any more, and the group drops early blocks as it goes on. So only a founder goes on from the genesis itself. It does if a quorum of the founders, itself included, has the genesis and no checkpoint, by what they said when last asked. If more than f have a checkpoint it joins as any member does (ADR-0016). Otherwise it asks again.
+A member that has applied the genesis cannot join from a checkpoint any more, and the group drops early blocks as it goes on. So only a founder goes on from the genesis itself. It does if a quorum of the founders, itself included, has the genesis and no checkpoint after the first, by what they said when last asked, at most 5 seconds or 10 gossip rounds ago. The first checkpoint is the block after the genesis, and at that no block has been dropped yet. A founder that is only a little late so takes its seat in the first committee. If more than f have a later checkpoint it joins as any member does (ADR-0016). Otherwise it asks again.
 
 This leaves one case. If f founders lie and a correct one is itself behind, at the genesis, a founder that comes late can go on from the genesis when the group is past it. It is then as far behind as that other one, and what ADR-0016 says of a member that has missed too much holds for both: remove the block store and start again. There is still one chain.
 
@@ -55,7 +55,7 @@ Any other member waits until there is a checkpoint, which is the first block aft
 
 - There is one genesis for a founding. Restarts, upgrades, partitions and views play no part in the argument: two quorums of the founders share a correct one, and it certifies one block.
 - The identities of the founders have to exist before the group starts.
-- All founders have to be there until each join is fixed. After that f of them may be lost. If one is lost for good before that, the group does not start. One faulty founder is enough to stop it as well: it gives no join, or another to each of the others, so that none is fixed. Start again with another founding. There is no data yet.
+- All founders have to be there until each join is fixed. After that f of them may be lost, as long as the others take their seats in the first view. A founder that joins from a later checkpoint has none until the next view, as any member that joins. If one is lost for good before that, the group does not start. One faulty founder is enough to stop it as well: it gives no join, or another to each of the others, so that none is fixed. Start again with another founding. There is no data yet.
 - Founders whose builds make different blocks of the same data do not start if there is no quorum for either block. After correcting the build, found again with another nonce.
 - A founder that loses its records counts as faulty.
 - A founder with an empty store asks for as long as it runs. It does not give up as a newcomer does after `maxSyncAttempts`, so `onFailure` does not complete for it.

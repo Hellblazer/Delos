@@ -1423,12 +1423,10 @@ public class CHOAM implements ConsensusEngine {
             return FoundingAnswer.getDefaultInstance();
         }
         var checkpoint = checkpointManager.currentCheckpoint();
-        return FoundingAnswer.newBuilder()
-                             .setAccepted(genesis.certifiedBlock)
-                             .setCheckpoint(checkpoint == null || checkpoint.height() == null ? 0
-                                                                                              : checkpoint.height()
-                                                                                                          .longValue())
-                             .build();
+        return GenesisExchange.answerWith(genesis, checkpoint == null || checkpoint.height() == null ? 0
+                                                                                                     : checkpoint.height()
+                                                                                                                 .longValue(),
+                                          query);
     }
 
     /** Whether this member takes part in the founding of the group, and has no genesis yet */

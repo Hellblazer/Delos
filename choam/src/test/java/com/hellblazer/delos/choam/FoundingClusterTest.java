@@ -190,6 +190,27 @@ public class FoundingClusterTest {
         assertOneChain(nodes.values());
     }
 
+    /** It has no genesis when the others make the first blocks. Then another one is gone, and its seat is needed */
+    @Test
+    public void aFounderThatIsALittleLateTakesItsSeat() throws Exception {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> nodes.values().stream().anyMatch(n -> n.genesis() != null)),
+                   this::states);
+        var late = nodes.values().stream().filter(n -> n.genesis() == null).findFirst().orElse(nodes.get(3));
+        late.stop();
+        var others = nodes.values().stream().filter(n -> n != late).toList();
+        assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> others.stream().allMatch(n -> n.checkpoint() == 1)),
+                   this::states);
+        var back = late.restarted();
+        back.start();
+        assertTrue(Utils.waitForCondition(PATIENCE, 1, () -> back.checkpoint() == 1), this::states);
+        others.getFirst().stop();
+
+        assertOneChain(List.of(others.get(1), others.get(2), back));
+    }
+
     /** All have the same genesis, take part or follow, and execute what one of them submits */
     private void assertOneChain(Collection<Node> group) throws Exception {
         assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().allMatch(n -> n.genesis() != null)),
