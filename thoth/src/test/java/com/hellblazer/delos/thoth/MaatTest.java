@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.util.HashMap;
 
+import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -55,7 +56,9 @@ public class MaatTest {
         var serialized = inception.toKeyEvent_().toByteString();
         var validations = new HashMap<EventCoordinates, JohnHancock>();
 
-        context.successors(digest).stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
+        // the members that Maat takes validations from
+        var validators = context.bftSubset(digestOf(inception.getIdentifier().toIdent(), digest.getAlgorithm()));
+        validators.stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
             validations.put(m.getEvent().getCoordinates(), m.sign(serialized));
         });
 
