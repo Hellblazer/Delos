@@ -165,6 +165,9 @@ public class JoinerResynchronizationTest {
                                            null, log, DigestAlgorithm.DEFAULT, null);
         chainState.setGenesis(chain.genesis().getLastBlock());
         checkpoints.updateCheckpoint(chain.getGenesis());
+        // As in any chain, the block after the genesis is a checkpoint. While the members have no other, a joiner goes on
+        // from the genesis. The checkpoints of the tests are later ones, which it joins from
+        checkpoint();
 
         view.forEach(m -> {
             var concierge = concierge(m.equals(view.getFirst()));

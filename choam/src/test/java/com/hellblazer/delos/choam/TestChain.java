@@ -136,6 +136,7 @@ public class TestChain {
         genesis = certified(Block.newBuilder()
                                  .setHeader(Header.newBuilder()
                                                   .setHeight(0)
+                                                  .setPrevious(DigestAlgorithm.DEFAULT.getOrigin().toDigeste())
                                                   .setLastCheckpoint(-1)
                                                   .setLastReconfig(-1))
                                  .setGenesis(genesisBody())

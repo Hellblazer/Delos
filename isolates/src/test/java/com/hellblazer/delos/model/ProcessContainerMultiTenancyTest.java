@@ -153,7 +153,7 @@ public class ProcessContainerMultiTenancyTest {
                                                 .setFalsePositiveRate(0.00125);
 
         long startTime = System.currentTimeMillis();
-        SelfAddressingIdentifier subdomainId = container.spawn(prototypeBuilder);
+        SelfAddressingIdentifier subdomainId = container.spawn(prototypeBuilder).getId();
         long spawnLatency = System.currentTimeMillis() - startTime;
 
         assertNotNull(subdomainId, "Subdomain identifier should not be null");

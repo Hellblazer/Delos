@@ -89,6 +89,9 @@ public class CombinerFSMResynchronizationTest {
         when(choam.blockChainState().pollPending()).thenReturn(null);
         when(choam.blockChainState().getHead().height()).thenReturn(null);
         when(choam.committeeState().getCommittee()).thenReturn(null);
+        when(choam.getPendingViews()).thenReturn(
+        ImmutablePendingViews.EMPTY.add(DigestAlgorithm.DEFAULT.getOrigin(), context));
+        when(choam.blockChainState().getPendingSize()).thenReturn(context.majority());
         when(choam.committeeState().compareAndSetCommittee(any(), any())).thenReturn(true);
         var fsm = Fsm.construct(new CombinerFSM(choam, LoggerFactory.getLogger(getClass())), Combine.Transitions.class,
                                 Combine.Mercantile.INITIAL, true);
