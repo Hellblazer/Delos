@@ -455,6 +455,10 @@ public class EdDSAOperations {
                 throw new IllegalStateException("Io error", e);
             }
             return sig.verify(bytes);
+        } catch (SignatureException e) {
+            // whoever sent the signature decides its form: a malformed one is a wrong one
+            log.debug("Malformed signature", e);
+            return false;
         } catch (GeneralSecurityException e) {
             log.error("Unexpected error", e);
             throw new RuntimeException(e);

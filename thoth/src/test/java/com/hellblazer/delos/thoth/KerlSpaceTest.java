@@ -30,6 +30,9 @@ import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -107,6 +110,48 @@ public class KerlSpaceTest {
 
             assertEquals(rotated, kerl.getKeyState(forked.getIdentifier()));
             assertEquals(other.getCoordinates(), kerl.getKeyState(other.getIdentifier()).getCoordinates());
+        } finally {
+            pool.dispose();
+        }
+    }
+
+    /** Predecessors send the same new identifiers at the same time, each in an order of its own */
+    @Test
+    public void updatesOfTheSameIdentifiersDoNotFailEachOther() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var pool = JdbcConnectionPool.create("jdbc:h2:mem:%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID()), "", "");
+        try (var connection = pool.getConnection()) {
+            var database = new H2Database();
+            database.setConnection(new liquibase.database.jvm.JdbcConnection(connection));
+            try (var liquibase = new Liquibase("/initialize-thoth.xml", new ClassLoaderResourceAccessor(), database)) {
+                liquibase.update((String) null);
+            }
+        }
+        var peer = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), peer, entropy);
+        var space = new KerlSpace(pool, DigestAlgorithm.DEFAULT.getOrigin(), DigestAlgorithm.DEFAULT);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int trial = 0; trial < 20; trial++) {
+                var identifiers = Stream.generate(stereotomy::newIdentifier).limit(8).toList();
+                var events = identifiers.stream()
+                                        .map(i -> KeyEventWithAttachmentAndValidations_.newBuilder()
+                                                                                       .setEvent(peer.getKeyEvent(
+                                                                                       i.getCoordinates()).toKeyEvent_())
+                                                                                       .build())
+                                        .toList();
+                var log = new MemKERL(DigestAlgorithm.DEFAULT);
+                var barrier = new CyclicBarrier(2);
+                var updates = Stream.of(events, events.reversed()).map(batch -> executor.submit(() -> {
+                    barrier.await(30, TimeUnit.SECONDS);
+                    space.update(batch, log);
+                    return null;
+                })).toList();
+                for (var update : updates) {
+                    update.get(60, TimeUnit.SECONDS);
+                }
+                identifiers.forEach(i -> assertNotNull(log.getKeyState(i.getIdentifier())));
+            }
         } finally {
             pool.dispose();
         }

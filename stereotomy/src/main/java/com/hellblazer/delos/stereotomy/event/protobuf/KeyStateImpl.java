@@ -56,7 +56,7 @@ public class KeyStateImpl implements KeyState {
         return newKeyState(event.getIdentifier(), event.getSigningThreshold(), event.getKeys(),
                            event.getNextKeysDigest().orElse(null), event.getWitnessThreshold(), event.getWitnesses(),
                            event.getConfigurationTraits(), event, event, delegatingPrefix,
-                           digestAlgo.digest(event.getBytes()));
+                           event.hash(digestAlgo));
     }
 
     public static KeyState newKeyState(Identifier identifier, SigningThreshold signingThreshold, List<PublicKey> keys,

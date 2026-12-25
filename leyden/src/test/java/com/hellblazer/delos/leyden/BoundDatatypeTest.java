@@ -63,15 +63,26 @@ public class BoundDatatypeTest {
                      "BasicDataType does not support compare for complex types");
     }
 
-    // Note: testWriteAndRead removed due to bug in BoundDatatype.read() implementation
-    // Bug: reads varint size but then parses from wrong buffer position
-    // See BoundDatatype.java line 40-44: reads size and data, but calls parseFrom(buff) instead of parseFrom(data)
+    @Test
+    public void testRoundTrip() {
+        var datatype = new BoundDatatype();
+        for (var bound : new Bound[] { Bound.getDefaultInstance(), bound("key", "value"),
+                                       bound("key", "v".repeat(10_000)) }) {
+            var buffer = ByteBuffer.allocate(20_000);
+            datatype.write(createWriteBuffer(buffer), bound);
+            datatype.write(createWriteBuffer(buffer), bound("next", "entry"));
+            buffer.flip();
+            assertEquals(bound, datatype.read(buffer));
+            assertEquals(bound("next", "entry"), datatype.read(buffer));
+        }
+    }
 
-    // Note: testRoundTripEmptyBound removed due to bug in BoundDatatype.read() implementation
-
-    // Note: testRoundTripLargeBound removed due to bug in BoundDatatype.read() implementation
-
-    // Note: testRoundTripMultipleBounds removed due to bug in BoundDatatype.read() implementation
+    private static Bound bound(String key, String value) {
+        return Bound.newBuilder()
+                    .setKey(ByteString.copyFromUtf8(key))
+                    .setValue(ByteString.copyFromUtf8(value))
+                    .build();
+    }
 
     private WriteBuffer createWriteBuffer(ByteBuffer buffer) {
         return new WriteBuffer() {

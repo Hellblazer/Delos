@@ -259,6 +259,8 @@ public class View {
     /**
      * Start the View. This does nothing if the View is already started.
      *
+     * @param onJoin completed when the member has joined, or exceptionally if the View stops before that. The View stops
+     *               itself when it cannot join.
      * @throws IllegalStateException if the View has been stopped
      */
     public void start(CompletableFuture<Void> onJoin, Duration d, List<Seed> seedpods) {
@@ -293,11 +295,18 @@ public class View {
     /**
      * Start the View. This does nothing if the View is already started.
      *
+     * @param onJoin run when the member has joined, and not at all if the View stops before that
      * @throws IllegalStateException if the View has been stopped
      */
     public void start(Runnable onJoin, Duration d, List<Seed> seedpods) {
         final var futureSailor = new CompletableFuture<Void>();
-        futureSailor.whenComplete((v, t) -> onJoin.run());
+        futureSailor.whenComplete((_, t) -> {
+            if (t == null) {
+                onJoin.run();
+            } else {
+                log.warn("Did not join: {} on: {}", context.getId(), node.getId(), t);
+            }
+        });
         start(futureSailor, d, seedpods);
     }
 
@@ -331,6 +340,7 @@ public class View {
         observations.clear();
         cancelTimers();
         viewManagement.clear();
+        viewManagement.stopped();
     }
 
     @Override
@@ -345,6 +355,10 @@ public class View {
      * @param ring
      */
     void accuse(Participant member, int ring, Throwable e) {
+        if (member.getId().equals(node.getId())) {
+            // A member alone in its view is its own successor, and fails to reach itself once its router is closed
+            return;
+        }
         if (member.isAccusedOn(ring) || member.isDisabled(ring)) {
             return; // Don't issue multiple accusations
         }
@@ -941,6 +955,12 @@ public class View {
 
         if (!context.validRing(accusation.getRingNumber())) {
             log.trace("Accusation discarded, invalid ring: {} on: {}", accusation.getRingNumber(), node.getId());
+            return false;
+        }
+
+        if (!currentView().equals(accusation.currentView())) {
+            log.trace("Accusation discarded, view: {} != current: {} on: {}", accusation.currentView(), currentView(),
+                      node.getId());
             return false;
         }
 
@@ -2034,17 +2054,13 @@ public class View {
 
         @Override
         public boolean verify(JohnHancock signature, InputStream message) {
-            final var current = note;
-            if (current == null) {
-                return true;
-            }
-            return View.this.verify(getIdentifier(), signature, message);
+            // without a note nothing says which identifier signs for the member
+            return note != null && View.this.verify(getIdentifier(), signature, message);
         }
 
         @Override
         public boolean verify(SigningThreshold threshold, JohnHancock signature, InputStream message) {
-            final var current = note;
-            return View.this.verify(getIdentifier(), threshold, signature, message);
+            return note != null && View.this.verify(getIdentifier(), threshold, signature, message);
         }
 
         /**

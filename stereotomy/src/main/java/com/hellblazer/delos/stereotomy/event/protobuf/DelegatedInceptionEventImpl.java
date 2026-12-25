@@ -20,6 +20,7 @@ public class DelegatedInceptionEventImpl extends InceptionEventImpl implements D
 
     @Override
     public Identifier getDelegatingPrefix() {
-        return Identifier.from(event.getDelegatingPrefix());
+        // The inception statement names the delegator. The copy beside it in the event is not covered by anything
+        return Identifier.from(event.getSpecification().getHeader().getIdentifier());
     }
 }

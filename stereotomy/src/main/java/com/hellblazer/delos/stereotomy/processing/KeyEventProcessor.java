@@ -137,11 +137,7 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
                           previousState.getCoordinates()));
         }
 
-        // Authenticate event signature before processing
-        // NOTE: Inception events are authenticated through identifier validation, not signature authentication
-        if (!(event instanceof InceptionEvent)) {
-            authenticateEvent(previousState, event);
-        }
+        authenticateEvent(previousState, event);
 
         // Validate sequence number continuity
         validateSequenceNumber(previousState, event);
@@ -166,22 +162,40 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
      * @throws InvalidKeyEventException if signature is missing or invalid
      */
     private void authenticateEvent(KeyState state, KeyEvent event) throws InvalidKeyEventException {
-        var signature = event.getAuthentication();
+        JohnHancock signature;
+        try {
+            signature = event.getAuthentication();
+        } catch (RuntimeException e) {
+            log.error("Event signature cannot be read for {}", event.getCoordinates(), e);
+            throw new InvalidKeyEventException("Event signature cannot be read for " + event.getCoordinates());
+        }
         if (signature == null) {
             log.error("Event missing signature authentication for {}", event.getCoordinates());
             throw new InvalidKeyEventException("Event missing signature authentication for " + event.getCoordinates());
         }
 
         // Get the signed data (the specification, not the complete event with signature)
-        var signedData = getSignedData(event);
+        var signedData = event.getSignedBytes();
 
         // For inception events, verify against the keys in the event itself
         // For other events, verify against the previous/current state
         var keys = (event instanceof EstablishmentEvent ee) ? ee.getKeys() : state.getKeys();
         var threshold = (event instanceof EstablishmentEvent ee) ? ee.getSigningThreshold() : state.getSigningThreshold();
 
+        if (signature.signatureCount() > keys.size()) {
+            // a signature that belongs to no key would never be checked, and copies of the event would differ in it
+            throw new InvalidKeyEventException("More signatures than keys for " + event.getCoordinates());
+        }
+
         var verifier = new DefaultVerifier(keys);
-        var verified = verifier.verify(threshold, signature, signedData);
+        boolean verified;
+        try {
+            verified = verifier.verify(threshold, signature, signedData);
+        } catch (RuntimeException e) {
+            // the event names the algorithm of its signature, which need not fit the keys
+            log.error("Event signature cannot be verified for {}", event.getCoordinates(), e);
+            verified = false;
+        }
 
         if (!verified) {
             log.error("Event signature verification failed for {}", event.getCoordinates());
@@ -189,27 +203,6 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         }
 
         log.trace("Event signature verified for {}", event.getCoordinates());
-    }
-
-    /**
-     * Get the signed data from an event. The event signature is over the specification,
-     * not the complete event which includes the signature itself.
-     *
-     * @param event the event
-     * @return the bytes that were signed
-     */
-    private byte[] getSignedData(KeyEvent event) {
-        if (event instanceof InceptionEvent ie) {
-            return ie.getInceptionStatement();
-        } else if (event instanceof com.hellblazer.delos.stereotomy.event.protobuf.RotationEventImpl re) {
-            return re.toRotationEvent_().getSpecification().toByteArray();
-        } else if (event instanceof com.hellblazer.delos.stereotomy.event.protobuf.InteractionEventImpl ie) {
-            return ie.toInteractionEvent_().getSpecification().toByteArray();
-        } else {
-            // Fallback for unknown event types - this should not happen
-            log.warn("Unknown event type for signature verification: {}", event.getClass());
-            return event.getBytes();
-        }
     }
 
     /**

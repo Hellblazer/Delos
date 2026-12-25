@@ -262,6 +262,24 @@ class KerlValidatorTest {
         assertTrue(exception.getMessage().contains("EstablishmentEvent"));
     }
 
+    @Test
+    void aChainIsValidOnItsOwn() throws Exception {
+        var identifier = new StereotomyImpl(keyStore, kerl, secureRandom).newIdentifier();
+        identifier.rotate();
+        identifier.seal(com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification.newBuilder());
+        identifier.rotate();
+        var chain = KERL_.newBuilder();
+        kerl.kerl(identifier.getIdentifier()).forEach(e -> chain.addEvents(e.toKeyEvente()));
+
+        var unaware = new MemKERL(DigestAlgorithm.DEFAULT);
+        var state = new KerlValidator(unaware).validateChain(chain.build());
+        assertEquals(kerl.getKeyState(identifier.getIdentifier()), state);
+        assertNull(unaware.getKeyState(identifier.getIdentifier()), "validation stores nothing");
+
+        var gap = chain.clone().removeEvents(1).build();
+        assertThrows(KerlValidationException.class, () -> new KerlValidator(unaware).validateChain(gap));
+    }
+
     // ==================== validateEvent() Tests ====================
 
     @Test
@@ -405,7 +423,7 @@ class KerlValidatorTest {
         var inception = kerl.getKeyEvent(identifier.getLastEstablishmentEvent());
         assertEquals(2, state.getWitnessThreshold());
 
-        var message = inception.toKeyEvent_().toByteString();
+        var message = com.google.protobuf.ByteString.copyFrom(inception.getSignedBytes());
         var wrong = com.google.protobuf.ByteString.copyFromUtf8("some other event");
         var validator = new KerlValidator(kerl);
         for (int good = 0; good <= 3; good++) {

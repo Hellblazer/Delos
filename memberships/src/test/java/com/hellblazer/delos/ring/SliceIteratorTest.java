@@ -5,6 +5,7 @@ import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.RouterImpl;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.impl.SigningMemberImpl;
 import com.hellblazer.delos.utils.Utils;
@@ -18,6 +19,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -29,6 +31,56 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author hal.hildebrand
  **/
 public class SliceIteratorTest {
+    /** The majority may be reached by the answer of the last member asked */
+    @Test
+    public void majorityReachedByTheLastMemberIsReported() throws Exception {
+        var self = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
+        var members = Arrays.<Member>asList(self, new SigningMemberImpl(Utils.getMember(1), ULong.MIN));
+        final var name = UUID.randomUUID().toString();
+        var context = DigestAlgorithm.DEFAULT.getOrigin();
+        var cacheBuilder = ServerConnectionCache.newBuilder()
+                                                .setFactory(to -> InProcessChannelBuilder.forName(name).build());
+        Router router = new RouterImpl(members.getFirst(), InProcessServerBuilder.forName(name), cacheBuilder, null);
+        var scheduler = Executors.newScheduledThreadPool(1);
+        try {
+            var local = new TestItService() {
+                @Override
+                public void close() {
+                }
+
+                @Override
+                public Member getMember() {
+                    return members.getFirst();
+                }
+
+                @Override
+                public Any ping(Any request) {
+                    return Any.getDefaultInstance();
+                }
+            };
+            RouterImpl.CommonCommunications<TestItService, TestIt> comms = router.create(members.getFirst(), context,
+                                                                                         new ServiceImpl(local, "A"),
+                                                                                         "A", ServerImpl::new,
+                                                                                         TestItClient::new, local);
+            router.start();
+            var slice = new SliceIterator<TestItService>("majority", self, members, comms, scheduler, 2);
+            var majority = new AtomicBoolean();
+            var failed = new AtomicBoolean();
+            var completed = new CountDownLatch(1);
+            slice.iterate(() -> majority.set(true), link -> Boolean.TRUE, (_, tally, _, _) -> {
+                tally.incrementAndGet();
+                return true;
+            }, completed::countDown, Duration.ofMillis(1), () -> failed.set(true));
+
+            assertTrue(completed.await(10, TimeUnit.SECONDS));
+            assertTrue(majority.get(), "majority not reported");
+            assertFalse(failed.get());
+        } finally {
+            router.close(Duration.ofSeconds(0));
+            scheduler.shutdown();
+        }
+    }
+
     @Test
     public void smokin() throws Exception {
         var serverMember1 = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
@@ -507,6 +559,57 @@ public class SliceIteratorTest {
             assertNotNull(winner);
             assertEquals("A", winner);
             assertTrue(pinged1.get() || pinged2.get(), "At least one member should have been pinged");
+        } finally {
+            router.close(Duration.ofSeconds(0));
+        }
+    }
+
+    /** One answer that differs, or is empty, must not win over the answer the others agree on */
+    @Test
+    public void voteAsyncNeedsAgreement() throws Exception {
+        assertEquals("right", vote("wrong", "right", "right"));
+        assertEquals("right", vote("right", "wrong", "right"));
+        var exception = assertThrows(java.util.concurrent.ExecutionException.class,
+                                     () -> vote("one", "two", "three"));
+        var quorum = assertInstanceOf(QuorumException.class, exception.getCause());
+        assertEquals(1, quorum.getAchieved());
+    }
+
+    @Test
+    public void voteAsyncAgreesOnWhatItIsAskedTo() throws Exception {
+        assertEquals("Right", vote(String::toLowerCase, 3, "RIGHT", "wrong", "Right", "Right"));
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> vote(java.util.function.Function.identity(), 3, "RIGHT", "wrong", "Right", "Right"));
+    }
+
+    /** the outcome when two of the members have to agree, given the answers in the order they arrive */
+    private String vote(String... answers) throws Exception {
+        return vote(java.util.function.Function.identity(), 2, answers);
+    }
+
+    private String vote(java.util.function.Function<String, ?> agreeOn, int required, String... answers)
+    throws Exception {
+        var members = java.util.stream.IntStream.range(0, answers.length)
+                                                .mapToObj(i -> (Member) new SigningMemberImpl(Utils.getMember(i),
+                                                                                              ULong.MIN))
+                                                .toList();
+        var self = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
+        var name = UUID.randomUUID().toString();
+        DynamicContext<Member> context = DynamicContext.newBuilder().build();
+        members.forEach(context::activate);
+        var cacheBuilder = ServerConnectionCache.newBuilder()
+                                                .setFactory(to -> InProcessChannelBuilder.forName(name).build());
+        Router router = new RouterImpl(self, InProcessServerBuilder.forName(name), cacheBuilder, null);
+        try {
+            var local = createTestService(self, "vote");
+            var comms = router.create(self, context.getId(), new ServiceImpl(local, "Test"), "Test", ServerImpl::new,
+                                      TestItClient::new, local);
+            router.start();
+            var next = new java.util.concurrent.atomic.AtomicInteger();
+            return new SliceIterator<TestItService>("agreement", self, members, comms)
+                .voteAsync(link -> answers[next.getAndIncrement()], agreeOn, required, Duration.ofMillis(1),
+                           Duration.ofSeconds(5))
+                .get(10, TimeUnit.SECONDS);
         } finally {
             router.close(Duration.ofSeconds(0));
         }

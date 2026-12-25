@@ -18,6 +18,7 @@ import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.stereotomy.DigestKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.db.UniKERL;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
@@ -39,10 +40,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeSet;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -68,6 +72,8 @@ public class KerlSpace {
     private final        JdbcConnectionPool connectionPool;
     private final        Digest             member;
     private final        DigestAlgorithm    algorithm;
+    // Predecessors send updates at any time, and their events often have the same identifiers
+    private final        ReentrantLock      updating = new ReentrantLock();
 
     public KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm) {
         this.connectionPool = connectionPool;
@@ -155,7 +161,8 @@ public class KerlSpace {
             id = result.value1();
         }
 
-        final var digest = event.hash(digestAlgorithm);
+        // Nothing has checked the event yet, so a copy with a bad signature must not pass for the event itself
+        final var digest = digestAlgorithm.digest(event.getBytes());
         try {
             context.insertInto(PENDING_EVENT)
                    .set(PENDING_EVENT.COORDINATES, id)
@@ -289,8 +296,12 @@ public class KerlSpace {
         log.trace("Events to update: {}", events.size());
         final var digestAlgorithm = kerl.getDigestAlgorithm();
 
+        // before taking a connection, as appending to the key log takes another
+        updating.lock();
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
+            // Each on its own and before the transaction, as the key log registers identifiers too
+            identifiersOf(events).forEach(identifier -> UniKERL.register(dsl, identifier));
             dsl.transaction(ctx -> {
                 var context = DSL.using(ctx);
                 for (var evente_ : events) {
@@ -308,7 +319,20 @@ public class KerlSpace {
         } catch (SQLException e) {
             log.error("Unable to update events, cannot acquire JDBC connection on: {}", member, e);
             throw new IllegalStateException("Unable to update events, cannot acquire JDBC connection on: " + member, e);
+        } finally {
+            updating.unlock();
         }
+    }
+
+    private static Collection<String> identifiersOf(List<KeyEventWithAttachmentAndValidations_> events) {
+        var identifiers = new TreeSet<String>();
+        for (var event : events) {
+            identifiers.add(b64(ProtobufEventFactory.from(event.getEvent()).getIdentifier().toIdent()));
+            if (!event.getValidations().equals(Validations.getDefaultInstance())) {
+                identifiers.add(b64(event.getValidations().getCoordinates().getIdentifier()));
+            }
+        }
+        return identifiers;
     }
 
     // the estimated cardinality of the number of key events

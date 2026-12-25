@@ -17,8 +17,10 @@ import org.jooq.impl.DSL;
 
 import java.sql.Connection;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static com.hellblazer.delos.stereotomy.schema.tables.CurrentKeyState.CURRENT_KEY_STATE;
 import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
@@ -40,7 +42,7 @@ public class UniKERLDirect extends UniKERL {
 
     @Override
     public Void append(List<AttachmentEvent> events) {
-        dsl.transaction(ctx -> events.forEach(event -> append(DSL.using(ctx), event)));
+        append(Collections.emptyList(), events);
         return null;
     }
 
@@ -49,6 +51,16 @@ public class UniKERLDirect extends UniKERL {
         List<KeyState> states = new ArrayList<>();
         dsl.transaction(ctx -> {
             var context = DSL.using(ctx);
+            // In one order, so that two batches over the same identifiers do not wait for each other
+            Stream.concat(events.stream().map(KeyEvent::getIdentifier),
+                          attachments.stream().map(a -> a.coordinates().getIdentifier()))
+                  .map(i -> b64(i.toIdent()))
+                  .distinct()
+                  .sorted()
+                  .forEach(prefix -> {
+                      register(context, prefix);
+                      lock(context, prefix);
+                  });
             events.forEach(event -> states.add(append(context, event)));
             attachments.forEach(attach -> append(context, attach));
         });
@@ -64,14 +76,7 @@ public class UniKERLDirect extends UniKERL {
     private KeyState append(DSLContext context, KeyEvent event) {
         // Appends to one identifier are serialized, so that the state an event was checked against is still current
         // when the event is written
-        context.select(CURRENT_KEY_STATE.IDENTIFIER)
-               .from(CURRENT_KEY_STATE)
-               .where(CURRENT_KEY_STATE.IDENTIFIER.eq(context.select(IDENTIFIER.ID)
-                                                             .from(IDENTIFIER)
-                                                             .where(IDENTIFIER.PREFIX.eq(
-                                                             b64(event.getIdentifier().toIdent())))))
-               .forUpdate()
-               .fetch();
+        lock(context, b64(event.getIdentifier().toIdent()));
         var stored = processor.admit(event);
         if (stored.isPresent()) {
             return stored.get();
@@ -79,5 +84,14 @@ public class UniKERLDirect extends UniKERL {
         KeyState newState = processor.process(event);
         append(context, event, newState, digestAlgorithm);
         return newState;
+    }
+
+    private static void lock(DSLContext context, String prefix) {
+        context.select(CURRENT_KEY_STATE.IDENTIFIER)
+               .from(CURRENT_KEY_STATE)
+               .where(CURRENT_KEY_STATE.IDENTIFIER.eq(
+               context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(prefix))))
+               .forUpdate()
+               .fetch();
     }
 }

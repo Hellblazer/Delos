@@ -386,14 +386,21 @@ public class SqlStateMachine {
     }
 
     public void close() {
+        try {
+            if (connection.isClosed()) {
+                return;
+            }
+        } catch (SQLException e) {
+            log.debug("Cannot determine whether closed: {} on: {}", url, id, e);
+        }
         log.info("Closing: {} on: {}", url, id);
         closeStatements();
         try {
-            connection().rollback();
+            connection.rollback();
         } catch (SQLException e1) {
         }
         try {
-            connection().close();
+            connection.close();
         } catch (SQLException e) {
         }
     }
@@ -476,6 +483,7 @@ public class SqlStateMachine {
                     statement.close();
                 } catch (SQLException e) {
                     log.error("unable to checkpoint: {} on: {}", height, id, e);
+                    temp.delete(); // whatever the script wrote before it failed
                     return null;
                 }
                 if (!temp.exists()) {

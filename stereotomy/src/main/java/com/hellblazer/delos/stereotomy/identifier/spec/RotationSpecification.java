@@ -206,31 +206,31 @@ public class RotationSpecification {
 
             // --- NEXT KEYS ---
 
+            if (nextKeys.isEmpty()) {
+                throw new IllegalArgumentException(
+                "None of nextKeys, digestOfNextKeys, or nextKeyConfigurationDigest provided");
+            }
+
             // if we don't have it, we use default of majority nextSigningThreshold
             if (nextSigningThreshold == null) {
-                nextSigningThreshold = SigningThreshold.unweighted((keys.size() / 2) + 1);
+                nextSigningThreshold = SigningThreshold.unweighted((nextKeys.size() / 2) + 1);
             } else if (nextSigningThreshold instanceof SigningThreshold.Unweighted) {
                 var unw = (SigningThreshold.Unweighted) nextSigningThreshold;
-                if (unw.getThreshold() > keys.size()) {
+                if (unw.getThreshold() > nextKeys.size()) {
                     throw new IllegalArgumentException(
-                    "Invalid unweighted signing threshold:" + " keys: " + keys.size() + " threshold: "
+                    "Invalid unweighted signing threshold:" + " next keys: " + nextKeys.size() + " threshold: "
                     + unw.getThreshold());
                 }
             } else if (nextSigningThreshold instanceof SigningThreshold.Weighted) {
                 var w = (SigningThreshold.Weighted) nextSigningThreshold;
                 var countOfWeights = Stream.of(w.getWeights()).mapToLong(wts -> wts.length).sum();
-                if (countOfWeights != keys.size()) {
+                if (countOfWeights != nextKeys.size()) {
                     throw new IllegalArgumentException(
-                    "Count of weights and count of keys are not equal: " + " keys: " + keys.size() + " weights: "
+                    "Count of weights and count of keys are not equal: " + " next keys: " + nextKeys.size() + " weights: "
                     + countOfWeights);
                 }
             } else {
                 throw new IllegalArgumentException("Unknown SigningThreshold type: " + nextSigningThreshold.getClass());
-            }
-
-            if (nextKeys.isEmpty()) {
-                throw new IllegalArgumentException(
-                "None of nextKeys, digestOfNextKeys, or nextKeyConfigurationDigest provided");
             }
 
             var nextKeyConfigurationDigest = KeyConfigurationDigester.digest(nextSigningThreshold, nextKeys,

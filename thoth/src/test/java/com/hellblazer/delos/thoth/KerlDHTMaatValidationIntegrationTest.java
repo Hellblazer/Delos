@@ -89,7 +89,7 @@ class KerlDHTMaatValidationIntegrationTest {
                                                   nextKeyPair);
         var digest = ((SelfAddressingIdentifier) inception.getIdentifier()).getDigest();
 
-        var serialized = inception.toKeyEvent_().toByteString();
+        var serialized = inception.getSignedBytes();
         var validations = new HashMap<EventCoordinates, JohnHancock>();
 
         // the members that Maat takes validations from

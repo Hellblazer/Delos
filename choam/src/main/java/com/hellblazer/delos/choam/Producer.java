@@ -54,6 +54,7 @@ public class Producer {
     private              Map<Digest, List<Validate>>  pendingValidations;  // Either EvictingPendingStore or legacy map
     private final        AtomicReference<HashedBlock> previousBlock      = new AtomicReference<>();
     private final        AtomicBoolean                started            = new AtomicBoolean(false);
+    private final        AtomicBoolean                stopped            = new AtomicBoolean(false);
     private final        Transitions                  transitions;
     private final        ViewContext                  view;
     private final        Digest                       nextViewId;
@@ -206,7 +207,9 @@ public class Producer {
     }
 
     public void stop() {
-        if (!started.compareAndSet(true, false)) {
+        // the final block of the view has already cleared "started", which only closes the producer to transactions
+        started.set(false);
+        if (!stopped.compareAndSet(false, true)) {
             return;
         }
         log.trace("Closing producer for: {} on: {}", getViewId(), params().member().getId());
@@ -561,7 +564,7 @@ public class Producer {
 
         @Override
         public void complete() {
-            stop();
+            // members which lag still need this consensus: it stops when the committee is retired, see stop()
         }
 
         @Override

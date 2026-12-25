@@ -185,6 +185,15 @@ class EtherealConsensusOracleTest {
     }
 
     @Test
+    void testStartAfterStopWithoutStart() {
+        oracle.stop();
+        oracle.start(Duration.ofSeconds(1));
+
+        verify(ethereal, never()).start();
+        verify(gossip, never()).start(any(Duration.class));
+    }
+
+    @Test
     void testExceptionDuringStart() {
         var duration = Duration.ofSeconds(1);
 

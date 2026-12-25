@@ -24,6 +24,7 @@ import com.hellblazer.delos.fireflies.proto.SignedNote;
 import com.hellblazer.delos.membership.MockMember;
 import org.junit.jupiter.api.Test;
 
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
@@ -79,6 +80,35 @@ public class GatewayReplyTest {
         assertEquals(1, gateway.getNow(null).successors().size());
     }
 
+    /** The crowns are right, so the view has the right name, but the joining member would wait for one more forever */
+    @Test
+    public void aGatewayCannotChangeTheCardinalityForOthers() {
+        var remaining = new AtomicInteger(3);
+        var one = diadem("one");
+
+        reply(gateway(one.toBuilder().setCardinality(one.getCardinality() + 1).build(), note()), remaining);
+        reply(gateway(one, note()), remaining);
+        assertFalse(complete.isDone());
+        reply(gateway(one, note()), remaining);
+
+        assertEquals(1, gateway.getNow(null).view().getCardinality());
+    }
+
+    @Test
+    public void theMembersKnownToAnyOfThemAreUsedAndNoOthers() {
+        var remaining = new AtomicInteger(3);
+        var both = HexBloom.construct(2, Stream.of(ALGO.digest("one"), ALGO.digest("two")), ALGO.getOrigin(), 2)
+                           .toHexBloome();
+
+        reply(gateway(both, note("stranger")), remaining);
+        reply(gateway(both, note("two")), remaining);
+
+        assertEquals(List.of(ALGO.digest("two")),
+                     gateway.getNow(null).successors().stream().map(NoteWrapper::getId).toList());
+        assertEquals(List.of(ALGO.digest("one")),
+                     gateway.getNow(null).initialSeedSet().stream().map(NoteWrapper::getId).toList());
+    }
+
     @Test
     public void gatewaysThatDisagreeEndTheRound() {
         var remaining = new AtomicInteger(3);
@@ -108,8 +138,15 @@ public class GatewayReplyTest {
     }
 
     private static SignedNote note() {
+        return note("one");
+    }
+
+    private static SignedNote note(String member) {
         var note = SignedNote.newBuilder().setSignature(SignatureAlgorithm.NULL_SIGNATURE.nullSignature().toSig());
-        note.getNoteBuilder().setMask(ByteString.EMPTY).setCurrentView(VIEW.toDigeste());
+        note.getNoteBuilder()
+            .setMask(ByteString.EMPTY)
+            .setCurrentView(VIEW.toDigeste())
+            .setIdentifier(new SelfAddressingIdentifier(ALGO.digest(member)).toIdent());
         return note.build();
     }
 

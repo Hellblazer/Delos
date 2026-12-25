@@ -27,10 +27,13 @@ public interface KeyEventVerifier {
         var validReceipts = new HashMap<Integer, JohnHancock>();
 
         for (var entry : receipts.entrySet()) {
+            if (entry.getKey() < 0 || entry.getKey() >= state.getWitnesses().size()) {
+                continue;
+            }
             var publicKey = state.getWitnesses().get(entry.getKey()).getPublicKey();
 
             var ops = SignatureAlgorithm.lookup(publicKey);
-            if (ops.verify(publicKey, entry.getValue(), event.getBytes())) {
+            if (ops.verify(publicKey, entry.getValue(), event.getSignedBytes())) {
                 validReceipts.put(entry.getKey(), entry.getValue());
             }
         }

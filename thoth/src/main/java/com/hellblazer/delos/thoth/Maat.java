@@ -20,6 +20,7 @@ import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -27,6 +28,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -192,15 +194,15 @@ public class Maat extends DelegatedKERL {
         record validator(EstablishmentEvent validating, JohnHancock signature) {
         }
         var mapped = new CopyOnWriteArrayList<validator>();
-        final var serialized = event.toKeyEvent_().toByteString();
+        final var serialized = event.getSignedBytes();
 
         Map<EventCoordinates, JohnHancock> validations = delegate.getValidations(event.getCoordinates());
         validations.entrySet().forEach(e -> {
             KeyEvent ev = validators.getKeyEvent(e.getKey());
-            if (ev == null) {
+            if (!(ev instanceof EstablishmentEvent signer)) {
+                // unknown, or not an event with keys: anybody may name one as the validator
                 return;
             }
-            var signer = (EstablishmentEvent) ev;
             if ((signer.getIdentifier() instanceof SelfAddressingIdentifier sai)) {
                 if (!successors.contains(sai.getDigest())) {
                     log.warn("Rejecting signature: {} not successor of: {} ", signer.getCoordinates(), event.getCoordinates());
@@ -221,7 +223,8 @@ public class Maat extends DelegatedKERL {
             return false;
         }
 
-        var verified = 0;
+        // A member is one validator, however many of its establishment events signed
+        var signers = new HashSet<Identifier>();
         for (var r : mapped) {
             if (r.validating.getKeys().isEmpty()) {
                 log.warn("Validator has no keys: {} for event: {}", r.validating.getCoordinates(), event.getCoordinates());
@@ -229,13 +232,14 @@ public class Maat extends DelegatedKERL {
             }
             var verifier = new DefaultVerifier(r.validating.getKeys().get(0));
             if (verifier.verify(r.signature, serialized)) {
-                verified++;
+                signers.add(r.validating.getIdentifier());
             } else {
                 log.trace("Cannot verify sig: {} of: {} by: {}", r.signature, event.getCoordinates(),
                           r.validating.getIdentifier());
             }
         }
         var ctxMajority = context.size() == 1 ? 1 : context.majority();
+        var verified = signers.size();
         var validated = verified >= ctxMajority;
 
         log.trace("Validated: {} valid: {} out of: {} required: {} for: {}  ", validated, verified, mapped.size(),

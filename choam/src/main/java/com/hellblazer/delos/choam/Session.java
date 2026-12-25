@@ -282,13 +282,7 @@ public class Session {
         var hash = CHOAM.hashOf(txn, params.digestAlgorithm());
         final long startNanos = params.metrics() != null ? System.nanoTime() : 0;
 
-        var result = new CompletableFuture<T>().whenComplete((r, t) -> {
-            if (params.metrics() != null) {
-                if (t instanceof CancellationException) {
-                    params.metrics().transactionCancelled();
-                }
-            }
-        });
+        var result = new CompletableFuture<T>();
         if (timeout == null) {
             timeout = params.submitTimeout();
         }
@@ -296,7 +290,12 @@ public class Session {
         var stxn = new SubmittedTransaction(txnView.height(), hash, txn, result, startNanos);
         submitted.put(stxn.hash(), stxn);
         // however it ends: a submission may fail, or be cancelled, before a member has taken it
-        result.whenComplete((_, _) -> submitted.remove(hash));
+        result.whenComplete((r, t) -> {
+            submitted.remove(hash, stxn);
+            if (params.metrics() != null && t instanceof CancellationException) {
+                params.metrics().transactionCancelled();
+            }
+        });
 
         var backoff = params.submitPolicy().build();
         var target = Instant.now().plus(timeout);
@@ -413,8 +412,10 @@ public class Session {
         final var delay = backoff.nextBackoff();
         log.debug("Failed submitting: {} retry: {} delay: {}ms on: {}", stxn.hash(),
                   retryCount, delay.toMillis(), params.member().getId());
-        scheduler.schedule(() -> submitWithRetry(stxn, retryCount, backoff, target, result, hash, startNanos, timeout),
-                          delay.toMillis(), TimeUnit.MILLISECONDS);
+        // the limiter may block, and others depend on the thread of the scheduler
+        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(
+        () -> submitWithRetry(stxn, retryCount, backoff, target, result, hash, startNanos, timeout), log)),
+                           delay.toMillis(), TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -470,7 +471,7 @@ public class Session {
             if (params.metrics() != null) {
                 params.metrics().transactionSubmittedFail();
             }
-            stx.onCompletion().completeExceptionally(new TransactionFailed("Transaction rate limited"));
+            // the transaction stays open: the caller schedules another try
             return new Submission(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(),
                                   listener);
         }

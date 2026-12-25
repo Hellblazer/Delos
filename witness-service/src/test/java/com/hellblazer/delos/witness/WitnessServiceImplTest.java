@@ -141,7 +141,8 @@ class WitnessServiceImplTest {
         witnessService.subscribeReceipts(filter, receiptObserver);
 
         // Then: Subscription accepted without error
-        verify(receiptObserver, times(1)).onCompleted();
+        verify(receiptObserver, never()).onCompleted();
+        verify(receiptObserver, never()).onError(any());
     }
 
     @Test
@@ -154,7 +155,7 @@ class WitnessServiceImplTest {
         witnessService.subscribeReceipts(filter, receiptObserver);
 
         // Then: Subscription created
-        verify(receiptObserver).onCompleted();
+        verify(receiptObserver, never()).onCompleted();
     }
 
     @Test
@@ -169,7 +170,7 @@ class WitnessServiceImplTest {
         witnessService.subscribeReceipts(filter, receiptObserver);
 
         // Then: Subscription created
-        verify(receiptObserver).onCompleted();
+        verify(receiptObserver, never()).onCompleted();
     }
 
     @Test
@@ -184,7 +185,7 @@ class WitnessServiceImplTest {
         witnessService.subscribeReceipts(filter, receiptObserver);
 
         // Then: Subscription created
-        verify(receiptObserver).onCompleted();
+        verify(receiptObserver, never()).onCompleted();
     }
 
     @Test
@@ -198,7 +199,7 @@ class WitnessServiceImplTest {
         witnessService.subscribeReceipts(filter, receiptObserver);
 
         // Then: Subscription created
-        verify(receiptObserver).onCompleted();
+        verify(receiptObserver, never()).onCompleted();
     }
 
     @Test
@@ -382,7 +383,7 @@ class WitnessServiceImplTest {
     }
 
     @Test
-    void testSubscribeReceipts_CompletesDuringDrainPeriod() {
+    void testSubscribeReceipts_StaysOpenDuringDrainPeriod() {
         // Given: Active drain period
         assertTrue(witnessCHOAM.isDraining());
 
@@ -391,7 +392,7 @@ class WitnessServiceImplTest {
         witnessService.subscribeReceipts(filter, receiptObserver);
 
         // Then: Subscription accepted
-        verify(receiptObserver).onCompleted();
+        verify(receiptObserver, never()).onCompleted();
     }
 
     @Test
@@ -445,7 +446,7 @@ class WitnessServiceImplTest {
         }
 
         // Then: All operations complete successfully
-        verify(receiptObserver).onCompleted();
+        verify(receiptObserver, never()).onCompleted();
         assertEquals(3, responses.size());
     }
 

@@ -228,6 +228,11 @@ public class ViewManagement {
                 throw new StatusRuntimeException(
                 Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView));
             }
+            if (!View.isValidMask(note.getMask(), context)) {
+                log.debug("Ignored enjoin of view: {} from: {} invalid mask: {} on: {}", joinView, from, note.getMask(),
+                          node.getId());
+                throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid mask"));
+            }
             var previousNote = joins.putIfAbsent(note.getId(), note);
             if (previousNote == null) {
                 lastJoinRound.set(view.currentRound());
@@ -621,11 +626,14 @@ public class ViewManagement {
                     Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView)));
                     return;
                 }
-            if (!View.isValidMask(note.getMask(), context)) {
-                log.warn(
-                "Invalid join mask: {} majority: {} from member: {} view: {}  context: {} cardinality: {} on: {}",
-                note.getMask(), context.majority(), from, thisView, context.getId(), cardinality(), node.getId());
-            }
+                if (!View.isValidMask(note.getMask(), context)) {
+                    log.warn(
+                    "Invalid join mask: {} majority: {} from member: {} view: {}  context: {} cardinality: {} on: {}",
+                    note.getMask(), context.majority(), from, thisView, context.getId(), cardinality(), node.getId());
+                    responseObserver.onError(
+                    new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid mask")));
+                    return;
+                }
             if (pendingJoins.size() >= params.maxPending()) {
                 log.warn("ViewManagement.join() QUEUE FULL - pendingJoins: {} max: {} from: {} on: {}",
                          pendingJoins.size(), params.maxPending(), from, node.getId());
@@ -692,7 +700,10 @@ public class ViewManagement {
                         view.scheduleViewChange(JOIN_STABILIZATION_ROUNDS);
                     }
                 },
-                t -> t.enjoin(join),
+                t -> {
+                    t.enjoin(join);
+                    return Boolean.TRUE; // enjoin returns nothing, so report that the call was made
+                },
                 (result, tally, _, _) -> {
                     // Count successful enjoin calls (no exception = success)
                     if (result.isPresent()) {
@@ -774,7 +785,7 @@ public class ViewManagement {
     }
 
     boolean joined() {
-        return onJoined.isDone();
+        return onJoined.isDone() && !onJoined.isCompletedExceptionally();
     }
 
     /**
@@ -798,9 +809,12 @@ public class ViewManagement {
             }
             return;
         } else if (!bootstrap) {
-            if (context.size() < context.getRingCount()) {
+            // Finalizing takes this many votes (see View.finalizeViewChange). A view that has shrunk below its ring
+            // count still changes while it holds that many, as any two such sets of its members overlap.
+            final var quorum = context.getRingCount() * 3 / 4;
+            if (context.size() < quorum) {
                 log.trace("Cannot initiate view change: {} with: {} members, required >= {}} on: {}", currentView(),
-                          joins.size() + context.size(), context.getRingCount(), node.getId());
+                          joins.size() + context.size(), quorum, node.getId());
                 if (!view.isViewChangeScheduledOrOngoing()) {
                     view.scheduleViewChange();
                 }
@@ -923,7 +937,9 @@ public class ViewManagement {
                                               .stream()
                                               .filter(id -> !id.equals(newMember.getId()))
                                               .filter(id -> context.getMember(id) != null)  // Filter out null members
-                                              .toList();
+                                              .collect(Collectors.toList());
+            // Not the same few each time: a joiner that asks again is to be introduced to others
+            Entropy.secureShuffle(candidateObservers);
 
             // Tier 1: Most stable - exclude both generations
             var tier1 = candidateObservers.stream()
@@ -938,7 +954,8 @@ public class ViewManagement {
             // Three-tier observer selection with conditional batch fallback
             // Use batch members only if batch is small or mixed with stable observers
             // Reject large batches with no stable observers to prevent circular dependency deadlock
-            final int TARGET_INTRODUCTIONS = 3;
+            // A joiner needs a quorum of them to answer, so one for each ring lets a minority fail
+            final int TARGET_INTRODUCTIONS = Math.max(3, context.getRingCount());
             List<Digest> selectedObservers = new ArrayList<>();
             String tierUsed;
 
@@ -1031,6 +1048,14 @@ public class ViewManagement {
                            .setRings(context.getRingCount())
                            .build();
         });
+    }
+
+    /** The view has stopped: if it had not joined, it never will */
+    void stopped() {
+        final var current = onJoined;
+        if (current != null) {
+            current.completeExceptionally(new CancellationException("View stopped before it joined: " + node.getId()));
+        }
     }
 
     void start(CompletableFuture<Void> onJoin, boolean bootstrap) {

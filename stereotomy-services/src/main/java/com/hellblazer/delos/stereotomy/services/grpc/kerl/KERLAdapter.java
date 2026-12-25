@@ -40,14 +40,20 @@ public class KERLAdapter implements KERL.AppendKERL {
         this.algorithm = algorithm;
     }
 
+    /**
+     * @return the key state, or null if the service answered that it has none
+     */
+    private static KeyState stateOf(KeyState_ state) {
+        return state == null || state.equals(KeyState_.getDefaultInstance()) ? null : new KeyStateImpl(state);
+    }
+
     @Override
     public KeyState append(KeyEvent event) {
         List<KeyState_> appended = kerl.append(Collections.singletonList(event.toKeyEvent_()));
         if (appended.isEmpty()) {
             return null;
         }
-        KeyState_ published = appended.getFirst();
-        return published.equals(KeyState_.getDefaultInstance()) ? null : new KeyStateImpl(published);
+        return stateOf(appended.getFirst());
     }
 
     @Override
@@ -101,26 +107,23 @@ public class KERLAdapter implements KERL.AppendKERL {
 
     @Override
     public KeyState getKeyState(EventCoordinates coordinates) {
-        KeyState_ ks = kerl.getKeyState(coordinates.toEventCoords());
-        return new KeyStateImpl(ks);
+        return stateOf(kerl.getKeyState(coordinates.toEventCoords()));
     }
 
     @Override
     public KeyState getKeyState(Identifier identifier) {
-        KeyState_ ks = kerl.getKeyState(identifier.toIdent());
-        return new KeyStateImpl(ks);
+        return stateOf(kerl.getKeyState(identifier.toIdent()));
     }
 
     @Override
     public KeyState getKeyState(Identifier identifier, ULong sequenceNumber) {
-        var keyState = kerl.getKeyState(identifier.toIdent(), sequenceNumber);
-        return keyState == null ? null : new KeyStateImpl(keyState);
+        return stateOf(kerl.getKeyState(identifier.toIdent(), sequenceNumber));
     }
 
     @Override
     public KeyStateWithAttachments getKeyStateWithAttachments(EventCoordinates coordinates) {
         KeyStateWithAttachments_ ksa = kerl.getKeyStateWithAttachments(coordinates.toEventCoords());
-        return KeyStateWithAttachments.from(ksa);
+        return ksa == null || stateOf(ksa.getState()) == null ? null : KeyStateWithAttachments.from(ksa);
     }
 
     @Override

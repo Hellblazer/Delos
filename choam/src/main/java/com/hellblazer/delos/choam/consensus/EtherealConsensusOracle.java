@@ -25,7 +25,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>
  * Lifecycle: start() must be called before the oracle is operational. stop() gracefully
  * shuts down both gossip and consensus, waiting for in-flight operations to complete.
- * State transitions: INITIAL → STARTING → STARTED → STOPPING → STOPPED
+ * State transitions: INITIAL → STARTING → STARTED → STOPPING → STOPPED, and INITIAL → STOPPED for an oracle which is
+ * stopped before it is started: it cannot be started afterwards.
  *
  * @author hal.hildebrand
  */
@@ -58,7 +59,7 @@ public class EtherealConsensusOracle implements ConsensusOracle {
     }
 
     @Override
-    public void start(Duration gossipDuration) {
+    public synchronized void start(Duration gossipDuration) {
         if (!state.compareAndSet(State.INITIAL, State.STARTING)) {
             return;  // Not in INITIAL state (already started or starting)
         }
@@ -80,9 +81,12 @@ public class EtherealConsensusOracle implements ConsensusOracle {
     }
 
     @Override
-    public void stop() {
+    public synchronized void stop() {
+        if (state.compareAndSet(State.INITIAL, State.STOPPED)) {
+            return;  // never started, and a later start is refused
+        }
         if (!state.compareAndSet(State.STARTED, State.STOPPING)) {
-            return;  // Not in STARTED state (already stopped, stopping, or never started)
+            return;  // Not in STARTED state (already stopped or stopping)
         }
 
         try {

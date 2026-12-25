@@ -127,7 +127,8 @@ public interface Verifier {
 
         @Override
         public boolean verify(SigningThreshold threshold, JohnHancock signature, InputStream message) {
-            return signature.verify(threshold, keys, message);
+            // The threshold of no keys is met by any signature
+            return !keys.isEmpty() && signature.verify(threshold, keys, message);
         }
 
         @Override
