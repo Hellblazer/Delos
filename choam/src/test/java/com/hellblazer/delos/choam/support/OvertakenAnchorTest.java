@@ -7,6 +7,12 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import io.grpc.StatusRuntimeException;
+import io.grpc.Status;
+import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.choam.Committee;
@@ -47,7 +53,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
 
 /**
  * A joining node picks its anchor from gossip, so the members can accept a further checkpoint before the joiner has
@@ -100,7 +110,7 @@ public class OvertakenAnchorTest {
         var committee = new CommitteeStateHolder();
         committee.setCommittee(mock(Committee.class));
         dispatcher = new BlockDispatcher(committee, chainState, params.runtime(), checkpoints, memberStore, log,
-                                         () -> {}, () -> {}, (_, _) -> {}, (_, _) -> {}, _ -> {});
+                                         () -> {}, () -> {}, (_, _) -> {}, (_, _) -> {}, _ -> {}, () -> {});
         recovery = new RecoveryCoordinator(chainState, checkpoints, memberStore, params.runtime(), null, null, null,
                                            log, DigestAlgorithm.DEFAULT, null);
         chainState.setGenesis(chain.genesis().getLastBlock());
@@ -189,6 +199,100 @@ public class OvertakenAnchorTest {
         var lacking = joined.buildSyncState(Synchronize.newBuilder().setHeight(5).build(), params.member().getId());
         assertEquals(chain.getGenesis().certifiedBlock, lacking.getGenesis());
         assertFalse(lacking.hasCheckpoint());
+    }
+
+    /** What is fetched counts for nothing until the join is through, if the node stops before that */
+    @Test
+    public void theStoreIsMarkedForAsLongAsTheJoinLasts() throws Exception {
+        acceptCheckpoint();
+        chain.userBlocks(3).viewChange().userBlocks(3);
+        var store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
+        var marks = new ConcurrentLinkedQueue<Boolean>();
+        var attempt = join(store, () -> marks.add(store.isJoining()));
+
+        assertNotNull(attempt.join().get(60, TimeUnit.SECONDS));
+
+        assertFalse(marks.isEmpty());
+        assertFalse(marks.contains(false), "fetched without the mark");
+        assertFalse(store.isJoining(), "marked after the join");
+    }
+
+    @Test
+    public void anAbandonedJoinLeavesNoMark() throws Exception {
+        acceptCheckpoint();
+        chain.userBlocks(3).viewChange().userBlocks(3);
+        var store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
+        var attempt = join(store, () -> {
+            throw new StatusRuntimeException(Status.UNAVAILABLE);
+        });
+        attempt.join();
+        assertTrue(Utils.waitForCondition(60_000, store::isJoining), "never marked");
+
+        attempt.abandon(null);
+
+        assertFalse(store.isJoining());
+        assertNull(store.getCertifiedBlock(ULong.valueOf(0)));
+    }
+
+    /** The certifications arrive just as the node stops. Neither may wait for the other */
+    @Test
+    public void aJoinCanBeAbandonedAsItCompletes() throws Exception {
+        acceptCheckpoint();
+        chain.userBlocks(3).viewChange().userBlocks(3);
+        var last = chain.getLastBlock();
+        var store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
+        var attempt = new AtomicReference<JoinAttempt>();
+        var abandoning = new AtomicReference<Thread>();
+        var asked = new AtomicInteger();
+        var committee = mock(Committee.class, call -> {
+            if (call.getMethod().getReturnType() != boolean.class) {
+                return RETURNS_DEFAULTS.answer(call);
+            }
+            if (call.getArguments().length == 1 && call.getArgument(0) instanceof HashedCertifiedBlock block
+            && block.hash.equals(last.hash)) {
+                if (asked.incrementAndGet() == 1) {
+                    return false; // so the members are asked for them
+                }
+                var abandon = Thread.ofPlatform().daemon().start(() -> attempt.get().abandon(null));
+                abandoning.set(abandon);
+                assertTrue(Utils.waitForCondition(10_000, () -> abandon.getState() == Thread.State.BLOCKED));
+            }
+            return true;
+        });
+        attempt.set(join(store, () -> {}, committee));
+
+        var joined = attempt.get().join();
+
+        assertTrue(Utils.waitForCondition(60_000, () -> abandoning.get() != null), "nothing was certified");
+        assertTrue(abandoning.get().join(Duration.ofSeconds(20)), "abandoning hangs");
+        assertThrows(Exception.class, () -> joined.get(20, TimeUnit.SECONDS));
+        assertFalse(store.isJoining());
+        assertNull(store.getCertifiedBlock(ULong.valueOf(0)));
+    }
+
+    /** @param onFetch run when a member is asked for the state to join with, after the anchor is elected */
+    private JoinAttempt join(BlockStore store, Runnable onFetch) {
+        return join(store, onFetch, mock(Committee.class,
+                                         call -> call.getMethod().getReturnType() == boolean.class ? true
+                                                                                                   : RETURNS_DEFAULTS.answer(
+                                                                                                   call)));
+    }
+
+    private JoinAttempt join(BlockStore store, Runnable onFetch, Committee committee) {
+        @SuppressWarnings("unchecked")
+        CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
+        when(comms.connect(any())).thenAnswer(invoke -> {
+            var client = member(invoke.getArgument(0, Member.class));
+            doAnswer(sync -> {
+                var request = sync.getArgument(0, Synchronize.class);
+                if (request.getHeight() != ULong.MAX.longValue()) {
+                    onFetch.run();
+                }
+                return recovery.buildSyncState(request, params.member().getId());
+            }).when(client).sync(any());
+            return client;
+        });
+        return new JoinAttempt(params, store, comms, scheduler, _ -> committee, _ -> {});
     }
 
     /** Accept a new checkpoint block on the member, as CHOAM does when the block is dispatched */

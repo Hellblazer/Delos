@@ -14,7 +14,6 @@ import com.hellblazer.delos.utils.Hex;
 import org.joou.ULong;
 import org.slf4j.LoggerFactory;
 
-import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -35,8 +34,11 @@ public class JohnHancock {
     private final SignatureAlgorithm algorithm;
     private final byte[][]           bytes;
 
+    /** A code that names no algorithm gives a signature that never verifies: whoever sent it chose the code */
     public JohnHancock(Sig sig) {
-        this.algorithm = SignatureAlgorithm.fromSignatureCode(sig.getCode());
+        this.algorithm = sig.getCode() < 0 || sig.getCode() > SignatureAlgorithm.BLS_12_381.signatureCode()
+                         ? SignatureAlgorithm.NULL_SIGNATURE
+                         : SignatureAlgorithm.fromSignatureCode(sig.getCode());
         bytes = new byte[sig.getSignaturesCount()][];
         sequenceNumber = ULong.valueOf(sig.getSequenceNumber());
         for (int i = 0; i < bytes.length; i++) {
@@ -95,7 +97,10 @@ public class JohnHancock {
         return true;
     }
 
-    /** The signature without those that do not verify, which are left empty so that the others keep their positions */
+    /**
+     * The signature without those that do not verify, which are left empty so that the others keep their positions. There
+     * is none for a position without a key
+     */
     public Filtered filter(SigningThreshold threshold, Map<Integer, PublicKey> keys, InputStream input) {
         byte[] message;
         try {
@@ -104,18 +109,16 @@ public class JohnHancock {
             throw new IllegalStateException("Cannot read the message", e);
         }
         var verifiedSignatures = new ArrayList<Integer>();
-        byte[][] filtered = new byte[bytes.length][0];
-        var keyIndex = 0;
-        for (byte[] signature : bytes) {
-            var publicKey = keys.get(keyIndex);
-            if (publicKey != null) {
-                var ops = SignatureAlgorithm.lookup(publicKey);
-                if (ops.verify(publicKey, signature, new ByteArrayInputStream(message))) {
-                    verifiedSignatures.add(keyIndex);
-                    filtered[keyIndex] = signature;
-                }
+        var positions = 0;
+        while (positions < bytes.length && keys.get(positions) != null) {
+            positions++;
+        }
+        byte[][] filtered = new byte[positions][0];
+        for (int i = 0; i < positions; i++) {
+            if (verify(keys.get(i), bytes[i], message)) {
+                verifiedSignatures.add(i);
+                filtered[i] = bytes[i];
             }
-            keyIndex++;
         }
 
         int[] arrIndexes = verifiedSignatures.stream().mapToInt(i -> i.intValue()).toArray();
@@ -148,6 +151,10 @@ public class JohnHancock {
         return bytes.length;
     }
 
+    /**
+     * The parts of the signature combined. This is not the identity of what was signed: a signer can make one signature
+     * that fits several messages, and several that fit one.
+     */
     public Digest toDigest(DigestAlgorithm digestAlgorithm) {
         if (digestAlgorithm.digestLength() * 2 != algorithm.signatureLength()) {
             throw new IllegalArgumentException(
@@ -177,30 +184,45 @@ public class JohnHancock {
         + algorithm.signatureCode() + " #" + sequenceNumber + "]";
     }
 
+    /**
+     * Whether enough of the keys signed the message. A position may be empty, for a key that did not sign. Anything else
+     * that does not verify is refused, also when the others are enough: it is not from the signer, and a copy of the
+     * signature could carry whatever someone put there.
+     */
     public boolean verify(SigningThreshold threshold, Map<Integer, PublicKey> keys, InputStream input) {
-
-        var message = new BufferedInputStream(input);
-        message.mark(Integer.MAX_VALUE);
-        var verifiedSignatures = new ArrayList<Integer>();
-        var keyIndex = 0;
-        for (var signature : bytes) {
-            var publicKey = keys.get(keyIndex);
-            if (publicKey != null) {
-                try {
-                    message.reset();
-                } catch (IOException e) {
-                    LoggerFactory.getLogger(JohnHancock.class).error("Cannot reset message input", e);
-                    return false;
-                }
-                if (algorithm.verify(publicKey, signature, message)) {
-                    verifiedSignatures.add(keyIndex);
-                }
-            }
-            keyIndex++;
+        byte[] message;
+        try {
+            message = input.readAllBytes(); // every signature is over the whole message
+        } catch (IOException e) {
+            LoggerFactory.getLogger(JohnHancock.class).error("Cannot read the message", e);
+            return false;
         }
+        var verifiedSignatures = new ArrayList<Integer>();
+        for (int i = 0; i < bytes.length; i++) {
+            var publicKey = keys.get(i);
+            if (publicKey == null) {
+                return false;
+            }
+            if (bytes[i].length == 0) {
+                continue;
+            }
+            if (!verify(publicKey, bytes[i], message)) {
+                return false;
+            }
+            verifiedSignatures.add(i);
+        }
+        return SigningThreshold.thresholdMet(threshold, verifiedSignatures.stream().mapToInt(i -> i).toArray());
+    }
 
-        int[] arrIndexes = verifiedSignatures.stream().mapToInt(i -> i.intValue()).toArray();
-        var thresholdMet = SigningThreshold.thresholdMet(threshold, arrIndexes);
-        return thresholdMet;
+    /** Whether this is the key's signature, and of the algorithm that this signature says it is */
+    private boolean verify(PublicKey publicKey, byte[] signature, byte[] message) {
+        try {
+            return SignatureAlgorithm.lookup(publicKey) == algorithm && algorithm.verify(publicKey, signature,
+                                                                                         new ByteArrayInputStream(
+                                                                                         message));
+        } catch (IllegalArgumentException e) {
+            LoggerFactory.getLogger(JohnHancock.class).debug("No signature can be verified with the key", e);
+            return false;
+        }
     }
 }

@@ -41,6 +41,7 @@ public class MVBlockStore implements BlockStore {
     private static final String HASH_TO_HEIGHT      = "HASH_TO_HEIGHT";
     private static final String HASHES              = "HASHES";
     private static final Logger log                 = LoggerFactory.getLogger(MVBlockStore.class);
+    private static final String JOINING             = "JOINING";
     private static final String VIEW_CHAIN          = "VIEW_CHAIN";
 
     private final MVMap<ULong, byte[]>                   blocks;
@@ -49,6 +50,7 @@ public class MVBlockStore implements BlockStore {
     private final DigestAlgorithm                        digestAlgorithm;
     private final MVMap<ULong, Digest>                   hashes;
     private final MVMap<Digest, ULong>                   hashToHeight;
+    private final MVMap<Integer, Boolean>                joining;
     private final MVMap<ULong, ULong>                    viewChain;
 
     /**
@@ -64,6 +66,7 @@ public class MVBlockStore implements BlockStore {
         hashToHeight = store.openMap(HASH_TO_HEIGHT, new MVMap.Builder<Digest, ULong>().keyType(new DigestType()));
         certifications = store.openMap(CERTIFICATIONS);
         viewChain = store.openMap(VIEW_CHAIN);
+        joining = store.openMap(JOINING);
     }
 
     @Override
@@ -592,6 +595,43 @@ public class MVBlockStore implements BlockStore {
         } else {
             log.trace("insert: {}:{}", height, hash);
         }
+    }
+
+    @Override
+    public boolean isJoining() {
+        return joining.containsKey(0);
+    }
+
+    @Override
+    public void setJoining(boolean begun) {
+        transactionally(() -> {
+            if (begun) {
+                joining.put(0, true);
+            } else {
+                joining.remove(0);
+            }
+        });
+        if (!begun) {
+            sync();
+        }
+    }
+
+    @Override
+    public void clear() {
+        transactionally(() -> {
+            blocks.clear();
+            certifications.clear();
+            hashes.clear();
+            hashToHeight.clear();
+            viewChain.clear();
+            checkpoints.clear();
+            var prefix = CHECKPOINT_TEMPLATE.substring(0, CHECKPOINT_TEMPLATE.indexOf('%'));
+            for (var name : List.copyOf(blocks.store.getMapNames())) {
+                if (name.startsWith(prefix)) {
+                    blocks.store.removeMap(name);
+                }
+            }
+        });
     }
 
     @Override

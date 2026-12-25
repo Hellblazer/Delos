@@ -1,0 +1,464 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.fireflies;
+
+import com.hellblazer.delos.archipelago.LocalServer;
+import com.hellblazer.delos.archipelago.ServerConnectionCache;
+import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.fireflies.View.Participant;
+import com.hellblazer.delos.fireflies.View.Seed;
+import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.EventValidation;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.Verifiers;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * Members that do not answer, for good or for a while. The others go on, and come to the same verdict
+ *
+ * @author hal.hildebrand
+ */
+@Timeout(value = 300, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+public class SilentMemberTest {
+    private final List<ControlledIdentifierMember> members  = new ArrayList<>();
+    private final List<View>                       views    = new ArrayList<>();
+    private final List<Runnable>                   closing  = new ArrayList<>();
+    private final AtomicLong                       latency  = new AtomicLong();
+    private final AtomicBoolean                    silent   = new AtomicBoolean();
+    private final ExecutorService                  executor = Executors.newVirtualThreadPerTaskExecutor();
+    private       boolean                          shared;
+
+    @AfterEach
+    public void after() {
+        latency.set(0);
+        closing.forEach(Runnable::run);
+        executor.shutdown();
+    }
+
+    /** One that takes calls and never answers them does not hold up the rounds of the others, and is accused */
+    @Test
+    public void theOthersGoOn() throws Exception {
+        start(4, Duration.ofMillis(10));
+        silent.set(true);
+        var others = others();
+        var before = others.stream().map(View::currentRound).toList();
+        Thread.sleep(3_000); // less than the time it has to answer
+        for (int i = 0; i < others.size(); i++) {
+            var rounds = others.get(i).currentRound() - before.get(i);
+            assertTrue(rounds > 50, "rounds of: " + i + " in 3 seconds: " + rounds);
+        }
+        var id = members.getLast().getId();
+        assertTrue(Utils.waitForCondition(60_000, () -> others.stream().anyMatch(
+        v -> v.getShunnedMembers().contains(id) || v.getAccusedMembers().anyMatch(p -> p.getId().equals(id))
+        || v.getContext().getMember(id) == null)), "nobody accuses the silent member");
+    }
+
+    @Test
+    public void nobodyDropsAMemberThatStallsForAShortTime() throws Exception {
+        start(12, Duration.ofMillis(10));
+        stallTheLast(Duration.ofSeconds(2));
+        var end = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (System.nanoTime() < end) {
+            assertEquals(Set.of(), verdicts().stream().flatMap(v -> v.shunned.stream()).collect(Collectors.toSet()));
+            Thread.sleep(50);
+        }
+        assertEquals(1, verdicts().size());
+    }
+
+    /** They drop it, and nobody else, and go on to a view without it */
+    @Test
+    public void theOthersAgreeOnAMemberThatStalls() throws Exception {
+        start(12, Duration.ofMillis(10));
+        var before = views.getFirst().getCurrentViewId();
+        stallTheLast(Duration.ofSeconds(8));
+        awaitOnlyTheLastShunned(Duration.ofSeconds(90), () -> verdicts().size() == 1 && others().stream().allMatch(
+        v -> !v.getCurrentViewId().equals(before) && v.getContext().size() == 11));
+        var settled = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        awaitOnlyTheLastShunned(Duration.ofSeconds(10), () -> System.nanoTime() > settled);
+        assertEquals(1, verdicts().size());
+    }
+
+    @Test
+    public void theOthersAgreeOnAMemberThatStallsWithSlowGossip() throws Exception {
+        start(12, Duration.ofMillis(100));
+        stallTheLast(Duration.ofSeconds(20));
+        var stalled = members.getLast().getId();
+        awaitOnlyTheLastShunned(Duration.ofSeconds(60),
+                                () -> others().stream().allMatch(v -> v.getShunnedMembers().contains(stalled)));
+        // it is back by the end of this
+        var settled = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        awaitOnlyTheLastShunned(Duration.ofSeconds(30), () -> System.nanoTime() > settled);
+        assertTrue(others().stream().allMatch(v -> v.getContext().activeCount() == 11), "members are missing");
+    }
+
+    /** Every member can rebut once the view has changed: the others know the epoch of its note, and it is for the view */
+    @Test
+    public void aMemberRebutsAfterAViewChange() throws Exception {
+        start(12, Duration.ofMillis(10));
+        for (var accused : views) {
+            var id = accused.getNode().getId();
+            assertEquals(accused.getCurrentViewId(), accused.getNode().getNote().currentView(), "note of: " + id);
+            assertTrue(Utils.waitForCondition(10_000, () -> views.stream().allMatch(
+            v -> v.getContext().getMember(id).getEpoch() == accused.getNode().getEpoch())), "note not taken: " + id);
+            int ring = 0;
+            while (accused.getNode().isDisabled(ring)) {
+                ring++;
+            }
+            var predecessor = accused.getContext().predecessor(ring, accused.getNode(), _ -> true).getId();
+            var accuser = views.stream().filter(v -> v.getNode().getId().equals(predecessor)).findFirst().orElseThrow();
+            var epoch = accused.getNode().getEpoch();
+            var accusation = accuser.getNode().accuse(accuser.getContext().getMember(id), ring);
+            assertTrue(views.stream().filter(v -> v != accused).filter(v -> v.add(accusation)).count() > 0,
+                       "accusation not taken: " + id);
+            assertTrue(Utils.waitForCondition(10_000, () -> views.stream().allMatch(v -> {
+                var held = v.getContext().getMember(id);
+                return held.getEpoch() > epoch && !held.isAccused();
+            })), "did not rebut: " + id);
+            assertTrue(views.stream().allMatch(v -> v.getShunnedMembers().isEmpty()), "shunned: " + id);
+        }
+    }
+
+    /** The others may not have shunned the accuser, and drop the member if it does not rebut */
+    @Test
+    public void aMemberRebutsOneItHasShunned() throws Exception {
+        start(12, Duration.ofMillis(10));
+        var view = views.get(2);
+        var id = view.getNode().getId();
+        var accuser = predecessorOf(view);
+        assertTrue(Utils.waitForCondition(10_000, () -> accuser.getContext().getMember(id).getEpoch()
+        == view.getNode().getEpoch()), "note not taken");
+        var epoch = view.getNode().getEpoch();
+        assertTrue(view.shun(accuser.getNode().getId()).get(10, TimeUnit.SECONDS));
+
+        view.add(accuser.getNode().accuse(accuser.getContext().getMember(id), ringOf(view)));
+
+        assertTrue(view.getNode().getEpoch() > epoch, "did not rebut");
+        // it goes on accusing, as it is refused
+        var end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < end) {
+            assertTrue(views.stream()
+                            .filter(v -> v != view && v != accuser)
+                            .noneMatch(v -> v.getShunnedMembers().contains(id)), "dropped by the others");
+            Thread.sleep(20);
+        }
+    }
+
+    /** All calls end in time, though the network is slow. Then a rebuttal is slow as well, and is to be waited for */
+    @Test
+    public void nobodyIsDroppedOverASlowNetwork() throws Exception {
+        nobodyIsDroppedWithADelayOf(500);
+    }
+
+    @Test
+    public void nobodyIsDroppedOverAVerySlowNetwork() throws Exception {
+        nobodyIsDroppedWithADelayOf(1_500);
+    }
+
+    private void nobodyIsDroppedWithADelayOf(long delay) throws Exception {
+        start(12, Duration.ofMillis(10));
+        var before = views.getFirst().getCurrentViewId();
+        latency.set(delay);
+        Thread.sleep(5_000); // until no call of before is under way
+        var accused = views.get(3);
+        var id = accused.getNode().getId();
+        var epoch = accused.getNode().getEpoch();
+        var accuser = predecessorOf(accused);
+        accuser.accuse(accuser.getContext().getMember(id), ringOf(accused), new IllegalStateException("test"));
+
+        var end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (System.nanoTime() < end) {
+            assertTrue(views.stream().allMatch(v -> v.getShunnedMembers().isEmpty()),
+                       () -> "dropped: " + views.stream().map(View::getShunnedMembers).toList());
+            Thread.sleep(50);
+        }
+        assertTrue(accused.getNode().getEpoch() > epoch, "did not rebut");
+        assertTrue(views.stream().allMatch(v -> v.getCurrentViewId().equals(before)), "another view");
+    }
+
+    /** A view change can remove a member while an exchange with it fails */
+    @Test
+    public void anAccusationWaitsForAViewChange() throws Exception {
+        start(4, Duration.ofMillis(100));
+        var view = views.getFirst();
+        var gone = view.getContext().getMember(members.get(2).getId());
+        int ring = 0;
+        while (gone.isDisabled(ring)) {
+            ring++;
+        }
+        var on = ring;
+        var accusing = Thread.ofPlatform().unstarted(() -> view.accuse(gone, on, new IllegalStateException("late")));
+        view.viewChange(() -> {
+            accusing.start();
+            try {
+                accusing.join(1_000);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            view.remove(gone.getId());
+        });
+        accusing.join(10_000);
+        assertFalse(accusing.isAlive(), "still accusing");
+        assertFalse(gone.isAccused(), "accused a member that the view change removed");
+        assertFalse(view.awaitsRebuttal(gone), "timer for a removed member");
+    }
+
+    /** An exchange can end after its member was shunned or removed, or after the view it began in */
+    @Test
+    public void anExchangeThatFailsLateAccusesNobody() throws Exception {
+        start(4, Duration.ofMillis(10));
+        var view = views.getFirst();
+        var failure = new IllegalStateException("late");
+        int ring = 0;
+        var other = view.getContext().successor(ring, view.getNode(), _ -> true);
+        while (other.isDisabled(ring)) {
+            ring++;
+            other = view.getContext().successor(ring, view.getNode(), _ -> true);
+        }
+        view.failed(other, ring, DigestAlgorithm.DEFAULT.getOrigin(), failure);
+        assertFalse(isHeld(other, ring, view), "accused for a call of another view");
+
+        var gone = view.getContext().getMember(members.get(2).getId());
+        view.viewChange(() -> view.remove(gone.getId()));
+        ring = 0;
+        while (gone.isDisabled(ring)) {
+            ring++;
+        }
+        view.failed(gone, ring, view.getCurrentViewId(), failure);
+        view.accuse(gone, ring, failure);
+        assertFalse(gone.isAccused(), "accused when removed");
+        assertFalse(view.awaitsRebuttal(gone), "timer for a removed member");
+    }
+
+    /** One accusation and the note that rebuts it, at the same time. No timer may be left without an accusation */
+    @Test
+    public void noTimerOutlivesItsAccusation() throws Exception {
+        start(4, Duration.ofMillis(100));
+        var accused = views.get(2);
+        var id = accused.getNode().getId();
+        var accuser = predecessorOf(accused);
+        var ring = ringOf(accused);
+        var view = views.stream().filter(v -> v != accused && v != accuser).findFirst().orElseThrow();
+        var held = view.getContext().getMember(id);
+        int raced = 0;
+        for (int i = 0; i < 300; i++) {
+            view.addToView(accused.getNode().getNote());
+            var accusation = accuser.getNode().accuse(held, ring);
+            accused.getNode().nextNote();
+            var note = accused.getNode().getNote();
+            var begin = new CyclicBarrier(2);
+            var delay = i % 30 * 20_000L;
+            var accusing = executor.submit(() -> {
+                begin.await();
+                return view.add(accusation);
+            });
+            var rebutting = executor.submit(() -> {
+                begin.await();
+                LockSupport.parkNanos(delay);
+                return view.addToView(note);
+            });
+            if (accusing.get(10, TimeUnit.SECONDS)) {
+                raced++;
+            }
+            rebutting.get(10, TimeUnit.SECONDS);
+            synchronized (held) {
+                assertTrue(held.isAccused() || !view.awaitsRebuttal(held), "a timer without accusation, at: " + i);
+            }
+        }
+        assertTrue(raced > 0, "no accusation was ever taken");
+        assertTrue(view.getShunnedMembers().isEmpty(), "shunned");
+    }
+
+    /** As in a process domain: the connections are kept from when the members were only seeds */
+    @Test
+    public void aDeadSeedIsDroppedWithOneRouterForAll() throws Exception {
+        shared = true;
+        start(8, Duration.ofMillis(10));
+        var id = members.getFirst().getId();
+        closing.removeFirst().run();
+        assertTrue(Utils.waitForCondition(60_000, () -> views.stream()
+                                                             .skip(1)
+                                                             .allMatch(v -> v.getContext().getMember(id) == null)),
+                   "the seed is not dropped");
+    }
+
+    private static boolean isHeld(Participant member, int ring, View by) {
+        var held = member.getAccusation(ring);
+        return held != null && held.getAccuser().equals(by.getNode().getId());
+    }
+
+    /** The first ring the member of the view can be accused on */
+    private static int ringOf(View view) {
+        int ring = 0;
+        while (view.getNode().isDisabled(ring)) {
+            ring++;
+        }
+        return ring;
+    }
+
+    /** The view of the member that is to accuse the member of this one */
+    private View predecessorOf(View view) {
+        var id = view.getContext().predecessor(ringOf(view), view.getNode(), _ -> true).getId();
+        return views.stream().filter(v -> v.getNode().getId().equals(id)).findFirst().orElseThrow();
+    }
+
+    /** Wait for the condition or the time to pass. None but the last member may be shunned by the others meanwhile */
+    private void awaitOnlyTheLastShunned(Duration timeout, BooleanSupplier condition) throws InterruptedException {
+        var stalled = members.getLast().getId();
+        var end = System.nanoTime() + timeout.toNanos();
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() > end) {
+                fail("they do not agree: " + verdicts());
+            }
+            var verdicts = verdicts();
+            assertTrue(verdicts.stream().flatMap(v -> v.shunned.stream()).allMatch(stalled::equals),
+                       () -> "another was dropped: " + verdicts);
+            Thread.sleep(20);
+        }
+    }
+
+    /** What a member holds of the others */
+    private record Verdict(Digest view, Set<Digest> shunned) {
+    }
+
+    /** The verdicts of all but the last member */
+    private Set<Verdict> verdicts() {
+        return others().stream()
+                       .map(v -> new Verdict(v.getCurrentViewId(), v.getShunnedMembers()))
+                       .collect(Collectors.toSet());
+    }
+
+    private List<View> others() {
+        return views.subList(0, views.size() - 1);
+    }
+
+    /** The view lock is held for as long, so the member answers no gossip. It goes on afterwards */
+    private void stallTheLast(Duration duration) {
+        var last = views.getLast();
+        Thread.ofPlatform().daemon().start(() -> last.viewChange(() -> {
+            try {
+                Thread.sleep(duration);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+    }
+
+    /** Start as many members, all in one view */
+    private void start(int cardinality, Duration gossip) throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var prefix = UUID.randomUUID().toString();
+        var gatewayPrefix = UUID.randomUUID().toString();
+        List<Seed> seeds = List.of();
+        var joins = new ArrayList<CountDownLatch>();
+        int kernel = 1;
+        for (int i = 0; i < Math.max(kernel, cardinality); i++) {
+            var member = new ControlledIdentifierMember(stereotomy.newIdentifier());
+            var last = i > 0 && i == Math.max(kernel, cardinality) - 1;
+            var serving = new Serving(latency, last ? silent : new AtomicBoolean());
+            var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), serving);
+            var gateway = shared ? comms : new LocalServer(gatewayPrefix, member).router(
+            ServerConnectionCache.newBuilder(), executor);
+            comms.start();
+            if (!shared) {
+                gateway.start();
+            }
+            DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
+                                                                .setBias(3)
+                                                                .setpByz(0.1)
+                                                                .setCardinality(cardinality)
+                                                                .build();
+            var view = new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
+                                Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
+            members.add(member);
+            views.add(view);
+            closing.add(() -> {
+                view.stop();
+                comms.close(Duration.ofSeconds(1));
+                if (gateway != comms) {
+                    gateway.close(Duration.ofSeconds(1));
+                }
+            });
+            var joined = new CountDownLatch(1);
+            view.start(joined::countDown, gossip, seeds);
+            joins.add(joined);
+            if (i == 0) {
+                assertTrue(joined.await(60, TimeUnit.SECONDS), "did not start");
+                seeds = List.of(new Seed(member.getIdentifier().getIdentifier(), "0"));
+                // the first member waits for as many others as its context has rings before it admits any of them
+                kernel = context.getRingCount();
+            } else if (i == kernel - 1) {
+                await(joins);
+            }
+        }
+        await(joins);
+        var size = views.size();
+        assertTrue(Utils.waitForCondition(60_000, () -> views.stream()
+                                                             .allMatch(v -> v.getContext().activeCount() == size)
+        && views.stream().map(View::getCurrentViewId).distinct().count() == 1), "not in one view");
+    }
+
+    private static void await(List<CountDownLatch> joins) throws InterruptedException {
+        for (var joined : joins) {
+            assertTrue(joined.await(90, TimeUnit.SECONDS), "did not join: " + joins.indexOf(joined));
+        }
+    }
+
+    /** Runs the tasks of a server with a delay. Once silent, the calls are taken, and nothing comes of them */
+    private static class Serving extends ThreadPoolExecutor {
+        private final AtomicLong    latency;
+        private final AtomicBoolean silent;
+
+        private Serving(AtomicLong latency, AtomicBoolean silent) {
+            super(0, Integer.MAX_VALUE, 1, TimeUnit.SECONDS, new SynchronousQueue<>(),
+                  Thread.ofVirtual().factory());
+            this.latency = latency;
+            this.silent = silent;
+        }
+
+        @Override
+        public void execute(Runnable task) {
+            if (silent.get()) {
+                return;
+            }
+            var delay = latency.get();
+            super.execute(delay == 0 ? task : () -> {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(delay));
+                task.run();
+            });
+        }
+    }
+}

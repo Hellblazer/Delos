@@ -17,6 +17,7 @@ import com.hellblazer.delos.choam.fsm.Reconfiguration.Transitions;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.QualifiedBase64;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.proto.PubKey;
 import com.hellblazer.delos.ethereal.Dag;
@@ -25,7 +26,6 @@ import org.slf4j.LoggerFactory;
 
 import java.security.PublicKey;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -46,6 +46,12 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.signature;
  * Every member of the committee must come to the same slate, also one that has restarted and knows other members than the
  * rest do. So the choice of the view, and which joins are taken, depend only on what consensus has ordered. What a member
  * knows by itself decides only what it proposes and which joins it passes on.
+ * <p>
+ * Members of the chosen committee can be dead, and with fewer keys than a quorum there is no next view. So after some
+ * epochs without enough of them the members propose and vote again, for a committee picked by another cut of the views
+ * they know by then. An epoch ends only when a quorum has moved consensus on: the majority, and no clock, decides that a
+ * member is too slow. Each wait is twice as long as the one before, and until there is another choice the committee
+ * chosen last can still complete.
  *
  * @author hal.hildebrand
  */
@@ -55,6 +61,9 @@ public class ViewAssembly {
     /* By diadem, and views of one diadem by content, so that no choice depends on the order of a hash table */
     private final static Comparator<View>              ORDER         = Comparator.<View, Digest>comparing(
     v -> Digest.from(v.getDiadem())).thenComparing(View::toByteString, ByteString.unsignedLexicographicalComparator());
+    /* Epochs to wait for the keys of the first committee chosen, and the most to wait for those of a later one */
+    static final         int                           FIRST_WAIT    = 8;
+    static final         int                           LONGEST_WAIT  = 64;
     protected final      Transitions                   transitions;
     private final        Digest                        nextViewId;
     private final        Map<Digest, Views>            viewProposals = new ConcurrentHashMap<>();
@@ -62,18 +71,25 @@ public class ViewAssembly {
     private final        Consumer<Assemblies>          publisher;
     private final        Map<Digest, Join>             slate         = new HashMap<>();
     private final        ViewContext                   view;
-    private final        CompletableFuture<Vue>        onConsensus;
+    private final        Consumer<Vue>                 onConsensus;
     private final        AtomicInteger                 countdown     = new AtomicInteger();
     /* By member of the next committee, the joins that this member has verified */
     private final        Map<Digest, SignedJoin>       joins         = new ConcurrentHashMap<>();
     /* By member of this committee, the joins it has passed on, by the member that joins */
     private final        Map<Digest, Map<Digest, SignedViewMember>> relayed = new HashMap<>();
+    /* The joins taken, also of members which only an earlier choice has seated */
+    private final        Map<Digest, SignedViewMember> taken         = new HashMap<>();
     private volatile     Vue                           selected;
     private              boolean                       voted;
+    private              boolean                       electing      = true; // the proposals of this attempt count
+    private              int                           attempt;
+    private              int                           wait          = FIRST_WAIT; // epochs until the next attempt
     private              long                          number; // of the last proposal of this member
 
-    public ViewAssembly(Digest nextViewId, ViewContext vc, Consumer<Assemblies> publisher,
-                        CompletableFuture<Vue> onConsensus) {
+    /**
+     * @param onConsensus told of the committee chosen, and of each that takes its place because too few of it have joined
+     */
+    public ViewAssembly(Digest nextViewId, ViewContext vc, Consumer<Assemblies> publisher, Consumer<Vue> onConsensus) {
         view = vc;
         this.nextViewId = nextViewId;
         this.publisher = publisher;
@@ -130,7 +146,10 @@ public class ViewAssembly {
         log.debug("Assemblies: {} joins: {} views: {} on: {}", asses.size(), joinz.size(), viewz.size(),
                   params().member().getId());
 
-        joinz.stream().filter(SignedJoin::hasJoin).forEach(this::relayed);
+        joinz.stream().filter(SignedJoin::hasJoin).forEach(join -> view.wellFormed("join", () -> {
+            relayed(join);
+            return join;
+        }));
         if (selected != null && !joinz.isEmpty()) {
             transitions.checkAssembly();
         }
@@ -141,29 +160,41 @@ public class ViewAssembly {
         }
         log.debug("Assembling views: {} on: {}", views.size(), params().member().getId());
 
-        if (selected != null) {
+        if (!isElecting()) {
             log.trace("Already voted, ignoring views: {} on: {}", views.size(), params().member().getId());
             return;
         }
-        views.forEach(svs -> {
-            if (view.validate(svs)) {
-                log.debug("Adding views: {} from: {} on: {}",
-                          svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
-                          Digest.from(svs.getViews().getMember()), params().member().getId());
-                viewProposals.merge(Digest.from(svs.getViews().getMember()), svs.getViews(),
-                                    (held, v) -> v.getNumber() > held.getNumber() ? v : held);
-            } else {
-                log.warn("Invalid views: {} from: {} on: {}",
-                         svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
-                         Digest.from(svs.getViews().getMember()), params().member().getId());
-            }
-        });
+        views.forEach(svs -> view.wellFormed("views", () -> {
+            proposed(svs);
+            return svs;
+        }));
         if (viewProposals.size() >= majority()) {
-            transitions.proposed();
+            if (selected == null) {
+                transitions.proposed();
+            } // else the vote is at the end of the epoch
         } else {
             log.trace("Incomplete view proposals: {} is less than majority: {} views: {} on: {}", viewProposals.size(),
                       majority(), viewProposals.keySet().stream().sorted().toList(),
                       params().member().getId());
+        }
+    }
+
+    private void proposed(SignedViews svs) {
+        if (svs.getViews().getAttempt() != attempt) {
+            log.trace("Views of: {} for attempt: {} in: {} on: {}", Digest.from(svs.getViews().getMember()),
+                      svs.getViews().getAttempt(), attempt, params().member().getId());
+        } else if (view.validate(svs)) {
+            // read here, where a malformed one does no harm, and not first when the vote is counted
+            svs.getViews().getViewsList().forEach(v -> v.getCommitteeList().forEach(Digest::from));
+            log.debug("Adding views: {} from: {} on: {}",
+                      svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
+                      Digest.from(svs.getViews().getMember()), params().member().getId());
+            viewProposals.merge(Digest.from(svs.getViews().getMember()), svs.getViews(),
+                                (held, v) -> v.getNumber() > held.getNumber() ? v : held);
+        } else {
+            log.warn("Invalid views: {} from: {} on: {}",
+                     svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
+                     Digest.from(svs.getViews().getMember()), params().member().getId());
         }
     }
 
@@ -226,13 +257,15 @@ public class ViewAssembly {
         var by = relayed.values().stream().filter(from -> svm.equals(from.get(mid))).count();
         if (by > (view.roster().size() - 1) / 3) {
             log.debug("Join of: {} on: {}", print(svm, params().digestAlgorithm()), params().member().getId());
+            taken.put(mid, svm);
             proposals.put(mid, svm);
         }
     }
 
     /**
      * An epoch begins. While no view has been chosen the members propose again, as the views they know of change, and
-     * vote again over what has been ordered by now.
+     * vote again over what has been ordered by now. Likewise once the members of the chosen view have had their time to
+     * join, and too few have.
      */
     void newEpoch() {
         var again = voted;
@@ -240,21 +273,52 @@ public class ViewAssembly {
         if (current == 0) {
             transitions.countdownCompleted();
         }
-        if (again && selected == null) {
-            vote();
+        if (selected == null) {
+            if (again) {
+                vote();
+            }
+        } else if (isElecting()) {
+            if (viewProposals.size() >= majority()) {
+                vote();
+            }
+        } else if (lacksKeys() && --wait <= 0) {
+            attempt++;
+            electing = true;
+            viewProposals.clear();
+            log.info("Too few keys: {} required: {} for: {} choosing again, attempt: {} on: {}",
+                     proposals.keySet().stream().sorted().toList(), required(), nextViewId, attempt,
+                     params().member().getId());
         }
         offerAgain();
+    }
+
+    /** Whether the committee chosen last has too few keys to complete */
+    private boolean lacksKeys() {
+        return selected != null && proposals.size() < required();
+    }
+
+    /** Whether the proposals of views count. Not if the committee chosen has got its keys while there was another vote */
+    private boolean isElecting() {
+        return electing && (selected == null || lacksKeys());
+    }
+
+    /** Where the rings are cut to pick the committee: another place in each attempt */
+    private Digest cut() {
+        return attempt == 0 ? nextViewId : params().digestAlgorithm().digest("%s:%s".formatted(
+        QualifiedBase64.qb64(nextViewId), attempt));
     }
 
     /** Offer what this member has to say and has not been ordered. It may have been lost at the end of an epoch */
     void offerAgain() {
         var mid = params().member().getId();
-        if (selected == null) {
+        if (isElecting()) {
             var views = views();
             var ordered = viewProposals.get(mid);
             if (ordered == null || !views.equals(ordered.toBuilder().clearNumber().build())) {
                 propose(views);
             }
+        }
+        if (selected == null) {
             return;
         }
         var ordered = relayed.getOrDefault(mid, Map.of());
@@ -275,12 +339,30 @@ public class ViewAssembly {
      * correct member has found this committee and majority. This member may not know that view, nor all of its members.
      */
     private void select(View winner) {
-        selected = new Vue(Digest.from(winner.getDiadem()),
-                           winner.getCommitteeList().stream().map(Digest::from).collect(Collectors.toUnmodifiableSet()),
-                           winner.getMajority());
-        log.debug("Selected: {} on: {}", selected, params().member().getId());
-        onConsensus.complete(selected);
-        transitions.viewAcquired();
+        var chosen = new Vue(Digest.from(winner.getDiadem()),
+                             winner.getCommitteeList().stream().map(Digest::from).collect(Collectors.toUnmodifiableSet()),
+                             winner.getMajority());
+        var previous = selected;
+        electing = false;
+        wait = Math.min(LONGEST_WAIT, FIRST_WAIT << Math.min(attempt, 16));
+        if (previous != null && previous.assembly.equals(chosen.assembly)) {
+            log.debug("Selected the same: {} attempt: {} on: {}", chosen, attempt, params().member().getId());
+            return;
+        }
+        proposals.clear();
+        taken.forEach((id, join) -> {
+            if (chosen.assembly.contains(id)) {
+                proposals.put(id, join);
+            }
+        });
+        selected = chosen;
+        log.debug("Selected: {} attempt: {} on: {}", chosen, attempt, params().member().getId());
+        onConsensus.accept(chosen);
+        if (previous == null) {
+            transitions.viewAcquired();
+        } else {
+            transitions.checkAssembly();
+        }
         offerAgain();
     }
 
@@ -317,12 +399,13 @@ public class ViewAssembly {
 
     /** The views the next committee can be chosen from, as this member knows them. Not all have enough members for one */
     private Views views() {
-        var known = view.pendingViews().getViews(nextViewId);
+        var known = view.pendingViews().getViews(cut());
         var fit = known.getViewsList().stream().filter(ViewAssembly::isCommittee).toList();
         return known.clearViews()
                     .addAllViews(fit)
                     .setMember(params().member().getId().toDigeste())
                     .setVid(nextViewId.toDigeste())
+                    .setAttempt(attempt)
                     .build();
     }
 

@@ -339,9 +339,10 @@ least n - floor((n-1)/3) seats have keys: 3 of 4, 4 of 5, 5 of 7, 6 of 8.
 
 Safety does not change, because every quorum is counted over all n seats. Availability does. With k keyless seats the
 committee tolerates only f - k further faults, f = floor((n-1)/3), for as long as it serves. At k = f one more failure
-halts block production, and rotation with it, since rotation is decided by that committee. There is no re-selection: a
-selected member which never returns stays seated until a later rotation replaces the committee, and with f+1 selected
-members absent, assembly never completes. Genesis needs all n.
+halts block production, and rotation with it, since rotation is decided by that committee. Once a
+committee has formed, a selected member which never returns stays seated until a later rotation replaces it. When f+1 of
+the members selected for the next committee are absent, it cannot form, and the current committee selects again after
+some epochs of consensus (ADR-0017). Genesis needs all n.
 
 Earlier releases shrank some committees which were missing members, and their thresholds with them. This one does not.
 

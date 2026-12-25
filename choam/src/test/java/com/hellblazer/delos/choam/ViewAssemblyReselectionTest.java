@@ -1,0 +1,325 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.choam;
+
+import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.choam.proto.*;
+import com.hellblazer.delos.choam.support.ImmutablePendingViews;
+import com.hellblazer.delos.context.Context;
+import com.hellblazer.delos.context.StaticContext;
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.cryptography.Verifier;
+import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
+import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import org.joou.ULong;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.security.KeyPair;
+import java.security.SecureRandom;
+import java.util.*;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+
+/**
+ * The next committee when so many of the members chosen for it are dead that it cannot be formed. The group has more
+ * members than a committee has seats, so there are others to choose. Four seats, and three keys are needed.
+ *
+ * @author hal.hildebrand
+ */
+public class ViewAssemblyReselectionTest {
+    private static final int GROUP = 12;
+
+    private final Digest                      diadem     = DigestAlgorithm.DEFAULT.getOrigin().prefix("view");
+    private final Digest                      nextViewId = DigestAlgorithm.DEFAULT.getOrigin().prefix("next view");
+    private final Map<Digest, SigningMember>  members    = new LinkedHashMap<>();
+    private final Map<Digest, KeyPair>        keys       = new HashMap<>();
+    private       List<SigningMember>         committee; // the current one
+    private       PendingViews                pending;
+    private       long                        number;
+
+    @BeforeEach
+    public void before() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
+        for (var i = 0; i < GROUP; i++) {
+            var member = new ControlledIdentifierMember(stereotomy.newIdentifier());
+            members.put(member.getId(), member);
+            keys.put(member.getId(), SignatureAlgorithm.DEFAULT.generateKeyPair(entropy));
+        }
+        committee = List.copyOf(members.values()).subList(0, 4);
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, group()));
+    }
+
+    @Test
+    public void choosesAnotherCommitteeWhenTooFewJoin() {
+        var one = new Assembly(committee.get(0));
+        var other = new Assembly(committee.get(1));
+        elect(one, other);
+        var first = one.chosen.getFirst().assembly();
+        assertEquals(4, first.size());
+
+        // Two of four, however long it takes
+        first.stream().sorted().limit(2).forEach(id -> join(id, one, other));
+        epochs(ViewAssembly.FIRST_WAIT, one, other);
+        elect(one, other);
+
+        assertEquals(2, one.chosen.size());
+        var second = one.chosen.getLast().assembly();
+        assertEquals(4, second.size());
+        assertNotEquals(first, second);
+        assertEquals(one.chosen, other.chosen);
+
+        second.forEach(id -> join(id, one, other));
+        epochs(10, one, other);
+        assertTrue(one.completed);
+        assertTrue(other.completed);
+        assertEquals(second, one.getSlate().keySet());
+        assertEquals(one.getSlate(), other.getSlate());
+    }
+
+    /** Members with a key are not passed over: the first committee is complete enough before the wait ends */
+    @Test
+    public void keepsTheCommitteeWhenEnoughJoin() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        var first = one.chosen.getFirst().assembly();
+        first.stream().sorted().limit(3).forEach(id -> join(id, one));
+        epochs(3 * ViewAssembly.FIRST_WAIT, one);
+
+        assertTrue(one.completed);
+        assertEquals(1, one.chosen.size());
+        assertEquals(first, one.getSlate().keySet());
+    }
+
+    /** Slow and not dead: the last key comes while the members vote again */
+    @Test
+    public void theFirstCommitteeCanCompleteUntilThereIsAnother() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        var first = one.chosen.getFirst().assembly();
+        first.stream().sorted().limit(2).forEach(id -> join(id, one));
+        epochs(ViewAssembly.FIRST_WAIT, one);
+        var again = one.proposal();
+        assertEquals(1, again.getAttempt());
+
+        first.stream().sorted().skip(2).limit(1).forEach(id -> join(id, one));
+        everyMemberProposes(again, one);
+        epochs(10, one);
+
+        assertTrue(one.completed);
+        assertEquals(1, one.chosen.size());
+        assertEquals(first, one.getSlate().keySet());
+    }
+
+    /** Anyone can send a proposal of the first vote again. It would have the same committee chosen */
+    @Test
+    public void aProposalOfAnEarlierVoteDoesNotCount() {
+        var one = new Assembly(committee.getFirst());
+        var earlier = one.proposal();
+        elect(one);
+        epochs(ViewAssembly.FIRST_WAIT, one);
+        var again = one.proposal();
+
+        everyMemberProposes(earlier, one);
+        epochs(5, one);
+        assertEquals(1, one.chosen.size());
+
+        everyMemberProposes(again, one);
+        epochs(1, one);
+        assertEquals(2, one.chosen.size());
+    }
+
+    /** Its join goes on from the first time, and consensus has the key already */
+    @Test
+    public void aMemberChosenAgainNeedNotJoinAgain() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        var seen = new HashSet<Digest>();
+        Set<Digest> both = Set.of();
+        while (both.isEmpty()) {
+            assertTrue(one.chosen.size() < 10, "no member is chosen twice");
+            var current = one.chosen.getLast().assembly();
+            // One of each, so that none of the committees can be formed
+            var joining = current.stream().sorted().findFirst().orElseThrow();
+            join(joining, one);
+            seen.add(joining);
+            epochsUntilAnotherVote(one);
+            elect(one);
+            both = new HashSet<>(one.chosen.getLast().assembly());
+            both.retainAll(seen);
+        }
+        var last = one.chosen.getLast().assembly();
+        var has = both;
+        last.stream().filter(id -> !has.contains(id)).sorted().limit(3 - Math.min(3, has.size())).forEach(
+        id -> join(id, one));
+        epochs(10, one);
+
+        assertTrue(one.completed);
+        has.forEach(id -> assertTrue(one.getSlate().get(id).getMember().getVm().hasConsensusKey()));
+    }
+
+    /** Members which are only slow get more time with every choice */
+    @Test
+    public void waitsLongerEachTime() {
+        var one = new Assembly(committee.getFirst());
+        elect(one);
+        var waits = new ArrayList<Integer>();
+        for (var i = 0; i < 5; i++) {
+            waits.add(epochsUntilAnotherVote(one));
+            elect(one);
+        }
+        assertEquals(List.of(8, 16, 32, 64, 64), waits);
+    }
+
+    private StaticContext<Member> group() {
+        return new StaticContext<>(DigestAlgorithm.DEFAULT.getOrigin(), new ArrayList<Member>(members.values()), (short) 4,
+                                   3, Context.DEFAULT_EPSILON, 0.2, GROUP);
+    }
+
+    /** Every member of the current committee proposes what the first assembly does, and the epoch ends */
+    private void elect(Assembly... assemblies) {
+        everyMemberProposes(assemblies[0].proposal(), assemblies);
+        epochs(2, assemblies);
+    }
+
+    private int epochsUntilAnotherVote(Assembly assembly) {
+        // elect() has counted one or two epochs of the wait, by whether the vote was at the start of the first of them
+        var from = assembly.chosenAt;
+        var attempt = assembly.proposal().getAttempt();
+        while (assembly.proposal().getAttempt() == attempt) {
+            assertTrue(assembly.epoch - from < 100, "no other vote");
+            epochs(1, assembly);
+        }
+        return assembly.epoch - from;
+    }
+
+    private void everyMemberProposes(Views views, Assembly... assemblies) {
+        number++;
+        var all = Assemblies.newBuilder();
+        for (var m : committee) {
+            var proposal = views.toBuilder().setMember(m.getId().toDigeste()).setNumber(1_000 + number).build();
+            all.addViews(SignedViews.newBuilder()
+                                    .setViews(proposal)
+                                    .setSignature(signer(m).sign(proposal.toByteString()).toSig()));
+        }
+        for (var assembly : assemblies) {
+            assembly.assemble(List.of(all.build()));
+        }
+    }
+
+    private void epochs(int count, Assembly... assemblies) {
+        for (var i = 0; i < count; i++) {
+            for (var assembly : assemblies) {
+                assembly.epoch++;
+                assembly.newEpoch();
+            }
+        }
+    }
+
+    /** The member's join, passed on by two members of the current committee */
+    private void join(Digest id, Assembly... assemblies) {
+        var member = members.get(id);
+        var publicKey = bs(keys.get(id).getPublic());
+        var vm = ViewMember.newBuilder()
+                           .setId(id.toDigeste())
+                           .setView(nextViewId.toDigeste())
+                           .setConsensusKey(publicKey)
+                           .setSignature(member.sign(publicKey.toByteString()).toSig())
+                           .build();
+        var svm = SignedViewMember.newBuilder()
+                                  .setVm(vm)
+                                  .setSignature(member.sign(vm.toByteString()).toSig())
+                                  .build();
+        for (var by : committee.subList(0, 2)) {
+            var join = SignedJoin.newBuilder()
+                                 .setMember(by.getId().toDigeste())
+                                 .setJoin(svm)
+                                 .setSignature(signer(by).sign(svm.toByteString()).toSig())
+                                 .build();
+            for (var assembly : assemblies) {
+                assembly.assemble(List.of(Assemblies.newBuilder().addJoins(join).build()));
+            }
+        }
+    }
+
+    private SignerImpl signer(SigningMember member) {
+        return new SignerImpl(keys.get(member.getId()).getPrivate(), ULong.MIN);
+    }
+
+    private ViewContext contextOf(SigningMember member) {
+        var group = group();
+        var params = Parameters.newBuilder()
+                               .build(RuntimeParameters.newBuilder()
+                                                       .setContext(group)
+                                                       .setMember(member)
+                                                       .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                                       .setRestorer(RuntimeParameters.NOOP_RESTORER)
+                                                       .build());
+        var validators = new HashMap<Member, Verifier>();
+        committee.forEach(m -> validators.put(m, new DefaultVerifier(keys.get(m.getId()).getPublic())));
+        var seats = new StaticContext<Member>(diadem, 0.2, new ArrayList<Member>(committee), 3);
+        return new ViewContext(seats, params, () -> pending, signer(member), validators, mock(BlockProducer.class));
+    }
+
+    private class Assembly extends ViewAssembly {
+        private final List<Vue>        chosen;
+        private final List<Assemblies> offered;
+        private       int              epoch;
+        private       int              chosenAt;
+        private       boolean          completed;
+
+        private Assembly(SigningMember member) {
+            this(member, new ArrayList<>(), new ArrayList<>());
+        }
+
+        private Assembly(SigningMember member, List<Vue> chosen, List<Assemblies> offered) {
+            super(nextViewId, contextOf(member), offered::add, chosen::add);
+            this.chosen = chosen;
+            this.offered = offered;
+            start();
+        }
+
+        @Override
+        void newEpoch() {
+            var before = chosen.size();
+            super.newEpoch();
+            if (chosen.size() > before) {
+                chosenAt = epoch;
+            }
+        }
+
+        @Override
+        boolean complete() {
+            completed = super.complete();
+            return completed;
+        }
+
+        /** What this member has proposed last */
+        private Views proposal() {
+            return offered.stream()
+                          .flatMap(a -> a.getViewsList().stream())
+                          .map(SignedViews::getViews)
+                          .reduce((_, last) -> last)
+                          .orElseThrow();
+        }
+    }
+}

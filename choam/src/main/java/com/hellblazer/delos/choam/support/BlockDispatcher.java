@@ -41,6 +41,7 @@ public class BlockDispatcher {
     private final BiConsumer<HashedBlock, List<Transaction>> genesisInitializationCallback;
     private final BiConsumer<Digest, Reconfigure>     reconfigureCallback;
     private final Consumer<List<Transaction>>         executeCallback;
+    private final Runnable                            failureCallback;
 
     /**
      * Constructs a BlockDispatcher with required dependencies and callbacks.
@@ -56,6 +57,7 @@ public class BlockDispatcher {
      * @param genesisInitializationCallback   callback to initialize genesis block
      * @param reconfigureCallback             callback to reconfigure view
      * @param executeCallback                 callback to execute transactions
+     * @param failureCallback                 callback to stop the member, whose processor cannot go on
      */
     public BlockDispatcher(CommitteeStateHolder committeeState, BlockChainStateHolder blockChainState,
                            Parameters.RuntimeParameters params, CheckpointManager checkpointManager,
@@ -63,7 +65,7 @@ public class BlockDispatcher {
                            Runnable cancelBootstrapCallback,
                            BiConsumer<HashedBlock, List<Transaction>> genesisInitializationCallback,
                            BiConsumer<Digest, Reconfigure> reconfigureCallback,
-                           Consumer<List<Transaction>> executeCallback) {
+                           Consumer<List<Transaction>> executeCallback, Runnable failureCallback) {
         this.committeeState = committeeState;
         this.blockChainState = blockChainState;
         this.params = params;
@@ -75,6 +77,30 @@ public class BlockDispatcher {
         this.genesisInitializationCallback = genesisInitializationCallback;
         this.reconfigureCallback = reconfigureCallback;
         this.executeCallback = executeCallback;
+        this.failureCallback = failureCallback;
+    }
+
+    /** A processor that cannot begin or end a block has not the state of the chain, and must be given no other block */
+    private void begin(HashedCertifiedBlock h) {
+        try {
+            params.processor().beginBlock(h.height(), h.hash);
+        } catch (Throwable t) {
+            log.error("Cannot begin block: {} hash: {} height: {} on: {}", h.block.getBodyCase(), h.hash, h.height(),
+                      params.member().getId(), t);
+            failureCallback.run();
+            throw t;
+        }
+    }
+
+    private void end(HashedCertifiedBlock h) {
+        try {
+            params.processor().endBlock(h.height(), h.hash);
+        } catch (Throwable t) {
+            log.error("Cannot end block: {} hash: {} height: {} on: {}", h.block.getBodyCase(), h.hash, h.height(),
+                      params.member().getId(), t);
+            failureCallback.run();
+            throw t;
+        }
     }
 
     /**
@@ -88,7 +114,7 @@ public class BlockDispatcher {
                  c.getClass().getSimpleName(), params.member().getId());
         switch (h.block.getBodyCase()) {
         case RECONFIGURE: {
-            params.processor().beginBlock(h.height(), h.hash);
+            begin(h);
             reconfigureCallback.accept(h.hash, h.block.getReconfigure());
             break;
         }
@@ -100,17 +126,17 @@ public class BlockDispatcher {
             break;
         }
         case ASSEMBLE: {
-            params.processor().beginBlock(h.height(), h.hash);
+            begin(h);
             c.assemble(h.block.getAssemble());
             break;
         }
         case EXECUTIONS: {
-            params.processor().beginBlock(h.height(), h.hash);
+            begin(h);
             executeCallback.accept(h.block.getExecutions().getExecutionsList());
             break;
         }
         case CHECKPOINT: {
-            params.processor().beginBlock(h.height(), h.hash);
+            begin(h);
             var preceding = checkpointManager.currentCheckpoint();
             ((CheckpointManagerImpl) checkpointManager).updateCheckpoint(h);
             collectBelow(preceding);
@@ -118,7 +144,7 @@ public class BlockDispatcher {
         default:
             break;
         }
-        params.processor().endBlock(h.height(), h.hash);
+        end(h);
         log.info("End block: {} hash: {} height: {} on: {}", h.block.getBodyCase(), h.hash, h.height(),
                  params.member().getId());
     }

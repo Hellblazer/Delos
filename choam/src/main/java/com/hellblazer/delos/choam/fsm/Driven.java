@@ -111,6 +111,12 @@ public interface Driven {
                 context().fail();
             }
         }, SPICE {
+            // Another committee was chosen, as too few of the first have joined
+            @Override
+            public Transitions assembled() {
+                return null;
+            }
+
             @Override
             public Transitions viewComplete() {
                 return END_EPOCHS;

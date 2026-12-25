@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented; not yet accepted by the owner. Two points below were decided by the owner on 2026-12-23 (PR 119 decisions 2 and 4). They are marked where they appear.
+Implemented; provisionally accepted by the owner on 2026-12-25, review to come. Two points below were decided by the owner on 2026-12-23 (PR 119 decisions 2 and 4). They are marked where they appear.
 
 ## Context
 
@@ -115,7 +115,7 @@ A separate header field for the kind of body. Rejected. It is a protocol change 
 
 Forming a genesis when members are silent. Rejected. A quiet chain makes few blocks, so silence is not evidence that there is no chain. A genesis is formed only after a quorum has answered and none reports one.
 
-Re-selecting the seat of a member that has no consensus key. Considered and deferred. The owner accepted the rule as built on 2026-12-23, and re-selection is a separate design. See ADR-0017.
+Re-selecting the seat of a member that has no consensus key. Considered and deferred. The owner accepted the rule as built on 2026-12-23, and filling such a seat again is a separate design. Only a next committee that cannot form is selected again. See ADR-0017.
 
 ## References
 

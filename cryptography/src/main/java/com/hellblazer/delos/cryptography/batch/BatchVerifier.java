@@ -8,12 +8,7 @@
 package com.hellblazer.delos.cryptography.batch;
 
 /**
- * Batch verifier for Ed25519 signatures.
- * Provides optimized verification of multiple signatures using multi-scalar multiplication.
- *
- * The batch verification algorithm combines multiple signature verification equations
- * using random scalars and multi-scalar multiplication, achieving 2-5x speedup
- * compared to sequential verification.
+ * Verifier of a number of Ed25519 signatures. The ones there are verify each signature by itself.
  *
  * @see <a href="https://ed25519.cr.yp.to/">Ed25519 Paper</a>
  */

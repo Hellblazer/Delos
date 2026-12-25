@@ -10,6 +10,8 @@ package com.hellblazer.delos.choam;
 import com.google.common.collect.Collections2;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.*;
+import com.hellblazer.delos.cryptography.proto.Digeste;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.choam.support.ImmutablePendingViews;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.StaticContext;
@@ -306,6 +308,55 @@ public class ViewAssemblyQuorumTest {
         assertEquals(4, reconfigure(assembly).getJoinsCount());
     }
 
+    /** One member's unit is ordered as it is. What is ordered with it still counts */
+    @Test
+    public void aMalformedJoinIsLeftOutByItself() {
+        var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context));
+        var by = members.getFirst().getId().toDigeste();
+        var unknown = Digeste.newBuilder().setType(99);
+        var malformed = Assemblies.newBuilder();
+        malformed.addJoins(SignedJoin.newBuilder()
+                                     .setMember(by)
+                                     .setJoin(joinOf(members.get(1)))
+                                     .setSignature(Sig.newBuilder().setCode(99)));
+        malformed.addJoins(SignedJoin.newBuilder().setMember(unknown).setJoin(joinOf(members.get(1))));
+        malformed.addJoins(SignedJoin.newBuilder()
+                                     .setMember(by)
+                                     .setJoin(SignedViewMember.newBuilder()
+                                                              .setVm(ViewMember.newBuilder().setId(unknown))));
+        var genuine = Assemblies.newBuilder();
+        for (var member : members) {
+            var join = joinOf(member);
+            members.subList(0, 2)
+                   .forEach(m -> genuine.addJoins(SignedJoin.newBuilder()
+                                                            .setMember(m.getId().toDigeste())
+                                                            .setJoin(join)
+                                                            .setSignature(
+                                                            signer(m).sign(join.toByteString()).toSig())));
+        }
+
+        assembly.assemble(List.of(malformed.build(), genuine.build()));
+        epochs(assembly, 40);
+        assertTrue(completed.get());
+    }
+
+    @Test
+    public void malformedViewsAreLeftOutByThemselves() {
+        var held = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, context));
+        var selected = new CompletableFuture<ViewAssembly.Vue>();
+        var one = List.of(view(diadem));
+        var seat = List.of(view(diadem).toBuilder().addCommittee(Digeste.newBuilder().setType(99)).build());
+        var assembly = assembly(() -> held, selected, List.of(seat, List.of(), List.of(), List.of()));
+        var signers = List.copyOf(keys.keySet());
+        var proposed = Assemblies.newBuilder();
+        proposed.addViews(signed(signers.getFirst(), one, 2).toBuilder().setSignature(Sig.newBuilder().setCode(99)));
+        signers.subList(1, 4).forEach(m -> proposed.addViews(signed(m, one, 2)));
+
+        assembly.assemble(List.of(proposed.build()));
+        epochs(assembly, 2);
+        assertEquals(diadem, selected.join().diadem());
+    }
+
     /** Proposals split so that no view is the latest of a majority: every node takes the same one of them */
     @Test
     public void takesTheLowestDiademOfASplitVote() {
@@ -451,7 +502,7 @@ public class ViewAssemblyQuorumTest {
         keys.forEach((m, kp) -> validators.put(m, new DefaultVerifier(kp.getPublic())));
         var viewContext = new ViewContext(context, params, pendingViews, signer(members.getFirst()), validators,
                                           mock(BlockProducer.class));
-        var assembly = new ViewAssembly(nextViewId, viewContext, offered::add, consensus) {
+        var assembly = new ViewAssembly(nextViewId, viewContext, offered::add, consensus::complete) {
             @Override
             boolean complete() {
                 var result = super.complete();

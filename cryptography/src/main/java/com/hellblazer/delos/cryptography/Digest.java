@@ -81,7 +81,10 @@ public class Digest implements Comparable<Digest> {
         if (algorithm.equals(DigestAlgorithm.NONE)) {
             hash = EMPTY;
         } else {
-            assert d.getHashCount() == algorithm.longLength();
+            if (d.getHashCount() != algorithm.longLength()) {
+                throw new IllegalArgumentException(
+                "A digest of: " + algorithm + " does not have the length: " + d.getHashCount());
+            }
             hash = new long[d.getHashCount()];
             int i = 0;
             for (long l : d.getHashList()) {
