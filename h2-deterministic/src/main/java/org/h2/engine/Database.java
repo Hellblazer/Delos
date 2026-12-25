@@ -589,13 +589,14 @@ public final class Database implements DataHandler, CastDataProvider {
             case DbObject.USER:
             case DbObject.SCHEMA:
             case DbObject.FUNCTION_ALIAS:
+            // Delos: H2 has these two after the domains, but the default of one can use them
+            case DbObject.SEQUENCE:
+            case DbObject.CONSTANT:
                 firstRecords.add(rec);
                 break;
             case DbObject.DOMAIN:
                 domainRecords.add(rec);
                 break;
-            case DbObject.SEQUENCE:
-            case DbObject.CONSTANT:
             case DbObject.TABLE_OR_VIEW:
             case DbObject.INDEX:
                 middleRecords.add(rec);

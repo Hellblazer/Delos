@@ -409,33 +409,38 @@ public class CheckpointRestoreTest {
         assertEquals(picked.getLast(), picked.getFirst());
     }
 
-    /** H2 keeps the queries of a WITH clause as hidden views, and leaves the clause and those views out of a script */
+    /**
+     * H2 keeps the queries of a WITH clause in a view as hidden views, and leaves them out of a script. It makes them while
+     * it reads the statement, so they could stay behind when that is wrong. Nothing of a refused one may
+     */
     @Test
-    public void aViewWithAWithClauseIsRestored() throws Exception {
-        checkpointsAreEqual(List.of("create table t(id int, p int)", "insert into t values (1, null), (2, 1)",
-                                    "create view plain as with c as (select id from t), d(x) as (select id + 1 from c) "
-                                    + "select c.id, d.x from c, d",
-                                    "create view deep as with recursive r(id) as (select id from t where p is null "
-                                    + "union all select t.id from r, t where t.p = r.id) select * from r",
-                                    "create view above as with e as (select id from plain) "
-                                    + "select * from e where id in (select id from deep)",
-                                    "create table seen(id int)"),
-                            List.of("insert into t values (3, 2)", "insert into seen select id from above order by id",
-                                    "insert into seen select x from plain order by x", "drop view above"));
+    public void aViewWithAWithClauseIsRefused() throws Exception {
+        var create = List.of("create table t(id int, p int)", "insert into t values (1, null), (2, 1)");
+        for (var refused : List.of("create view v as with c as (select id from t) select * from c",
+                                   "create view v as with recursive r(id) as (select id from t where p is null union all "
+                                   + "select t.id from r, t where t.p = r.id) select * from r",
+                                   "create view v as with c as (select id from t), d as (select id from nosuch) "
+                                   + "select * from c", "create view v as with c as (select id from t) select from where",
+                                   "create view v as select * from (with c as (select id from t) select * from c)")) {
+            var full = stateMachine();
+            full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            execute(full, 1, create.toArray(String[]::new));
+            assertThrows(ExecutionException.class, () -> execute(full, 2, refused), refused);
+            // the names are free, and nothing holds the table
+            execute(full, 3, "create table c(id int)", "create table d(id int)", "create table r(id int)",
+                    "alter table t rename to t2");
+            var content = Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(3)).toPath());
+            stateMachine().getBootstrapper().accept(block(3), checkpoint(content));
+        }
     }
 
-    /** The hidden view of a clause stays, and takes its name, when what reads it is replaced or never did */
+    /** It is only a stored view that can't have one */
     @Test
-    public void whatIsLeftOfAWithClauseStillTakesItsName() throws Exception {
-        var create = List.of("create table t(id int)",
-                             "create view v as with c as (select id from t), d as (select id from t) select * from c",
-                             "create or replace view v as select id from t");
-        checkpointsAreEqual(create, List.of("insert into t values (1)"));
-        for (var name : List.of("c", "d")) {
-            var table = "create table %s(id int)".formatted(name);
-            assertThrows(ExecutionException.class, () -> checkpointsAreEqual(create, List.of(table)), name);
-            assertThrows(ExecutionException.class, () -> execute(restored(create), 2, table), name);
-        }
+    public void aStatementWithAWithClauseIsNotAffected() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int)", "insert into t values (1), (2)",
+                                    "create table u as with c as (select id from t) select id from c"),
+                            List.of("insert into u with c as (select id + 5 as id from t) select id from c",
+                                    "create table c(id int)"));
     }
 
     @Test
@@ -454,8 +459,8 @@ public class CheckpointRestoreTest {
     public void howAMemberConfiguresItsDatabaseIsNotInTheCheckpoint(@TempDir File databases) throws Exception {
         var inMemory = stateMachine();
         var onDisk = new SqlStateMachine(
-        "jdbc:h2:file:%s/other;CACHE_SIZE=4096;WRITE_DELAY=100;RETENTION_TIME=1000;TRACE_MAX_FILE_SIZE=2;DEFAULT_LOCK_TIMEOUT=3000"
-        .formatted(databases.getAbsolutePath()), new Properties(), checkpoints);
+        ("jdbc:h2:file:%s/other;CACHE_SIZE=4096;WRITE_DELAY=100;RETENTION_TIME=1000;TRACE_MAX_FILE_SIZE=2;DEFAULT_LOCK_TIMEOUT=3000"
+        + ";LOCK_MODE=0;MAX_LENGTH_INPLACE_LOB=100;MAX_MEMORY_UNDO=10;DEFAULT_TABLE_TYPE=MEMORY;AUTHENTICATOR=TRUE").formatted(databases.getAbsolutePath()), new Properties(), checkpoints);
         try {
             for (var state : List.of(inMemory, onDisk)) {
                 state.getExecutor().genesis(block(0).hash, Collections.emptyList());
@@ -468,12 +473,40 @@ public class CheckpointRestoreTest {
         }
     }
 
-    /** One of these in the state would mean that no member can restore a checkpoint again */
+    /** H2 keeps the statements that made it in the file, and runs them again in an order of its own */
+    @Test
+    public void aMemberOpensItsDatabaseAgain(@TempDir File databases) throws Exception {
+        var url = "jdbc:h2:file:%s/again".formatted(databases.getAbsolutePath());
+        var create = new String[] { "create sequence q", "create constant k value 3",
+                                    "create domain d as int default next value for q check value < k * 100",
+                                    "create table t(id int, n d)", "insert into t(id) values (1)",
+                                    "create view v as select n from t" };
+        var stayed = stateMachine();
+        var stopped = new SqlStateMachine(url, new Properties(), checkpoints);
+        for (var state : List.of(stayed, stopped)) {
+            state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            execute(state, 1, create);
+        }
+        stopped.close();
+        var restarted = new SqlStateMachine(url, new Properties(), checkpoints);
+        try {
+            for (var state : List.of(stayed, restarted)) {
+                execute(state, 2, "insert into t(id) values (2)");
+            }
+            same(stayed, restarted, 2, "restarted");
+        } finally {
+            restarted.close();
+        }
+    }
+
+    /** One of these in the state would mean that no member can restore a checkpoint again, or that a restarted one differs */
     @Test
     public void whatCannotBeRestoredIsRefused() throws Exception {
         execute(member, 1, "create table t(id int)", "create domain fine as int");
         for (var refused : List.of("create materialized view m as select id from t",
                                    "create domain d as int default (select max(id) from t)",
+                                   "create global temporary table g(id int)", "create temp table g(id int)",
+                                   "create memory table g(id int) not persistent",
                                    "alter domain fine set default (select max(id) from t)",
                                    "alter domain fine set on update (select max(id) from t)")) {
             assertThrows(ExecutionException.class, () -> execute(member, 2, refused), refused);
