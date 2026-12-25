@@ -122,6 +122,7 @@ public class View {
     private final    Verifiers                                   verifiers;
     private final    ScheduledExecutorService                    scheduler;
     private volatile ScheduledFuture<?>                          futureGossip;
+    private final    Set<Exchange>                               exchanges           = ConcurrentHashMap.newKeySet();
     private volatile Digest                                      announcedViewId;
 
     public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
@@ -362,6 +363,9 @@ public class View {
         }
         if (member.isAccusedOn(ring) || member.isDisabled(ring)) {
             return; // Don't issue multiple accusations
+        }
+        if (shunned.contains(member.getId()) || context.getMember(member.getId()) != member) {
+            return; // An exchange can fail after its member is gone
         }
         member.addAccusation(node.accuse(member, ring));
         pendingRebuttals.computeIfAbsent(member.getId(),
@@ -873,7 +877,6 @@ public class View {
      * @param link - the outbound communications to the paired member
      */
     protected Gossip gossip(Fireflies link, int ring) {
-        tick();
         if (shunned.contains(link.getMember().getId())) {
             if (metrics != null) {
                 metrics.recordShunnedGossip();
@@ -1311,6 +1314,34 @@ public class View {
     }
 
     /**
+     * Gossip with the member on the ring, unless the last exchange with it there is still under way. Does not wait for
+     * it: the round timers count the rounds of this member, and members tell a slow one from a dead one by them. If
+     * those that wait for its answers counted slower than the rest, they would come to another verdict.
+     */
+    private void exchange(Participant member, int ring) {
+        var key = new Exchange(member.getId(), ring);
+        if (!exchanges.add(key)) {
+            return;
+        }
+        Thread.ofVirtual().start(Utils.wrapped(() -> {
+            try (var link = comm.connect(member)) {
+                if (link != null) {
+                    gossip(gossip(link, ring), member, link, ring);
+                } else {
+                    // Connection failed (router closed, network unavailable, etc.)
+                    // Accuse the member so failure detection proceeds
+                    log.debug("Connection failed to: {} on ring: {} on: {}", member.getId(), ring, node.getId());
+                    accuse(member, ring, new IllegalStateException("Connection failed"));
+                }
+            } catch (IOException e) {
+                log.debug("Error closing link to: {} on: {}", member.getId(), node.getId(), e);
+            } finally {
+                exchanges.remove(key);
+            }
+        }, log));
+    }
+
+    /**
      * Execute one round of gossip
      *
      * @param duration
@@ -1326,25 +1357,15 @@ public class View {
                                                             .filter(s -> s.m() != null)
                                                             .toList());
             Collections.shuffle(validSuccessors);
-            validSuccessors.forEach(i -> {
-                try (var link = comm.connect(i.m())) {
-                    if (link != null) {
-                        gossip(gossip(link, i.ring()), i.m(), link, i.ring());
-                    } else {
-                        // Connection failed (router closed, network unavailable, etc.)
-                        // Accuse the member so failure detection proceeds
-                        log.debug("Connection failed to: {} on ring: {} on: {}", i.m().getId(), i.ring(), node.getId());
-                        accuse(i.m(), i.ring(), new IllegalStateException("Connection failed"));
-                    }
-                } catch (IOException e) {
-                    log.debug("Error closing link to: {} on: {}", i.m().getId(), node.getId(), e);
-                }
+            for (var successor : validSuccessors) {
+                tick();
+                exchange(successor.m(), successor.ring());
                 try {
                     Thread.sleep(duration.toMillis());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-            });
+            }
         } finally {
             // Tick MUST run on every gossip iteration to advance round timers
             tick();
@@ -2323,5 +2344,9 @@ public class View {
                 }
             });
         }
+    }
+
+    /** A gossip exchange under way: with the member, on the ring */
+    private record Exchange(Digest member, int ring) {
     }
 }
