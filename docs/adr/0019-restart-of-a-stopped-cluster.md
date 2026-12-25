@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. The owner has asked for the restart to be part of the next release. This record describes the design. The code is under review on its own branch and is not in the tree at the commit this file was written against. The first review asked for changes that are not in yet, and the invariants below are what the merged code has to hold. Whoever merges it has to check this record against the merged code and change the status.
+Implemented; not yet accepted by the owner, who asked for the restart to be part of the next release. Compared with the code at `d84aacf4`.
 
 ## Context
 
@@ -18,7 +18,7 @@ The guiding idea is that a restarted member is only a slow member. The others ca
 
 Ethereal writes every unit, prevote and commit to a log before it changes its state, and syncs the log before any message that depends on it leaves the process.
 
-The key of the view is the first entry of that log, and is written and synced before it signs anything. There is no other copy. A member that has lost the log has therefore lost the key as well. It cannot sign with a key whose earlier statements it has forgotten. It sits out the view as a client and can be seated again in a later one.
+The key of the view is the first entry of that log, and is written and synced before it signs anything. A record also states how much of the log had been synced when it was written. An incomplete end that was never synced is cut off, and damage in the synced part makes the log unusable. There is no other copy of the key. A member that has lost the log has therefore lost the key as well. It cannot sign with a key whose earlier statements it has forgotten. It sits out the view as a client and can be seated again in a later one.
 
 ### Starting again
 
@@ -26,11 +26,21 @@ On start a member verifies the chain in its block store and restores the head. I
 
 The log is replayed epoch by epoch, and the member stays silent towards its peers until the replay is done. The replay yields the same preblocks in the same order, so block production and the assembly of the next committee go through the view again and reach the same point. Validations for blocks that are not certified yet are offered after the replay.
 
-The assembly of the next committee also depends on the membership, which consensus does not order. The views a member held and the joins it verified are therefore written to the log as notes, and are read back in the replay.
+Besides consensus itself the log holds notes (`ConsensusNotes`): the height and hash of each block the member signed, the checkpoint it made at the start of the view, and the keys of the members it knew. After a restart it signs no other block for a height it has signed. If the replay gives another block for such a height, it signs no more blocks in that view, and still votes. The keys are needed to verify transactions of a member that does not come back.
 
-A stop can fall in the middle of a view change, with some members a block ahead of others. A restarted member asks the others for blocks it has missed.
+A stop can fall in the middle of a view change, with some members a block ahead of others. A restarted member asks the others for blocks it has missed (`MissedBlocks.resume`), and goes on asking until a view begins that it did not get that way. It asks the newest membership it knows of. If more than `t` members have a next block that does not follow its own, its store is of another chain, and it fails.
 
-Nothing changes on the wire or in the certification of blocks.
+### The next committee is decided from ordered data only
+
+Members that start again do not know the same membership at the same time, and consensus does not order membership. Everything that decides the next committee is therefore taken from what consensus has ordered (`ViewAssembly`).
+
+- The members of the committee and its majority are those listed in the view that wins the vote.
+- A join counts once more members of the present committee than can be faulty have passed on the same one. At least one of them is correct and has verified it.
+- The view proposals of a member are numbered (`Views.number`), and the one with the highest number counts. A proposal can be repeated by anyone, and an old one must not replace a newer one.
+- A vote without a majority is repeated in each epoch, over what has been ordered by then. Views, joins and validations of a member are offered again until they are ordered.
+- A view whose committee has a size that `Dag.validate` refuses is neither proposed nor voted for.
+
+`Views.number` is the one new field on the wire. The certification of blocks does not change.
 
 ### The SQL state
 
@@ -55,6 +65,10 @@ Every unit and vote is synced to disk before it is announced. That costs time in
 
 More than f members without their log cannot be seated. If the seated ones are then fewer than a quorum, the view cannot end and the chain cannot go on.
 
+A cluster that is stopped seconds after its genesis, when only one or two members hold the genesis block, does not resume. It has to start again with empty stores (Delos-wwke).
+
+A member that is more than two epochs behind the others takes no part in consensus until the next view, since closed epochs are not served (Delos-3x6h).
+
 ### Invariants a change must not break
 
 1. Once a seat is taken the view key exists only in the log of its view. It is synced there before its first signature.
@@ -64,8 +78,14 @@ More than f members without their log cannot be seated. If the seated ones are t
 5. A replay reaches the same preblocks and the same next committee as the first run.
 6. A member with a stored chain never forms a genesis.
 7. A database that was not closed in order is not used for execution.
+8. A member signs one block for each height, before and after a restart.
+9. The next committee depends on ordered data only, and not on the membership a member knows.
+
+Tests: `FileConsensusLogTest`, `ConsensusNotesTest`, `StoredChainTest`, `ViewAssemblyRestartTest`, `ViewAssemblyQuorumTest`, `AdministrationJoinTest`, and in `sql-state` `RestartFromStoreTest`, `RestartStallTest` and `ReopenedStateTest`, which stop and start whole committees.
 
 ## Alternatives considered
+
+Writing the views a member held and the joins it verified to its log, to replay the same choice. This was built first and removed. It repeats a member's own view of the membership, and members that saw different memberships still chose differently.
 
 Keeping the keys in a file of their own. Rejected. A member could then hold a key without the record of what it had signed, and contradict itself.
 

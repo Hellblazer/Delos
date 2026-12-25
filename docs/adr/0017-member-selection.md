@@ -32,7 +32,7 @@ For any point and any membership, a static context and a dynamic context must ag
 
 ### Which picks depend on it
 
-The genesis committee is `Committee.viewFor(genesisViewId, context)`. A pending view's committee is the `bftSubset` of the next view id on the pending context (`PendingView.getView` and `ImmutablePendingViews.getView`). `ViewAssembly.select` builds the chosen view's committee from the view this node holds under the same diadem, so that every node computes the same seats.
+The genesis committee is `Committee.viewFor(genesisViewId, context)`. A pending view's committee is the `bftSubset` of the next view id on the pending context (`PendingView.getView` and `ImmutablePendingViews.getView`). `ViewAssembly.select` takes the committee and its majority from the view that wins the vote, which consensus has ordered, so that every node has the same seats (ADR-0019).
 
 The validators of a reconfiguration are the joins it names, the keyed ones among them (`Committee.validatorsOf`).
 
@@ -46,19 +46,19 @@ Gossip does not use `bftSubset`: `BoundedEpidemicGossip` and `DhtReconciliationS
 
 A reconfiguration names every seat of its committee, and the committee keeps all of them. A seat whose member published no consensus key has no verifier: `Committee.validatorsOf` leaves it out of the validators, and `ViewContext.verifiersByPid` gives it a verifier that accepts nothing. Such a seat still counts in every threshold.
 
-The quorum of keys is `Committee.quorumOf(n) = n - (n - 1) / 3`, which is 3 of 4, 4 of 5, 5 of 7 and 6 of 8. `validatorsOf` throws when the keyed seats are fewer than that quorum, so no committee is formed. A view's assembly needs `max(majority, quorumOf(size))` keys (`ViewAssembly.required`). A block is accepted only if more certifications verify than the tolerance level of the node's context (`Committee.validate`).
+The quorum of keys is `Committee.quorumOf(n) = n - (n - 1) / 3`, which is 3 of 4, 4 of 5, 5 of 7 and 6 of 8. `validatorsOf` throws when the keyed seats are fewer than that quorum, so no committee is formed. A view's assembly needs `max(majority, quorumOf(size))` keys, with the majority named in the chosen view (`ViewAssembly.required`). A block is accepted only if more certifications verify than the tolerance level of the node's context (`Committee.validate`).
 
 With `k` seats without keys, the committee tolerates `f - k` further faults. At `k = f`, one more failure halts production, and rotation with it, since rotation needs the committee. There is no re-selection: a selected member that does not return keeps its seat until a later rotation. Genesis needs all `n` founders. This margin is written into the javadoc of `quorumOf`, and the owner accepted it as built.
 
 ### When a joined node takes its seat
 
-A joiner sends a `Join` that carries its view member and its consensus key. The next committee is assembled from the joins that verify (`ViewAssembly.join` and `validate`), and the joins it names are the seats of the `Reconfigure` block that the view change produces.
+A joiner sends a `Join` that carries its view member and its consensus key. The next committee is assembled from the joins that more members of the present committee than can be faulty have passed on (`ViewAssembly.relayed`), each after verifying it, and the joins it names are the seats of the `Reconfigure` block that the view change produces.
 
 When that reconfiguration executes, `ReconfigurationCoordinator` makes the node an `Associate` if it is among the validators and the joins pass `Dag.validate`. A node that is not a validator becomes a `Client`. A validator whose number of joins fails `Dag.validate` fails and stops. The node therefore takes its seat as soon as the reconfiguration that names it executes, and not before.
 
 A node restored from a checkpoint takes part in assembling the next committee. `CHOAM.restoredCommitteeOf` passes the `Assemble` messages to a `Client` through `CommitteeSynchronizer.assemble`. Before that, such a node ignored the assembly until a reconfiguration had passed, so two restored seats could leave a committee without a quorum of keys (commit `b9148cd1`).
 
-A seat whose member the chosen view no longer holds keeps its seat. `ViewAssembly.assemblyOf` puts a placeholder `MockMember` in it, and a join from that member does not verify. A node that does not hold the chosen view waits for it, and takes no part in the assembly until then, because the members of another view are not the members the committee was chosen from.
+A seat whose member a node does not know keeps its seat, since the seats are those listed in the chosen view and not those the node can look up.
 
 A reconfiguration executes whatever the state of the heap. A member used to refuse a block when more than 85 percent of its heap was in use, and then could not execute any later block. The pressure is now only logged (commit `c921367e`).
 

@@ -157,7 +157,7 @@ These documents establish the core concepts, security model, and deployment proc
 - [ADR-0016](adr/0016-choam-joining-and-catching-up.md): Joining a CHOAM chain and catching up
 - [ADR-0017](adr/0017-member-selection.md): Selection of members on the rings
 - [ADR-0018](adr/0018-key-history-rules.md): Rules for key histories
-- [ADR-0019](adr/0019-restart-of-a-stopped-cluster.md): Restart of a fully stopped cluster (proposed)
+- [ADR-0019](adr/0019-restart-of-a-stopped-cluster.md): Restart of a fully stopped cluster
 - [More ADRs available in adr/ directory](../adr/)
 
 ### Contributing Guide
