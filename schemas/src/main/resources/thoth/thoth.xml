@@ -7,18 +7,5 @@
     <changeSet author="hhildebrand" id="thoth-1">
         <sql>create schema if not exists thoth</sql>
 
-        <!-- What has arrived from another member ahead of the event before it, held until that one is there -->
-        <createTable tableName="pending" schemaName="thoth">
-            <column generationType="ALWAYS" name="id" type="IDENTITY">
-                <constraints nullable="false" primaryKey="true" primaryKeyName="pending_pkey"/>
-            </column>
-            <column name="digest" type="VARCHAR(128)">
-                <constraints nullable="false" unique="true" uniqueConstraintName="pending_digest"/>
-            </column>
-            <column name="item" type="VARBINARY(32768)">
-                <constraints nullable="false"/>
-            </column>
-        </createTable>
-
     </changeSet>
 </databaseChangeLog>

@@ -7,7 +7,6 @@
  */
 package com.hellblazer.delos.thoth.grpc.reconciliation;
 
-import com.google.protobuf.Empty;
 import com.hellblazer.delos.archipelago.ManagedServerChannel;
 import com.hellblazer.delos.archipelago.ServerConnectionCache.CreateClientCommunications;
 import com.hellblazer.delos.cryptography.Digest;
@@ -18,7 +17,6 @@ import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
 import com.hellblazer.delos.thoth.proto.Holdings;
 import com.hellblazer.delos.thoth.proto.ReconciliationGrpc;
 import com.hellblazer.delos.thoth.proto.Update;
-import com.hellblazer.delos.thoth.proto.Updating;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -69,11 +67,6 @@ public class ReconciliationClient implements ReconciliationService {
             public Update reconcile(Holdings holdings) {
                 return Update.getDefaultInstance();
             }
-
-            @Override
-            public Empty update(Updating update) {
-                return Empty.getDefaultInstance();
-            }
         };
     }
 
@@ -90,10 +83,5 @@ public class ReconciliationClient implements ReconciliationService {
     @Override
     public Update reconcile(Holdings holdings) {
         return client.withDeadlineAfter(deadline.toNanos(), TimeUnit.NANOSECONDS).reconcile(holdings);
-    }
-
-    @Override
-    public Empty update(Updating update) {
-        return client.withDeadlineAfter(deadline.toNanos(), TimeUnit.NANOSECONDS).update(update);
     }
 }

@@ -13,10 +13,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
-import com.hellblazer.delos.stereotomy.DelegatedKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
-import com.hellblazer.delos.stereotomy.KERL;
-import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndValidations_;
@@ -25,8 +22,12 @@ import com.hellblazer.delos.stereotomy.event.proto.Validation_;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
+import com.hellblazer.delos.cryptography.proto.Digeste;
+import com.hellblazer.delos.stereotomy.event.proto.EventCoords;
+import com.hellblazer.delos.thoth.proto.Holdings;
+import com.hellblazer.delos.thoth.proto.Position;
+import com.hellblazer.delos.thoth.proto.Update;
 import org.joou.ULong;
-import com.hellblazer.delos.cryptography.proto.Biff;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
@@ -54,7 +55,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
-import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -64,6 +64,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** What one member sends another so that both hold the same key logs */
 public class KerlSpaceReconcileTest {
     private static final DigestAlgorithm ALGORITHM = DigestAlgorithm.DEFAULT;
+    /** What gRPC takes in one message, which the in process transport of the tests does not check */
+    private static final int             MESSAGE   = 4 * 1024 * 1024;
+    private static final Position        START     = Position.getDefaultInstance();
 
     private final List<Node> nodes = new ArrayList<>();
     private       SecureRandom entropy;
@@ -86,7 +89,7 @@ public class KerlSpaceReconcileTest {
         var node = node();
         node.hold(log(800));
 
-        BloomFilter<Digest> have = BloomFilter.from(node.have(42, 0.00125));
+        BloomFilter<Digest> have = BloomFilter.from(node.populate(42, START, 0.00125).getHave());
         var claimed = 0;
         for (int i = 0; i < 2000; i++) {
             if (have.contains(ALGORITHM.digest("an event it lacks " + i))) {
@@ -137,38 +140,209 @@ public class KerlSpaceReconcileTest {
         node.holds(good);
     }
 
-    /** An event that the log fails to take, for whatever reason, does not hold back the others */
+    /** An item that fails as it is applied does not hold back the others */
     @Test
-    public void anEventThatCannotBeStoredDoesNotHoldBackTheOthers() throws Exception {
+    public void anItemThatFailsAsItIsAppliedDoesNotHoldBackTheOthers() throws Exception {
         var node = node();
         var refused = log(1).getFirst();
-        var good = log(3);
-        node.refuse = e -> e.getIdentifier().equals(refused.getIdentifier());
+        var good = log(1).getFirst();
+        // a digest without its hash, which is found out only when the validation is read
+        var unreadable = EventCoords.newBuilder().setDigest(Digeste.newBuilder().setType(1)).build();
+        var bad = item(refused).toBuilder()
+                               .setValidations(Validations.newBuilder()
+                                                          .addValidations(
+                                                          Validation_.newBuilder().setValidator(unreadable)))
+                               .build();
 
-        node.take(List.of(item(refused), item(good.get(0))));
-        node.take(List.of(item(good.get(1)), item(good.get(2))));
+        node.take(List.of(bad, item(good)));
 
-        node.holds(good);
+        node.holds(List.of(good));
         assertNull(node.kerl.getKeyEvent(refused.getCoordinates()));
     }
 
-    /** Events that arrive before the ones they follow wait for them, and are then applied together */
+    /** An event whose predecessor is not there is not held up for it, and is taken when it comes again */
     @Test
-    public void eventsThatArriveAheadWaitForTheirPredecessor() throws Exception {
+    public void anEventAheadOfItsPredecessorIsDropped() throws Exception {
         var node = node();
         var events = log(10);
+
         node.take(events.subList(5, 10).stream().map(this::item).toList());
-        node.take(events.subList(0, 5).stream().map(this::item).toList());
+
+        events.forEach(e -> assertNull(node.kerl.getKeyEvent(e.getCoordinates())));
+        node.take(events.stream().map(this::item).toList());
         node.holds(events);
     }
 
-    /** What waits for a predecessor that never comes is bounded */
+    /** What was dropped comes again, also when its predecessor came another way */
     @Test
-    public void whatWaitsForItsPredecessorIsBounded() throws Exception {
+    public void aPredecessorThatArrivesAnotherWayDoesNotStrandWhatFollows() throws Exception {
+        var source = node();
+        var replica = node();
+        var events = log(10);
+        source.hold(events);
+        replica.take(events.subList(5, 10).stream().map(this::item).toList());
+        replica.hold(events.subList(0, 5));
+
+        converge(source, replica);
+
+        replica.holds(events);
+    }
+
+    /** A request is about one stretch of the order, however much is held */
+    @Test
+    public void aRequestDescribesOneStretch() throws Exception {
         var node = node();
-        var events = log(2200);
-        node.take(events.subList(1, 2200).stream().map(this::item).toList());
-        assertEquals(2048, node.waiting());
+        node.hold(log(1000));
+
+        var holdings = node.populate(1, START, 0.001);
+
+        assertTrue(holdings.getHave().getSerializedSize() < 1024,
+                   "a filter of %s bytes".formatted(holdings.getHave().getSerializedSize()));
+        assertEquals(KerlSpace.PAGE_EVENTS - 1, holdings.getThrough().getSequenceNumber());
+        var next = node.populate(1, holdings.getThrough(), 0.001);
+        assertEquals(2 * KerlSpace.PAGE_EVENTS - 1, next.getThrough().getSequenceNumber());
+    }
+
+    /** One stretch after another, the whole order is gone through */
+    @Test
+    public void whatIsMissingAnywhereInTheOrderIsFound() throws Exception {
+        var source = node();
+        var replica = node();
+        var logs = List.of(log(200), log(200), log(200));
+        for (var events : logs) {
+            source.hold(events);
+            replica.hold(events.subList(0, 190));
+        }
+
+        var rounds = converge(source, replica);
+
+        logs.forEach(replica::holds);
+        assertTrue(rounds <= 4, "%s rounds".formatted(rounds));
+    }
+
+    /** A log is not cut short because the filter claims an event that the member cannot have */
+    @Test
+    public void aWrongClaimInTheFilterDoesNotCutALogShort() throws Exception {
+        var source = node();
+        var replica = node();
+        var events = log(200);
+        var other = log(150);
+        source.hold(events);
+        source.hold(other);
+        replica.hold(events.subList(0, 1));
+        replica.hold(other);
+
+        var rounds = 0;
+        while (replica.kerl.getKeyEvent(events.getLast().getCoordinates()) == null && rounds < 100) {
+            // a filter that claims one event in four of those that are not held
+            exchange(source, replica, ++rounds, 0.25);
+        }
+
+        assertTrue(rounds <= 12, "%s rounds".formatted(rounds));
+    }
+
+    /** The next request starts where the answer stopped, or else after the stretch that was asked about */
+    @Test
+    public void theNextRequestStartsWhereTheAnswerStopped() {
+        var after = position("b", 2);
+        var through = position("d", 0);
+        var asked = Holdings.newBuilder().setAfter(after).setThrough(through).build();
+        var toTheEnd = Holdings.newBuilder().setAfter(after).build();
+        var whole = Update.getDefaultInstance();
+
+        assertEquals(through, KerlSpace.next(asked, whole));
+        assertEquals(START, KerlSpace.next(toTheEnd, whole));
+        assertEquals(position("c", 1), KerlSpace.next(asked, reached(position("c", 1))));
+        assertEquals(position("e", 1), KerlSpace.next(toTheEnd, reached(position("e", 1))));
+        // not yet answered
+        assertEquals(after, KerlSpace.next(asked, reached(after)));
+        // what is outside of what was asked about is not believed
+        assertEquals(through, KerlSpace.next(asked, reached(position("e", 1))));
+        assertEquals(through, KerlSpace.next(asked, reached(position("a", 1))));
+    }
+
+    /** What one message cannot take does not hold back what follows it, and no message is larger than gRPC takes */
+    @Test
+    public void anItemTooLargeForOneMessageDoesNotHoldBackTheOthers() throws Exception {
+        var source = node();
+        var replica = node();
+        var events = log(3);
+        source.hold(events);
+        var validator = validator();
+        var large = new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[700], ULong.MIN);
+        var validations = new LinkedHashMap<EventCoordinates, JohnHancock>();
+        for (int i = 0; i < 6_000; i++) {
+            validations.put(new EventCoordinates(validator.getIdentifier(), ULong.valueOf(i), validator.getDigest(),
+                                                 validator.getIlk()), large);
+        }
+        source.kerl.appendValidations(events.get(1).getCoordinates(), validations);
+        var whole = new ProtoKERLAdapter(source.kerl).getValidations(events.get(1).getCoordinates().toEventCoords());
+        assertTrue(whole.getSerializedSize() > MESSAGE, "of only %s bytes".formatted(whole.getSerializedSize()));
+
+        converge(source, replica);
+
+        replica.holds(events);
+    }
+
+    /** An answer is made with one connection, as the others of a pool may be busy with other answers */
+    @Test
+    public void anAnswerTakesOneConnection() throws Exception {
+        var source = node();
+        var replica = node();
+        source.hold(log(3));
+        var holdings = replica.populate(1, START, 0.001);
+        source.pool.setMaxConnections(1);
+        source.pool.setLoginTimeout(2);
+
+        assertEquals(3, source.answer(holdings).getEventsCount());
+    }
+
+    /** A forged validation that came first gives way to the one that verifies */
+    @Test
+    public void aForgedValidationGivesWayToTheGenuineOne() throws Exception {
+        var source = node();
+        var replica = node();
+        var keys = new MemKERL(ALGORITHM);
+        var witness = new StereotomyImpl(new MemKeyStore(), keys, entropy).newIdentifier();
+        var validator = keys.getKeyEvent(witness.getCoordinates());
+        var event = log(1).getFirst();
+        var genuine = witness.getSigner().sign(event.getSignedBytes());
+        for (var node : List.of(source, replica)) {
+            node.hold(List.of(validator, event));
+        }
+        source.kerl.appendValidations(event.getCoordinates(), Map.of(witness.getCoordinates(), genuine));
+        replica.kerl.appendValidations(event.getCoordinates(), Map.of(witness.getCoordinates(), signature()));
+
+        converge(source, replica);
+
+        assertSame(source, replica, List.of(event));
+        assertTrue(silent(source, replica) && silent(replica, source), "they still have things to tell each other");
+    }
+
+    /** Each has validations that the other lacks, and they stop when both have all */
+    @Test
+    public void validatorsThatTwoMembersHoldInPartAreBrought() throws Exception {
+        var source = node();
+        var replica = node();
+        var event = log(1).getFirst();
+        source.hold(List.of(event));
+        replica.hold(List.of(event));
+        var validations = new LinkedHashMap<EventCoordinates, JohnHancock>();
+        for (int i = 0; i < 100; i++) {
+            validations.put(validator(), signature());
+        }
+        var all = new ArrayList<>(validations.entrySet());
+        all.subList(0, 90).forEach(e -> source.kerl.appendValidations(event.getCoordinates(),
+                                                                       Map.of(e.getKey(), e.getValue())));
+        all.subList(20, 100).forEach(e -> replica.kerl.appendValidations(event.getCoordinates(),
+                                                                          Map.of(e.getKey(), e.getValue())));
+
+        converge(source, replica);
+        converge(replica, source);
+
+        assertEquals(100, replica.kerl.getValidations(event.getCoordinates()).size());
+        assertEquals(100, source.kerl.getValidations(event.getCoordinates()).size());
+        assertTrue(silent(source, replica) && silent(replica, source), "they still have things to tell each other");
     }
 
     /** A committee of validators signs one event */
@@ -268,12 +442,12 @@ public class KerlSpaceReconcileTest {
             Collections.shuffle(asking, order);
             for (var replica : asking) {
                 var others = replicas.stream().filter(r -> r != replica).toList();
-                replica.take(others.get(order.nextInt(others.size())).answer(replica.have(order.nextLong(), 0.0125)));
+                exchange(others.get(order.nextInt(others.size())), replica, order.nextLong(), 0.0125);
             }
             quiet = true;
             for (var from : replicas) {
                 for (var to : replicas) {
-                    quiet &= from == to || from.answer(to.have(order.nextLong(), 0.000001)).isEmpty();
+                    quiet &= from == to || silent(from, to);
                 }
             }
         }
@@ -286,16 +460,60 @@ public class KerlSpaceReconcileTest {
         }
     }
 
-    /** @return the number of messages the replica took before the source had nothing more for it */
+    /** One request and its answer, as in a round of reconciliation */
+    private Update exchange(Node source, Node replica, long seed, double fpr) throws Exception {
+        var holdings = replica.populate(seed, replica.cursor, fpr);
+        var answer = source.answer(holdings);
+        assertTrue(answer.getSerializedSize() <= MESSAGE, "a message of %s bytes".formatted(answer.getSerializedSize()));
+        replica.cursor = KerlSpace.next(holdings, answer);
+        replica.take(answer.getEventsList());
+        return answer;
+    }
+
+    /**
+     * @return the number of the last request that brought anything, when a whole pass through the order has brought
+     * nothing
+     */
     private int converge(Node source, Node replica) throws Exception {
-        for (int round = 0; round < 500; round++) {
-            var answer = source.answer(replica.have(round, 0.001));
-            if (answer.isEmpty()) {
-                return round;
+        var last = 0;
+        var pass = 0;
+        for (int round = 1; round <= 500; round++) {
+            if (exchange(source, replica, round, 0.001).getEventsCount() > 0) {
+                last = round;
             }
-            replica.take(answer);
+            if (replica.cursor.equals(START)) {
+                if (last <= pass) {
+                    return last;
+                }
+                pass = round;
+            }
         }
         throw new AssertionError("the replica never has what the source has");
+    }
+
+    /** @return whether a whole pass through the order brings nothing */
+    private boolean silent(Node from, Node to) throws Exception {
+        var position = START;
+        for (int round = 0; round < 500; round++) {
+            var holdings = to.populate(round, position, 0.000001);
+            var answer = from.answer(holdings);
+            if (answer.getEventsCount() > 0) {
+                return false;
+            }
+            position = KerlSpace.next(holdings, answer);
+            if (position.equals(START)) {
+                return true;
+            }
+        }
+        throw new AssertionError("the pass never ends");
+    }
+
+    private Position position(String identifier, long sequenceNumber) {
+        return Position.newBuilder().setIdentifier(identifier).setSequenceNumber(sequenceNumber).build();
+    }
+
+    private Update reached(Position position) {
+        return Update.newBuilder().setReached(position).build();
     }
 
     private void assertSame(Node source, Node replica, List<KeyEvent> events) {
@@ -368,8 +586,7 @@ public class KerlSpaceReconcileTest {
         private final JdbcConnectionPool pool;
         private final CachingKERL        kerl;
         private final KerlSpace          space;
-        private final UniKERLDirectPooled direct;
-        private       Predicate<KeyEvent> refuse = _ -> false;
+        private       Position            cursor = START;
 
         private Node() throws Exception {
             pool = JdbcConnectionPool.create("jdbc:h2:mem:%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID()), "", "");
@@ -381,10 +598,10 @@ public class KerlSpaceReconcileTest {
                     liquibase.update((String) null);
                 }
             }
-            direct = new UniKERLDirectPooled(pool, ALGORITHM);
+            var direct = new UniKERLDirectPooled(pool, ALGORITHM);
             kerl = new CachingKERL(f -> {
                 try (var k = direct.create()) {
-                    return f.apply(refusing(k));
+                    return f.apply(k);
                 } catch (Exception e) {
                     throw new IllegalStateException(e);
                 }
@@ -392,8 +609,8 @@ public class KerlSpaceReconcileTest {
             space = new KerlSpace(pool, ALGORITHM.getOrigin(), ALGORITHM);
         }
 
-        private Biff have(long seed, double fpr) {
-            return space.populate(seed, _ -> true, fpr);
+        private Holdings populate(long seed, Position after, double fpr) {
+            return space.populate(seed, after, _ -> true, fpr);
         }
 
         private void endorse(EstablishmentEvent event, JohnHancock signature) {
@@ -405,42 +622,8 @@ public class KerlSpaceReconcileTest {
             events.forEach(kerl::append);
         }
 
-        /** As a log does that runs out of connections */
-        private KERL.AppendKERL refusing(KERL.AppendKERL log) {
-            return new DelegatedKERL(log) {
-                @Override
-                public KeyState append(KeyEvent event) {
-                    check(event);
-                    return super.append(event);
-                }
-
-                @Override
-                public List<KeyState> append(KeyEvent... events) {
-                    for (var event : events) {
-                        check(event);
-                    }
-                    return super.append(events);
-                }
-
-                @Override
-                public List<KeyState> append(List<KeyEvent> events,
-                                             List<com.hellblazer.delos.stereotomy.event.AttachmentEvent> attachments) {
-                    events.forEach(this::check);
-                    return super.append(events, attachments);
-                }
-
-                private void check(KeyEvent event) {
-                    if (refuse.test(event)) {
-                        throw new IllegalStateException("not stored: " + event.getCoordinates());
-                    }
-                }
-            };
-        }
-
-        private List<KeyEventWithAttachmentAndValidations_> answer(Biff have) throws Exception {
-            try (var k = direct.create()) {
-                return space.reconcile(have, _ -> true, k).build().getEventsList();
-            }
+        private Update answer(Holdings holdings) {
+            return space.reconcile(holdings, _ -> true);
         }
 
         private void take(List<KeyEventWithAttachmentAndValidations_> items) {
@@ -449,14 +632,6 @@ public class KerlSpaceReconcileTest {
             } catch (RuntimeException e) {
                 // what matters is what the log holds afterwards
                 LoggerFactory.getLogger(KerlSpaceReconcileTest.class).warn("Message not taken", e);
-            }
-        }
-
-        private int waiting() throws Exception {
-            try (var connection = pool.getConnection(); var statement = connection.createStatement();
-                 var rows = statement.executeQuery("select count(*) from thoth.pending")) {
-                rows.next();
-                return rows.getInt(1);
             }
         }
 

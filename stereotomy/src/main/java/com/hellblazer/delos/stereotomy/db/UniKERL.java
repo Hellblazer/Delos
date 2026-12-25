@@ -93,10 +93,7 @@ abstract public class UniKERL implements DigestKERL {
         }
         var coordinates = attachment.coordinates();
         final var identBytes = b64(coordinates.getIdentifier().toIdent());
-
-        var ident = dsl.newRecord(IDENTIFIER);
-        ident.setPrefix(identBytes);
-        ident.merge();
+        register(dsl, identBytes, kel.getDigestAlgorithm());
 
         Record1<Long> id;
         try {
@@ -169,13 +166,13 @@ abstract public class UniKERL implements DigestKERL {
         }
     }
 
-    public static void register(DSLContext context, String identBytes) {
+    public static void register(DSLContext context, String identBytes, DigestAlgorithm algorithm) {
         try {
             context.mergeInto(IDENTIFIER)
                    .using(context.selectOne())
                    .on(IDENTIFIER.PREFIX.eq(identBytes))
-                   .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
-                   .values(identBytes)
+                   .whenNotMatchedThenInsert(IDENTIFIER.PREFIX, IDENTIFIER.PLACEMENT)
+                   .values(identBytes, b64(algorithm.digest(b64(identBytes)).getBytes()))
                    .execute();
         } catch (DataAccessException e) {
             if (e.getCause() instanceof JdbcSQLIntegrityConstraintViolationException icv) {
@@ -205,7 +202,7 @@ abstract public class UniKERL implements DigestKERL {
             "Cannot find previous coordinates: " + prevCoords + " for inserted event");
         }
         final var identBytes = b64(event.getIdentifier().toIdent());
-        register(context, identBytes);
+        register(context, identBytes, digestAlgorithm);
 
         var identifierId = context.select(IDENTIFIER.ID)
                                   .from(IDENTIFIER)
@@ -324,16 +321,7 @@ abstract public class UniKERL implements DigestKERL {
             return;
         }
         final var identBytes = b64(coordinates.getIdentifier().toIdent());
-        try {
-            dsl.mergeInto(IDENTIFIER)
-               .using(dsl.selectOne())
-               .on(IDENTIFIER.PREFIX.eq(identBytes))
-               .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
-               .values(identBytes)
-               .execute();
-        } catch (DataAccessException e) {
-            log.trace("Duplicate inserting identifier: {}", coordinates.getIdentifier());
-        }
+        register(dsl, identBytes, kel.getDigestAlgorithm());
 
         Record1<Long> id;
         try {

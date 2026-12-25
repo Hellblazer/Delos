@@ -48,7 +48,6 @@ service Delegated {
 
 service Reconciliation {
   rpc reconcile (Holdings) returns (Update) {}
-  rpc update (Updating) returns (google.protobuf.Empty) {}
 }
 
 service Thoth_ {
@@ -58,14 +57,25 @@ service Thoth_ {
   rpc rotate(google.protobuf.Empty) returns (stereotomy.RotationEvent) {}
 }
 
-// What the caller holds of the identifiers that it owns
-message Holdings {
-  crypto.Biff have = 1;
+// A place in the order in which events are reconciled: by the digest that places the identifier, then the sequence
+// number, then the digest of the event
+message Position {
+  string identifier = 1;
+  uint64 sequenceNumber = 2;
+  string event = 3;
 }
 
-// What the caller lacks
+// What the caller holds of the identifiers that it owns, in one stretch of that order
+message Holdings {
+  crypto.Biff have = 1;
+  Position after = 2;
+  Position through = 3; // to the end if absent
+}
+
+// What the caller lacks of that stretch, in order
 message Update {
   repeated stereotomy.KeyEventWithAttachmentAndValidations_ events = 1;
+  Position reached = 2; // how far the answer goes, if not to the end of the stretch
 }
 
 message Updating {

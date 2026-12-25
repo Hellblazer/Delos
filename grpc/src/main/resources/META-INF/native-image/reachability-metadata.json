@@ -2241,6 +2241,20 @@
       "allPublicMethods": true
     },
     {
+      "type": "com.hellblazer.delos.thoth.proto.Position",
+      "allDeclaredConstructors": true,
+      "allPublicConstructors": true,
+      "allDeclaredMethods": true,
+      "allPublicMethods": true
+    },
+    {
+      "type": "com.hellblazer.delos.thoth.proto.Position$Builder",
+      "allDeclaredConstructors": true,
+      "allPublicConstructors": true,
+      "allDeclaredMethods": true,
+      "allPublicMethods": true
+    },
+    {
       "type": "com.hellblazer.delos.thoth.proto.ViewState",
       "allDeclaredConstructors": true,
       "allPublicConstructors": true,

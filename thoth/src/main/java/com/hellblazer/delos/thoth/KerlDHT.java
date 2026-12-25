@@ -53,7 +53,6 @@ import com.hellblazer.delos.thoth.exception.DhtTimeoutException;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
 import com.hellblazer.delos.ring.QuorumException;
 import com.hellblazer.delos.thoth.proto.Update;
-import com.hellblazer.delos.thoth.proto.Updating;
 import liquibase.Liquibase;
 import liquibase.Scope;
 import liquibase.Scope.Attr;
@@ -179,8 +178,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         dhtComms = communications.create(member, context.getId(), service, service.getClass().getCanonicalName(),
                                          r -> new DhtServer(r, metrics, member), DhtClient.getCreate(operationTimeout, metrics),
                                          DhtClient.getLocalLoopback(service, member));
-        this.reconciliation = new DhtReconciliationService(started::get, member, this.context, kerlPool,
-                                                            kerlSpace, kerl, fpr, validationPipeline,
+        this.reconciliation = new DhtReconciliationService(started::get, member, this.context, kerlSpace,
+                                                            kerl, fpr, validationPipeline,
                                                             this.dhtMetrics, kerlPool.getDigestAlgorithm(), scheduler);
         reconcileComms = communications.create(member, context.getId(), reconciliation,
                                                reconciliation.getClass().getCanonicalName(),

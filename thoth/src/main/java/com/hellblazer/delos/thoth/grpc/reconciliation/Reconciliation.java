@@ -9,7 +9,6 @@ package com.hellblazer.delos.thoth.grpc.reconciliation;
 
 import com.hellblazer.delos.thoth.proto.Holdings;
 import com.hellblazer.delos.thoth.proto.Update;
-import com.hellblazer.delos.thoth.proto.Updating;
 import com.hellblazer.delos.cryptography.Digest;
 
 /**
@@ -17,6 +16,4 @@ import com.hellblazer.delos.cryptography.Digest;
  */
 public interface Reconciliation {
     Update reconcile(Holdings holdings, Digest member);
-
-    void update(Updating update, Digest member);
 }
