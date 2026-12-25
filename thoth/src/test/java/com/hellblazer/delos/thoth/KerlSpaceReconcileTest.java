@@ -37,9 +37,15 @@ import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import liquibase.Liquibase;
 import liquibase.database.core.H2Database;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.UnknownFieldSet;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import org.h2.jdbcx.JdbcConnectionPool;
+import org.jooq.DSLContext;
+import org.jooq.SQLDialect;
+import org.jooq.Select;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,8 +61,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -165,12 +173,23 @@ public class KerlSpaceReconcileTest {
     public void anEventAheadOfItsPredecessorIsDropped() throws Exception {
         var node = node();
         var events = log(10);
+        var validator = validator();
+        // each with a validation, which the log would keep even of an event that it does not take
+        var signature = Validation_.newBuilder().setValidator(validator.toEventCoords()).setSignature(
+        signature().toSig()).build();
+        var items = events.stream()
+                          .map(e -> item(e).toBuilder()
+                                           .setValidations(Validations.newBuilder().addValidations(signature))
+                                           .build())
+                          .toList();
 
-        node.take(events.subList(5, 10).stream().map(this::item).toList());
+        node.take(items.subList(5, 10));
 
         events.forEach(e -> assertNull(node.kerl.getKeyEvent(e.getCoordinates())));
-        node.take(events.stream().map(this::item).toList());
+        events.forEach(e -> assertTrue(node.kerl.getValidations(e.getCoordinates()).isEmpty()));
+        node.take(items);
         node.holds(events);
+        events.forEach(e -> assertEquals(1, node.kerl.getValidations(e.getCoordinates()).size()));
     }
 
     /** What was dropped comes again, also when its predecessor came another way */
@@ -250,15 +269,82 @@ public class KerlSpaceReconcileTest {
         var toTheEnd = Holdings.newBuilder().setAfter(after).build();
         var whole = Update.getDefaultInstance();
 
-        assertEquals(through, KerlSpace.next(asked, whole));
-        assertEquals(START, KerlSpace.next(toTheEnd, whole));
-        assertEquals(position("c", 1), KerlSpace.next(asked, reached(position("c", 1))));
-        assertEquals(position("e", 1), KerlSpace.next(toTheEnd, reached(position("e", 1))));
+        assertEquals(through, next(asked, whole));
+        assertEquals(START, next(toTheEnd, whole));
+        assertEquals(position("c", 1), next(asked, reached(position("c", 1))));
+        assertEquals(position("e", 1), next(toTheEnd, reached(position("e", 1))));
         // not yet answered
-        assertEquals(after, KerlSpace.next(asked, reached(after)));
+        assertEquals(after, next(asked, reached(after)));
         // what is outside of what was asked about is not believed
-        assertEquals(through, KerlSpace.next(asked, reached(position("e", 1))));
-        assertEquals(through, KerlSpace.next(asked, reached(position("a", 1))));
+        assertEquals(through, next(asked, reached(position("e", 1))));
+        assertEquals(through, next(asked, reached(position("a", 1))));
+    }
+
+    /** A request repeats the position that an answer gave, so only one of a bounded size is taken */
+    @Test
+    public void aPositionOfAnySizeIsNotTaken() {
+        var toTheEnd = Holdings.newBuilder().setAfter(START).build();
+        var huge = "z".repeat(MESSAGE - 1024);
+        var good = position("c", 1);
+
+        assertEquals(START, next(toTheEnd, reached(Position.newBuilder().setIdentifier(huge).build())));
+        assertEquals(START, next(toTheEnd, reached(good.toBuilder().setEvent(huge).build())));
+        assertEquals(START, next(toTheEnd, reached(good.toBuilder().setIdentifier("not a digest").build())));
+        // what the position carries besides its fields is left behind
+        var carrying = good.toBuilder()
+                           .setUnknownFields(UnknownFieldSet.newBuilder()
+                                                            .addField(99, UnknownFieldSet.Field.newBuilder()
+                                                                                               .addLengthDelimited(
+                                                                                               ByteString.copyFromUtf8(
+                                                                                               huge))
+                                                                                               .build())
+                                                            .build())
+                           .build();
+        assertEquals(good, next(toTheEnd, reached(carrying)));
+    }
+
+    /** A page is read from the index: in the middle of a long log, and across identifiers, not the whole of either */
+    @Test
+    public void aPageReadsAboutAPage() throws Exception {
+        var node = node();
+        try (var connection = node.pool.getConnection()) {
+            var dsl = DSL.using(connection, SQLDialect.H2);
+            // coordinates and events name each other: both go in before either is checked
+            dsl.execute("set referential_integrity false");
+            dsl.execute("""
+                        insert into stereotomy.identifier(prefix, placement)
+                        select 'p' || x, 'p' || lpad(x, 42, '0') from system_range(1, 20000)""");
+            var identifier = dsl.fetchValue("select id from stereotomy.identifier where prefix = 'p1'");
+            dsl.execute("""
+                        insert into stereotomy.coordinates(identifier, digest, sequence_number, ilk)
+                        select ?, 'd' || x, x, 'ixn' from system_range(1, 50000)""", identifier);
+            dsl.execute("""
+                        insert into stereotomy.event(coordinates, digest, content)
+                        select id, 'e' || id, 'x' from stereotomy.coordinates where identifier = ?""", identifier);
+            dsl.execute("set referential_integrity true");
+            dsl.execute("analyze");
+
+            var middle = Position.newBuilder().setSequenceNumber(25_000).setEvent("d25000").build();
+            var events = KerlSpace.page(dsl, ((Number) identifier).longValue(), middle, null, 257);
+            assertEquals(257, events.fetch().size());
+            readsAtMost(dsl, events, 600);
+
+            var after = Position.newBuilder().setIdentifier("p" + "0".repeat(37) + "10000").build();
+            var identifiers = KerlSpace.identifiers(dsl, after, null);
+            assertEquals(KerlSpace.PAGE_IDENTIFIERS, identifiers.fetch().size());
+            readsAtMost(dsl, identifiers, KerlSpace.PAGE_IDENTIFIERS + 10);
+        }
+    }
+
+    private Position next(Holdings asked, Update answer) {
+        return KerlSpace.next(asked, answer, ALGORITHM);
+    }
+
+    private void readsAtMost(DSLContext dsl, Select<?> query, int rows) {
+        var plan = dsl.fetch("explain analyze " + dsl.renderInlined(query)).get(0).get(0, String.class);
+        var scanned = Pattern.compile("scanCount: (\\d+)").matcher(plan).results().map(r -> Long.parseLong(r.group(1))).toList();
+        assertFalse(scanned.isEmpty(), plan);
+        scanned.forEach(count -> assertTrue(count <= rows, "scanned %s rows:\n%s".formatted(count, plan)));
     }
 
     /** What one message cannot take does not hold back what follows it, and no message is larger than gRPC takes */
@@ -465,7 +551,7 @@ public class KerlSpaceReconcileTest {
         var holdings = replica.populate(seed, replica.cursor, fpr);
         var answer = source.answer(holdings);
         assertTrue(answer.getSerializedSize() <= MESSAGE, "a message of %s bytes".formatted(answer.getSerializedSize()));
-        replica.cursor = KerlSpace.next(holdings, answer);
+        replica.cursor = next(holdings, answer);
         replica.take(answer.getEventsList());
         return answer;
     }
@@ -500,7 +586,7 @@ public class KerlSpaceReconcileTest {
             if (answer.getEventsCount() > 0) {
                 return false;
             }
-            position = KerlSpace.next(holdings, answer);
+            position = next(holdings, answer);
             if (position.equals(START)) {
                 return true;
             }
@@ -509,7 +595,8 @@ public class KerlSpaceReconcileTest {
     }
 
     private Position position(String identifier, long sequenceNumber) {
-        return Position.newBuilder().setIdentifier(identifier).setSequenceNumber(sequenceNumber).build();
+        // the width of a digest
+        return Position.newBuilder().setIdentifier(identifier.repeat(43)).setSequenceNumber(sequenceNumber).build();
     }
 
     private Update reached(Position position) {

@@ -26,7 +26,10 @@ import com.hellblazer.delos.thoth.proto.Update;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
+import org.jooq.Record2;
+import org.jooq.Record4;
 import org.jooq.SQLDialect;
+import org.jooq.Select;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 import static com.hellblazer.delos.stereotomy.schema.tables.Attachment.ATTACHMENT;
 import static com.hellblazer.delos.stereotomy.schema.tables.Coordinates.COORDINATES;
@@ -55,7 +59,7 @@ import static com.hellblazer.delos.utils.Utils.b64;
  * Represents the replicated KERL logic
  * <p>
  * Reconciliation goes over the stored events in one order: by the digest that places the identifier on the rings, then
- * the sequence number, then the digest of the event. A member asks about one stretch of it at a time, with a filter over
+ * the sequence number, then the digest that the event's coordinates name. A member asks about one stretch of it at a time, with a filter over
  * what it holds there, and is answered with what it lacks of that stretch, in order. Where a stretch or an answer ends,
  * the next request starts, and after the end of the order comes its start.
  *
@@ -79,6 +83,10 @@ public class KerlSpace {
     static final int MAX_REPLY_BYTES  = 2 * 1024 * 1024;
     /** What one item may be: gRPC takes in 4 MiB in one message */
     static final int MAX_ITEM_BYTES   = 4 * 1024 * 1024 - 64 * 1024;
+    /** What the event of a position is, at most: the base64 of a digest of any algorithm */
+    static final int MAX_EVENT_TEXT   = 128;
+
+    private static final Pattern BASE64 = Pattern.compile("[A-Za-z0-9_-]*");
 
     private static final Logger             log = LoggerFactory.getLogger(KerlSpace.class);
     private final        JdbcConnectionPool connectionPool;
@@ -94,16 +102,67 @@ public class KerlSpace {
     }
 
     /**
+     * An answer is believed only in what it says of the stretch that was asked about, and only with a position that a
+     * request can repeat without growing.
+     *
      * @return where the request after this one starts: where the answer stopped, if it did not get to the end of the
      * stretch that was asked for, else the end of that stretch, or the start of the order after its end
      */
-    static Position next(Holdings asked, Update answer) {
+    static Position next(Holdings asked, Update answer, DigestAlgorithm algorithm) {
         var end = asked.hasThrough() ? asked.getThrough() : null;
-        if (answer.hasReached() && !precedes(answer.getReached(), asked.getAfter()) && (end == null || !precedes(end,
-                                                                                                          answer.getReached()))) {
-            return answer.getReached();
+        var reached = answer.hasReached() ? bounded(answer.getReached(), algorithm) : null;
+        if (reached != null && !precedes(reached, asked.getAfter()) && (end == null || !precedes(end, reached))) {
+            return reached;
         }
         return end == null ? Position.getDefaultInstance() : end;
+    }
+
+    /** The query for the next identifiers in the order, between two positions */
+    static Select<Record2<Long, String>> identifiers(DSLContext dsl, Position after, Position through) {
+        return dsl.select(IDENTIFIER.ID, IDENTIFIER.PLACEMENT)
+                  .from(IDENTIFIER)
+                  .where(IDENTIFIER.PLACEMENT.ge(after.getIdentifier()))
+                  .and(through == null ? DSL.noCondition() : IDENTIFIER.PLACEMENT.le(through.getIdentifier()))
+                  .orderBy(IDENTIFIER.PLACEMENT)
+                  .limit(PAGE_IDENTIFIERS);
+    }
+
+    /**
+     * The query for the next events of one identifier. It is ordered and bounded by the columns of the index on the
+     * coordinates, so that it reads what it returns and not the whole log.
+     *
+     * @param after   the position that the events follow, or null to start with the identifier's first
+     * @param through the last position, or null to go on to the identifier's last
+     */
+    static Select<Record4<Long, BigInteger, String, String>> page(DSLContext dsl, long identifier, Position after,
+                                                                  Position through, int limit) {
+        return dsl.select(EVENT.COORDINATES, COORDINATES.SEQUENCE_NUMBER, COORDINATES.DIGEST, EVENT.DIGEST)
+                  .from(COORDINATES)
+                  .join(EVENT)
+                  .on(EVENT.COORDINATES.eq(COORDINATES.ID))
+                  .where(COORDINATES.IDENTIFIER.eq(identifier))
+                  .and(after == null ? DSL.noCondition() : follows(after))
+                  .and(through == null ? DSL.noCondition() : reaches(through))
+                  .orderBy(COORDINATES.IDENTIFIER, COORDINATES.SEQUENCE_NUMBER, COORDINATES.DIGEST)
+                  .limit(limit);
+    }
+
+    /**
+     * @return the position with its three fields only, or null if a request that repeated it could be of any size
+     */
+    private static Position bounded(Position position, DigestAlgorithm algorithm) {
+        var identifier = position.getIdentifier();
+        var event = position.getEvent();
+        var placement = (algorithm.digestLength() * 4 + 2) / 3;
+        if (!identifier.isEmpty() && identifier.length() != placement || event.length() > MAX_EVENT_TEXT
+        || !BASE64.matcher(identifier).matches() || !BASE64.matcher(event).matches()) {
+            return null;
+        }
+        return Position.newBuilder()
+                       .setIdentifier(identifier)
+                       .setSequenceNumber(position.getSequenceNumber())
+                       .setEvent(event)
+                       .build();
     }
 
     private static boolean precedes(Position a, Position b) {
@@ -117,11 +176,25 @@ public class KerlSpace {
         return order < 0;
     }
 
+    // the bound on the sequence number alone is where the index starts and stops
     private static Condition follows(Position position) {
-        var sequenceNumber = new BigInteger(Long.toUnsignedString(position.getSequenceNumber()));
-        return COORDINATES.SEQUENCE_NUMBER.gt(sequenceNumber)
-                                          .or(COORDINATES.SEQUENCE_NUMBER.eq(sequenceNumber)
-                                                                         .and(EVENT.DIGEST.gt(position.getEvent())));
+        var sequenceNumber = sequenceNumber(position);
+        return COORDINATES.SEQUENCE_NUMBER.ge(sequenceNumber)
+                                          .and(COORDINATES.SEQUENCE_NUMBER.gt(sequenceNumber)
+                                                                          .or(COORDINATES.DIGEST.gt(
+                                                                          position.getEvent())));
+    }
+
+    private static Condition reaches(Position position) {
+        var sequenceNumber = sequenceNumber(position);
+        return COORDINATES.SEQUENCE_NUMBER.le(sequenceNumber)
+                                          .and(COORDINATES.SEQUENCE_NUMBER.lt(sequenceNumber)
+                                                                          .or(COORDINATES.DIGEST.le(
+                                                                          position.getEvent())));
+    }
+
+    private static BigInteger sequenceNumber(Position position) {
+        return new BigInteger(Long.toUnsignedString(position.getSequenceNumber()));
     }
 
     /**
@@ -305,43 +378,36 @@ public class KerlSpace {
      */
     private Position walk(DSLContext dsl, Position after, Position through, Predicate<Digest> wanted,
                           Predicate<Stored> visit) {
-        var identifiers = dsl.select(IDENTIFIER.ID, IDENTIFIER.PLACEMENT)
-                             .from(IDENTIFIER)
-                             .where(IDENTIFIER.PLACEMENT.ge(after.getIdentifier()))
-                             .and(through == null ? DSL.noCondition()
-                                                  : IDENTIFIER.PLACEMENT.le(through.getIdentifier()))
-                             .orderBy(IDENTIFIER.PLACEMENT)
-                             .limit(PAGE_IDENTIFIERS)
-                             .fetch();
+        var identifiers = identifiers(dsl, after, through).fetch();
         var reached = after;
         var examined = 0;
         for (var identifier : identifiers) {
             var placement = identifier.value2();
             if (wanted.test(new Digest(algorithm, b64(placement)))) {
-                var events = dsl.select(EVENT.COORDINATES, COORDINATES.SEQUENCE_NUMBER, EVENT.DIGEST)
-                                .from(EVENT)
-                                .join(COORDINATES)
-                                .on(EVENT.COORDINATES.eq(COORDINATES.ID))
-                                .where(COORDINATES.IDENTIFIER.eq(identifier.value1()))
-                                .and(placement.equals(after.getIdentifier()) ? follows(after) : DSL.noCondition())
-                                .and(through != null && placement.equals(through.getIdentifier()) ? DSL.not(
-                                follows(through)) : DSL.noCondition())
-                                .orderBy(COORDINATES.SEQUENCE_NUMBER, EVENT.DIGEST)
-                                .limit(MAX_EXAMINED - examined)
-                                .fetch();
-                for (var event : events) {
-                    if (!visit.test(new Stored(identifier.value1(), event.value1(), event.value3()))) {
-                        return reached;
+                var from = placement.equals(after.getIdentifier()) ? after : null;
+                var to = through != null && placement.equals(through.getIdentifier()) ? through : null;
+                int asked;
+                int got;
+                do {
+                    // one more than a request asks about, to see that there is more
+                    asked = Math.min(PAGE_EVENTS + 1, MAX_EXAMINED - examined);
+                    var events = page(dsl, identifier.value1(), from, to, asked).fetch();
+                    for (var event : events) {
+                        if (!visit.test(new Stored(identifier.value1(), event.value1(), event.value4()))) {
+                            return reached;
+                        }
+                        from = Position.newBuilder()
+                                       .setIdentifier(placement)
+                                       .setSequenceNumber(event.value2().longValue())
+                                       .setEvent(event.value3())
+                                       .build();
+                        reached = from;
+                        if (++examined == MAX_EXAMINED) {
+                            return reached;
+                        }
                     }
-                    reached = Position.newBuilder()
-                                      .setIdentifier(placement)
-                                      .setSequenceNumber(event.value2().longValue())
-                                      .setEvent(event.value3())
-                                      .build();
-                    if (++examined == MAX_EXAMINED) {
-                        return reached;
-                    }
-                }
+                    got = events.size();
+                } while (got == asked);
             }
             // past the last of the identifier's events
             reached = Position.newBuilder().setIdentifier(placement).setSequenceNumber(-1L).build();

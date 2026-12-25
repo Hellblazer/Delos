@@ -28,25 +28,33 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Manages DHT reconciliation protocol — both server-side (responding to reconcile requests)
  * and client-side (driving periodic reconciliation with peers).
  * <p>
  * A member holds an identifier if it is in the BFT subset of the digest of the identifier. Every period it asks one
- * other member, chosen at random, for what it lacks of one stretch of the identifiers that it holds, and the next period
- * goes on where that one ended. Any other member may share some of them. A member that lacks H events and is answered
- * with D bytes goes once through the order in about H / {@link KerlSpace#PAGE_EVENTS} + D /
- * {@link KerlSpace#MAX_REPLY_BYTES} rounds.
+ * other member, each in turn, for what it lacks of one stretch of the identifiers that both hold, so that the one asked
+ * can answer for all of the stretch. Where the next request to that member starts is kept for it.
+ * <p>
+ * A member's turn comes every n - 1 periods, n the size of the context. Say that a member holds H events together with
+ * another, of I identifiers stored, and is answered with D bytes: it goes once through them in about
+ * max(H / {@link KerlSpace#PAGE_EVENTS}, I / {@link KerlSpace#PAGE_IDENTIFIERS}) + D / {@link KerlSpace#MAX_REPLY_BYTES}
+ * of that member's turns.
  * <p>
  * Extracted from KerlDHT to isolate reconciliation concerns. Implements the {@link Reconciliation}
  * interface for GRPC server integration.
@@ -55,8 +63,12 @@ import java.util.function.Supplier;
  * @author hal.hildebrand
  */
 class DhtReconciliationService implements Reconciliation {
-    /** The requests answered at once, at most: each holds a connection while it reads its stretch */
-    static final int ANSWERING = 2;
+    /**
+     * Requests are answered at once for as many members as may be faulty among those of one identifier, and for this many
+     * more. No member has two of its requests answered at once, so those that may be faulty cannot take all. Each
+     * answer holds one connection of the pool while it reads its stretch.
+     */
+    static final int SPARE_ANSWERS = 2;
 
     private static final Logger log          = LoggerFactory.getLogger(DhtReconciliationService.class);
     private static final Logger reconcileLog = LoggerFactory.getLogger(KerlSpace.class);
@@ -73,9 +85,11 @@ class DhtReconciliationService implements Reconciliation {
     private final ScheduledExecutorService                                     scheduler;
     // held for as long as a round of reconciliation runs
     private final ReentrantLock                                                round = new ReentrantLock();
-    private final Semaphore                                                    answering = new Semaphore(ANSWERING);
-    // where the next round starts, used only while a round is held
-    private       Position                                                     cursor    = Position.getDefaultInstance();
+    // those whose requests are being answered
+    private final Set<Digest>                                                  answering = new HashSet<>();
+    // where the next request to each of the others starts, and who was asked last: used only while a round is held
+    private final Map<Digest, Position>                                        cursors   = new HashMap<>();
+    private       Digest                                                       asked;
     private volatile Future<?>                                                 next;
 
     // Late-bound: set after construction to break circular dependency with communications.create()
@@ -88,6 +102,8 @@ class DhtReconciliationService implements Reconciliation {
                              ScheduledExecutorService scheduler) {
         this.isStarted = isStarted;
         this.member = member;
+        // so that the members do not all start with the same one
+        this.asked = member.getId();
         this.context = context;
         this.kerlSpace = kerlSpace;
         this.kerl = kerl;
@@ -118,13 +134,13 @@ class DhtReconciliationService implements Reconciliation {
             reconcileLog.warn("Reconcile from unknown member: {} on: {}", from, member.getId());
             return notNow;
         }
-        if (!answering.tryAcquire()) {
-            reconcileLog.debug("Too many requests to answer: {} on: {}", from, member.getId());
+        if (!admit(from)) {
+            reconcileLog.debug("Not answering now: {} on: {}", from, member.getId());
             return notNow;
         }
         try {
             reconcileLog.trace("Reconcile from: {} on: {}", from, member.getId());
-            var update = kerlSpace.reconcile(holdings, heldBy(requester));
+            var update = kerlSpace.reconcile(holdings, heldWith(requester));
             if (update.getEventsCount() > 0) {
                 reconcileLog.trace("Reconcile for: {} count: {} on: {}", from, update.getEventsCount(), member.getId());
                 dhtMetrics.recordReconciliationEventsSent(update.getEventsCount());
@@ -132,9 +148,18 @@ class DhtReconciliationService implements Reconciliation {
             return update;
         } catch (RuntimeException e) {
             reconcileLog.error("Error during reconciliation on: {}", member.getId(), e);
-            return notNow;
+            // whatever is wrong with this stretch, the requester goes on to the next
+            return Update.getDefaultInstance();
         } finally {
-            answering.release();
+            synchronized (answering) {
+                answering.remove(from);
+            }
+        }
+    }
+
+    private boolean admit(Digest from) {
+        synchronized (answering) {
+            return answering.size() < context.toleranceLevel() + SPARE_ANSWERS && answering.add(from);
         }
     }
 
@@ -189,16 +214,23 @@ class DhtReconciliationService implements Reconciliation {
                 return;
             }
             // the members of the view as it is now
-            var others = context.allMembers().filter(m -> !m.getId().equals(member.getId())).toList();
+            var others = context.allMembers()
+                                .filter(m -> !m.getId().equals(member.getId()))
+                                .sorted(Comparator.comparing(Member::getId))
+                                .toList();
             if (others.isEmpty()) {
                 return;
             }
-            // not in turn: a stretch would keep meeting the same member
-            var peer = others.get(Entropy.nextBitsStreamInt(others.size()));
+            var peer = others.stream()
+                             .filter(m -> m.getId().compareTo(asked) > 0)
+                             .findFirst()
+                             .orElse(others.getFirst());
+            asked = peer.getId();
+            cursors.keySet().retainAll(others.stream().map(Member::getId).collect(Collectors.toSet()));
             var startNanos = System.nanoTime();
             try (var link = reconcileComms.connect(peer)) {
                 if (link != null) {
-                    pull(link);
+                    pull(link, peer);
                 }
             } catch (IOException e) {
                 log.debug("Error reconciling with: {} on: {}", peer.getId(), member.getId(), e);
@@ -210,14 +242,18 @@ class DhtReconciliationService implements Reconciliation {
         }
     }
 
-    private void pull(ReconciliationService link) {
-        var holdings = kerlSpace.populate(Entropy.nextBitsStreamLong(), cursor, heldBy(member), fpr);
+    private void pull(ReconciliationService link, Member peer) {
+        var holdings = kerlSpace.populate(Entropy.nextBitsStreamLong(),
+                                          cursors.getOrDefault(peer.getId(), Position.getDefaultInstance()),
+                                          heldWith(peer), fpr);
+        // past this stretch unless an answer says where in it to go on: nothing keeps the requests where they are
+        cursors.put(peer.getId(), KerlSpace.next(holdings, Update.getDefaultInstance(), digestAlgorithm));
         var update = link.reconcile(holdings);
         if (update == null || !isStarted.get()) {
             return;
         }
         // on to the next stretch whatever becomes of this one's events: what is not taken is found again next time round
-        cursor = KerlSpace.next(holdings, update);
+        cursors.put(peer.getId(), KerlSpace.next(holdings, update, digestAlgorithm));
         if (update.getEventsCount() == 0) {
             return;
         }
@@ -230,17 +266,20 @@ class DhtReconciliationService implements Reconciliation {
     // ─── Helpers ────────────────────────────────────────────────────────────
 
     /**
-     * @return whether the member holds the identifier placed by a digest
+     * @return whether this member and the other both hold the identifier placed by a digest
      */
-    private Predicate<Digest> heldBy(Member holder) {
-        return placement -> context.bftSubset(placement).contains(holder);
+    private Predicate<Digest> heldWith(Member other) {
+        return placement -> {
+            var holders = context.bftSubset(placement);
+            return holders.contains(member) && holders.contains(other);
+        };
     }
 
     /**
      * What a peer sends is not to be trusted
      */
     private void take(List<KeyEventWithAttachmentAndValidations_> events, Digest from) {
-        var mine = heldBy(member);
+        Predicate<Digest> mine = placement -> context.bftSubset(placement).contains(member);
         var wanted = events.stream().filter(item -> {
             try {
                 var identifier = ProtobufEventFactory.from(item.getEvent()).getIdentifier();
