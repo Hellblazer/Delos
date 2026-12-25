@@ -1011,6 +1011,13 @@
             </activation>
         </profile>
         <profile>
+            <!-- Checks the TLA+ models: ./mvnw -Ptla -pl formal verify -->
+            <id>tla</id>
+            <modules>
+                <module>formal</module>
+            </modules>
+        </profile>
+        <profile>
             <id>isolates</id>
             <activation>
                 <activeByDefault>false</activeByDefault>

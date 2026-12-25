@@ -1,0 +1,3 @@
+# Specification             Configuration  Result: holds, or the invariant or property that is violated
+recovery/CrashRecovery      Historical     CatchUp
+recovery/CrashRecovery      Repaired       holds

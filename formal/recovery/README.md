@@ -27,6 +27,8 @@ CatchUp requires eventually reaching 2. Weak fairness of Return excludes permane
 
 ## Replay
 
+`./mvnw -Ptla -pl formal verify` runs both configurations with TLA+ tools 1.7.4 (TLC 2.19) and gets the same results and state counts, see [the guide](../README.md). The commands below are those of the archived runs, which used TLC 2.16.
+
 Use a JDK and set TLA_JAR to the absolute path of tla2tools.jar. From this directory run each command separately. The historical violation is expected.
 
 ```sh
