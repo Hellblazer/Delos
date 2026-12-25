@@ -32,7 +32,8 @@ public class CreatorAfterShareTest {
     private static final int SHARE_LEVEL = 13; // where the timing unit of the last level, 10, is first decided
     private static final int TOP         = 16;
     private static final int LAST        = 10;
-    private static final int CAP         = LAST + 64; // the last level a member makes once it has published its share
+    private static final int CAP         = SHARE_LEVEL + 64; // the last level a member makes once it has published its share
+    private static final int NEVER       = -1;
 
     private static List<SigningMember> members;
 
@@ -57,33 +58,23 @@ public class CreatorAfterShareTest {
 
     /** @param ordered whether member 0 is given the timing unit of the last level, and so publishes its share */
     private void run(int top, boolean ordered) {
-        run(top, ordered, null);
+        run(top, ordered ? SHARE_LEVEL : NEVER, null);
     }
 
-    /** @param proofs the proofs of the end of an epoch, null for those with real shares */
-    private void run(int top, boolean ordered, EpochProofBuilder proofs) {
-        var config = Config.newBuilder()
-                           .setnProc((short) 4)
-                           .setPid((short) 0)
-                           .setEpochLength(11)
-                           .setNumberOfEpochs(-1)
-                           .setSigner(members.get(0))
-                           .build();
-        var creator = new Creator(config, () -> ByteString.copyFromUtf8("data" + asked.incrementAndGet()), lastTiming,
-                                  sent::add, e -> proofs != null ? proofs
-                                                                 : new EpochProofBuilder.epochProofImpl(config, e,
-                                                                                                        new EpochProofBuilder.sharesDB(
-                                                                                                        config,
-                                                                                                        new ConcurrentHashMap<>())),
-                                  members.toArray(Verifier[]::new));
+    /**
+     * @param share  the level of the unit with the share of member 0
+     * @param proofs the proofs of the end of an epoch, null for those with real shares
+     */
+    private void run(int top, int share, EpochProofBuilder proofs) {
+        var creator = creator(proofs);
         creator.start();
         var previous = new Unit[4];
         for (var level = 0; level < top; level++) {
             var mine = sent.getLast();
-            assertEquals(ordered ? Math.min(level, CAP) : level, mine.level(), "member 0 stopped");
+            assertEquals(share == NEVER ? level : Math.min(level, share + 64), mine.level(), "member 0 stopped");
             var one = unit(1, previous, level);
             var two = unit(2, previous, level);
-            if (ordered && level == SHARE_LEVEL - 1) {
+            if (level == share - 1) {
                 // the timing units of the last level and of the round after it
                 lastTiming.add(one);
                 lastTiming.add(two);
@@ -104,10 +95,42 @@ public class CreatorAfterShareTest {
 
     /** Were the epoch never to end, its units would go on to the last height a unit id can hold */
     @Test
-    public void makesNoUnitMoreThanSoFarPastTheLastLevelOnceItHasPublished() {
+    public void makesNoUnitMoreThanSoFarPastItsShare() {
         run(CAP + 5, true);
 
         assertEquals(IntStream.rangeClosed(0, CAP).boxed().toList(), sent.stream().map(Unit::level).toList());
+    }
+
+    /** The others can need the units after a late share as much as those after an early one */
+    @Test
+    public void goesOnAsLongAfterALateShare() {
+        var late = LAST + 100;
+        run(late + 64 + 5, late, null);
+
+        assertEquals(IntStream.rangeClosed(0, late + 64).boxed().toList(), sent.stream().map(Unit::level).toList());
+        assertEquals(List.of(late),
+                     sent.stream().filter(u -> u.level() > LAST && !u.data().isEmpty()).map(Unit::level).toList());
+    }
+
+    /** Also when it stopped in between, and starts again from the units it has written down */
+    @Test
+    public void goesOnAsLongAfterALateShareWhenRestarted() {
+        var late = LAST + 100;
+        run(late + 10, late, null);
+        var own = List.copyOf(sent);
+        var creator = creator(null);
+        creator.restore(own);
+        assertEquals(own, sent);
+        var previous = new Unit[4];
+        for (var level = 0; level < late + 64 + 5; level++) {
+            var one = unit(1, previous, level);
+            var two = unit(2, previous, level);
+            creator.consume(one);
+            creator.consume(two);
+            previous = new Unit[] { sent.get(Math.min(level, sent.size() - 1)), one, two, null };
+        }
+
+        assertEquals(IntStream.rangeClosed(0, late + 64).boxed().toList(), sent.stream().map(Unit::level).toList());
     }
 
     /** A member which has not ordered the epoch needs every level it can get to do so */
@@ -125,7 +148,7 @@ public class CreatorAfterShareTest {
     @Test
     public void sendsItsShareBeforeItLeavesTheEpoch() {
         var share = ByteString.copyFromUtf8("share");
-        run(SHARE_LEVEL, true, new EpochProofBuilder() {
+        run(SHARE_LEVEL, SHARE_LEVEL, new EpochProofBuilder() {
             @Override
             public ByteString buildShare(Unit lastTimingUnit) {
                 return share;
@@ -145,6 +168,22 @@ public class CreatorAfterShareTest {
         var last = sent.subList(sent.size() - 2, sent.size());
         assertEquals(List.of(share, ByteString.copyFromUtf8("proof")), last.stream().map(Unit::data).toList());
         assertEquals(List.of(0, 1), last.stream().map(Unit::epoch).toList());
+    }
+
+    private Creator creator(EpochProofBuilder proofs) {
+        var config = Config.newBuilder()
+                           .setnProc((short) 4)
+                           .setPid((short) 0)
+                           .setEpochLength(11)
+                           .setNumberOfEpochs(-1)
+                           .setSigner(members.get(0))
+                           .build();
+        return new Creator(config, () -> ByteString.copyFromUtf8("data" + asked.incrementAndGet()), lastTiming,
+                           sent::add, e -> proofs != null ? proofs : new EpochProofBuilder.epochProofImpl(config, e,
+                                                                                                          new EpochProofBuilder.sharesDB(
+                                                                                                          config,
+                                                                                                          new ConcurrentHashMap<>())),
+                           members.toArray(Verifier[]::new));
     }
 
     private static Unit ofTheNextEpoch(ByteString data) {

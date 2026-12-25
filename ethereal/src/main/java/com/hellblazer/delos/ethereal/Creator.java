@@ -45,12 +45,15 @@ public class Creator {
      */
     private static final int                                  MAX_UNIT_DEPTH = 10_000;
     /**
-     * How many levels past the last level of an epoch a member which has published its share goes on making units. The
-     * others need them while they order the epoch, which has been seen to take 13; the common vote is fixed for the first
-     * 10 and alternates after. Without a bound an epoch which never ends is given units until their height, 16 bits of
+     * How many levels past its share of the end of an epoch a member goes on making units. The others need them while
+     * they order the epoch, which has been seen to take 13; the common vote is fixed for the first 10 and alternates
+     * after. It is counted from the share and not from the last level: a member that orders the epoch late would stop
+     * right after its share, and the others could lack the parents for theirs. Without a bound an epoch which never ends is given units until their height, 16 bits of
      * the unit id, overflows.
      */
-    static final         int                                  LEVELS_PAST_LAST = 64;
+    static final         int                                  LEVELS_PAST_SHARE = 64;
+    // the level of the unit with this member's share of the end of the epoch, once epochDone
+    private              int                                  shareLevel;
     private final        List<Unit>                           candidates;
     private final        Config                               conf;
     private final        DataSource                           ds;
@@ -176,7 +179,9 @@ public class Creator {
                 continue;
             }
             // from the last level on, the only data a unit has is the one share of its epoch
-            epochDone.set(true);
+            if (!epochDone.getAndSet(true)) {
+                shareLevel = u.level();
+            }
             var built = epochProof.get().tryBuilding(u);
             proof = built == null ? proof : built;
         }
@@ -319,6 +324,7 @@ public class Creator {
             timing.remove();
             if (timingUnit.epoch() == e) {
                 epochDone.set(true);
+                shareLevel = level;
                 log.trace("Finished, last epoch timing unit: {} level: {} on: {}", timingUnit, level, conf.logLabel());
                 return epochProof.get().buildShare(timingUnit);
             }
@@ -331,6 +337,7 @@ public class Creator {
             // instead of stopping at epoch 1).
             if (timingUnit.epoch() == conf.numberOfEpochs() - 1 && timingUnit.level() == conf.lastLevel()) {
                 epochDone.set(true);
+                shareLevel = level;
                 log.debug("Preserving final epoch timing unit from epoch: {} (current epoch: {}) on: {}",
                          timingUnit.epoch(), e, conf.logLabel());
                 return epochProof.get().buildShare(timingUnit);
@@ -395,7 +402,7 @@ public class Creator {
      * to produce a unit with level higher than the previous one?" A member goes on after it has published its share of
      * the end of the epoch, until it leaves the epoch: a member still ordering it needs a quorum of parents to publish its
      * own share, and may have none without this member's. Those units carry no data, and there are no more than
-     * {@link #LEVELS_PAST_LAST} levels of them.
+     * {@link #LEVELS_PAST_SHARE} levels of them after the one with the share.
      */
     private built ready() {
         final var unit = candidates.get(conf.pid());
@@ -404,7 +411,7 @@ public class Creator {
             return null;
         }
         final int l = unit.level();
-        if (epochDone.get() && l >= conf.lastLevel() + LEVELS_PAST_LAST) {
+        if (epochDone.get() && l >= shareLevel + LEVELS_PAST_SHARE) {
             return null;
         }
         log.trace("Ready to create epoch: {} candidate level: {} on: {}", epoch.get(), l, conf.logLabel());

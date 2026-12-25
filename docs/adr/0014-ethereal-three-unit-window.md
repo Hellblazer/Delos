@@ -48,7 +48,7 @@ So a member that lags by fewer epochs than that can get all it lacks from the ot
 
 A member can get units of an epoch before it makes units of that epoch itself. Its `Creator` ignores them then, and is given them again when it gets there (`Ethereal.insert`, `giveAgain`).
 
-Once its share of the end of `e` is published (`Creator.epochDone`), a member keeps making units of `e` for up to `Creator.LEVELS_PAST_LAST = 64` levels past `lastLevel()`. These units carry no data. A member still ordering `e` needs a quorum of parents to publish its own share, and this is how it gets them.
+Once its share of the end of `e` is published (`Creator.epochDone`), a member keeps making units of `e` for up to `Creator.LEVELS_PAST_SHARE = 64` levels past the unit with the share. The count starts at the share because a member can order `e` long after `lastLevel()`, and the others need its units after that as well. These units carry no data. A member still ordering `e` needs a quorum of parents to publish its own share, and this is how it gets them.
 
 A member which has left `e` has a round that follows the height that f+1 members have reached in the DAG (`Adder.follow`). A single member therefore moves the round at most one step past the honest members.
 
@@ -197,6 +197,6 @@ Commits on this branch, oldest first:
 - `357ea0da` `Producer` decides the final preblock on its own queue
 - `d2b051c6` halted member's producer answers `UNAVAILABLE`
 
-Code: `Adder.java` (`WINDOW`, `beyondWindow`, `missing`, `prevoteThenCatchUp`, `follow`), `Ethereal.java` (`newEpoch`, `epochFor`, `dealerOf`, `countFarDealers`, `retreiveEpoch`), `EpochOrder.java`, `Creator.java` (`epochDone`, `LEVELS_PAST_LAST`), `choam/.../Producer.java` (`submit`), `choam/.../HaltWatch.java`.
+Code: `Adder.java` (`WINDOW`, `beyondWindow`, `missing`, `prevoteThenCatchUp`, `follow`), `Ethereal.java` (`newEpoch`, `epochFor`, `dealerOf`, `countFarDealers`, `retreiveEpoch`), `EpochOrder.java`, `Creator.java` (`epochDone`, `LEVELS_PAST_SHARE`), `choam/.../Producer.java` (`submit`), `choam/.../HaltWatch.java`.
 
 Related: ADR-0004 (CHOAM consensus design), ADR-0013 (Thoth BFT integration, format reference).
