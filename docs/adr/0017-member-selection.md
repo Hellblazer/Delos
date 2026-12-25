@@ -54,7 +54,7 @@ With `k` seats without keys, the committee tolerates `f - k` further faults. At 
 
 A joiner sends a `Join` that carries its view member and its consensus key. The next committee is assembled from the joins that verify (`ViewAssembly.join` and `validate`), and the joins it names are the seats of the `Reconfigure` block that the view change produces.
 
-When that reconfiguration executes, `ReconfigurationCoordinator` makes the node an `Associate` if it is among the validators and the joins pass `Dag.validate`. A node that is not a validator becomes a `Client`. If the number of joins fails `Dag.validate`, the reconfiguration fails and the old committee stays. The node therefore takes its seat as soon as the reconfiguration that names it executes, and not before.
+When that reconfiguration executes, `ReconfigurationCoordinator` makes the node an `Associate` if it is among the validators and the joins pass `Dag.validate`. A node that is not a validator becomes a `Client`. A validator whose number of joins fails `Dag.validate` fails and stops. The node therefore takes its seat as soon as the reconfiguration that names it executes, and not before.
 
 A node restored from a checkpoint takes part in assembling the next committee. `CHOAM.restoredCommitteeOf` passes the `Assemble` messages to a `Client` through `CommitteeSynchronizer.assemble`. Before that, such a node ignored the assembly until a reconfiguration had passed, so two restored seats could leave a committee without a quorum of keys (commit `b9148cd1`).
 
