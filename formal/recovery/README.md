@@ -117,3 +117,24 @@ Assumed: members crash and do not lie, all start in the end, a member asks until
 Actions and Java at `5356ac14`, all in `ViewAssembly`: Propose and Repeat are proposals that reach `assemble`, Epoch is `newEpoch`, the choice is `vote`, Join is `relayed`, and Close is `complete`.
 
 Assumed: consensus gives both the same order and the same epochs, and signatures cannot be forged. Not checked: that a view is ever chosen or a slate ever closed, a restart in the middle of an assembly, and the number of keys that `required` asks for.
+
+# Can a member crash while it replays its log?
+
+[LogReplay.tla](LogReplay.tla) has one member of a committee that starts again and goes through its consensus log entry by entry. It can crash at any entry, and while it finishes what the log shows to have been left halfway. A faulty member offers it two units for one height. Going through the log is one step in SignedNotes and CommitteeRestart.
+
+**Result.** The member never makes two units for one height, and never votes for two units of another member (NoContradiction). Once it is through the log, it knows all that it has said (KnowsWhatItSaid). If it stops crashing, it goes on to its last unit (GoesOn).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| ReplaySafe | | NoContradiction and KnowsWhatItSaid hold |
+| ReplayLive | | the same, and GoesOn |
+| ReplayAnswers | it takes units and answers during the replay | NoContradiction is violated |
+| ReplayLeavesUnit | it drops a unit of its own that it had begun, and makes another | NoContradiction is violated |
+| ReplayRewrites | a crash during the replay can cut the log where the replay was | NoContradiction is violated |
+| ReplayReachTwice, ReplayReachFinish, ReplayReachOther | | show a second replay, a unit that is finished in it, and a vote for another unit than the one first held |
+
+Two crashes, with three heights in ReplaySafe and two in the others. Run by hand: ReplaySafe and ReplayLive with three crashes, 39 s and 16 s, and both hold.
+
+Java at `0149f59e`: Read and Finish are `Ethereal.restore` with `Adder.restore`, Talks is `Ethereal.isSilent`, Make and Output are `Adder.produce`, Send is a reply of `Ethereal.processor`, and the end of the log that was not synced is cut off in `FileConsensusLog`.
+
+Assumed: a loss of synced entries is noticed, as in SignedNotes. Left out: commits, epochs, the votes of the others, and the blocks the member signs, which SignedNotes has.

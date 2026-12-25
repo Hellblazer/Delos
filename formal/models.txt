@@ -138,3 +138,11 @@ choam/Checkpoints  CheckpointLooksOnce    RightState
 choam/Checkpoints  CheckpointSignsAgain   SignsOne
 choam/Checkpoints  CheckpointReachGoneOn  NeverGoneOn
 choam/Checkpoints  CheckpointReachNoted   NeverNoted
+recovery/LogReplay  ReplaySafe         holds
+recovery/LogReplay  ReplayLive         holds
+recovery/LogReplay  ReplayAnswers      NoContradiction
+recovery/LogReplay  ReplayLeavesUnit   NoContradiction
+recovery/LogReplay  ReplayRewrites     NoContradiction
+recovery/LogReplay  ReplayReachTwice   NeverTwice
+recovery/LogReplay  ReplayReachFinish  NeverFinishes
+recovery/LogReplay  ReplayReachOther   NeverVotesForOther
