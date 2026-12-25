@@ -25,7 +25,6 @@ import com.hellblazer.delos.stereotomy.event.proto.Validation_;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
-import com.hellblazer.delos.thoth.proto.Intervals;
 import org.joou.ULong;
 import com.hellblazer.delos.cryptography.proto.Biff;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -43,17 +42,20 @@ import org.h2.jdbcx.JdbcConnectionPool;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 import java.util.function.Predicate;
 
-import static com.hellblazer.delos.utils.Utils.b64;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -231,6 +233,59 @@ public class KerlSpaceReconcileTest {
         assertTrue(rounds <= 4, "%s rounds".formatted(rounds));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = { 2, 7 })
+    public void replicasThatEachHoldAPartEndWithTheSame(int members) throws Exception {
+        var logs = List.of(rotations(6), log(12), rotations(3));
+        var replicas = new ArrayList<Node>();
+        var order = new Random(0x1638);
+        for (int i = 0; i < members; i++) {
+            replicas.add(node());
+        }
+        var validator = validator();
+        var validation = signature();
+        var endorsement = signature();
+        for (var events : logs) {
+            // every member holds a log up to some event, the first one all of it, and some of what belongs to them
+            for (int i = 0; i < members; i++) {
+                var replica = replicas.get(i);
+                var held = events.subList(0, i == 0 ? events.size() : order.nextInt(events.size() + 1));
+                replica.hold(held);
+                for (var event : held) {
+                    if (order.nextBoolean()) {
+                        replica.kerl.appendValidations(event.getCoordinates(), Map.of(validator, validation));
+                    }
+                    if (event instanceof EstablishmentEvent establishment && order.nextBoolean()) {
+                        replica.endorse(establishment, endorsement);
+                    }
+                }
+            }
+        }
+
+        var quiet = false;
+        for (int round = 0; round < 50 && !quiet; round++) {
+            var asking = new ArrayList<>(replicas);
+            Collections.shuffle(asking, order);
+            for (var replica : asking) {
+                var others = replicas.stream().filter(r -> r != replica).toList();
+                replica.take(others.get(order.nextInt(others.size())).answer(replica.have(order.nextLong(), 0.0125)));
+            }
+            quiet = true;
+            for (var from : replicas) {
+                for (var to : replicas) {
+                    quiet &= from == to || from.answer(to.have(order.nextLong(), 0.000001)).isEmpty();
+                }
+            }
+        }
+
+        assertTrue(quiet, "the replicas still have things to tell each other");
+        for (var events : logs) {
+            for (var replica : replicas.subList(1, members)) {
+                assertSame(replicas.getFirst(), replica, events);
+            }
+        }
+    }
+
     /** @return the number of messages the replica took before the source had nothing more for it */
     private int converge(Node source, Node replica) throws Exception {
         for (int round = 0; round < 500; round++) {
@@ -260,9 +315,7 @@ public class KerlSpaceReconcileTest {
 
     private void endorseAndValidate(Node node, KeyEvent event) {
         node.kerl.appendValidations(event.getCoordinates(), Map.of(validator(), signature()));
-        node.kerl.append(List.of(ProtobufEventFactory.INSTANCE.attachment((EstablishmentEvent) event,
-                                                                          new AttachmentImpl(
-                                                                          Map.of(0, signature())))));
+        node.endorse((EstablishmentEvent) event, signature());
     }
 
     private KeyEventWithAttachmentAndValidations_ item(KeyEvent event) {
@@ -339,9 +392,13 @@ public class KerlSpaceReconcileTest {
             space = new KerlSpace(pool, ALGORITHM.getOrigin(), ALGORITHM);
         }
 
-        private Biff have(long seed, double fpr) throws Exception {
-            locate();
-            return space.populate(seed, everywhere(), fpr);
+        private Biff have(long seed, double fpr) {
+            return space.populate(seed, _ -> true, fpr);
+        }
+
+        private void endorse(EstablishmentEvent event, JohnHancock signature) {
+            kerl.append(List.of(
+            ProtobufEventFactory.INSTANCE.attachment(event, new AttachmentImpl(Map.of(0, signature)))));
         }
 
         private void hold(List<KeyEvent> events) {
@@ -381,13 +438,8 @@ public class KerlSpaceReconcileTest {
         }
 
         private List<KeyEventWithAttachmentAndValidations_> answer(Biff have) throws Exception {
-            locate();
-            var intervals = Intervals.newBuilder()
-                                     .addAllIntervals(everywhere().toIntervals())
-                                     .setHave(have)
-                                     .build();
             try (var k = direct.create()) {
-                return space.reconcile(intervals, k).build().getEventsList();
+                return space.reconcile(have, _ -> true, k).build().getEventsList();
             }
         }
 
@@ -411,20 +463,6 @@ public class KerlSpaceReconcileTest {
         private void holds(List<KeyEvent> events) {
             events.forEach(e -> assertNotNull(kerl.getKeyEvent(e.getCoordinates()),
                                               "lacks: %s".formatted(e.getCoordinates())));
-        }
-
-        private CombinedIntervals everywhere() {
-            return new CombinedIntervals(new KeyInterval(ALGORITHM.getOrigin(), ALGORITHM.getLast()));
-        }
-
-        /** Place every identifier where the interval from the origin to the end of the ring finds it */
-        private void locate() throws Exception {
-            try (var connection = pool.getConnection(); var statement = connection.prepareStatement(
-            "insert into thoth.identifier_location_hash select id, cast(? as varchar) from stereotomy.identifier "
-            + "where id > 0 and id not in (select identifier from thoth.identifier_location_hash)")) {
-                statement.setString(1, b64(ALGORITHM.getOrigin().getBytes()));
-                statement.execute();
-            }
         }
     }
 }

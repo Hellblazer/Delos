@@ -8,7 +8,7 @@
 package com.hellblazer.delos.thoth.grpc.reconciliation;
 
 import com.google.protobuf.Empty;
-import com.hellblazer.delos.thoth.proto.Intervals;
+import com.hellblazer.delos.thoth.proto.Holdings;
 import com.hellblazer.delos.thoth.proto.ReconciliationGrpc.ReconciliationImplBase;
 import com.hellblazer.delos.thoth.proto.Update;
 import com.hellblazer.delos.thoth.proto.Updating;
@@ -35,7 +35,7 @@ public class ReconciliationServer extends ReconciliationImplBase {
     }
 
     @Override
-    public void reconcile(Intervals request, StreamObserver<Update> responseObserver) {
+    public void reconcile(Holdings request, StreamObserver<Update> responseObserver) {
         Digest from = identity.getFrom();
         if (from == null) {
             responseObserver.onError(new IllegalStateException("Member has been removed"));

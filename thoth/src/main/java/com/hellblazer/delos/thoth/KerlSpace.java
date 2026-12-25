@@ -21,7 +21,6 @@ import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
-import com.hellblazer.delos.thoth.proto.Intervals;
 import com.hellblazer.delos.thoth.proto.Update;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.jooq.DSLContext;
@@ -35,18 +34,20 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 import static com.hellblazer.delos.stereotomy.schema.tables.Attachment.ATTACHMENT;
 import static com.hellblazer.delos.stereotomy.schema.tables.Coordinates.COORDINATES;
 import static com.hellblazer.delos.stereotomy.schema.tables.Event.EVENT;
+import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
 import static com.hellblazer.delos.stereotomy.schema.tables.Receipt.RECEIPT;
 import static com.hellblazer.delos.stereotomy.schema.tables.Validation.VALIDATION;
-import static com.hellblazer.delos.thoth.schema.tables.IdentifierLocationHash.IDENTIFIER_LOCATION_HASH;
 import static com.hellblazer.delos.thoth.schema.tables.Pending.PENDING;
 import static com.hellblazer.delos.utils.Utils.b64;
 
@@ -77,19 +78,19 @@ public class KerlSpace {
     }
 
     /**
-     * Answer the bloom filter of what is held for the identifiers in the combined intervals: the events, and each
-     * endorsement, seal and validation of them, as well as what still waits for the event before it
+     * Answer the bloom filter of what is held for the wanted identifiers: the events, and each endorsement, seal and
+     * validation of them, as well as what still waits for the event before it
      *
-     * @param seed      - the seed for the bloom filter's hash generator
-     * @param intervals - the combined intervals containing the identifier location hashes.
-     * @param fpr       - the false positive rate for the bloom filter
-     * @return the bloom filter of Digests bounded by the identifier location hash intervals
+     * @param seed   the seed for the bloom filter's hash generator
+     * @param wanted whether an identifier is wanted, by the digest that places it on the rings
+     * @param fpr    the false positive rate for the bloom filter
+     * @return the bloom filter
      */
-    public Biff populate(long seed, CombinedIntervals intervals, double fpr) {
+    public Biff populate(long seed, Predicate<Digest> wanted, double fpr) {
         var elements = new ArrayList<Digest>();
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
-            held(intervals, dsl).values().forEach(held -> {
+            held(wanted, dsl).values().forEach(held -> {
                 elements.add(element("event", held.digest()));
                 elements.addAll(held.parts());
             });
@@ -104,32 +105,30 @@ public class KerlSpace {
     }
 
     /**
-     * Reconcile the intervals for our partner
+     * Answer what a partner lacks of the identifiers that it wants
      *
-     * @param intervals - the relevant intervals of identifiers and what the partner already has of them
-     * @param kerl
+     * @param have   what the partner already holds
+     * @param wanted whether the partner wants an identifier, by the digest that places it on the rings
+     * @param kerl   the log to answer from
      * @return the Update.Builder of the events that the partner lacks something of, each log from its earliest such
      *         event, no more than fits in one message
      */
-    public Update.Builder reconcile(Intervals intervals, DigestKERL kerl) {
-        BloomFilter<Digest> have = BloomFilter.from(intervals.getHave());
+    public Update.Builder reconcile(Biff have, Predicate<Digest> wanted, DigestKERL kerl) {
+        BloomFilter<Digest> biff = BloomFilter.from(have);
         var update = Update.newBuilder();
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
             var logs = new LinkedHashMap<Long, List<Held>>();
-            intervals.getIntervalsList()
-                     .stream()
-                     .map(KeyInterval::new)
-                     .flatMap(i -> held(new CombinedIntervals(i), dsl).values().stream())
-                     .forEach(h -> logs.computeIfAbsent(h.identifier(), _ -> new ArrayList<>()).add(h));
+            held(wanted, dsl).values()
+                             .forEach(h -> logs.computeIfAbsent(h.identifier(), _ -> new ArrayList<>()).add(h));
             // another order for every request, so that what does not fit this time is not always the same
             var order = new ArrayList<>(logs.values());
-            Collections.shuffle(order, new Random(intervals.getHave().getSeed()));
+            Collections.shuffle(order, new Random(have.getSeed()));
             var size = 0;
             for (var events : order) {
                 events.sort(Comparator.comparing(Held::sequenceNumber));
                 for (var held : events) {
-                    var item = missing(held, have, kerl);
+                    var item = missing(held, biff, kerl);
                     if (item == null) {
                         continue;
                     }
@@ -357,25 +356,26 @@ public class KerlSpace {
     }
 
     /**
-     * @return the events held for the identifiers in the intervals, keyed by the row of their coordinates
+     * @return the events held for the wanted identifiers, keyed by the row of their coordinates
      */
-    private Map<Long, Held> held(CombinedIntervals intervals, DSLContext dsl) {
+    private Map<Long, Held> held(Predicate<Digest> wanted, DSLContext dsl) {
         var held = new LinkedHashMap<Long, Held>();
-        intervals.intervals()
-                 .forEach(interval -> dsl.select(EVENT.COORDINATES, COORDINATES.IDENTIFIER,
-                                                 COORDINATES.SEQUENCE_NUMBER, EVENT.DIGEST)
-                                         .from(EVENT)
-                                         .join(COORDINATES)
-                                         .on(EVENT.COORDINATES.eq(COORDINATES.ID))
-                                         .join(IDENTIFIER_LOCATION_HASH)
-                                         .on(COORDINATES.IDENTIFIER.eq(IDENTIFIER_LOCATION_HASH.IDENTIFIER))
-                                         .where(IDENTIFIER_LOCATION_HASH.DIGEST.ge(
-                                         b64(interval.getBegin().getBytes())))
-                                         .and(IDENTIFIER_LOCATION_HASH.DIGEST.le(b64(interval.getEnd().getBytes())))
-                                         .forEach(r -> held.put(r.value1(),
-                                                                new Held(r.value2(),
-                                                                         ULong.valueOf(r.value3().toString()),
-                                                                         r.value4(), new ArrayList<>()))));
+        var identifiers = new HashMap<Long, Boolean>();
+        dsl.select(EVENT.COORDINATES, COORDINATES.IDENTIFIER, COORDINATES.SEQUENCE_NUMBER, EVENT.DIGEST,
+                   IDENTIFIER.PREFIX)
+           .from(EVENT)
+           .join(COORDINATES)
+           .on(EVENT.COORDINATES.eq(COORDINATES.ID))
+           .join(IDENTIFIER)
+           .on(COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
+           // the first row is the anchor that precedes every inception
+           .where(IDENTIFIER.ID.gt(0L))
+           .forEach(r -> {
+               if (identifiers.computeIfAbsent(r.value2(), _ -> wanted.test(algorithm.digest(b64(r.value5()))))) {
+                   held.put(r.value1(), new Held(r.value2(), ULong.valueOf(r.value3().toString()), r.value4(),
+                                                 new ArrayList<>()));
+               }
+           });
         dsl.select(RECEIPT.FOR, RECEIPT.WITNESS, RECEIPT.SIGNATURE).from(RECEIPT).forEach(r -> {
             var event = held.get(r.value1());
             if (event != null) {

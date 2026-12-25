@@ -42,12 +42,12 @@ service KerlDht {
 }
 
 service Delegated {
-  rpc reconcile (Intervals) returns (Update) {}
+  rpc reconcile (Holdings) returns (Update) {}
   rpc update (Updating) returns (google.protobuf.Empty) {}
 }
 
 service Reconciliation {
-  rpc reconcile (Intervals) returns (Update) {}
+  rpc reconcile (Holdings) returns (Update) {}
   rpc update (Updating) returns (google.protobuf.Empty) {}
 }
 
@@ -58,26 +58,18 @@ service Thoth_ {
   rpc rotate(google.protobuf.Empty) returns (stereotomy.RotationEvent) {}
 }
 
+// What the caller holds of the identifiers that it owns
+message Holdings {
+  crypto.Biff have = 1;
+}
+
+// What the caller lacks
 message Update {
   repeated stereotomy.KeyEventWithAttachmentAndValidations_ events = 1;
-  repeated Interval intervals = 2;
-  crypto.Biff have = 3;
 }
 
 message Updating {
-  int32 ring = 1;
-  repeated stereotomy.KeyEventWithAttachmentAndValidations_ events = 2;
-}
-
-message Intervals {
-  int32 ring = 1;
-  repeated Interval intervals = 2;
-  crypto.Biff have = 3;
-}
-
-message Interval {
-  crypto.Digeste start = 1;
-  crypto.Digeste end = 2;
+  repeated stereotomy.KeyEventWithAttachmentAndValidations_ events = 1;
 }
 
 message ViewState {

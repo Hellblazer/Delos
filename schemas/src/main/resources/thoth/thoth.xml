@@ -7,27 +7,6 @@
     <changeSet author="hhildebrand" id="thoth-1">
         <sql>create schema if not exists thoth</sql>
 
-        <createTable tableName="identifier_location_hash"
-                     schemaName="thoth">
-            <column name="identifier" type="INT8">
-                <constraints nullable="false" primaryKey="true"/>
-            </column>
-            <column name="digest" type="VARCHAR(1024)">
-                <constraints nullable="false"/>
-            </column>
-        </createTable>
-
-        <addForeignKeyConstraint onDelete="CASCADE"
-                                 baseColumnNames="identifier" baseTableName="identifier_location_hash"
-                                 baseTableSchemaName="thoth" constraintName="identifier_location_hash_identifier_fk"
-                                 referencedTableName="identifier" referencedColumnNames="id"
-                                 referencedTableSchemaName="stereotomy"/>
-
-        <createIndex indexName="identifier_location_hash_digest"
-                     schemaName="thoth" tableName="identifier_location_hash">
-            <column name="digest"/>
-        </createIndex>
-
         <!-- What has arrived from another member ahead of the event before it, held until that one is there -->
         <createTable tableName="pending" schemaName="thoth">
             <column generationType="ALWAYS" name="id" type="IDENTITY">

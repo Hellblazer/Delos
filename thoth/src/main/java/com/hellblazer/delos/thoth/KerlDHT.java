@@ -29,7 +29,6 @@ import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
-import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled.ClosableKERL;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
@@ -52,7 +51,6 @@ import com.hellblazer.delos.thoth.exception.DhtQuorumException;
 import com.hellblazer.delos.thoth.exception.DhtResourceException;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
 import com.hellblazer.delos.ring.QuorumException;
-import com.hellblazer.delos.thoth.proto.Intervals;
 import com.hellblazer.delos.thoth.proto.Update;
 import com.hellblazer.delos.thoth.proto.Updating;
 import liquibase.Liquibase;
@@ -64,10 +62,6 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 import liquibase.ui.ConsoleUIService;
 import liquibase.ui.UIService;
 import org.h2.jdbcx.JdbcConnectionPool;
-import org.jooq.DSLContext;
-import org.jooq.SQLDialect;
-import org.jooq.exception.DataAccessException;
-import org.jooq.impl.DSL;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -86,9 +80,6 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
-import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
-import static com.hellblazer.delos.thoth.schema.Tables.IDENTIFIER_LOCATION_HASH;
-import static com.hellblazer.delos.utils.Utils.b64;
 
 /**
  * KerlDHT provides the replicated state store for KERLs.
@@ -172,7 +163,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         });
         kerl = new CachingKERL(f -> {
             try (var k = kerlPool.create()) {
-                return f.apply(wrap.apply(this, wrap(k)));
+                return f.apply(wrap.apply(this, k));
             } catch (Exception e) {
                 log.error("KERL operation failed on: {}", member.getId(), e);
                 throw new DhtResourceException("KERL operation failed", e);
@@ -186,13 +177,14 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                          DhtClient.getLocalLoopback(service, member));
         this.reconciliation = new DhtReconciliationService(started::get, member, this.context, kerlPool,
                                                             kerlSpace, kerl, fpr, validationPipeline,
-                                                            this.dhtMetrics, kerlPool.getDigestAlgorithm());
+                                                            this.dhtMetrics, kerlPool.getDigestAlgorithm(), scheduler);
         reconcileComms = communications.create(member, context.getId(), reconciliation,
                                                reconciliation.getClass().getCanonicalName(),
                                                r -> new ReconciliationServer(r,
                                                                              communications.getClientIdentityProvider(),
                                                                              metrics),
-                                               ReconciliationClient.getCreate(context.getId(), metrics),
+                                               ReconciliationClient.getCreate(context.getId(), operationTimeout,
+                                                                              metrics),
                                                ReconciliationClient.getLocalLoopback(reconciliation, member));
         reconciliation.bind(reconcileComms);
         this.metricsCollector = new DhtMetricsCollector(this.dhtMetrics, connectionPool, scheduler,
@@ -236,25 +228,6 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
 
     public KerlDhtMetrics.Snapshot getHealthSnapshot() {
         return metricsCollector.getHealthSnapshot();
-    }
-
-    public static void updateLocationHash(Identifier identifier, DigestAlgorithm digestAlgorithm, DSLContext dsl) {
-        dsl.transaction(config -> {
-            var context = DSL.using(config);
-            var identBytes = b64(identifier.toIdent());
-            // Braindead, but correct
-            var id = context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(identBytes)).fetchOne();
-            if (id == null) {
-                throw new IllegalStateException("Identifier: %s not found".formatted(identifier));
-            }
-
-            var hashed = digestAlgorithm.digest(identBytes);
-            context.insertInto(IDENTIFIER_LOCATION_HASH, IDENTIFIER_LOCATION_HASH.IDENTIFIER,
-                               IDENTIFIER_LOCATION_HASH.DIGEST)
-                   .values(id.value1(), b64(hashed.getBytes()))
-                   .onDuplicateKeyIgnore()
-                   .execute();
-        });
     }
 
     public KeyState_ append(AttachmentEvent event) {
@@ -1043,6 +1016,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         dhtComms.deregister(context.getId());
         reconcileComms.deregister(context.getId());
 
+        // a round of reconciliation uses the pool, which is about to go
+        reconciliation.stop(shutdownTimeout.dividedBy(2));
+
         // 3. Wait for in-flight validations (use half of shutdown timeout to allow time for executors)
         if (!inFlightValidations.isEmpty()) {
             log.debug("Waiting for {} in-flight validations", inFlightValidations.size());
@@ -1341,52 +1317,6 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             inFlightValidations.add(validationFuture);
             validationFuture.whenComplete((v, ex) -> inFlightValidations.remove(validationFuture));
         }
-    }
-
-    /**
-     * On the connection that the event was written with: waiting for another one while holding that would let as many
-     * appends as the pool has connections stop each other
-     */
-    private void updateLocationHash(Identifier identifier, ClosableKERL k) {
-        try {
-            updateLocationHash(identifier, k.getDigestAlgorithm(), DSL.using(k.connection(), SQLDialect.H2));
-        } catch (DataAccessException e) {
-            // the event is stored, and its next append tries again
-            log.error("Cannot update location hash for: {} on: {}", identifier, member.getId(), e);
-        }
-    }
-
-    private DelegatedKERL wrap(ClosableKERL k) {
-        return new DelegatedKERL(k) {
-
-            @Override
-            public KeyState append(KeyEvent event) {
-                KeyState ks = super.append(event);
-                if (ks != null) {
-                    updateLocationHash(ks.getCoordinates().getIdentifier(), k);
-                }
-                return ks;
-            }
-
-            @Override
-            public List<KeyState> append(KeyEvent... events) {
-                List<KeyState> lks = super.append(events);
-                if (!lks.isEmpty()) {
-                    updateLocationHash(lks.getFirst().getCoordinates().getIdentifier(), k);
-                }
-                return lks;
-            }
-
-            @Override
-            public List<KeyState> append(List<KeyEvent> events,
-                                         List<com.hellblazer.delos.stereotomy.event.AttachmentEvent> attachments) {
-                List<KeyState> lks = super.append(events, attachments);
-                if (!lks.isEmpty()) {
-                    updateLocationHash(lks.getFirst().getCoordinates().getIdentifier(), k);
-                }
-                return lks;
-            }
-        };
     }
 
     public boolean isPoolExhausted() {

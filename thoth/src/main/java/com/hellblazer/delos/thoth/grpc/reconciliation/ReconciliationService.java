@@ -8,7 +8,7 @@
 package com.hellblazer.delos.thoth.grpc.reconciliation;
 
 import com.google.protobuf.Empty;
-import com.hellblazer.delos.thoth.proto.Intervals;
+import com.hellblazer.delos.thoth.proto.Holdings;
 import com.hellblazer.delos.thoth.proto.Update;
 import com.hellblazer.delos.thoth.proto.Updating;
 import com.hellblazer.delos.archipelago.Link;
@@ -18,7 +18,7 @@ import com.hellblazer.delos.archipelago.Link;
  */
 public interface ReconciliationService extends Link {
 
-    Update reconcile(Intervals intervals);
+    Update reconcile(Holdings holdings);
 
     Empty update(Updating update);
 
