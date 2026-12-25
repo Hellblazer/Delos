@@ -107,6 +107,9 @@ public class Bootstrapper {
      */
     public void abandon(ULong applied) {
         sync.completeExceptionally(new CancellationException("Bootstrap abandoned"));
+        synchronized (this) {
+            abandoned = true; // no assembly begins after this
+        }
         var assembly = assembling;
         if (assembly != null) {
             assembly.cancel(false);
@@ -115,7 +118,6 @@ public class Bootstrapper {
             }
         }
         synchronized (this) {
-            abandoned = true;
             added.forEach((height, replaced) -> {
                 if (above(height, applied)) {
                     store.remove(height);
@@ -241,7 +243,8 @@ public class Bootstrapper {
         }
     }
 
-    private void checkpointCompletion(int threshold, Votes.Offer elected) {
+    /** @return false if this attempt has been abandoned, and no assembly has begun */
+    private boolean checkpointCompletion(int threshold, Votes.Offer elected) {
         checkpoint = elected.checkpoint();
         checkpointView = elected.view();
         // Stored before the state is assembled: the chain below the anchor ends on the checkpoint, and the view chain
@@ -263,20 +266,23 @@ public class Bootstrapper {
                              .map(d -> params.context().getMember(d))
                              .filter(Objects::nonNull)
                              .toList();
+        // Begun as one step, so that abandoning this attempt finds the assembly and what it has put into the store
         synchronized (this) {
+            if (abandoned) {
+                return false;
+            }
             var segments = store.createCheckpoint(checkpoint.height());
             if (segments.isEmpty()) {
                 addedSegments = segments;
             }
+            CheckpointAssembler assembler = new CheckpointAssembler(committee, params.gossipDuration(),
+                                                                    checkpoint.height(),
+                                                                    checkpoint.block.getCheckpoint(), params.member(),
+                                                                    store, comms, params.context(),
+                                                                    params.combine().falsePositiveRate(),
+                                                                    params.digestAlgorithm());
+            assembling = assembler.assemble(scheduler, params.gossipDuration());
         }
-        CheckpointAssembler assembler = new CheckpointAssembler(committee, params.gossipDuration(), checkpoint.height(),
-                                                                checkpoint.block.getCheckpoint(), params.member(),
-                                                                store, comms, params.context(),
-                                                                params.combine().falsePositiveRate(),
-                                                                params.digestAlgorithm());
-
-        // assemble the checkpoint
-        assembling = assembler.assemble(scheduler, params.gossipDuration());
         checkpointAssembled = assembling.thenAccept(cps -> {
             if (!cps.validate(crown, Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()))) {
                 throw new IllegalStateException("Cannot validate checkpoint: " + checkpoint.height());
@@ -300,6 +306,7 @@ public class Bootstrapper {
         } else {
             scheduleViewChainCompletion(new AtomicReference<>(lastReconfig), zero);
         }
+        return true;
     }
 
     private boolean completeAnchor(Optional<Blocks> futureSailor, ULong end, AtomicReference<ULong> start,
@@ -438,7 +445,9 @@ public class Bootstrapper {
         // the state cannot be replayed from genesis.
         boolean genesisBootstrap = elected == null || elected.checkpoint().height().equals(ULong.valueOf(0));
         if (!genesisBootstrap) {
-            checkpointCompletion(threshold, elected);
+            if (!checkpointCompletion(threshold, elected)) {
+                return;
+            }
             anchorTo = checkpoint.height();
         } else {
             anchorTo = ULong.valueOf(0);

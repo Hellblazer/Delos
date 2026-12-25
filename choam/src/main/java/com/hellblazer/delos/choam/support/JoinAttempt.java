@@ -80,6 +80,7 @@ public class JoinAttempt {
         if (bootstrapper != null) {
             certifier.cancel();
             bootstrapper.abandon(applied);
+            store.setJoining(false);
         }
     }
 
@@ -89,8 +90,18 @@ public class JoinAttempt {
         }
         anchor = elected;
         onElected.accept(elected);
+        store.setJoining(true);
         certifier = new ChainCertifier(anchor, params, store, comms, scheduler, committees);
         bootstrapper = new Bootstrapper(anchor, params, store, comms, scheduler);
-        return bootstrapper.synchronize().thenCompose(certifier::certify);
+        return bootstrapper.synchronize().thenCompose(certifier::certify).thenApply(this::joined);
+    }
+
+    /** All that was fetched is validated, and none of it is applied yet */
+    private synchronized SynchronizedState joined(SynchronizedState state) {
+        if (abandoned) {
+            throw new CancellationException("Join abandoned");
+        }
+        store.setJoining(false);
+        return state;
     }
 }

@@ -90,7 +90,8 @@ public class StoredChain {
     }
 
     /**
-     * Restore this member to the last block it has.
+     * Restore this member to the last block it has. What a join had fetched when the member stopped is not validated, and
+     * is discarded.
      *
      * @return false if there is no chain to restore: the store is empty, or a join that did not complete left blocks
      * without their genesis
@@ -99,6 +100,12 @@ public class StoredChain {
      */
     public boolean restore() throws IllegalStateException {
         var executed = processor.lastExecuted();
+        if (executed == null && store.isJoining()) {
+            // the state is handed over after the join has ended, so there is nothing here that was applied
+            log.warn("Stopped while joining, discarding what was fetched on: {}", member);
+            store.clear();
+            store.setJoining(false);
+        }
         if (!exists()) {
             if (executed != null) {
                 throw failure("the state is of block: %s height: %s, and the block store is empty", executed.block(),

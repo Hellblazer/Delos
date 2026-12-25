@@ -1248,6 +1248,11 @@ public class CHOAM implements ConsensusEngine {
      * @param anchor the block elected to join from, or null if the attempt did not get that far
      */
     private void resynchronize(HashedCertifiedBlock anchor, Throwable cause) {
+        // No transition between finding this member still bootstrapping and leaving that state
+        transitions.fsm().synchonizeOnState(() -> discardAttempt(anchor, cause));
+    }
+
+    private void discardAttempt(HashedCertifiedBlock anchor, Throwable cause) {
         if (!controlState.isStarted()) {
             return;
         }
@@ -1303,8 +1308,8 @@ public class CHOAM implements ConsensusEngine {
     /**
      * Ask the other members whether there is a chain, which is whether they have a genesis block. A genesis may be formed
      * only when a quorum of the members, this one included, has answered and none has one: silence is not an answer, and
-     * the members with the chain may be the slow ones. One report of a chain is enough to refuse: a faulty member which
-     * makes one up keeps a new group from forming, as it can anyway by taking no part, since genesis needs every member.
+     * the members with the chain may be the slow ones. What shows that there is a chain is up to {@link ChainReports}: a
+     * faulty member that is not a founder could otherwise keep a group from forming by making one up.
      */
     public CompletableFuture<Boolean> membersAllowAGenesis() {
         var others = params.context()
@@ -1315,18 +1320,17 @@ public class CHOAM implements ConsensusEngine {
             return CompletableFuture.completedFuture(true);
         }
         var needed = Committee.quorumOf(others.size() + 1) - 1;
-        var without = ConcurrentHashMap.<Digest>newKeySet();
+        var reports = new ChainReports(params.context(), params.digestAlgorithm(), params.member().getId());
         var allowed = new CompletableFuture<Boolean>();
         var request = Synchronize.newBuilder().setHeight(0).build();
         new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
                             scheduler).iterate(link -> link.sync(request), (reply, _, _, member) -> {
-            if (reply.map(Initial::hasGenesis).orElse(false)) {
+            if (reply.isPresent() && reports.add(member.getId(), reply.get())) {
                 allowed.complete(false);
                 return false;
             }
-            reply.ifPresent(_ -> without.add(member.getId()));
             return true;
-        }, () -> allowed.complete(without.size() >= needed), params.gossipDuration());
+        }, () -> allowed.complete(reports.without() >= needed), params.gossipDuration());
         return allowed;
     }
 

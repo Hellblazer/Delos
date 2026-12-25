@@ -150,6 +150,37 @@ public class StoredChainTest {
         assertNull(chain.getGenesis());
     }
 
+    /** The member stopped while it fetched: there is a genesis, and what follows it is neither complete nor validated */
+    @Test
+    public void whatAnUnfinishedJoinFetchedIsDiscarded() throws Exception {
+        genesis();
+        executions(1);
+        checkpoint();
+        executions(1);
+        store.setJoining(true);
+        store.remove(ULong.valueOf(1));
+
+        assertFalse(chain().restore());
+
+        assertEquals(List.of(), executor.log);
+        assertFalse(chain().exists());
+        assertFalse(store.isJoining());
+        assertEquals(0, store.createCheckpoint(checkpoint.height()).size());
+        assertNull(store.hash(ULong.valueOf(0)));
+    }
+
+    @Test
+    public void whatAFinishedJoinFetchedIsRestored() throws Exception {
+        genesis();
+        store.setJoining(true);
+        executions(1);
+        store.setJoining(false);
+
+        restored();
+
+        assertEquals(List.of("genesis", "begin 1", "execute 0", "end 1"), executor.log);
+    }
+
     @Test
     public void stateOfAnotherChainIsRefused() throws Exception {
         genesis();
