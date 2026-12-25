@@ -290,6 +290,43 @@ public class ViewAgreementTest {
         }
     }
 
+    /** Two observers have shunned a member that the other two have not. Each would vote for what it knows for ever */
+    @Test
+    public void observersThatHaveShunnedDifferentMembersAgree() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var shunned = views.stream().filter(v -> !o.contains(v)).findFirst().orElseThrow();
+        assertTrue(o.get(0).shun(shunned.getNode().getId()).join());
+        assertTrue(o.get(1).shun(shunned.getNode().getId()).join());
+        var join = joinOf(member(), views.getFirst()).getNote();
+        o.forEach(v -> assertTrue(v.addJoin(join)));
+        var votes = o.stream().map(this::vote).toList();
+        assertEquals(2, votes.stream().map(v -> v.getChange().getLeavesCount()).distinct().count());
+        o.forEach(v -> votes.forEach(v::add));
+
+        var again = o.stream().map(this::voteAgain).toList();
+        o.forEach(v -> again.forEach(v::add));
+        o.forEach(View::finalizeViewChange);
+        onlyView(o);
+        o.forEach(v -> assertTrue(v.getContext().isMember(new NoteWrapper(join, ALGO).getId())));
+    }
+
+    /** One observer alone may be faulty. The others do not vote for its ballot, whatever the order of the ballots */
+    @Test
+    public void aBallotOfOneObserverIsNotTakenOver() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var notes = o.stream().map(v -> joinOf(member(), views.getFirst()).getNote()).toList();
+        for (int i = 0; i < o.size(); i++) {
+            assertTrue(o.get(i).addJoin(notes.get(i)));
+        }
+        var votes = o.stream().map(this::vote).toList();
+        o.forEach(v -> votes.forEach(v::add));
+        for (int i = 0; i < o.size(); i++) {
+            assertEquals(votes.get(i).getChange().getJoinsList(), voteAgain(o.get(i)).getChange().getJoinsList());
+        }
+    }
+
     /** Two votes of the first attempt and one of the second, all for the same view, are no majority of either */
     @Test
     public void votesOfTwoAttemptsAreNotCountedTogether() {

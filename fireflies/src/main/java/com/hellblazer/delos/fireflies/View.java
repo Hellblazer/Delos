@@ -580,13 +580,14 @@ public class View {
                            .collect(Collectors.toCollection(TreeSet::new));
     }
 
-    /** @return the ballot with the most votes, or null if there are none */
+    /** @return the ballot with the most votes, or null if there are none. All that hold the same votes find the same one */
     private Entry<Ballot> leading(List<SVU> votes) {
         HashMultiset<Ballot> ballots = HashMultiset.create();
         votes.forEach(svu -> tally(svu, ballots));
         return ballots.entrySet()
                       .stream()
-                      .max(Ordering.natural().onResultOf(Multiset.Entry::getCount))
+                      .max(Comparator.<Entry<Ballot>>comparingInt(Entry::getCount)
+                                     .thenComparing(Entry::getElement, Ballot.ORDER))
                       .orElse(null);
     }
 
@@ -623,9 +624,10 @@ public class View {
                 log.info("View consensus successful: {} required: {} cardinality: {} for: {} on: {}", won, majority,
                          viewManagement.cardinality(), currentView(), node.getId());
                 undecided = 0;
-                viewManagement.clearVote();
                 // Capture result from atomic consensus operation, complete outside lock
                 installResult.set(viewManagement.installCore(won.getElement()));
+                // Not before, or a member that failed to install the view could vote twice in one attempt
+                viewManagement.clearVote();
                 // These votes were on the view that is now installed
                 observations.clear();
                 // Always schedule next view change after successful consensus
@@ -668,7 +670,11 @@ public class View {
             undecided = 0;
             log.info("View consensus failed: {}, attempt: {} required: {} cardinality: {} for: {} on: {}", max, attempt,
                      majority, viewManagement.cardinality(), currentView(), node.getId());
-            viewManagement.voteAgain(mayHaveWon ? max.getElement() : null);
+            // If none can have won, any vote will do. Observers that have shunned different members, and vote for what they
+            // know each time, would never agree. So they vote for the leading ballot, unless it may be that of faulty
+            // observers alone
+            final var supported = max.getCount() > context.getRingCount() - majority;
+            viewManagement.voteAgain(mayHaveWon || supported ? max.getElement() : null);
             if (hasVotesFrom(attempt + 1)) {
                 scheduleViewChange(1); // the others are ahead
             } else if (!isViewChangeScheduledOrOngoing()) {

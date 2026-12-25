@@ -6,6 +6,7 @@
  * This file is part of the Delos Distributed Systems Framework.
  */
 package com.hellblazer.delos.fireflies;
+import com.google.common.collect.Ordering;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -72,7 +73,7 @@ public class ViewManagement {
 
     final            AtomicReference<HexBloom>                     diadem       = new AtomicReference<>();
     /** Those that vote on the next view, see {@link #resetObservers()} */
-    final            Set<Digest>                                   observers    = new ConcurrentSkipListSet<>();
+    private volatile Set<Digest>                                   observers    = Set.of();
     final            AtomicLong                                    observerVersion = new AtomicLong(0);
     final            AtomicReference<HexBloom>                     cachedDiadem = new AtomicReference<>();
     /**
@@ -109,7 +110,7 @@ public class ViewManagement {
     private final    AtomicLong                                    lastShunnedRound = new AtomicLong(0);
     private final    AtomicInteger                                 attempt      = new AtomicInteger(); // of the next vote
     /** The ballot that another member may have installed, for which this one votes next. Null if there is none */
-    private final    AtomicReference<Ballot>                       mayHaveWon   = new AtomicReference<>();
+    private final    AtomicReference<Ballot>                       nextBallot   = new AtomicReference<>();
     private final    Digest                                        bootstrapView;
     private final    DynamicContext<Participant>                   context;
     private final    DigestAlgorithm                               digestAlgo;
@@ -190,13 +191,13 @@ public class ViewManagement {
 
     void clearVote() {
         vote.set(null);
-        mayHaveWon.set(null);
+        nextBallot.set(null);
     }
 
-    /** Give the vote up, and vote in the next attempt. For the ballot, if another member may have installed that one */
+    /** Give the vote up, and vote in the next attempt. For the ballot, or for the changes known here if it is null */
     void voteAgain(Ballot ballot) {
         vote.set(null);
-        mayHaveWon.set(ballot);
+        nextBallot.set(ballot);
     }
 
     /** @return the attempt that the present vote of this member is in, or -1 if it has none */
@@ -368,7 +369,7 @@ public class ViewManagement {
                           joins.size(), view.streamShunned().count(), node.getId());
                 return;
             }
-            final var again = mayHaveWon.get();
+            final var again = nextBallot.get();
             if (again == null && joins.isEmpty() && shunnedCount == 0) {
                 return; // It knows of no change but by the votes of the others, and has none of its own to vote for
             }
@@ -437,9 +438,6 @@ public class ViewManagement {
         log.debug("View change: {}, pending: {} joining: {} leaving: {} local joins: {} leaving: {} on: {}",
                   previousView, pendingJoins.size(), ballot.joining.size(), ballot.leaving.size(), joins.size(),
                   context.offlineCount(), node.getId());
-        attempt.set(0);
-        mayHaveWon.set(null);
-
         ballot.leaving.stream().filter(d -> !node.getId().equals(d)).forEach(view::remove);
 
         final var seedSet = context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
@@ -480,6 +478,7 @@ public class ViewManagement {
         final var installed = HexBloom.construct(context.memberCount(), context.allMembers().map(Participant::getId),
                                                  view.bootstrapView(), params.crowns());
         setDiadem(installed);
+        attempt.set(0);
         // After the view is set, as this makes the note of this member for it. The others ignore a note for another view,
         // and accuse the epoch of the last one they took. This member would not know that epoch, and could not rebut
         view.reset();
@@ -753,8 +752,8 @@ public class ViewManagement {
             // The view change is scheduled AFTER majority acknowledgment to ensure
             // join propagation before ballot creation, preventing ballot divergence
             var observerMembers = observers.stream()
-                                           .map(context::getActiveMember)
-                                           .filter(Objects::nonNull)
+                                           .map(context::getMember)
+                                           .filter(m -> m != null && context.isActive(m))
                                            .toList();
             int majority = (observerMembers.size() / 2) + 1;
             log.info("ViewManagement.join() broadcasting enjoin from: {} to {} observers (majority: {}) on: {}",
@@ -906,7 +905,7 @@ public class ViewManagement {
         }
         // The votes can come before the join they are for. Those that have installed the view do not gossip with this member
         // any more, so it may never hear of the join, and goes by the votes
-        var change = context.offlineCount() > 0 || !joins.isEmpty() || mayHaveWon.get() != null
+        var change = context.offlineCount() > 0 || !joins.isEmpty() || nextBallot.get() != null
         || view.hasMajorityObservations(false);
         // Non-observers with pending changes should also initiate view change
         // They schedule finalizeViewChange() and wait for observations from observers
@@ -1207,9 +1206,16 @@ public class ViewManagement {
     }
 
     /** @return whether so many of the observers are shunned that the rest cannot agree on a view */
-    private boolean tooFewObservers() {
+    private boolean tooFewOf(Set<Digest> observers) {
         var active = observers.stream().filter(context::isActive).count();
         return active < Math.min(observers.size(), view.viewMajority());
+    }
+
+    private Set<Digest> idsOf(Collection<Participant> members) {
+        return members.stream()
+                      .map(Member::getId)
+                      .collect(Collectors.collectingAndThen(Collectors.toCollection(TreeSet::new),
+                                                            Collections::unmodifiableSet));
     }
 
     /**
@@ -1220,19 +1226,13 @@ public class ViewManagement {
      * replaced, as there would never be another view otherwise. Then too the observers follow from the members and
      * those that are shunned, not from the order in which they were, so those that shun the same agree on them.
      */
-    private void resetObservers() {
-        observers.clear();
-        context.bftSubset(diadem.get().compact()).stream().map(Member::getId).forEach(observers::add);
-        if (tooFewObservers()) {
-            observers.clear();
-            context.bftSubset(diadem.get().compact(), context::isActive)
-                   .stream()
-                   .map(Member::getId)
-                   .forEach(observers::add);
+    private synchronized void resetObservers() {
+        var of = idsOf(context.bftSubset(diadem.get().compact()));
+        if (tooFewOf(of)) {
+            of = idsOf(context.bftSubset(diadem.get().compact(), context::isActive));
         }
-        if (observers.isEmpty()) {
-            observers.add(node.getId()); // bootstrap case
-        }
+        observers = of.isEmpty() ? Set.of(node.getId()) // bootstrap case
+                                 : of;
         if (observers.size() > 1 && observers.size() < context.getRingCount()) {
             log.debug("Incomplete observers: {} cardinality: {} view: {} context: {} on: {}", observers.size(),
                       context.cardinality(), currentView(), context.getId(), node.getId());
@@ -1289,6 +1289,11 @@ public class ViewManagement {
     }
 
     record Ballot(Digest view, List<Digest> leaving, List<Digest> joining, int hash) {
+        /** The same for all members */
+        static final Comparator<Ballot> ORDER = Comparator.comparing(Ballot::joining,
+                                                                     Ordering.<Digest>natural().lexicographical())
+                                                          .thenComparing(Ballot::leaving,
+                                                                         Ordering.<Digest>natural().lexicographical());
 
         Ballot(Digest view, List<Digest> leaving, List<Digest> joining, DigestAlgorithm algo) {
             this(view, leaving, joining, Objects.hash(view, joining, leaving));
