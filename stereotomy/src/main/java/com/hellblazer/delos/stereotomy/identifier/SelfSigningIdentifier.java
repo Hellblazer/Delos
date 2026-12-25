@@ -31,7 +31,9 @@ public class SelfSigningIdentifier implements Identifier {
             return false;
         }
         SelfSigningIdentifier other = (SelfSigningIdentifier) obj;
-        return Objects.equals(signature, other.signature);
+        // The sequence number is part of the identifier as it is stored and sent, but signatures are equal without it
+        return Objects.equals(signature, other.signature) && Objects.equals(signature.getSequenceNumber(),
+                                                                            other.signature.getSequenceNumber());
     }
 
     public JohnHancock getSignature() {
@@ -40,7 +42,7 @@ public class SelfSigningIdentifier implements Identifier {
 
     @Override
     public int hashCode() {
-        return Objects.hash(signature);
+        return Objects.hash(signature, signature.getSequenceNumber());
     }
 
     @Override

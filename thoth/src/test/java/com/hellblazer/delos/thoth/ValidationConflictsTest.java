@@ -201,7 +201,7 @@ public class ValidationConflictsTest extends AbstractDhtTest {
                 assertEquals(good, local.getValidations(event.getCoordinates()));
             }
 
-            // Two spellings of one validator that nobody has. They must not hide the others
+            // Two validators that nobody has, which differ only in a sequence number. They must not hide the others
             for (var sequence : List.of(0, 1)) {
                 var invented = new SelfSigningIdentifier(
                 new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[][] { new byte[64] }, ULong.valueOf(sequence)));
@@ -225,7 +225,7 @@ public class ValidationConflictsTest extends AbstractDhtTest {
                                                              .setValidations(validations(event, by, junk))
                                                              .build();
             space.update(conflicts.settle(List.of(again)), local);
-            assertEquals(2, local.getValidations(event.getCoordinates()).size());
+            assertEquals(3, local.getValidations(event.getCoordinates()).size());
             assertEquals(good.get(by), local.getValidations(event.getCoordinates()).get(by));
 
             // and when the log cannot be read, nothing is known not to be in conflict

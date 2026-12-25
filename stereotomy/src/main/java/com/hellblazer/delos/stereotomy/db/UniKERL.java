@@ -635,8 +635,7 @@ abstract public class UniKERL implements DigestKERL {
             return Collections.emptyMap();
         }
 
-        // Anybody can add a validation, so none of them may keep the others from being read. Rows of different bytes can
-        // name the same validator: the sequence number of the signature in a self signing identifier is not compared
+        // Anybody can add a validation, so none of them may keep the others from being read
         var validations = new HashMap<EventCoordinates, JohnHancock>();
         dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
            .from(VALIDATION)
