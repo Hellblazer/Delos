@@ -8,9 +8,7 @@
 package com.hellblazer.delos.delphinius;
 
 import com.hellblazer.delos.delphinius.schema.tables.Edge;
-import org.jooq.Record;
 import org.jooq.*;
-import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,16 +36,10 @@ abstract public class AbstractOracle implements Oracle {
 
     protected static final Edge                   A          = EDGE.as("A");
     protected static final Edge                   B          = EDGE.as("B");
-    protected static final Table<org.jooq.Record> candidates = DSL.table(DSL.name("CANDIDATES"));
     protected static final Field<Long>            cChild     = DSL.field(DSL.name("CANDIDATES", "CHILD"), Long.class);
     protected static final Field<Long>            cParent    = DSL.field(DSL.name("CANDIDATES", "PARENT"), Long.class);
     protected static final Edge                   E          = EDGE.as("E");
     protected static final Logger                 log        = LoggerFactory.getLogger(AbstractOracle.class);
-    protected static final Name                   ROWZ       = DSL.name("ROWZ");
-    protected static final Table<Record>          rowzTable  = DSL.table(ROWZ);
-    protected static final Table<Record>          s1         = rowzTable.as("S1");
-    protected static final Table<Record>          s2         = rowzTable.as("S2");
-    protected static final Table<Record>          s3         = rowzTable.as("S3");
     protected static final Field<Long>            s1Child    = DSL.field(DSL.name("S1", "CHILD"), Long.class);
     protected static final Field<Long>            s1Parent   = DSL.field(DSL.name("S1", "PARENT"), Long.class);
     protected static final Field<Long>            s2Child    = DSL.field(DSL.name("S2", "CHILD"), Long.class);
@@ -320,68 +312,59 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     public static void addEdge(DSLContext context, Long parent, String type, Long child) throws SQLException {
-        try {
-            if (context.fetchExists(context.select(EDGE.ID)
-                                           .from(EDGE)
-                                           .where(EDGE.TYPE.eq(type))
-                                           .and(EDGE.PARENT.eq(parent))
-                                           .and(EDGE.CHILD.eq(child))
-                                           .and(EDGE.TRANSITIVE.isFalse()))) {
-                return;
-            }
-            // EDGE holds the transitive closure, so an edge from the child to the parent is any path between them
-            if (parent.equals(child) || context.fetchExists(context.select(EDGE.ID)
-                                                                   .from(EDGE)
-                                                                   .where(EDGE.TYPE.eq(type))
-                                                                   .and(EDGE.PARENT.eq(child))
-                                                                   .and(EDGE.CHILD.eq(parent)))) {
-                throw new SQLException(String.format("Cycle inserting: %s to: %s", parent, child));
-            }
-
-            context.createTemporaryTable(candidates).column(cParent).column(cChild).execute();
-
-            // Candidates via direct transitive edges
-            context.insertInto(candidates)
-                   .select(context.select(EDGE.PARENT, DSL.val(child))
-                                  .from(EDGE)
-                                  .where(EDGE.CHILD.eq(parent))
-                                  .and(EDGE.TYPE.eq(type))
-                                  .union(context.select(DSL.val(parent), EDGE.CHILD)
-                                                .from(EDGE)
-                                                .where(EDGE.TYPE.eq(DSL.value(type)))
-                                                .and(EDGE.PARENT.eq(DSL.value(child))))
-                                  .union(context.select(A.PARENT, B.CHILD)
-                                                .from(A.crossJoin(B))
-                                                .where(A.CHILD.eq(parent))
-                                                .and(B.PARENT.eq(child))
-                                                .and(A.TYPE.eq(type))
-                                                .and(B.TYPE.eq(type))))
-                   .execute();
-            // Direct edge
-            context.insertInto(EDGE)
-                   .columns(EDGE.TYPE, EDGE.PARENT, EDGE.CHILD, EDGE.TRANSITIVE)
-                   .values(DSL.value(type), DSL.value(parent), DSL.value(child), DSL.value(false))
-                   .execute();
-
-            // Transitive edges
-            context.insertInto(EDGE)
-                   .columns(EDGE.TYPE, EDGE.PARENT, EDGE.CHILD, EDGE.TRANSITIVE)
-                   .select(context.select(DSL.val(type), cParent, cChild, DSL.val(true))
-                                  .from(candidates)
-                                  .whereNotExists(context.select(E.TRANSITIVE)
-                                                         .from(E)
-                                                         .where(E.TYPE.eq(type))
-                                                         .and(E.PARENT.eq(cParent))
-                                                         .and(E.CHILD.eq(cChild))
-                                                         .and(E.TRANSITIVE.isTrue())))
-                   .execute();
-        } finally {
-            try {
-                context.dropTable(candidates).execute();
-            } catch (DataAccessException e) {
-                // ignored
-            }
+        if (context.fetchExists(context.select(EDGE.ID)
+                                       .from(EDGE)
+                                       .where(EDGE.TYPE.eq(type))
+                                       .and(EDGE.PARENT.eq(parent))
+                                       .and(EDGE.CHILD.eq(child))
+                                       .and(EDGE.TRANSITIVE.isFalse()))) {
+            return;
         }
+        // EDGE holds the transitive closure, so an edge from the child to the parent is any path between them
+        if (parent.equals(child) || context.fetchExists(context.select(EDGE.ID)
+                                                               .from(EDGE)
+                                                               .where(EDGE.TYPE.eq(type))
+                                                               .and(EDGE.PARENT.eq(child))
+                                                               .and(EDGE.CHILD.eq(parent)))) {
+            throw new SQLException(String.format("Cycle inserting: %s to: %s", parent, child));
+        }
+
+        // The pairs the new mapping joins by way of others. A query, not a work table: DDL would commit the caller's
+        // transaction, and a name in the schema is the application's to use
+        var candidates = context.select(EDGE.PARENT, DSL.val(child).as(EDGE.CHILD))
+                                .from(EDGE)
+                                .where(EDGE.CHILD.eq(parent))
+                                .and(EDGE.TYPE.eq(type))
+                                .union(context.select(DSL.val(parent).as(EDGE.PARENT), EDGE.CHILD)
+                                              .from(EDGE)
+                                              .where(EDGE.TYPE.eq(DSL.value(type)))
+                                              .and(EDGE.PARENT.eq(DSL.value(child))))
+                                .union(context.select(A.PARENT, B.CHILD)
+                                              .from(A.crossJoin(B))
+                                              .where(A.CHILD.eq(parent))
+                                              .and(B.PARENT.eq(child))
+                                              .and(A.TYPE.eq(type))
+                                              .and(B.TYPE.eq(type)))
+                                .asTable("CANDIDATES");
+
+        // Transitive edges, in an order that does not depend on how the query is executed, as it gives them their ids
+        context.insertInto(EDGE)
+               .columns(EDGE.TYPE, EDGE.PARENT, EDGE.CHILD, EDGE.TRANSITIVE)
+               .select(context.select(DSL.val(type), cParent, cChild, DSL.val(true))
+                              .from(candidates)
+                              .whereNotExists(context.select(E.TRANSITIVE)
+                                                     .from(E)
+                                                     .where(E.TYPE.eq(type))
+                                                     .and(E.PARENT.eq(cParent))
+                                                     .and(E.CHILD.eq(cChild))
+                                                     .and(E.TRANSITIVE.isTrue()))
+                              .orderBy(cParent, cChild))
+               .execute();
+        // Direct edge
+        context.insertInto(EDGE)
+               .columns(EDGE.TYPE, EDGE.PARENT, EDGE.CHILD, EDGE.TRANSITIVE)
+               .values(DSL.value(type), DSL.value(parent), DSL.value(child), DSL.value(false))
+               .execute();
     }
 
     static void delete(DSLContext context, Assertion assertion, long timestamp) throws SQLException {
@@ -431,86 +414,82 @@ abstract public class AbstractOracle implements Oracle {
         context.deleteFrom(SUBJECT).where(SUBJECT.ID.eq(resolved.id())).execute();
     }
 
-    static void deleteEdge(DSLContext c, Long parent, String type, Long child) throws SQLException {
-        c.transaction(ctx -> {
-            var context = DSL.using(ctx);
-            if (context.deleteFrom(EDGE)
-                       .where(EDGE.TRANSITIVE.isFalse())
-                       .and(EDGE.TYPE.eq(type).and(EDGE.PARENT.eq(parent)))
-                       .and(EDGE.CHILD.eq(child))
-                       .execute() == 0) {
-                return; // Does not exist
-            }
+    static void deleteEdge(DSLContext context, Long parent, String type, Long child) throws SQLException {
+        if (context.deleteFrom(EDGE)
+                   .where(EDGE.TRANSITIVE.isFalse())
+                   .and(EDGE.TYPE.eq(type).and(EDGE.PARENT.eq(parent)))
+                   .and(EDGE.CHILD.eq(child))
+                   .execute() == 0) {
+            return; // Does not exist
+        }
 
-            // The ids of subjects, relations and objects overlap, so everything here is limited to the edges of the type
-            context.update(EDGE)
-                   .set(EDGE.MARK, true)
-                   .where(EDGE.ID.in(context.select(EDGE.ID)
-                                            .from(EDGE)
-                                            .join(context.select(EDGE.PARENT, DSL.val(child).as(EDGE.CHILD))
-                                                         .from(EDGE)
-                                                         .where(EDGE.CHILD.eq(parent))
-                                                         .and(EDGE.TYPE.eq(type))
-                                                         .union(
-                                                         context.select(DSL.val(parent), EDGE.CHILD.as(EDGE.CHILD))
-                                                                .from(EDGE)
-                                                                .where(EDGE.PARENT.eq(child))
-                                                                .and(EDGE.TYPE.eq(type)))
+        // The ids of subjects, relations and objects overlap, so everything here is limited to the edges of the type
+        context.update(EDGE)
+               .set(EDGE.MARK, true)
+               .where(EDGE.ID.in(context.select(EDGE.ID)
+                                        .from(EDGE)
+                                        .join(context.select(EDGE.PARENT, DSL.val(child).as(EDGE.CHILD))
+                                                     .from(EDGE)
+                                                     .where(EDGE.CHILD.eq(parent))
+                                                     .and(EDGE.TYPE.eq(type))
+                                                     .union(
+                                                     context.select(DSL.val(parent), EDGE.CHILD.as(EDGE.CHILD))
+                                                            .from(EDGE)
+                                                            .where(EDGE.PARENT.eq(child))
+                                                            .and(EDGE.TYPE.eq(type)))
 
-                                                         .union(context.select(A.PARENT, B.CHILD)
-                                                                       .from(A)
-                                                                       .crossJoin(B)
-                                                                       .where(A.CHILD.eq(parent))
-                                                                       .and(B.PARENT.eq(child))
-                                                                       .and(A.TYPE.eq(type))
-                                                                       .and(B.TYPE.eq(type)))
-                                                         .asTable(suspect))
-                                            .on(sParent.eq(EDGE.PARENT))
-                                            .and(sChild.eq(EDGE.CHILD)))
-                                 .and(EDGE.TYPE.eq(type))
-                                 .and(EDGE.TRANSITIVE.isTrue()))
-                   .execute();
+                                                     .union(context.select(A.PARENT, B.CHILD)
+                                                                   .from(A)
+                                                                   .crossJoin(B)
+                                                                   .where(A.CHILD.eq(parent))
+                                                                   .and(B.PARENT.eq(child))
+                                                                   .and(A.TYPE.eq(type))
+                                                                   .and(B.TYPE.eq(type)))
+                                                     .asTable(suspect))
+                                        .on(sParent.eq(EDGE.PARENT))
+                                        .and(sChild.eq(EDGE.CHILD)))
+                             .and(EDGE.TYPE.eq(type))
+                             .and(EDGE.TRANSITIVE.isTrue()))
+               .execute();
 
-            context.with(ROWZ)
-                   .as(context.select(EDGE.PARENT, EDGE.CHILD)
-                                   .from(EDGE)
-                                   .where(EDGE.MARK.isFalse())
-                                   .and(EDGE.TYPE.eq(type)))
-                   .update(EDGE)
-                   .set(EDGE.MARK, DSL.val(false))
-                   .where(EDGE.ID.in(context.select(EDGE.ID)
-                                            .from(EDGE)
-                                            .innerJoin(s1)
-                                            .on(s1Parent.eq(EDGE.PARENT))
-                                            .innerJoin(s2)
-                                            .on(s1Child.eq(s2Parent))
-                                            .and(s2Child.eq(EDGE.CHILD))))
-                   .and(EDGE.TYPE.eq(type))
-                   .and(EDGE.MARK.isTrue())
-                   .execute();
+        // Keep what the unmarked edges still give by two or three steps
+        var rows = context.select(EDGE.PARENT, EDGE.CHILD)
+                          .from(EDGE)
+                          .where(EDGE.MARK.isFalse())
+                          .and(EDGE.TYPE.eq(type));
+        var s1 = rows.asTable("S1");
+        var s2 = rows.asTable("S2");
+        var s3 = rows.asTable("S3");
 
-            context.with(ROWZ)
-                   .as(context.select(EDGE.PARENT, EDGE.CHILD)
-                                   .from(EDGE)
-                                   .where(EDGE.MARK.isFalse())
-                                   .and(EDGE.TYPE.eq(type)))
-                   .update(EDGE)
-                   .set(EDGE.MARK, DSL.val(false))
-                   .where(EDGE.ID.in(context.select(EDGE.ID)
-                                            .from(EDGE)
-                                            .innerJoin(s1)
-                                            .on(s1Parent.eq(EDGE.PARENT))
-                                            .innerJoin(s2)
-                                            .on(s1Child.eq(s2Parent))
-                                            .innerJoin(s3)
-                                            .on(s2Child.eq(s3Parent))
-                                            .and(s3Child.eq(EDGE.CHILD))))
-                   .and(EDGE.TYPE.eq(type))
-                   .and(EDGE.MARK.isTrue())
-                   .execute();
+        context.update(EDGE)
+               .set(EDGE.MARK, DSL.val(false))
+               .where(EDGE.ID.in(context.select(EDGE.ID)
+                                        .from(EDGE)
+                                        .innerJoin(s1)
+                                        .on(s1Parent.eq(EDGE.PARENT))
+                                        .innerJoin(s2)
+                                        .on(s1Child.eq(s2Parent))
+                                        .and(s2Child.eq(EDGE.CHILD))))
+               .and(EDGE.TYPE.eq(type))
+               .and(EDGE.MARK.isTrue())
+               .execute();
 
-            context.deleteFrom(EDGE).where(EDGE.MARK.isTrue()).execute();
-        });
+        context.update(EDGE)
+               .set(EDGE.MARK, DSL.val(false))
+               .where(EDGE.ID.in(context.select(EDGE.ID)
+                                        .from(EDGE)
+                                        .innerJoin(s1)
+                                        .on(s1Parent.eq(EDGE.PARENT))
+                                        .innerJoin(s2)
+                                        .on(s1Child.eq(s2Parent))
+                                        .innerJoin(s3)
+                                        .on(s2Child.eq(s3Parent))
+                                        .and(s3Child.eq(EDGE.CHILD))))
+               .and(EDGE.TYPE.eq(type))
+               .and(EDGE.MARK.isTrue())
+               .execute();
+
+        context.deleteFrom(EDGE).where(EDGE.MARK.isTrue()).execute();
     }
 
     static SelectJoinStep<Record2<Long, Long>> grants(Long s, DSLContext ctx, Long o) throws SQLException {
