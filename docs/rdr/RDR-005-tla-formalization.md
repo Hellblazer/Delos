@@ -27,7 +27,7 @@ A validator can forget its in-memory state while peers retain its messages. A te
 
 ## Relationship to Prior RDRs
 
-This draft proposes a verification method. It changes no protocol or prior RDR. [ADR-0019](../adr/0019-restart-of-a-stopped-cluster.md) supplies candidate requirements. At the survey revision, ADR-0019 lists owner acceptance as pending. The broader Fireflies work in Delos-d44 remains separate.
+This draft proposes a verification method. It changes no protocol or prior RDR. [ADR-0019](../adr/0019-restart-of-a-stopped-cluster.md) supplies candidate requirements. The [follow-up record at 21528223](https://github.com/Hellblazer/Delos/blob/21528223/docs/adr/0019-restart-of-a-stopped-cluster.md) reports provisional acceptance on 2026-12-25, with review pending. The broader Fireflies work in Delos-d44 remains separate.
 
 ## Context
 
@@ -50,6 +50,7 @@ TLA+ describes permitted state transitions. Its model checker, TLC, explores fin
 - **✅ Verified** (source search, 005-research-1) — The historical rule stops on an empty round after advancement. The consumer does ask again after draining a batch. The repair keeps asking when the applied head matches the block it offered. *Source: [307bdaf6 and its parent 06834cf1](https://github.com/Hellblazer/Delos/commit/307bdaf6), MissedBlocks.next and nothingFound.*
 - **✅ Verified** (spike, 005-research-2) — TLC found a fair execution that fetches block 1, receives an empty response, then sees the holder of block 2 return. The old rule stays at 1 forever. Changing only Resume eliminates this violation in the bounded model. *Source: [pilot results and replay commands](../../formal/recovery/README.md).*
 - **✅ Verified** (spike, 005-research-3) — The repaired model reaches the empty-round path. Removing weak fairness of successful fetches permits indefinite starvation even after the holder returns. *Source: [state dump](../../formal/recovery/evidence/Repaired.states.txt) and [control trace](../../formal/recovery/evidence/Unfair.log.txt).*
+- **✅ Verified** (source search, 005-research-4) — The survey baseline already uses a later rule. Fetching continues until a new view begins beyond the fetched blocks. With only fetched blocks, the pilot cannot distinguish this rule from the first repair. Delos-p11h tracks the handoff and full-stop cases. *Source: [MissedBlocks at 0149f59e](https://github.com/Hellblazer/Delos/blob/0149f59e/choam/src/main/java/com/hellblazer/delos/choam/support/MissedBlocks.java), viewOf and foundTo.*
 
 ## Proposed Solution
 
