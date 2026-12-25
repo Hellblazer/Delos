@@ -67,7 +67,7 @@ More than f members without their log cannot be seated. If the seated ones are t
 
 A cluster that is stopped seconds after its genesis, when only one or two members hold the genesis block, does not resume. It has to start again with empty stores (Delos-wwke).
 
-A member that is more than two epochs behind the others takes no part in consensus until the next view, since closed epochs are not served (Delos-3x6h).
+A member that is `Config.epochsHeld` epochs (5 unless set otherwise) or more behind the others may take no part in consensus until the next view, since epochs that were dropped are not served (see ADR-0014).
 
 ### Invariants a change must not break
 

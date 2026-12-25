@@ -307,15 +307,16 @@ public class Creator {
         if (epochDone.get()) {
             return ByteString.EMPTY;
         }
-        Unit timingUnit = lastTiming.poll();
-        if (timingUnit == null) {
-            log.trace("No timing unit: {} on: {}", level, conf.logLabel());
-            return ByteString.EMPTY;
-        }
         // in a rare case there can be timing units from previous epochs left on
-        // lastTiming channel. the purpose of this loop is to drain and ignore them.
-        while (timingUnit != null) {
-            final int e = epoch.get();
+        // lastTiming channel. the purpose of this loop is to drain and ignore them. Those of later epochs, which a member
+        // that is behind can have ordered before it gets there, are left for then: the others may need its share
+        final int e = epoch.get();
+        for (var timing = lastTiming.iterator(); timing.hasNext(); ) {
+            final var timingUnit = timing.next();
+            if (timingUnit.epoch() > e) {
+                continue;
+            }
+            timing.remove();
             if (timingUnit.epoch() == e) {
                 epochDone.set(true);
                 log.trace("Finished, last epoch timing unit: {} level: {} on: {}", timingUnit, level, conf.logLabel());
@@ -336,8 +337,8 @@ public class Creator {
             }
 
             log.trace("Ignored timing unit from epoch: {} current: {} on: {}", timingUnit.epoch(), e, conf.logLabel());
-            timingUnit = lastTiming.poll();
         }
+        log.trace("No timing unit: {} on: {}", level, conf.logLabel());
         return ByteString.EMPTY;
     }
 
@@ -454,6 +455,11 @@ public class Creator {
             log.trace("Changing epoch from: {} to: {} using: {} on: {}", epoch.get(), unit.epoch(), unit,
                       conf.logLabel());
             newEpoch(unit.epoch(), unit.data(), e);
+        }
+        if (unit.epoch() != epoch.get()) {
+            // It is given to this again once this has got to its epoch. A share it has is not one of the current epoch
+            log.trace("Unit: {} from a later epoch, current epoch: {} on: {}", unit, epoch.get(), conf.logLabel());
+            return;
         }
 
         // If this is a finishing unit try to extract threshold signature share from it.

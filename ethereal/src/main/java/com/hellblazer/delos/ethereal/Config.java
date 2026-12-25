@@ -70,6 +70,10 @@ import java.util.Objects;
  * @param gossipMaxBackoffMs Maximum backoff delay in milliseconds for gossip retry (1000-30000ms, default 5000ms)
  * @param consumerThreadCount Number of threads for parallel unit consumption (1-32, default min(4, cores-1))
  * @param replayCacheSize Size of replay protection caches for signatures (1-1000000, default 10000)
+ * @param epochsHeld      Number of epochs a member holds, the newest included, before it drops the oldest (2-100,
+ *                        default 5). A member which is further behind than that cannot catch up with this consensus, so
+ *                        it is to be the same for all members. The units of an epoch, with their data, are in memory as
+ *                        long as it is held: with full batches of 2 MB and four members about 70 MB each.
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,
@@ -77,7 +81,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      double fpr, long unitTimeoutMillis, long timeoutCheckIntervalMillis,
                      long shutdownDrainTimeoutMillis, long parentFailureRetryTimeoutMillis,
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
-                     long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize) {
+                     long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize, int epochsHeld) {
 
     /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
     @Deprecated
@@ -156,6 +160,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private long                   gossipMaxBackoffMs           = 5000L;  // Default 5000ms
         private int                    consumerThreadCount          = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
         private int                    replayCacheSize              = 10_000; // Default 10,000 entries
+        private int                    epochsHeld                   = 5;
         private WeakThresholdKey       wtk;
 
         public Builder() {
@@ -220,10 +225,14 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException(
                     "replayCacheSize must be between 1 and 1,000,000: " + replayCacheSize);
             }
+            if (epochsHeld < 2 || epochsHeld > 100) {
+                throw new IllegalArgumentException("epochsHeld must be between 2 and 100: " + epochsHeld);
+            }
             return new Config(label, nProc, epochLength, pid, signer, digestAlgorithm, numberOfEpochs, key, bias, fpr,
                               unitTimeoutMillis, timeoutCheckIntervalMillis, shutdownDrainTimeoutMillis,
                               parentFailureRetryTimeoutMillis, consumerErrorHandler, gossipRetryLimit,
-                              gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize);
+                              gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize,
+                              epochsHeld);
         }
 
         @Override
@@ -259,6 +268,15 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
 
         public Builder setEpochLength(int epochLength) {
             this.epochLength = epochLength;
+            return this;
+        }
+
+        public int getEpochsHeld() {
+            return epochsHeld;
+        }
+
+        public Builder setEpochsHeld(int epochsHeld) {
+            this.epochsHeld = epochsHeld;
             return this;
         }
 

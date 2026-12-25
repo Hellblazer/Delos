@@ -55,6 +55,16 @@ final class EpochOrder {
         this.deliver = deliver;
     }
 
+    /** The epoch whose rounds are handed on: the first which is not wholly ordered here */
+    synchronized int epoch() {
+        return epoch;
+    }
+
+    /** Whether this hands on nothing more */
+    synchronized boolean isHalted() {
+        return halted;
+    }
+
     /** The epoch is closed: its dag takes no further unit, so no further round of it will come */
     void closed(int closed) {
         if (!halt(closed)) {
