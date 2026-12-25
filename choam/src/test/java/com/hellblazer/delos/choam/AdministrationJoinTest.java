@@ -50,6 +50,7 @@ import static org.mockito.Mockito.*;
 public class AdministrationJoinTest {
     private static final DigestAlgorithm ALGO = DigestAlgorithm.DEFAULT;
 
+    private final ViewStateHolder views = new ViewStateHolder(null);
     private final Map<Member, List<SettableFuture<Empty>>> asked = new ConcurrentHashMap<>();
 
     /** A member that is slow to answer is asked again, and then answers both times. That is one member. */
@@ -87,6 +88,13 @@ public class AdministrationJoinTest {
             assertEquals(2, before, "asked again after it had answered");
             await(slow, 3);
             assertTrue(control.isJoinOngoing(), "until the next view begins");
+
+            // The view has begun, and the join of the one after it as well before this one was looked at again
+            views.setNextViewId(ALGO.digest("the view after"));
+            Thread.sleep(1_000);
+            before = asked.get(slow.getFirst()).size();
+            Thread.sleep(12_000); // longer than it waits for answers, and then until it asks again
+            assertEquals(before, asked.get(slow.getFirst()).size(), "asked for a view that has begun");
         } finally {
             control.endJoin();
         }
@@ -110,7 +118,6 @@ public class AdministrationJoinTest {
                                                                   .setRestorer(
                                                                   Parameters.RuntimeParameters.NOOP_RESTORER)
                                                                   .build());
-        var views = new ViewStateHolder(null);
         views.setNextViewId(ALGO.getLast());
         views.setNext(new NextView(ViewMember.newBuilder().setId(members.getFirst().getId().toDigeste()).build(), null));
         @SuppressWarnings("unchecked")

@@ -681,6 +681,7 @@ public class CHOAM implements ConsensusEngine {
             // ignore
         }
         session.cancelAll();
+        controlState.endJoin();
         final var c = committeeState.getCommittee();
         if (c != null) {
             try {

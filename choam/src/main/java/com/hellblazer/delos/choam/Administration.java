@@ -197,7 +197,7 @@ abstract class Administration implements Committee {
     }
 
     private void join(View view, SignedViewMember svm, Joining joining, Duration delay) {
-        if (!choam.controlState().isJoinOngoing()) {
+        if (hasEnded(svm)) {
             joining.scheduler.shutdown();
             return;
         }
@@ -206,7 +206,7 @@ abstract class Administration implements Committee {
         } catch (RuntimeException e) {
             log.warn("Failed join attempt, view: {} on: {}", viewId, choam.params().member().getId(), e);
         }
-        if (!choam.controlState().isJoinOngoing()) {
+        if (hasEnded(svm)) {
             joining.scheduler.shutdown();
             return;
         }
@@ -225,6 +225,13 @@ abstract class Administration implements Committee {
         joining.scheduler.schedule(() -> join(view, svm, then,
                                               doubled.compareTo(MAX_JOIN_DELAY) > 0 ? MAX_JOIN_DELAY : doubled),
                                    pause.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    /** The view that the member joins with this key has begun, and perhaps the join of the one after it. Or it has stopped */
+    private boolean hasEnded(SignedViewMember svm) {
+        return !choam.controlState().isJoinOngoing() || !choam.viewStateHolder()
+                                                              .getNextViewId()
+                                                              .equals(Digest.from(svm.getVm().getView()));
     }
 
     private void join(View view, Collection<Member> members, AtomicInteger joined, SignedViewMember svm) {

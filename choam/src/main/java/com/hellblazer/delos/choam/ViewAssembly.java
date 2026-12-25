@@ -70,6 +70,7 @@ public class ViewAssembly {
     private final        Map<Digest, Map<Digest, SignedViewMember>> relayed = new HashMap<>();
     private volatile     Vue                           selected;
     private              boolean                       voted;
+    private              long                          number; // of the last proposal of this member
 
     public ViewAssembly(Digest nextViewId, ViewContext vc, Consumer<Assemblies> publisher,
                         CompletableFuture<Vue> onConsensus) {
@@ -149,18 +150,19 @@ public class ViewAssembly {
                 log.debug("Adding views: {} from: {} on: {}",
                           svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
                           Digest.from(svs.getViews().getMember()), params().member().getId());
-                viewProposals.put(Digest.from(svs.getViews().getMember()), svs.getViews());
+                viewProposals.merge(Digest.from(svs.getViews().getMember()), svs.getViews(),
+                                    (held, v) -> v.getNumber() > held.getNumber() ? v : held);
             } else {
                 log.warn("Invalid views: {} from: {} on: {}",
                          svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
                          Digest.from(svs.getViews().getMember()), params().member().getId());
             }
         });
-        if (viewProposals.size() >= params().majority()) {
+        if (viewProposals.size() >= majority()) {
             transitions.proposed();
         } else {
             log.trace("Incomplete view proposals: {} is less than majority: {} views: {} on: {}", viewProposals.size(),
-                      params().majority(), viewProposals.keySet().stream().sorted().toList(),
+                      majority(), viewProposals.keySet().stream().sorted().toList(),
                       params().member().getId());
         }
     }
@@ -249,7 +251,8 @@ public class ViewAssembly {
         var mid = params().member().getId();
         if (selected == null) {
             var views = views();
-            if (!views.equals(viewProposals.get(mid))) {
+            var ordered = viewProposals.get(mid);
+            if (ordered == null || !views.equals(ordered.toBuilder().clearNumber().build())) {
                 propose(views);
             }
             return;
@@ -328,7 +331,15 @@ public class ViewAssembly {
         return Dag.validate((int) view.getCommitteeList().stream().distinct().count());
     }
 
-    private void propose(Views views) {
+    /** Those of this committee. The membership that a member knows can be another, and the choice must not depend on it */
+    private int majority() {
+        return Committee.quorumOf(view.roster().size());
+    }
+
+    private void propose(Views known) {
+        var ordered = viewProposals.get(params().member().getId());
+        number = Math.max(number, ordered == null ? 0 : ordered.getNumber()) + 1;
+        var views = known.toBuilder().setNumber(number).build();
         log.debug("Proposing for: {} views: {} on: {}", nextViewId,
                   views.getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
                   params().member().getId());
@@ -386,7 +397,7 @@ public class ViewAssembly {
         viewProposals.values()
                      .forEach(v -> candidates.addAll(
                      v.getViewsList().stream().filter(ViewAssembly::isCommittee).collect(Collectors.toSet())));
-        var majority = params().majority();
+        var majority = majority();
         var majorities = candidates.entrySet()
                                    .stream()
                                    .filter(e -> e.getCount() >= majority)
@@ -480,7 +491,7 @@ public class ViewAssembly {
 
         @Override
         public void convened() {
-            if (viewProposals.size() == params().context().getRingCount()) {
+            if (viewProposals.size() == view.roster().size()) {
                 transitions.proposed();
             } else {
                 countdown.set(2);

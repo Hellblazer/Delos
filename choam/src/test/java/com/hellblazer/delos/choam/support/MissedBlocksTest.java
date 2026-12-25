@@ -196,7 +196,7 @@ public class MissedBlocksTest {
 
     /** The member that has the last block may start long after the others, which are given one of them before */
     @Test
-    public void aResumedNodeAsksUntilABlockComesAnotherWay() {
+    public void aResumedNodeAsksUntilAViewBeginsThatWasNotFound() {
         chain.userBlocks(1);
         missed.resume();
         take();
@@ -212,8 +212,13 @@ public class MissedBlocksTest {
             asked.incrementAndGet();
             return Blocks.getDefaultInstance();
         };
-        head.set(chain.userBlocks(1).getLastBlock()); // as consensus makes it
+        // A member can have it from the records of another, which has no quorum to make more
+        head.set(chain.userBlocks(1).getLastBlock());
         assertNull(missed.next());
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(head.get().height())), "it has stopped");
+
+        head.set(chain.viewChange().getLastBlock());
+        asked.set(0);
         assertTrue(Utils.waitForCondition(10_000, 5, () -> asked.get() > 0));
         assertFalse(Utils.waitForCondition(1_000, 5, () -> missed.cameUpEmpty(head.get().height())), "asks still");
         assertEquals(0, otherChain.get());

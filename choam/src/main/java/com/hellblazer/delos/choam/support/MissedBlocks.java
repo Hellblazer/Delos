@@ -74,7 +74,9 @@ public class MissedBlocks {
     private       int                                       emptyRounds; // since the head was at the height missing
     private       ScheduledFuture<?>                        retry;
     private       int                                       window = MAX_WINDOW;
-    private       boolean                                   resuming; // until a block comes that was not found here
+    private       ULong                                     resuming; // the height of the view that is to be passed, or null
+    private       ULong                                     foundTo; // the height of the last block found
+    private       boolean                                   told; // that the members are on another chain
     private       Digest                                    apartFrom;
     private final Set<Digest>                               apart  = new HashSet<>(); // see adopt(Terminal, Blocks)
 
@@ -119,10 +121,13 @@ public class MissedBlocks {
     /**
      * This node goes on from its store. The members can have stopped at different blocks, and start at different times, so
      * the one that has the next block may be the last to start. As long as too few are at the same block to make another,
-     * nothing tells this node that it is behind. So ask until there is a block that was not found here.
+     * nothing tells this node that it is behind. So ask until there is a new view that was not found here. A block that is
+     * no new view does not do: it may come from the records of a member, without a quorum to make the next.
      */
     public synchronized void resume() {
-        resuming = true;
+        if (head.get().height() != null) {
+            resuming = viewOf(head.get());
+        }
         ask();
     }
 
@@ -239,8 +244,15 @@ public class MissedBlocks {
                 }
             }
             found.add(block);
+            foundTo = block.height();
             last = block;
         }
+    }
+
+    /** The height of the view that the block after this one is of */
+    private static ULong viewOf(HashedCertifiedBlock block) {
+        return block.block.hasGenesis() || block.block.hasReconfigure() ? block.height() : ULong.valueOf(
+        block.block.getHeader().getLastReconfig());
     }
 
     private void apart(HashedCertifiedBlock head, Digest member) {
@@ -249,7 +261,8 @@ public class MissedBlocks {
             apartFrom = head.hash;
         }
         apart.add(member);
-        if (apart.size() == members.get().toleranceLevel() + 1) {
+        if (!told && apart.size() > members.get().toleranceLevel()) {
+            told = true;
             log.error("The members: {} are on another chain than block: {} height: {} on: {}", apart, head.hash,
                       head.height(), params.member().getId());
             otherChain.run();
@@ -265,8 +278,11 @@ public class MissedBlocks {
         }
         if (height.compareTo(missing) > 0) {
             log.info("Went on from: {} to: {} on: {}", missing, height, params.member().getId());
-            if (!resuming || !head.get().hash.equals(offered)) {
-                resuming = false;
+            if (resuming != null && viewOf(head.get()).compareTo(resuming) > 0 && (foundTo == null
+            || viewOf(head.get()).compareTo(foundTo) > 0)) {
+                resuming = null;
+            }
+            if (resuming == null) {
                 missing = null;
                 return;
             }

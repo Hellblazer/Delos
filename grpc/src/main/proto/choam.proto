@@ -134,6 +134,8 @@ message Views {
   crypto.Digeste member = 1;
   crypto.Digeste vid = 2;
   repeated View views = 3;
+  /* Of the proposals of a member the one with the highest number counts. Anyone can send an older one again */
+  uint64 number = 4;
 }
 
 message View {

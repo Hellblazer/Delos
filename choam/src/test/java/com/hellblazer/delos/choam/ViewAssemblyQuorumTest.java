@@ -56,6 +56,7 @@ public class ViewAssemblyQuorumTest {
     private final Digest                      diadem     = DigestAlgorithm.DEFAULT.getOrigin().prefix("view");
     private final Digest                      nextViewId = DigestAlgorithm.DEFAULT.getOrigin().prefix("next view");
     private final Map<SigningMember, KeyPair> keys       = new LinkedHashMap<>();
+    private       long                        proposals; // that each member has made
     private final AtomicBoolean               completed  = new AtomicBoolean();
     private final List<Assemblies>            offered    = new ArrayList<>(); // to consensus, by this member
     private       List<SigningMember>         members;
@@ -226,6 +227,24 @@ public class ViewAssemblyQuorumTest {
         assertFalse(selected.isDone(), "every member votes at the same point, when an epoch begins");
         epochs(assembly, 1);
         assertEquals(diadem.prefix("other"), selected.join().diadem());
+    }
+
+    /** Any member can put the proposal another has signed in a unit of its own, also one that is no longer meant */
+    @Test
+    public void anOlderProposalDoesNotTakeThePlaceOfANewerOne() {
+        var one = List.of(view(diadem));
+        var held = new PendingViews(ImmutablePendingViews.EMPTY.add(diadem, context));
+        var selected = new CompletableFuture<ViewAssembly.Vue>();
+
+        var assembly = assembly(() -> held, selected, List.of(one, one, List.of(), List.of()));
+        epochs(assembly, 5);
+        assertFalse(selected.isDone(), "two of four");
+        var third = List.copyOf(keys.keySet()).get(2); // one of the two that proposed none
+        propose(assembly, third, one, 2);
+        propose(assembly, third, List.of(), 1);
+        epochs(assembly, 1);
+
+        assertEquals(diadem, selected.join().diadem());
     }
 
     /** What the last units of an epoch carry can be lost, so it is offered until it has been ordered */
@@ -452,17 +471,28 @@ public class ViewAssemblyQuorumTest {
     private void propose(ViewAssembly assembly, List<List<View>> proposed) {
         var views = Assemblies.newBuilder();
         var i = 0;
+        proposals++;
         for (var m : keys.keySet()) {
-            var proposal = Views.newBuilder()
-                                .setMember(m.getId().toDigeste())
-                                .setVid(nextViewId.toDigeste())
-                                .addAllViews(proposed.get(i++))
-                                .build();
-            views.addViews(SignedViews.newBuilder()
-                                      .setViews(proposal)
-                                      .setSignature(signer(m).sign(proposal.toByteString()).toSig()));
+            views.addViews(signed(m, proposed.get(i++), proposals));
         }
         assembly.assemble(List.of(views.build()));
+    }
+
+    private void propose(ViewAssembly assembly, SigningMember member, List<View> proposed, long number) {
+        assembly.assemble(List.of(Assemblies.newBuilder().addViews(signed(member, proposed, number)).build()));
+    }
+
+    private SignedViews signed(SigningMember member, List<View> proposed, long number) {
+        var proposal = Views.newBuilder()
+                            .setMember(member.getId().toDigeste())
+                            .setVid(nextViewId.toDigeste())
+                            .addAllViews(proposed)
+                            .setNumber(number)
+                            .build();
+        return SignedViews.newBuilder()
+                          .setViews(proposal)
+                          .setSignature(signer(member).sign(proposal.toByteString()).toSig())
+                          .build();
     }
 
     /** The member's join, passed on by as many members of the current committee as it takes */
