@@ -8,7 +8,7 @@ Accepted by the owner on 2026-12-25: a group names its founders before it starts
 
 The first block of a chain, the genesis, has no committee before it that could certify it. Until now the members of the current view formed it, when no member reported a chain. Views change while a group starts. Each member can then see other founders than the next one does, and so a group could form more than one genesis, each complete and certified. Its members would split into two chains for good.
 
-The views cannot settle this. Two members can install different successors of one Fireflies view, and nobody needs to be faulty for that. The old founders would have to agree on the new ones at each change, which is a consensus before there is one. So the founders have to be known without any view.
+The views cannot settle this, as they are not a consensus on who the founders are. The old founders would have to agree on the new ones at each change, which is a consensus before there is one. So the founders have to be known without any view.
 
 KERI has the same problem and solves it by its inception event: the identifier of a group is the digest of the event that names its members. This does the same.
 
