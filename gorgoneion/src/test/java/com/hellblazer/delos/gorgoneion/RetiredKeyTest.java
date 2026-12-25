@@ -39,10 +39,13 @@ import org.mockito.Mockito;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -228,6 +231,44 @@ public class RetiredKeyTest {
             assertEquals(Status.Code.UNAVAILABLE, refused.getStatus().getCode());
             answers.set(true);
             assertNotNull(admissions.register(credentials, TIMEOUT));
+        }
+    }
+
+    /** A faulty member can see to it that its log has no majority. It must not keep out whom the others signed for */
+    @Test
+    public void aSignerThatCannotBeReadDoesNotHoldBackTheOthers() throws Exception {
+        class NoAnswer extends RuntimeException implements Unanswered {
+        }
+        var silent = new AtomicReference<Identifier>();
+        UnaryOperator<KERL> view = kerl -> {
+            var mocked = mock(KERL.class, delegatesTo(kerl));
+            doAnswer(invocation -> {
+                if (invocation.getArgument(0).equals(silent.get())) {
+                    throw new NoAnswer();
+                }
+                return kerl.getKeyState((Identifier) invocation.getArgument(0));
+            }).when(mocked).getKeyState(any(Identifier.class));
+            return mocked;
+        };
+        try (var harness = new GorgoneionHarness(4, 12, view)) {
+            var validator = new CredentialValidator(harness.context, harness.parameters,
+                                                    harness.members.getFirst().getId());
+            var majority = validator.getRequiredMajority();
+            assertTrue(majority > 1);
+            var data = ByteString.copyFromUtf8("a nonce");
+            var expected = harness.members.stream().map(m -> m.getId()).collect(Collectors.toSet());
+            var signatures = harness.members.stream()
+                                            .map(m -> signature(m, m.getIdentifier().getSigner().sign(data).toSig()))
+                                            .toList();
+            silent.set(harness.members.getFirst().getIdentifier().getIdentifier());
+
+            assertEquals(3, validator.countValidSignatures(signatures, expected, data));
+            // the one that is not read could complete the majority
+            assertThrows(NoAnswer.class,
+                         () -> validator.countValidSignatures(signatures.subList(0, majority), expected, data));
+            // it could not, however often it is there
+            assertEquals(0, validator.countValidSignatures(Collections.nCopies(majority, signatures.getFirst()), expected,
+                                                           data));
         }
     }
 

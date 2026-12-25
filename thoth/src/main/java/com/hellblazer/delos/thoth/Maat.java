@@ -17,6 +17,7 @@ import com.hellblazer.delos.stereotomy.DelegatedKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.KeyState;
+import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
@@ -198,7 +199,17 @@ public class Maat extends DelegatedKERL {
 
         Map<EventCoordinates, JohnHancock> validations = delegate.getValidations(event.getCoordinates());
         validations.entrySet().forEach(e -> {
-            KeyEvent ev = validators.getKeyEvent(e.getKey());
+            KeyEvent ev;
+            try {
+                ev = validators.getKeyEvent(e.getKey());
+            } catch (RuntimeException failure) {
+                if (!(failure instanceof Unanswered)) {
+                    throw failure;
+                }
+                // one that cannot be read does not count, and does not keep the others from counting
+                log.warn("Cannot read validator: {} of: {}", e.getKey(), event.getCoordinates(), failure);
+                return;
+            }
             if (!(ev instanceof EstablishmentEvent signer)) {
                 // unknown, or not an event with keys: anybody may name one as the validator
                 return;
