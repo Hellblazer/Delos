@@ -199,6 +199,8 @@ public class StoredChain {
             if (state != null) {
                 if (replaces) {
                     requireBlocks(checkpoint, last);
+                } else {
+                    warnOfMissing(checkpoint, last);
                 }
                 log.info("Executing the chain from checkpoint: {} height: {} on: {}", checkpoint.hash,
                          checkpoint.height(), member);
@@ -210,6 +212,8 @@ public class StoredChain {
         if (genesis.hash.equals(last.hash) || store.containsBlock(ULong.valueOf(1))) {
             if (replaces) {
                 requireBlocks(genesis, last);
+            } else {
+                warnOfMissing(genesis, last);
             }
             log.info("Executing the chain from genesis: {} on: {}", genesis.hash, member);
             processor.genesis(genesis.hash, genesis.block.getGenesis().getInitializeList());
@@ -225,13 +229,30 @@ public class StoredChain {
         if (!start.block.hasGenesis() && !start.block.hasReconfigure()) {
             required(ULong.valueOf(start.block.getHeader().getLastReconfig()), "view");
         }
+        var missing = firstMissing(start, last);
+        if (missing != null) {
+            throw failure(
+            "the state cannot be gone on with, and the chain cannot be executed again: the block at height: %s is missing",
+            missing);
+        }
+    }
+
+    /** A join that was cut short leaves such a gap. The member starts below it, and gets the rest from the others */
+    private void warnOfMissing(HashedCertifiedBlock start, HashedCertifiedBlock last) {
+        var missing = firstMissing(start, last);
+        if (missing != null) {
+            log.warn("The block at height: {} is missing, the last stored is at: {}. Starting below the gap on: {}",
+                     missing, last.height(), member);
+        }
+    }
+
+    private ULong firstMissing(HashedCertifiedBlock start, HashedCertifiedBlock last) {
         for (var height = start.height().add(1); height.compareTo(last.height()) <= 0; height = height.add(1)) {
             if (!store.containsBlock(height)) {
-                throw failure(
-                "the state cannot be gone on with, and the chain cannot be executed again: the block at height: %s is missing",
-                height);
+                return height;
             }
         }
+        return null;
     }
 
     private HashedCertifiedBlock required(ULong height, String role) {
