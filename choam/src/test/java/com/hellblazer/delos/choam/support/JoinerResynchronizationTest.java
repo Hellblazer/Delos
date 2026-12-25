@@ -755,7 +755,8 @@ public class JoinerResynchronizationTest {
                                           () -> chain.getLastBlock().height().equals(joiner.currentHeight())),
                    () -> "members: " + chain.getLastBlock().height() + " joiner: " + joiner.logState());
         assertFalse(joinerFailed.isDone());
-        assertEquals(applied.stream().distinct().sorted().toList(), applied, "each block is applied once, in order");
+        var executed = List.copyOf(applied); // the last one can still be on its way
+        assertEquals(executed.stream().distinct().sorted().toList(), executed, "each block is applied once, in order");
     }
 
     /** Blocks of one height that claim a view made just below it, whose committee cannot be known yet */

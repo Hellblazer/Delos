@@ -102,8 +102,11 @@ public class ChainCertifier {
     }
 
     /** Ask no more, and store nothing more */
-    public synchronized void cancel() {
+    public void cancel() {
         certified.cancel(true);
+        synchronized (this) {
+            // A reply being stored when this was cancelled has now been stored, and no more will be
+        }
     }
 
     /** Find the blocks that are not certified. Each view change is certified by the committee before it. */
@@ -190,10 +193,23 @@ public class ChainCertifier {
                                                 .build());
     }
 
-    private synchronized boolean adopt(Optional<Blocks> reply) {
-        if (certified.isDone()) {
-            return false;
+    private boolean adopt(Optional<Blocks> reply) {
+        synchronized (this) {
+            if (certified.isDone()) {
+                return false;
+            }
+            store(reply);
+            if (!lacking.isEmpty()) {
+                return true;
+            }
         }
+        log.info("Certified the chain to: {} height: {} on: {}", anchor.hash, anchor.height(), params.member().getId());
+        // What depends on this runs here and takes the locks of its own, so none may be held
+        certified.complete(null);
+        return false;
+    }
+
+    private void store(Optional<Blocks> reply) {
         reply.ifPresent(blocks -> blocks.getBlocksList().stream().map(this::hashed).forEach(block -> {
             var uncertified = lacking.get(block.height());
             if (uncertified != null && uncertified.block.hash.equals(block.hash) && uncertified.isCertified(block)) {
@@ -202,16 +218,9 @@ public class ChainCertifier {
                 attempts.set(0);
             }
         }));
-        if (lacking.isEmpty()) {
-            log.info("Certified the chain to: {} height: {} on: {}", anchor.hash, anchor.height(),
-                     params.member().getId());
-            certified.complete(null);
-            return false;
-        }
-        return true;
     }
 
-    private synchronized void retry() {
+    private void retry() {
         if (certified.isDone()) {
             return;
         }

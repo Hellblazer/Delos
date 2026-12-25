@@ -28,8 +28,8 @@ import java.util.Set;
  * <p>
  * There is one if a member shows a genesis block that more members have certified than can be faulty, or if more members
  * than can be faulty report the same one. The certifications do not verify any more when the founders have left, or have
- * new keys. Any other report can be made up by the member it comes from, and says nothing. A member that joins judges a
- * genesis block by the same count.
+ * new keys. Any other report can be made up by the member it comes from, and says nothing. A member that joins asks for
+ * more: that many must report the same genesis block, and its certifications must verify if there is no checkpoint yet.
  *
  * @author hal.hildebrand
  */
