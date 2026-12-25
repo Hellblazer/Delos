@@ -5,6 +5,12 @@ on:
     branches-ignore:
       - beads-sync
       - '**.beads'
+    # Nothing here is compiled or tested by these jobs. Not all of docs: a test reads docs/API_REFERENCE.md
+    paths-ignore:
+      - 'docs/adr/**'
+      - 'docs/rdr/**'
+      - 'docs/tla-recovery/**'
+      - 'formal/**'
 
 jobs:
   compile:
