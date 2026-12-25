@@ -11,6 +11,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.Util;
 import org.apache.commons.math3.random.BitsStreamGenerator;
+import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.function.Function;
@@ -77,6 +78,9 @@ public interface Context<T extends Member> {
             }
         }
         if (most > 0 && pByz * bias < 1.0) {
+            LoggerFactory.getLogger(Context.class)
+                         .debug("{} members with pByz: {} have at most: {} rings, for a higher chance of failure than: {}",
+                                cardinality, pByz, bias * most + 1, epsilon);
             return most;
         }
         throw new IllegalArgumentException(

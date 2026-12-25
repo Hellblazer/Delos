@@ -162,11 +162,15 @@ class FirefliesWitnessAdapterTest {
     }
 
     // ===== Context Creation Tests =====
-    // Note: DynamicContextImpl calculates ring count probabilistically via minMajority(),
-    // so the actual majority may differ from the expected threshold. These tests verify
-    // that the bias is correctly computed. Full threshold mapping requires either:
-    // 1. A StaticContext with explicit ring count, or
-    // 2. A custom DynamicContext subclass that supports explicit ring count
+    @Test
+    void createContext_hasTheWitnessesAndThreshold() {
+        for (var expected : new int[][] { { 4, 3 }, { 5, 3 }, { 5, 4 }, { 5, 5 }, { 7, 5 }, { 10, 7 }, { 11, 10 }, { 13, 9 } }) {
+            var context = adapter.createContext(DigestAlgorithm.DEFAULT.getOrigin(), expected[0], expected[1], 0.2);
+
+            assertThat((int) context.getRingCount()).isEqualTo(expected[0]);
+            assertThat(context.majority()).isEqualTo(expected[1]);
+        }
+    }
 
     @Test
     void createContext_setsCorrectBias() {

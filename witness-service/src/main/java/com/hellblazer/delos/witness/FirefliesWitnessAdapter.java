@@ -394,7 +394,8 @@ public class FirefliesWitnessAdapter {
             log.info("Creating Fireflies context for KERI: witnesses={}, threshold={}, bias={}, pByz={}",
                      witnessCount, threshold, bias, pByz);
 
-            var context = new DynamicContextImpl<T>(contextId, witnessCount, pByz, bias);
+            var context = new DynamicContextImpl<T>(contextId, witnessCount, pByz, bias, Context.DEFAULT_EPSILON,
+                                                    witnessCount); // each event has that many witnesses
 
             // Verify configuration
             int actualMajority = context.majority();
