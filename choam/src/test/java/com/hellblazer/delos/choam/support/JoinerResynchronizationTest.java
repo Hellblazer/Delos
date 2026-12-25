@@ -325,6 +325,29 @@ public class JoinerResynchronizationTest {
         assertReachesTheHead(stale);
     }
 
+    /** A reply without room for all leaves out the last ones, so the order says which those are */
+    @Test
+    public void servesBlocksInTheOrderAskedFor() {
+        checkpoint();
+        produce(3);
+        var last = chain.getLastBlock();
+        var head = last.height();
+        start(last);
+        assertTrue(Utils.waitForCondition(20_000, 10, () -> head.equals(joiner.currentHeight())), joiner.logState());
+        for (boolean lowestFirst : new boolean[] { true, false }) {
+            var reply = joiner.fetchBlocks(BlockReplication.newBuilder()
+                                                           .setBlocksBff(new BloomFilter.ULongBloomFilter(1L, 1, 0.1)
+                                                                         .toBff())
+                                                           .setFrom(head.longValue())
+                                                           .setTo(head.longValue() - 2)
+                                                           .setLowestFirst(lowestFirst)
+                                                           .build());
+            assertEquals(3, reply.getBlocksCount());
+            assertEquals(lowestFirst ? head.longValue() - 2 : head.longValue(),
+                         reply.getBlocks(0).getBlock().getHeader().getHeight());
+        }
+    }
+
     /** Another joining node would count such a block as held by this one, and take the others for all there are */
     @Test
     public void servesNoBlocksBeforeItHasAppliedAny() {

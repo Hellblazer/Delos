@@ -11,6 +11,7 @@ import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import org.h2.mvstore.MVStore;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
@@ -262,6 +263,28 @@ public class MVBlockStoreTest {
         store.fetchBlocks(NONE, blocks, 100, ULong.valueOf(100), ULong.valueOf(1), false);
         assertTrue(blocks.getBlocksCount() > 1);
         assertTrue(blocks.build().getSerializedSize() < 4 * 1024 * 1024);
+    }
+
+    @Test
+    public void aReplyWithTheViewChainStopsAtItsSizeLimit() {
+        var padding = Certification.newBuilder()
+                                   .setSignature(Sig.newBuilder()
+                                                    .addSignatures(ByteString.copyFrom(new byte[1024 * 1024])));
+        for (int height = 1; height <= 6; height++) {
+            var block = Block.newBuilder()
+                             .setHeader(Header.newBuilder().setHeight(height).setLastReconfig(height - 1))
+                             .setReconfigure(Reconfigure.getDefaultInstance())
+                             .build();
+            store.put(new HashedCertifiedBlock(digestAlgorithm, CertifiedBlock.newBuilder()
+                                                                              .setBlock(block)
+                                                                              .addCertifications(padding)
+                                                                              .build()));
+        }
+
+        var blocks = Blocks.newBuilder();
+        store.fetchViewChain(NONE, blocks, 100, ULong.valueOf(6), ULong.valueOf(1));
+        assertEquals(List.of(6L, 5L),
+                     blocks.getBlocksList().stream().map(b -> b.getBlock().getHeader().getHeight()).toList());
     }
 
     private static final BloomFilter<ULong> NONE = new BloomFilter.ULongBloomFilter(0, 1, 0.1);
