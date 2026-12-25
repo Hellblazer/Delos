@@ -66,7 +66,7 @@ public class FailedCommitTest {
                      () -> state.getExecutor().endBlock(ULong.valueOf(1), DIGEST.getLast()));
         assertThrows(IllegalStateException.class,
                      () -> state.getExecutor().beginBlock(ULong.valueOf(2), DIGEST.getOrigin()));
-        assertEquals(ULong.valueOf(0), state.getCurrentBlock().height());
+        assertNull(state.getCurrentBlock(), "the block did not end");
     }
 
     /** What is on disk may be a part of the block, so the chain is executed again */
