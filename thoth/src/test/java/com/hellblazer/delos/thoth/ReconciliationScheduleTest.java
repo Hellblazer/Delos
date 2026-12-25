@@ -177,10 +177,13 @@ public class ReconciliationScheduleTest {
         }
     }
 
-    /** Each of the others is asked in its turn, and only about what it holds too, as it is answered */
+    /**
+     * Each of the others is asked in its turn, about all that the one that asks is to hold. The one that answers may be
+     * a former holder, and the only one to have it
+     */
     @Test
     @SuppressWarnings("unchecked")
-    public void eachOfTheOthersIsAskedInTurnAboutWhatBothHold() throws Exception {
+    public void eachOfTheOthersIsAskedInTurnAboutWhatTheAskerHolds() throws Exception {
         var view = view(10);
         var me = view.members().getFirst();
         var others = view.members().size() - 1;
@@ -224,18 +227,17 @@ public class ReconciliationScheduleTest {
 
         var peer = rounds.getFirst().peer();
         reconciliation.reconcile(Holdings.getDefaultInstance(), peer.getId());
-        var differs = 0;
+        var former = 0;
         for (int i = 0; i < 500; i++) {
             var placement = DigestAlgorithm.DEFAULT.digest("identifier " + i);
             var holders = view.context().bftSubset(placement);
-            var both = holders.contains(me) && holders.contains(peer);
-            assertEquals(both, rounds.getFirst().wanted().test(placement));
-            assertEquals(both, answered.get().test(placement));
-            if (holders.contains(me) && !both) {
-                differs++;
+            assertEquals(holders.contains(me), rounds.getFirst().wanted().test(placement));
+            assertEquals(holders.contains(peer), answered.get().test(placement));
+            if (holders.contains(peer) && !holders.contains(me)) {
+                former++;
             }
         }
-        assertTrue(differs > 0, "the peer holds all that this member does");
+        assertTrue(former > 0, "this member holds all that the peer does");
     }
 
     /** Whatever is answered, or goes wrong, the next request is of a bounded size and goes on */

@@ -48,11 +48,12 @@ import java.util.stream.Collectors;
  * and client-side (driving periodic reconciliation with peers).
  * <p>
  * A member holds an identifier if it is in the BFT subset of the digest of the identifier. Every period it asks one
- * other member, each in turn, for what it lacks of one stretch of the identifiers that both hold, so that the one asked
- * can answer for all of the stretch. Where the next request to that member starts is kept for it.
+ * other member, each in turn, for what it lacks of one stretch of the identifiers that it holds. The one asked answers
+ * with what it has stored, whether or not it still holds those: when a change of the view replaces all the holders of an
+ * identifier, only the former ones have it. Where the next request to that member starts is kept for it.
  * <p>
- * A member's turn comes every n - 1 periods, n the size of the context. Say that a member holds H events together with
- * another, of I identifiers stored, and is answered with D bytes: it goes once through them in about
+ * A member's turn comes every n - 1 periods, n the size of the context. Say that a member holds H events, of I
+ * identifiers stored, and is answered with D bytes: it goes once through them in about
  * max(H / {@link KerlSpace#PAGE_EVENTS}, I / {@link KerlSpace#PAGE_IDENTIFIERS}) + D / {@link KerlSpace#MAX_REPLY_BYTES}
  * of that member's turns.
  * <p>
@@ -140,7 +141,7 @@ class DhtReconciliationService implements Reconciliation {
         }
         try {
             reconcileLog.trace("Reconcile from: {} on: {}", from, member.getId());
-            var update = kerlSpace.reconcile(holdings, heldWith(requester));
+            var update = kerlSpace.reconcile(holdings, heldBy(requester));
             if (update.getEventsCount() > 0) {
                 reconcileLog.trace("Reconcile for: {} count: {} on: {}", from, update.getEventsCount(), member.getId());
                 dhtMetrics.recordReconciliationEventsSent(update.getEventsCount());
@@ -245,7 +246,7 @@ class DhtReconciliationService implements Reconciliation {
     private void pull(ReconciliationService link, Member peer) {
         var holdings = kerlSpace.populate(Entropy.nextBitsStreamLong(),
                                           cursors.getOrDefault(peer.getId(), Position.getDefaultInstance()),
-                                          heldWith(peer), fpr);
+                                          heldBy(member), fpr);
         // past this stretch unless an answer says where in it to go on: nothing keeps the requests where they are
         cursors.put(peer.getId(), KerlSpace.next(holdings, Update.getDefaultInstance(), digestAlgorithm));
         var update = link.reconcile(holdings);
@@ -266,20 +267,20 @@ class DhtReconciliationService implements Reconciliation {
     // ─── Helpers ────────────────────────────────────────────────────────────
 
     /**
-     * @return whether this member and the other both hold the identifier placed by a digest
+     * What a request asks about is up to the one that asks alone. The other may hold an identifier no longer: when a
+     * change of the view replaces all of its holders, only the former ones can hand it on.
+     *
+     * @return whether the member is to hold the identifier placed by a digest
      */
-    private Predicate<Digest> heldWith(Member other) {
-        return placement -> {
-            var holders = context.bftSubset(placement);
-            return holders.contains(member) && holders.contains(other);
-        };
+    private Predicate<Digest> heldBy(Member holder) {
+        return placement -> context.bftSubset(placement).contains(holder);
     }
 
     /**
      * What a peer sends is not to be trusted
      */
     private void take(List<KeyEventWithAttachmentAndValidations_> events, Digest from) {
-        Predicate<Digest> mine = placement -> context.bftSubset(placement).contains(member);
+        var mine = heldBy(member);
         var wanted = events.stream().filter(item -> {
             try {
                 var identifier = ProtobufEventFactory.from(item.getEvent()).getIdentifier();
