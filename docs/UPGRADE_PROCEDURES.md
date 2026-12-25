@@ -533,6 +533,12 @@ State: NOT acceptable
 └─────────────┘
 ```
 
+**All members of a group change over together.** Besides the header of a block, these are decided differently than in earlier builds, so members of both kinds would disagree:
+
+- which members a context selects for a digest, and so the seats of committees and the holders of keys in the DHTs (ADR-0017)
+- the digest of a key event, so key logs stored by earlier builds are not valid (ADR-0018)
+- the bytes that votes in Ethereal sign, and the quorum in committees of five members and more (ADR-0015)
+
 **Forming a new chain needs one build on every founder.** The header of every block names the hash of the whole body and of the kind of body it is, so the certifications cover both. Earlier builds put another hash there. This matters in three cases:
 
 - *A chain that an earlier build made* cannot go on with this one. This build refuses its blocks. Start a new chain, with this build and an empty block store on every member. A member that keeps its old store holds on to the genesis block in it, and does not join the new chain.

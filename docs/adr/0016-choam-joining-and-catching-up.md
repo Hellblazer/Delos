@@ -1,0 +1,149 @@
+# ADR-0016: Joining a CHOAM chain and catching up
+
+## Status
+
+Implemented; not yet accepted by the owner. Two points below were decided by the owner on 2026-12-23 (PR 119 decisions 2 and 4). They are marked where they appear.
+
+## Context
+
+A CHOAM chain is a linear log of blocks. Each block is certified by the committee of its view, and the certifications sign the header of the block. A node that starts with no state has to find the chain, establish which blocks the members hold, check every certification back to genesis, and only then apply anything. A node that has state and has missed blocks has to get them from the members.
+
+Gossip is not enough for either. Members gossip a block for a bounded number of rounds, and a full pending queue refuses blocks, so a missed block does not come again by itself. Gossip can also carry forged blocks at any height. A joining node has no committee to check them against when it first hears them, so it cannot tell a forged block from a genuine one, or a genuine block that is long past from the head.
+
+This ADR records how the code handles four things: what the header of a block commits to, how a node without state joins, how a running node fetches what it missed, and when a genesis block is formed. Sources are `choam/src/main` and the tests named below.
+
+## Decision
+
+### What the header of a block commits to
+
+A block is identified by the digest of all of its bytes, its hash. The header names the body in a field called `bodyHash`. That field is the digest of the whole block with its header cleared, so it covers the field number of the body as well as the body's bytes. The kind of body is therefore part of what is certified.
+
+Certifications sign the bytes of the header only (`Committee.validate` passes `block.getHeader()` to the verifier). The check that the body is the one the header names is made separately, by `HashedBlock.hasOwnBody`. It requires that a body is set and that its hash equals `bodyHash`. The acceptance paths reach this check or compare whole block hashes: gossip (`CHOAM.hasOwnBody`), `Committee.validate`, and the join, which compares the block hashes the members vote on.
+
+The reason for the change is that the bytes of one kind of body can parse as another. An `Executions` body parses as a `Checkpoint`, and a `Reconfigure` as an `Assemble`. Before the change, the header named only the digest of the body's bytes, so a faulty member could take a certified block, re-type its body, and have it accepted under the same header. Unknown fields are covered as well: an unknown field in a block changes the hash, and an unknown field in a header fails the signature check.
+
+Genesis blocks follow the same rule. The `initialize` transactions and the `foundation` of a `Genesis` body are inside the body, so they are inside `bodyHash`. A genesis block is accepted only if its certifications come from the committee of its initial view, checked by `Committee.validateRegeneration`.
+
+Block hashes of blocks created before this change do not change, since they are the hashes of their own bytes. What changes is the `bodyHash` in every header created after it.
+
+### How a node without state joins
+
+A node with no state enters RECOVERING when `CombinerFSM` finds a block heard by gossip. `CHOAM.recover` requires that the node has no head (`requireRecoverable`), starts a `JoinAttempt`, and records the heard block in `lastHeard`. The join then runs in four steps.
+
+1. Election of the anchor (`AnchorElection`). After one gossip duration, the node asks a sample of members (`bftSubset` of a random point, without itself) for their latest checkpoint, with a request for height `ULong.MAX`. Each answer carries the genesis block, the latest checkpoint and its view, when the member has them. `Votes` counts them. A genesis is elected when more than `t` answers name it, where `t` is the tolerance level of the context. A checkpoint is elected when more than `t` answers name it or the block before it, since a checkpoint names its predecessor by hash. A checkpoint offered with a view that its header does not name is not counted. If some answer carries a checkpoint and none is elected, the vote is taken again, up to 10 attempts (`MAX_ATTEMPTS`). The owner's PR 119 decision 4 (2026-12-23) asked for more than `f` matching votes for the checkpoint and its view; the code's threshold is more than `t`, the tolerance level, which is the same number of faults.
+
+2. Climbing above the checkpoint (`AnchorElection.climb`). From the elected checkpoint, the node asks members for the blocks in the window of 100 heights above it (`WINDOW`), with a Bloom filter that holds nothing, and their latest checkpoint in the same round. A block counts as held when more than `t` members hold it. The anchor is the highest block held that way. If the highest is the top of the window, the climb starts again from it. If more than `t` members have a checkpoint above the anchor, the members have moved on and the vote is taken again. The node asks the same window again until at least `2t + 1` members have answered, for up to 10 rounds (`MAX_ROUNDS`). After that it elects the anchor if more than `t` members answered, and fails otherwise.
+
+3. Synchronizing (`Bootstrapper`). From the anchor, the node samples members again for their state at the anchor height. It resolves the genesis by the same more-than-`t` rule, elects the checkpoint, fetches the blocks between the checkpoint and the anchor, and fetches the view chain from the checkpoint's view down to genesis. Retry limits are 5 attempts for the anchor and the view chain, and 10 for sampling. A node with a stored genesis block takes that genesis as the chain and refuses any other.
+
+4. Certification (`ChainCertifier`). Before anything is applied, every block from the checkpoint (or from height 1, without one) to the anchor is checked against the committee of its view. Genesis is checked with `validateRegeneration`. Each later block is checked with `validate`, and a reconfiguration changes the committee for the blocks after it. The view chain is checked from each view to the one before it, down to genesis. Blocks without enough certifications are asked for from the members, in ranges of up to 99 heights. A certification is kept only for the same block hash. After 5 rounds in which no member adds one, the join fails. Genesis is elected by votes and every later block is linked to it by hash, so no block is applied on the word of one member. This is the certification of the view chain down to a known genesis that PR 119 decision 4 asked for before a release.
+
+When a join fails, `CHOAM.resynchronize` discards what the attempt stored above the applied head, keeps only the newest block heard, and returns the node to RECOVERING. When the number of attempts reaches `maxSyncAttempts` (default 10), the node fails: `onFailure` is completed and it stops. This is the owner's decision of 2026-12-23 (PR 119, decision 2), which keeps the rule that a failed bootstrap stops the node.
+
+A heard block that is later than the anchor is queued as a pending block. It is applied only after synchronizing and certification. A node never joins from a block it has only heard of.
+
+### Forming a genesis
+
+A genesis is formed only when no member reports a chain. `CombinerFSM.synchronizationFailed` forms one only when `generateGenesis` is set and the context holds at least as many members as it has rings. Then `CHOAM.membersAllowAGenesis` asks every other member for its genesis at height 0. If a genesis is reported, none is formed. Otherwise the formation is allowed when at least `quorumOf(n) - 1` other members answered. Silence is not an answer. A node that is refused, or gets too few answers, waits for a block and asks again after the synchronization wait.
+
+When the formation is allowed, `GenesisFormation` starts `GenesisAssembly`. Each founder builds its genesis from the genesis data its runtime supplies (`Parameters.genesisData`), and signs it with its identity key. A genesis is published only when every founder of the formation view has certified it (`witnesses.size() < nextAssembly.size()` blocks publication). A founder whose own block differs refuses the certification and logs that it certifies another genesis. The genesis data is deterministic: `BlockBuilders.toGenesisData` derives each signature from the nonce, the content and the index, and `Mutator.resourcesFrom` writes a fixed entry time.
+
+### How a running node fetches the blocks it missed
+
+A node with state can miss blocks: a block dropped by gossip, or one refused by a full queue. `CHOAM.handleStallDetected` asks the `MissedBlocks` component to fetch them when the node has an applied head. A joining node that is short of a block does the same from `failUnlessAdvanced`, and it does not fail the join until the members asked have had a chance to answer (`cameUpEmpty`).
+
+`MissedBlocks` asks a random sample of members, without itself, for the blocks from the head plus the window, down to the head plus one. The window starts at 100. It is halved after an empty round, and doubled after a reply that is taken. Rounds back off from the gossip duration up to 10 seconds. There is no new message type: the request is the existing `fetchBlocks`.
+
+A reply is taken only if its first block follows the head by height and by previous hash, has its own body, and is certified by the committee at hand. Later blocks in the reply need only follow each other and have their own body. The consumer validates each block with the committee of the view it is then in. Found blocks are kept in their own queue, not in the pending queue, which others can fill, and they are not stored before they are applied. A block the consumer refuses is dropped with the rest of its reply, and the members are asked again after 500 ms. The consumer remembers a refused block by its whole content and not by its block hash, because a copy without its certifications has the same block hash as the certified one.
+
+A member answers `fetchBlocks` and `fetchViewChain` only when it has applied a head of its own. A joining node that has stored blocks but applied none does not serve them to others.
+
+### Limits an operator needs
+
+A member answers a block request with at most 100 blocks, the `max` that `CHOAM.fetchBlocks` passes to the store. A running node asks for 100 heights per request, and the joiner's election also asks for 100 heights per round.
+
+A node with state catches up by `MissedBlocks` only from blocks that members still keep. Members keep the blocks since their last checkpoint but one (`BlockDispatcher`, through `BlockStore.gcFrom`), which is 10 to 20 blocks at the default `checkpointBlockDelta` of 10. A node further behind than that does not catch up by this path.
+
+The default gossip duration is one second. The election waits at least one gossip duration per round.
+
+## Consequences
+
+### Positive
+
+A joiner builds its state only from blocks that more than `t` members hold, and certifies them down to genesis before it applies them. A faulty member cannot make a joiner apply a block of its choosing. A running node that missed blocks catches up without a restart, and it never overwrites its own state with a checkpoint.
+
+The header certifies the kind of body, so a re-typed body fails the same check on every path. Genesis is covered by that check, so it needs no separate rule.
+
+### Negative
+
+A joiner needs more than `t` members that hold the chain, and it waits while the chain grows. A joiner that does not join within the attempt limit stops, and an operator has to start it again.
+
+### Invariants a change must not break
+
+1. A block's `bodyHash` is the digest of the whole block without its header, and `hasOwnBody` refuses a block with no body. Reverting `HashedBlock.java` to its parent makes these tests fail: `JoinFromCheckpointTest.headerNamesTheKindOfTheBody`, `JoinFromCheckpointTest.aBlockHasABody`, `JoinFromCheckpointTest.aBlockHasNothingButItsHeaderAndBody`, `BlockGossipTest.dropsABlockOfAnotherKind`, `JoinerResynchronizationTest.aRunningNodeRefusesABlockOfAnotherKind`, and `JoinerResynchronizationTest.aRunningNodeRefusesABlockWithAnUnknownField`.
+2. A genesis block whose body is re-typed is refused. `JoinFromCheckpointTest.initialViewMadeOfAGenesisBodyIsRefused` pins the case where the bytes of a genesis body are offered as a reconfiguration. `JoinerResynchronizationTest.joinsDespiteBlocksOfAnotherKind` and `joinsDespiteUnknownFieldsInHeaders` pass with or without the change, because the join already compares whole-block hashes. They guard against regressions only.
+3. A joiner takes its anchor only from a block that more than `t` members hold. `JoinFromCheckpointTest.ignoresFabricatedAnchorChain` fails when one holder is enough. `JoinerResynchronizationTest.joinsAtTheHeadWhenAForgedLowBlockIsGossiped` covers a forged low block.
+4. Every block a joiner replays is certified by the committee of its view. `ChainCertifier.check` covers each height from the checkpoint, or from genesis, to the anchor. `JoinFromCheckpointTest.asksAnotherMemberForMissingCertifications`, `asksMembersForCertificationsOfTheAnchor`, `asksMembersForCertificationsOfGenesis` and `JoinerResynchronizationTest.oneMemberThatStripsCertificationsDoesNotStopTheJoiner` cover the fetching of certifications.
+5. A node with state does not synchronize over its state. `requireRecoverable` throws, and `JoinFromCheckpointTest.stallOfLiveMemberIsNotReportedAsRecovered` covers it. `aStalledNodeWithStateIsNotSynchronizedAgain` covers that a stall starts no recovery.
+6. A block found by `MissedBlocks` advances the head and is validated before it is applied. `JoinerResynchronizationTest.aRunningNodeGetsTheBlocksItMissed`, `aRunningNodeAsksUntilItGetsTheBlocksItMissed` and `aRunningNodeGetsTheCertifiedCopyOfABlockItRefused` cover it, and `choam/src/test/java/com/hellblazer/delos/choam/support/MissedBlocksTest.java` covers the window and the refusals.
+7. A node that has applied no head serves no blocks. `JoinerResynchronizationTest.servesNoBlocksBeforeItHasAppliedAny` fails when the guard in `CHOAM.fetchBlocks` is removed.
+8. A forged flood does not stop a joiner. `JoinerResynchronizationTest.aFloodOfForgedBlocksDoesNotStopTheJoiner`, `appliesMoreBlocksThanTheQueueHolds` and `aFloodAtOneHeightDoesNotStopTheJoiner` cover it.
+9. A genesis is published only when every founder certifies the same block. `GenesisAssemblyTest.everyFounderPublishesTheSame` passes for equal founders, and `foundersWithOtherDataPublishNone` and `foundersOfTwoBuildsPublishNone` fail if founders with differing data or builds publish. `FoundersTest.genesisTransactionsDependOnTheirContentOnly` covers the determinism of the genesis data.
+10. A node forms no genesis after a bootstrap that was abandoned. `CombinerFSMResynchronizationTest.neverFormsGenesisAfterAnAbandonedBootstrap` covers it, and `formsGenesisWhenNoChainHasBeenSeen` covers the case in which one is formed. Both replace `membersAllowAGenesis` with a mock.
+
+### Upgrade effect
+
+The `bodyHash` change is not compatible with earlier builds on an existing chain. Every block created after it has a different `bodyHash`. Builds from `main` never compare a body with the header's hash, so they accept blocks of this build and cannot refuse a re-typed body. `docs/UPGRADE_PROCEDURES.md` says that a chain made by an earlier build cannot go on with this build. A new chain starts from an empty block store on every member, and every founder runs the same build with the same genesis data. Members of earlier builds that are not founders must be upgraded too, since they accept blocks they should refuse.
+
+The join and catch-up changes do not change any block or certification format. Whether a joiner of this build can join a chain of earlier members was not tested. `CHOAM.formerGossipHash` still answers for earlier builds, and it now serves no upgrade path that was tested (inferred from the code).
+
+## Alternatives considered
+
+Taking the anchor from the first block heard by gossip. Rejected. Gossip carries no author and no certification that a joiner can check, so the first block can be forged or long past. `AnchorElection` takes nothing from gossip except the fact that a chain exists.
+
+Joining from the latest checkpoint that members report, with no climb. Rejected for a chain that grows during the join. The climb is kept and bounded: at most 100 heights per round and 10 rounds. An earlier climb that repeated without a bound starved a joiner on a busy chain in the test harness.
+
+Putting fetched blocks in the pending queue. Rejected. Forged blocks can fill the queue and keep a genuine block out, so found blocks have their own queue.
+
+Sharing the pending queue by sender. Rejected. Gossiped blocks name no author, so one sender's blocks cannot be kept apart from another's.
+
+Letting a node with state synchronize from a checkpoint. Rejected. Synchronizing overwrites the state, so a node with state would lose what it applied.
+
+Hashing only the initial view as the genesis body hash. Rejected and removed. That form did not cover `initialize`, so the transactions of a genesis could be swapped under valid certifications. Its tests were dropped with it, since no chain needs an upgrade path (the owner's statement). The whole-block hash replaces it.
+
+A separate header field for the kind of body. Rejected. It is a protocol change for something the body hash can cover without one: the hash already includes the field number of the body.
+
+Forming a genesis when members are silent. Rejected. A quiet chain makes few blocks, so silence is not evidence that there is no chain. A genesis is formed only after a quorum has answered and none reports one.
+
+Re-selecting the seat of a member that has no consensus key. Considered and deferred. The owner accepted the rule as built on 2026-12-23, and re-selection is a separate design. See ADR-0017.
+
+## References
+
+- `choam/src/main/java/com/hellblazer/delos/choam/support/AnchorElection.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/support/Votes.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/support/JoinAttempt.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/support/Bootstrapper.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/support/ChainCertifier.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/support/MissedBlocks.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/support/HashedBlock.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/support/CombinerFSM.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/Committee.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/GenesisAssembly.java`
+- `choam/src/main/java/com/hellblazer/delos/choam/support/BlockBuilders.java`
+- `sql-state/src/main/java/com/hellblazer/delos/state/Mutator.java`
+- Tests under `choam/src/test/java/com/hellblazer/delos/choam/`: `support/JoinerResynchronizationTest.java`, `JoinFromCheckpointTest.java`, `BlockGossipTest.java`, `GenesisAssemblyTest.java`, `FoundersTest.java`, `support/MissedBlocksTest.java`, `support/CombinerFSMResynchronizationTest.java`
+- Commits on this branch: `4a754d83` (refuse a block whose body is not the one its header names), `5e7d65e5` (the header's body hash covers the kind of body), `28484795` (upgrade notes for the body hash), `a9c213d2` (a running node fetches the blocks it missed), `d70bd23a` (join from what the members hold), `62d61f4d` (count only members that hold the chain when electing), `02887dc4` (one faulty member cannot stop a join), `fdc5d2f9` (join while the chain grows and under a flood), `58aba876` (ask again when an attempt fails, and sample every ring), `af2669ed` (a malformed checkpoint does not stop the election).
+- `docs/UPGRADE_PROCEDURES.md`, section on forming a new chain.
+- ADR-0004 (consensus design) and ADR-0017 (member selection).
+
+## Measurements
+
+These figures come from the design and review notes for this work, made on the conditions named. They are test-harness figures, not production figures, and they were not all rerun for this ADR.
+
+A joiner joined a chain in which a block was made every 10 ms and gossiped every 5 ms. `JoinerResynchronizationTest.joinsWhileTheChainGrows` and `joinsWhileTheChainGrowsAndIsCollected` pass with this, and both fail when the climb is restored to its earlier unbounded form.
+
+A flood of 2000 forged blocks from one member did not stop a joiner (`aFloodOfForgedBlocksDoesNotStopTheJoiner`).
+
+Reverting `HashedBlock.java` to its parent made six of the tests named in invariant 1 fail, and the joins-despite tests passed both ways.
+
+The choam module suite was run on the branch at `a9c213d2`: 929 tests ran, and one failed, `VersionCompatibilityMetadataTest.testVersionRollback`. Repeated 10 times, that test failed 1 time with the change and 2 times without it.
