@@ -355,7 +355,13 @@ A gossiped block tells a joining node only that there is a chain. The joiner can
 from it, nor stores it, nor offers it to others. It asks the members for their latest checkpoint and then for the blocks
 they hold above it, and joins from the highest that more members hold than can be faulty. If too few answer to tell
 whether there is a higher one, it asks again, and gives the attempt up rather than join on the word of members that could
-all be faulty. A member that lags, or stays silent, can make the joiner start from a lower block, never from a false one.
+all be faulty. If more members than can be faulty have a later checkpoint than the block found, it takes the vote again,
+since the blocks above that one may have been collected. A node that has applied no block yet answers such requests with
+none. A member that lags, or stays silent, can make the joiner start from a lower block, never from a false one. The
+joiner then depends on gossip for the blocks above, as every member does for blocks it has missed.
+
+Blocks heard while joining wait in a queue of `maxPendingBlocks`. Anyone can fill it with made-up blocks of a view to
+come. A full queue gives up its highest block for a lower one, so those do not displace the blocks needed next.
 
 The blocks from the checkpoint up to the block joined from are linked by hash and then certified, each by the committee
 of its view, before the checkpoint is restored. A certification a member left out is asked of the others. A block nobody

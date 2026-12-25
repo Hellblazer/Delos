@@ -40,6 +40,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * member 0 receives.
  */
 public class HostileMessageTest {
+    private static final int TOO_HIGH = 4 << 16;
+
     private static final DigestAlgorithm ALGO = DigestAlgorithm.DEFAULT;
 
     private final Set<Digest>         failed = new HashSet<>();
@@ -117,10 +119,12 @@ public class HostileMessageTest {
     @Test
     public void aCrownOfTheWrongSizeIsRefusedAndTheMessageGoesOn() {
         var good = dealing(2, "good");
-        for (int size : new int[] { 0, 3, 4, 5, 100 }) {
-            var heights = new int[size];
+        for (int size : new int[] { 0, 3, 4, 5, 100, TOO_HIGH }) {
+            var heights = new int[size == TOO_HIGH ? 4 : size];
             Arrays.fill(heights, -1);
-            if (size == 4) {
+            if (size == TOO_HIGH) {
+                heights[3] = 1 << 16; // which the id of a parent has no room for
+            } else if (size == 4) {
                 heights[3] = -2;
             }
             var crown = new Crown(heights, ALGO.getOrigin());
