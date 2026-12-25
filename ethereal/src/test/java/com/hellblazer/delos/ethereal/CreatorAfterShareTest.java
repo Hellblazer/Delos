@@ -101,6 +101,23 @@ public class CreatorAfterShareTest {
         assertEquals(IntStream.rangeClosed(0, CAP).boxed().toList(), sent.stream().map(Unit::level).toList());
     }
 
+    /**
+     * A member that is behind can order the epoch from the units of the others before it makes its own at the last level.
+     * No share counts at that level, where a unit is still one that is ordered, so its only one must not go there
+     */
+    @Test
+    public void doesNotPutItsShareWhereItDoesNotCount() {
+        run(LAST + 5, LAST, null);
+
+        var shares = sent.stream().filter(u -> u.level() >= LAST && !u.data().isEmpty()).toList();
+        assertEquals(List.of(LAST + 1), shares.stream().map(Unit::level).toList());
+
+        // and it knows that it has sent it when it starts again
+        var own = List.copyOf(sent);
+        creator(null).restore(own);
+        assertEquals(own, sent);
+    }
+
     /** The others can need the units after a late share as much as those after an early one */
     @Test
     public void goesOnAsLongAfterALateShare() {

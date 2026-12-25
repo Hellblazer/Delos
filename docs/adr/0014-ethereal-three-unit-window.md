@@ -48,7 +48,7 @@ So a member that lags by fewer epochs than that can get all it lacks from the ot
 
 A member can get units of an epoch before it makes units of that epoch itself. Its `Creator` ignores them then, and is given them again when it gets there (`Ethereal.insert`, `giveAgain`).
 
-Once its share of the end of `e` is published (`Creator.epochDone`), a member keeps making units of `e` for up to `Creator.LEVELS_PAST_SHARE = 64` levels past the unit with the share. The count starts at the share because a member can order `e` long after `lastLevel()`, and the others need its units after that as well. These units carry no data. A member still ordering `e` needs a quorum of parents to publish its own share, and this is how it gets them.
+The share goes in a unit above `lastLevel()`, as no share at that level counts: a member that orders `e` before it makes its own unit there leaves that one empty. Once its share of the end of `e` is published (`Creator.epochDone`), a member keeps making units of `e` for up to `Creator.LEVELS_PAST_SHARE = 64` levels past the unit with the share. The count starts at the share because a member can order `e` long after `lastLevel()`, and the others need its units after that as well. These units carry no data. A member still ordering `e` needs a quorum of parents to publish its own share, and this is how it gets them.
 
 A member which has left `e` has a round that follows the height that f+1 members have reached in the DAG (`Adder.follow`). A single member therefore moves the round at most one step past the honest members.
 

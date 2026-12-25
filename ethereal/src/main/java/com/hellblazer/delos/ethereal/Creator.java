@@ -175,10 +175,10 @@ public class Creator {
         updateCandidates(last);
         ByteString proof = null;
         for (var u : own) {
-            if (u.epoch() != e || u.level() < conf.lastLevel() || u.data().isEmpty()) {
+            if (u.epoch() != e || u.level() <= conf.lastLevel() || u.data().isEmpty()) {
                 continue;
             }
-            // from the last level on, the only data a unit has is the one share of its epoch
+            // past the last level, the only data a unit has is the one share of its epoch
             if (!epochDone.getAndSet(true)) {
                 shareLevel = u.level();
             }
@@ -305,6 +305,11 @@ public class Creator {
                 return ds.getData();
             }
             log.trace("No datasource for timing unit: {} on: {}", level, conf.logLabel());
+            return ByteString.EMPTY;
+        }
+        if (level == conf.lastLevel()) {
+            // A member that is behind can have ordered the epoch by now. But a unit of this level is still ordered itself,
+            // and no share in one counts, so its share waits for the next
             return ByteString.EMPTY;
         }
         // One share per epoch. The rounds past the last level, which this member's later units help to decide, each leave
