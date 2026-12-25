@@ -16,16 +16,22 @@ import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.RoundScheduler;
+import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.membership.impl.SigningMemberImpl;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.utils.Utils;
+import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
 import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import static org.mockito.Mockito.*;
 
@@ -39,25 +45,16 @@ public class CombinerFSMTimerTest {
     private final RoundScheduler scheduler = new RoundScheduler("test", 1);
     private final CHOAM          choam     = mock(CHOAM.class, RETURNS_DEEP_STUBS);
     private       Combine.Transitions transitions;
+    private       SigningMember       member;
 
     @BeforeEach
     public void setUp() throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
-        var member = new ControlledIdentifierMember(new StereotomyImpl(new MemKeyStore(),
-                                                                       new MemKERL(DigestAlgorithm.DEFAULT),
-                                                                       entropy).newIdentifier());
-        var params = Parameters.newBuilder()
-                               .setSynchronizationCycles(ROUNDS)
-                               .setRegenerationCycles(ROUNDS)
-                               .build(RuntimeParameters.newBuilder()
-                                                       .setContext(new StaticContext<Member>(
-                                                       DigestAlgorithm.DEFAULT.getOrigin(), 0.1,
-                                                       Collections.emptyList(), 2))
-                                                       .setMember(member)
-                                                       .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
-                                                       .setRestorer(RuntimeParameters.NOOP_RESTORER)
-                                                       .build());
+        member = new ControlledIdentifierMember(new StereotomyImpl(new MemKeyStore(),
+                                                                   new MemKERL(DigestAlgorithm.DEFAULT),
+                                                                   entropy).newIdentifier());
+        var params = params(false, Collections.emptyList());
         when(choam.params()).thenReturn(params);
         when(choam.roundScheduler()).thenReturn(scheduler);
         when(choam.controlState().isStarted()).thenReturn(true);
@@ -103,13 +100,54 @@ public class CombinerFSMTimerTest {
 
     @Test
     public void memberWithAStoredChainFormsNoGenesis() {
+        allButTheChainCallsForAGenesis();
         when(choam.storedChain().exists()).thenReturn(true);
         tickPastTheDeadline();
         tickPastTheDeadline();
 
+        verify(choam, never()).membersAllowAGenesis();
+        verify(choam.committeeState(), never()).compareAndSetCommittee(any(), any());
+        verify(choam.committeeState(), never()).setCommittee(any());
         // still waiting for a block of its committee
         verify(choam, times(2)).cancelSynchronization();
-        verify(choam.committeeState(), never()).setCommittee(any());
+    }
+
+    /** What the test above holds back is there to be held back */
+    @Test
+    public void memberWithoutAChainFormsAGenesis() {
+        allButTheChainCallsForAGenesis();
+        when(choam.storedChain().exists()).thenReturn(false);
+        tickPastTheDeadline();
+
+        verify(choam).membersAllowAGenesis();
+        verify(choam.committeeState()).compareAndSetCommittee(isNull(), any(GenesisFormation.class));
+    }
+
+    private void allButTheChainCallsForAGenesis() {
+        // the genesis committee is of others, so that joining it takes no more of the mock
+        var other = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
+        var params = params(true, List.of(other));
+        when(choam.params()).thenReturn(params);
+        when(choam.context().size()).thenReturn(4);
+        when(choam.context().getRingCount()).thenReturn((short) 4);
+        when(choam.committeeState().getCommittee()).thenReturn(null);
+        when(choam.membersAllowAGenesis()).thenReturn(CompletableFuture.completedFuture(true));
+        when(choam.getCurrentState()).thenReturn(Combine.Mercantile.RECOVERING);
+    }
+
+    private Parameters params(boolean generateGenesis, List<Member> members) {
+        return Parameters.newBuilder()
+                         .setSynchronizationCycles(ROUNDS)
+                         .setRegenerationCycles(ROUNDS)
+                         .setGenerateGenesis(generateGenesis)
+                         .setGenesisViewId(DigestAlgorithm.DEFAULT.getLast())
+                         .build(RuntimeParameters.newBuilder()
+                                                 .setContext(new StaticContext<Member>(
+                                                 DigestAlgorithm.DEFAULT.getOrigin(), 0.1, members, 2))
+                                                 .setMember(member)
+                                                 .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                                 .setRestorer(RuntimeParameters.NOOP_RESTORER)
+                                                 .build());
     }
 
     private void tickPastTheDeadline() {
