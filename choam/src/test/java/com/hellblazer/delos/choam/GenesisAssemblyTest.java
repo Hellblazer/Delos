@@ -71,6 +71,8 @@ public class GenesisAssemblyTest {
         });
     }
 
+    private Duration late = Duration.ZERO; // the first founder starts so much later than the others
+
     @Test
     public void everyFounderPublishesTheSame() throws Exception {
         var messages = List.of(StringValue.of("schema"), StringValue.of("data"));
@@ -78,6 +80,14 @@ public class GenesisAssemblyTest {
         var published = form(_ -> CHOAM.toGenesisData(messages), (_, block) -> block, p -> p.size() == 4);
         assertEquals(4, published.size());
         assertEquals(1, new HashSet<>(published.values()).size(), published.toString());
+    }
+
+    /** The others would be several epochs on by then, and hold neither the first ones nor the joins in them */
+    @Test
+    public void aFounderMayStartLate() throws Exception {
+        late = Duration.ofSeconds(20);
+        assertEquals(4, form(_ -> CHOAM.toGenesisData(List.of(StringValue.of("data"))), (_, block) -> block,
+                             p -> p.size() == 4).size());
     }
 
     @Test
@@ -257,7 +267,10 @@ public class GenesisAssemblyTest {
 
         try {
             communications.values().forEach(Router::start);
-            genii.values().forEach(GenesisAssembly::start);
+            var founders = List.copyOf(genii.values());
+            founders.subList(1, founders.size()).forEach(GenesisAssembly::start);
+            Thread.sleep(late.toMillis());
+            founders.getFirst().start();
             assertTrue(Utils.waitForCondition(60_000, 5, () -> until.test(published)), "published: " + published);
         } finally {
             communications.values().forEach(r -> r.close(Duration.ofSeconds(0)));

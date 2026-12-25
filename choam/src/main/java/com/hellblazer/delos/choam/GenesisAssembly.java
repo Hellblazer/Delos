@@ -25,7 +25,10 @@ import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.ethereal.Dag;
 import com.hellblazer.delos.ethereal.DataSource;
 import com.hellblazer.delos.ethereal.Ethereal;
+import com.hellblazer.delos.ethereal.Processor;
 import com.hellblazer.delos.ethereal.memberships.ChRbcGossip;
+import com.hellblazer.delos.ethereal.proto.Gossip;
+import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.Member;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,9 +64,12 @@ public class GenesisAssembly implements Genesis {
     private final        ViewContext                   view;
     private final        Map<Member, Validate>         witnesses          = new ConcurrentHashMap<>();
     private final        BlockingDeque<Bootstrapping_> ds;
-    private final        List<Validate>                pendingValidations = new ArrayList<>();
+    private final        Set<Validate>                 pendingValidations = new LinkedHashSet<>(); // each offers its own again
+    private final        Set<Digest>                   absent             = ConcurrentHashMap.newKeySet();
     private final        ScheduledExecutorService      scheduler;
     private volatile     HashedBlock                   reconfiguration;
+    private final        AtomicBoolean                 begun              = new AtomicBoolean();
+    private volatile     boolean                       ordering; // once the consensus has started
 
     public GenesisAssembly(ViewContext vc, CommonCommunications<Terminal, ?> comms, SignedViewMember genesisMember,
                            String label, ScheduledExecutorService scheduler) {
@@ -119,9 +125,12 @@ public class GenesisAssembly implements Genesis {
         }, label, genesisVerifiers);
         haltWatch = HaltWatch.of(controller, label);
         coordinator = new ChRbcGossip(reContext.getId(), params().member(), nextAssembly.values(),
-                                      controller.processor(), params().communications(),
+                                      new Gate(controller.processor()), params().communications(),
                                       params().metrics() == null ? null : params().metrics().getGensisMetrics(),
                                       scheduler, etherealConfig);
+        absent.addAll(nextAssembly.keySet());
+        absent.remove(params().member().getId());
+        coordinator.whenHeard(this::heard);
         log.debug("Genesis Assembly: {} recontext: {} next assembly: {} on: {}", view.context().getId(),
                   reContext.getId(), nextAssembly.keySet(), params().member().getId());
     }
@@ -170,7 +179,33 @@ public class GenesisAssembly implements Genesis {
 
         ds.add(Bootstrapping_.newBuilder().addJoins(join).build());
         coordinator.start(params().producer().gossipDuration());
-        controller.start();
+        if (absent.isEmpty()) {
+            order();
+        }
+    }
+
+    /**
+     * What this member has to say may have been in a unit that the epoch before ended without. No genesis is made without
+     * it, so it says it again until there is one
+     */
+    @Override
+    public void offerAgain() {
+        if (published.get()) {
+            return;
+        }
+        var again = Bootstrapping_.newBuilder();
+        var join = slate.get(params().member().getId());
+        if (join != null) {
+            again.addJoins(join);
+        }
+        var validation = witnesses.get(params().member());
+        if (validation != null) {
+            again.addValidations(validation);
+        }
+        if (!ds.offer(again.build())) {
+            log.warn("No room to offer the join again for: {} on: {}", view.context().getId(),
+                     params().member().getId());
+        }
     }
 
     @Override
@@ -252,6 +287,32 @@ public class GenesisAssembly implements Genesis {
         log.trace("Stopping genesis assembly: {} on: {}", view.context().getId(), params().member().getId());
         coordinator.stop();
         controller.stop();
+    }
+
+    private void heard(Digest founder) {
+        if (absent.remove(founder)) {
+            log.info("Founder: {} is here, awaiting: {} for: {} on: {}", founder, absent, view.context().getId(),
+                     params().member().getId());
+        }
+        if (!ordering && absent.isEmpty()) {
+            order();
+        }
+    }
+
+    /**
+     * Start the consensus. The genesis takes the join of every founder, and a member can only take up a consensus that is
+     * in its first epochs. So this waits until every founder has been heard from, or until one of them has started it.
+     */
+    private void order() {
+        if (!started.get() || !begun.compareAndSet(false, true)) {
+            return;
+        }
+        log.info("Ordering the genesis: {} on: {}", view.context().getId(), params().member().getId());
+        controller.start();
+        ordering = true;
+        if (!started.get()) {
+            controller.stop(); // stopped meanwhile, when there was nothing to stop
+        }
     }
 
     private void certifies(Validate v) {
@@ -355,5 +416,43 @@ public class GenesisAssembly implements Genesis {
 
     private Parameters params() {
         return view.params();
+    }
+
+    /** Says and takes nothing until the consensus has started here. That another has started it starts it here */
+    private class Gate implements Processor {
+        private final Processor consensus;
+
+        private Gate(Processor consensus) {
+            this.consensus = consensus;
+        }
+
+        @Override
+        public Gossip gossip(Digest context) {
+            return ordering ? consensus.gossip(context) : Gossip.getDefaultInstance();
+        }
+
+        @Override
+        public Update gossip(Gossip gossip) {
+            return isOpen(gossip.getHavesCount()) ? consensus.gossip(gossip) : Update.getDefaultInstance();
+        }
+
+        @Override
+        public Update update(Update update) {
+            return isOpen(update.getMissingsCount()) ? consensus.update(update) : Update.getDefaultInstance();
+        }
+
+        @Override
+        public void updateFrom(Update update) {
+            if (isOpen(update.getMissingsCount())) {
+                consensus.updateFrom(update);
+            }
+        }
+
+        private boolean isOpen(int epochs) {
+            if (!ordering && epochs > 0) {
+                order();
+            }
+            return ordering;
+        }
     }
 }

@@ -31,12 +31,14 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Collection;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 
@@ -68,6 +70,8 @@ public class ChRbcGossip {
     private final    Duration                                        maxGossipInterval;
     private          Sleeper                                         sleeper  = Thread::sleep;
     private volatile ScheduledFuture<?>                              scheduled;
+    private volatile Consumer<Digest>                                heard    = _ -> {
+    };
 
     /**
      * A failed peer is not retried in line; the ring comes back to it on its turn.
@@ -114,6 +118,14 @@ public class ChRbcGossip {
                                      getCreate(metrics), Gossiper.getLocalLoopback(member));
         ring = new SliceIterator<>("ChRbcGossip[%s on: %s]".formatted(id, member.getId()), member, membership, comm,
                                    scheduler);
+    }
+
+    /**
+     * Set what is told of each member that has asked or answered this one, every time. Set before {@link #start}. It is
+     * called before what the member said is looked at
+     */
+    public void whenHeard(Consumer<Digest> action) {
+        heard = Objects.requireNonNull(action);
     }
 
     /**
@@ -264,7 +276,11 @@ public class ChRbcGossip {
         // In line retry with exponential backoff, when configured
         for (int attempt = 0; attempt <= retryLimit; attempt++) {
             try {
-                return link.gossip(processor.gossip(id));
+                var update = link.gossip(processor.gossip(id));
+                if (update != null) {
+                    heard.accept(link.getMember().getId());
+                }
+                return update;
             } catch (StatusRuntimeException e) {
                 if (attempt < retryLimit) {
                     var backoffMs = calculateBackoff(attempt);
@@ -361,6 +377,7 @@ public class ChRbcGossip {
     private class Terminal implements GossiperService, Router.ServiceRouting {
         @Override
         public Update gossip(Gossip request, Digest from) {
+            heard.accept(from);
             final var update = processor.gossip(request);
             log.trace("GossipService received from: {} missing: {} on: {}", from, update.getMissingCount(),
                       member.getId());

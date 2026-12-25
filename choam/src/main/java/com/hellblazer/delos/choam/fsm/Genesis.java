@@ -24,6 +24,8 @@ public interface Genesis {
 
     void gather(List<ByteString> preblock, boolean last);
 
+    void offerAgain();
+
     void publish();
 
     enum BrickLayer implements Transitions {
@@ -42,6 +44,7 @@ public interface Genesis {
 
             @Override
             public Transitions nextEpoch(Integer epoch) {
+                context().offerAgain();
                 return null;
             }
         }, FAIL {
@@ -53,6 +56,9 @@ public interface Genesis {
 
             @Override
             public Transitions nextEpoch(Integer epoch) {
+                if (epoch > 0) {
+                    context().offerAgain();
+                }
                 return null;
             }
 
