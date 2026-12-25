@@ -1,0 +1,187 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.delos.state;
+
+import com.hellblazer.delos.state.CommitteeProcess.Ahead;
+import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * A committee that starts again on its stores, where not all of the members are there, or known, at the same time.
+ */
+public class RestartStallTest {
+    @TempDir
+    private File directory;
+
+    /**
+     * The members stop at a view change, and one of them has the block of the new view. Another may have lost its store,
+     * or only the record of what it did in the view, and cannot take its seat again. The others start, and the member
+     * that is ahead later. A committee has four seats, also when there are five members, and three of them make a quorum:
+     * without a loss the others can end the view on their own, and with one they need the block.
+     */
+    @ParameterizedTest(name = "members: {0}, lost: {1}, seconds until the member ahead starts: {2}")
+    @CsvSource({ "5, STORE, 10", "4, STORE, 10", "4, RECORDS, 10" })
+    public void theOthersGetTheBlockOfAMemberThatStartsLater(int members, Loss loss, int delay) throws Exception {
+        var stopped = stopWithOneAhead(members, loss);
+        var whole = whole(members, loss, stopped);
+        try (var committee = committee("after", members)) {
+            assertEquals("ok", committee.ask("log com.hellblazer.delos.ring.SliceIterator=DEBUG"));
+            assertEquals("started", committee.ask("start " + numbers(others(members, stopped.member()))));
+            Thread.sleep(delay * 1_000L);
+            var before = views(committee);
+            System.out.println("members: " + members + " lost: " + loss + " " + stopped + " views before it starts: "
+                               + before);
+            assertTrue(whole.stream().allMatch(i -> before.get(i) >= 0 && before.get(i) < stopped.height()),
+                       "The others need the block, " + stopped + " views: " + before);
+            assertEquals("started", committee.ask("start " + stopped.member()));
+            assertAllReach(committee, whole, stopped);
+        }
+    }
+
+    /** The control: as above, and nothing is lost, or the member that is ahead starts with the others */
+    @ParameterizedTest(name = "members: {0}, lost: {1}, seconds until the member ahead starts: {2}")
+    @CsvSource({ "5, NOTHING, 10", "5, STORE, 0", "4, RECORDS, 0" })
+    public void theOthersGetTheBlockWithAQuorumOrTheMemberThatHasIt(int members, Loss loss, int delay)
+    throws Exception {
+        var stopped = stopWithOneAhead(members, loss);
+        try (var committee = committee("after", members)) {
+            if (delay == 0) {
+                assertEquals("started", committee.ask("start"));
+            } else {
+                assertEquals("started", committee.ask("start " + numbers(others(members, stopped.member()))));
+                Thread.sleep(delay * 1_000L);
+                assertEquals("started", committee.ask("start " + stopped.member()));
+            }
+            assertAllReach(committee, whole(members, loss, stopped), stopped);
+        }
+    }
+
+    private void assertAllReach(CommitteeProcess committee, List<Integer> members, Ahead stopped) throws Exception {
+        assertTrue(Utils.waitForCondition(30_000, 100,
+                                          () -> views(committee).get(stopped.member()) >= stopped.height()),
+                   "The member that is ahead does not have the view, views: " + views(committee));
+        assertTrue(Utils.waitForCondition(60_000, 100, () -> {
+            var views = views(committee);
+            return members.stream().allMatch(i -> views.get(i) >= stopped.height());
+        }), stopped + " and the others: " + members + " have not got the view, views: " + views(committee));
+        assertEquals("ok", committee.ask("chains"));
+    }
+
+    private List<Integer> others(int members, int ahead) {
+        return IntStream.range(0, members).filter(i -> i != ahead).boxed().toList();
+    }
+
+    // those which are behind and have lost nothing
+    private List<Integer> whole(int members, Loss loss, Ahead stopped) {
+        return others(members, stopped.member()).stream()
+                                                .filter(i -> loss == Loss.NOTHING || i != stopped.seated())
+                                                .toList();
+    }
+
+    private Ahead stopWithOneAhead(int members, Loss loss) throws Exception {
+        Ahead stopped;
+        try (var committee = committee("before", members)) {
+            begin(committee);
+            assertEquals("loading", committee.ask("load 1000"));
+            stopped = committee.leaveOneAhead();
+        }
+        var home = new File(directory, "member-" + stopped.seated());
+        switch (loss) {
+            case STORE -> delete(home);
+            case RECORDS -> delete(new File(home, "blocks.consensus"));
+            case NOTHING -> {
+            }
+        }
+        return stopped;
+    }
+
+    /**
+     * Four members stop when they have agreed on the next view and not yet on the keys of its committee. When they start
+     * again, two of them do not have the last member in their membership at first. The view must end all the same.
+     */
+    @Test
+    public void aViewEndsThoughSomeDoNotKnowAMemberAtFirst() throws Exception {
+        long assembled;
+        try (var committee = committee("before", 4)) {
+            begin(committee);
+            assertEquals("loading", committee.ask("load 1000"));
+            assembled = committee.assembled();
+        }
+        try (var committee = committee("after", 4)) {
+            assertEquals("ok", committee.ask("log com.hellblazer.delos.choam.ViewAssembly=TRACE"));
+            assertEquals("ok", committee.ask("log com.hellblazer.delos.choam.Producer=TRACE"));
+            assertEquals("ok", committee.ask("forget 3 at 1,2"));
+            assertEquals("started", committee.ask("start"));
+            // these two wait a while for the member, and then go on without it
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> ask(committee, "active").equals("true")), "not active");
+            assertEquals("ok", committee.ask("learn 3 at 1,2"));
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> views(committee).stream().allMatch(
+                       v -> v > assembled)),
+                       "The view with the assembly at: " + assembled + " has not ended, views: " + views(committee));
+            assertEquals("ok", committee.ask("chains"));
+        }
+    }
+
+    // start a new committee, and wait until it takes transactions
+    private void begin(CommitteeProcess committee) throws InterruptedException {
+        assertEquals("started", committee.ask("start"));
+        assertTrue(Utils.waitForCondition(60_000, 100, () -> ask(committee, "active").equals("true")), "not active");
+        var created = "";
+        for (int i = 0; i < 5 && !created.equals("ok"); i++) { // a view change cancels what waits
+            created = committee.ask("execute create table if not exists t (id int primary key)");
+        }
+        assertEquals("ok", created);
+    }
+
+    private String ask(CommitteeProcess committee, String command) {
+        try {
+            return committee.ask(command);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private CommitteeProcess committee(String name, int members) throws Exception {
+        var logs = new File("target/restart-stall");
+        logs.mkdirs();
+        return new CommitteeProcess(directory, name.equals("before"),
+                                    new File(logs, directory.getName() + "-" + name + ".log"), members);
+    }
+
+    private void delete(File home) throws Exception {
+        try (var files = Files.walk(home.toPath())) {
+            for (var file : files.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(file);
+            }
+        }
+    }
+
+    private String numbers(List<Integer> members) {
+        return members.stream().map(String::valueOf).collect(Collectors.joining(","));
+    }
+
+    private enum Loss {
+        NOTHING, RECORDS, STORE
+    }
+
+    private List<Long> views(CommitteeProcess committee) {
+        var views = ask(committee, "views");
+        return Arrays.stream(views.substring(1, views.length() - 1).split(", ")).map(Long::valueOf).toList();
+    }
+}

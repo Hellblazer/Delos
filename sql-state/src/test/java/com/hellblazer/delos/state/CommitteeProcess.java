@@ -5,8 +5,14 @@
  */
 package com.hellblazer.delos.state;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
+import com.hellblazer.delos.archipelago.Constants;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
+import com.hellblazer.delos.archipelago.RouterImpl;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Parameters;
@@ -16,13 +22,20 @@ import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.context.DynamicContextImpl;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.QualifiedBase64;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import io.grpc.Metadata;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
+import io.grpc.Status;
 import org.joou.ULong;
+import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -32,12 +45,25 @@ import java.io.PrintStream;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -101,6 +127,12 @@ class CommitteeProcess implements AutoCloseable {
                     case "load" -> committee.load(Integer.parseInt(words[1]));
                     case "chains" -> committee.chains();
                     case "split" -> committee.split(Integer.parseInt(words[1]));
+                    case "leave-one-ahead" -> committee.leaveOneAhead();
+                    case "assembled" -> committee.assembled();
+                    case "views" -> committee.views();
+                    case "forget" -> committee.membership(words[1], false);
+                    case "learn" -> committee.membership(words[1], true);
+                    case "log" -> log(words[1]);
                     case "active" -> String.valueOf(
                     committee.started.stream().map(committee.choams::get).allMatch(CHOAM::active));
                     case "genesis" -> committee.genesis();
@@ -120,6 +152,14 @@ class CommitteeProcess implements AutoCloseable {
             }
         }
         System.exit(0);
+    }
+
+    // <logger>=<level>
+    private static String log(String setting) {
+        var words = setting.split("=");
+        ((Logger) LoggerFactory.getLogger(words[0])).setLevel(
+        Level.valueOf(words[1]));
+        return "ok";
     }
 
     /** End the process as a crash would */
@@ -153,6 +193,41 @@ class CommitteeProcess implements AutoCloseable {
         }
     }
 
+    /**
+     * End the process as a crash would, once one member has the block of a new view and no other has. The member has a
+     * seat in the committee of the view that ends. Neither do the others have the votes for the block, unless the other
+     * member that is answered has them.
+     *
+     * @return that member
+     */
+    Ahead leaveOneAhead() throws InterruptedException {
+        var words = endWith("leave-one-ahead").split(" ");
+        return new Ahead(Integer.parseInt(words[0]), Integer.parseInt(words[1]), Long.parseLong(words[2]));
+    }
+
+    /**
+     * End the process as a crash would, once a member has the block that names the next committee. The members have
+     * agreed on the next view then, and their keys for it are still to come.
+     *
+     * @return the height of that block
+     */
+    long assembled() throws InterruptedException {
+        return Long.parseLong(endWith("assembled"));
+    }
+
+    // the last answer of a process that then ends by itself
+    private String endWith(String command) throws InterruptedException {
+        commands.println(command);
+        if (!process.waitFor(180, TimeUnit.SECONDS) || process.exitValue() != 3) {
+            throw new IllegalStateException(command + ", alive: " + process.isAlive() + " replies: " + replies);
+        }
+        var reply = replies.poll(10, TimeUnit.SECONDS);
+        if (reply == null) {
+            throw new IllegalStateException("No answer to: " + command);
+        }
+        return reply;
+    }
+
     /** Stop the members, close their stores and end the process */
     void stop() throws InterruptedException {
         ask("stop");
@@ -161,28 +236,48 @@ class CommitteeProcess implements AutoCloseable {
         }
     }
 
+    /**
+     * The one member that has the block of the new view
+     *
+     * @param member - its number
+     * @param seated - the number of another member with a seat in the view before
+     * @param height - of the block
+     */
+    record Ahead(int member, int seated, long height) {
+    }
+
+    /** The member that was the first to publish a view block, and the height of that */
+    private record Published(Digest by, long height) {
+    }
+
     private static class Members {
         private final List<CHOAM>           choams  = new ArrayList<>();
         private final List<Router>          routers = new ArrayList<>();
         private final List<SqlStateMachine> states  = new ArrayList<>();
-        private final java.util.TreeSet<Integer> started = new java.util.TreeSet<>();
+        private final TreeSet<Integer> started = new TreeSet<>();
+        private final List<SigningMember>             members  = new ArrayList<>();
+        private volatile Set<Digest>        cutOff   = Set.of();
+        private final Map<Digest, AtomicInteger>      steps    = new ConcurrentHashMap<>();
+        private final List<DynamicContextImpl<Member>> contexts = new ArrayList<>(); // what each member knows
 
         private Members(File directory, boolean generateGenesis, int cardinality) throws Exception {
             var entropy = SecureRandom.getInstance("SHA1PRNG");
             entropy.setSeed(new byte[] { 6, 6, 6 });
             var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-            var context = new DynamicContextImpl<Member>(DigestAlgorithm.DEFAULT.getOrigin(), cardinality, 0.2, 3);
-            var members = new ArrayList<SigningMember>();
             for (int i = 0; i < cardinality; i++) {
                 members.add(new ControlledIdentifierMember(stereotomy.newIdentifier()));
             }
-            members.forEach(context::activate);
             var prefix = UUID.randomUUID().toString();
             for (int i = 0; i < cardinality; i++) {
                 var member = members.get(i);
+                var context = new DynamicContextImpl<Member>(DigestAlgorithm.DEFAULT.getOrigin(), cardinality, 0.2, 3);
+                members.forEach(context::activate);
+                contexts.add(context);
                 var home = new File(directory, "member-" + i);
                 home.mkdirs();
-                var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(30));
+                var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(30),
+                                                                     RouterImpl::defaultServerLimit, null,
+                                                                     List.of(gate(member.getId())));
                 routers.add(router);
                 var state = new SqlStateMachine(member.getId(),
                                                 "jdbc:h2:file:" + new File(home, "state").getAbsolutePath(),
@@ -238,7 +333,7 @@ class CommitteeProcess implements AutoCloseable {
 
         // "ok" if no two members have different blocks at a height
         private String chains() {
-            var known = new java.util.HashMap<Long, Digest>();
+            var known = new HashMap<Long, Digest>();
             for (var choam : choams) {
                 var height = choam.currentHeight();
                 for (long h = 0; height != null && h <= height.longValue(); h++) {
@@ -272,7 +367,7 @@ class CommitteeProcess implements AutoCloseable {
             for (int i = 0; i < last.length; i++) {
                 last[i] = view(i);
             }
-            var before = java.util.Arrays.stream(last).max().orElseThrow();
+            var before = Arrays.stream(last).max().orElseThrow();
             var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             while (System.nanoTime() < deadline) {
                 int with = 0;
@@ -285,11 +380,197 @@ class CommitteeProcess implements AutoCloseable {
                     Runtime.getRuntime().halt(3);
                 }
                 if (with > ahead) { // missed it, the next one then
-                    before = java.util.stream.IntStream.range(0, last.length).mapToLong(this::view).max().orElseThrow();
+                    before = IntStream.range(0, last.length).mapToLong(this::view).max().orElseThrow();
                 }
                 Thread.onSpinWait();
             }
             return "no split";
+        }
+
+        // End the process as a crash would, when one member has the block of a new view and the others cannot make it. Two
+        // of the four seats get the units of consensus late, so that one of the other two is the first to have the votes
+        private String leaveOneAhead() throws InterruptedException {
+            var published = new ArrayBlockingQueue<Published>(1);
+            var above = new AtomicLong(highestView());
+            var everyone = members.stream().map(SigningMember::getId).collect(Collectors.toSet());
+            // on the thread of the producer, before the block leaves it: accepting it takes long enough for the others to
+            // get the votes for it as well
+            var watch = new AppenderBase<ILoggingEvent>() {
+                @Override
+                protected void append(ILoggingEvent event) {
+                    if (event.getMessage().startsWith("Publishing: {}")
+                    && event.getArgumentArray()[0] == com.hellblazer.delos.choam.proto.Block.BodyCase.RECONFIGURE) {
+                        var height = ((ULong) event.getArgumentArray()[2]).longValue();
+                        if (height > above.get()) {
+                            cutOff = everyone;
+                            above.set(Long.MAX_VALUE);
+                            published.add(new Published((Digest) event.getArgumentArray()[4], height));
+                        }
+                    }
+                }
+            };
+            var logger = (Logger) LoggerFactory.getLogger(CHOAM.class);
+            watch.setContext(logger.getLoggerContext());
+            watch.start();
+            logger.addAppender(watch);
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(150);
+            for (int round = 0; System.nanoTime() < deadline; round++) {
+                var started = above.get();
+                while (highestView() < started) {
+                    Thread.sleep(10);
+                }
+                var seats = committee();
+                Collections.rotate(seats, round);
+                var pair = seats.subList(0, 2);
+                seats.subList(2, seats.size()).forEach(i -> steps.put(members.get(i).getId(), new AtomicInteger()));
+                Published first = null;
+                while (first == null && System.nanoTime() < deadline) {
+                    // time for the units of these to get to the pair, and for the pair to go on until it needs more
+                    first = published.poll(100, TimeUnit.MILLISECONDS);
+                    if (first == null) {
+                        steps.values().forEach(s -> s.set(1));
+                    }
+                }
+                steps.clear();
+                if (first == null) {
+                    break;
+                }
+                var ahead = indexOf(first.by);
+                if (pair.contains(ahead)) {
+                    endUnlessOthersGetIt(ahead, pair.get(1 - pair.indexOf(ahead)), first.height);
+                } else {
+                    System.out.println(first + " is not of: " + pair);
+                }
+                cutOff = Set.of();
+                above.set(first.height); // the next view then
+            }
+            return "none ahead";
+        }
+
+        /**
+         * One member has the block. Cut it off, and another with a seat, and see whether the rest come to the block with
+         * what they know between them. They have no quorum. If they do not, they will not after a restart either.
+         */
+        private void endUnlessOthersGetIt(int ahead, int seated, long height) throws InterruptedException {
+            var lock = choams.get(seated).headLock.writeLock();
+            lock.lock(); // it takes no block
+            try {
+                cutOff = Set.of(members.get(ahead).getId(), members.get(seated).getId());
+                for (int i = 0; i < 200; i++) {
+                    for (int r = 0; r < choams.size(); r++) {
+                        if (r != ahead && choams.get(r).currentHeight().longValue() >= height) {
+                            System.out.println("View at: " + height + " is on: " + r + " as well, after: " + i * 10 + " ms");
+                            return;
+                        }
+                    }
+                    Thread.sleep(10);
+                }
+                if (view(ahead) != height) {
+                    System.out.println("View at: " + height + " is not on: " + ahead);
+                    return;
+                }
+                choams.get(ahead).getBlockStore().sync();
+                System.out.println(REPLY + ahead + " " + seated + " " + height);
+                System.out.flush();
+                Runtime.getRuntime().halt(3);
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private int indexOf(Digest member) {
+            return members.stream().map(SigningMember::getId).toList().indexOf(member);
+        }
+
+        // the members in the committee of the highest view
+        private List<Integer> committee() {
+            return choams.stream().map(c -> c.blockChainState().getView()).filter(v -> v != null)
+                         .max(Comparator.comparingLong(v -> v.height().longValue())).map(v -> seats(v.block))
+                         .orElseThrow();
+        }
+
+        /**
+         * A member that is held back learns of the units of others only a step at a time: one gossip that it starts, or
+         * one update that it is sent. What it has made goes to the others all the same.
+         */
+        private boolean heldBack(String method, Digest from, Digest to) {
+            var taker = method.equals("ethereal.Gossiper/gossip") ? from
+                                                                  : method.equals("ethereal.Gossiper/update") ? to : null;
+            var step = taker == null ? null : steps.get(taker);
+            return step != null && step.getAndUpdate(n -> Math.max(0, n - 1)) == 0;
+        }
+
+        // no call from or to a member that is cut off arrives
+        private ServerInterceptor gate(Digest to) {
+            return new ServerInterceptor() {
+                @Override
+                public <Q, R> ServerCall.Listener<Q> interceptCall(ServerCall<Q, R> call, Metadata headers,
+                                                                   ServerCallHandler<Q, R> next) {
+                    var cut = cutOff;
+                    var from = QualifiedBase64.digest(headers.get(Constants.METADATA_CLIENT_ID_KEY));
+                    if (cut.contains(to) || cut.contains(from) || heldBack(
+                    call.getMethodDescriptor().getFullMethodName(), from, to)) {
+                        call.close(Status.UNAVAILABLE.withDescription("cut off"), new Metadata());
+                        return new ServerCall.Listener<>() {
+                        };
+                    }
+                    return next.startCall(call, headers);
+                }
+            };
+        }
+
+        // the numbers of the members in the committee that the view block begins
+        private List<Integer> seats(com.hellblazer.delos.choam.proto.Block view) {
+            var joins = (view.hasGenesis() ? view.getGenesis().getInitialView() : view.getReconfigure()).getJoinsList();
+            var ids = joins.stream().map(j -> Digest.from(j.getMember().getVm().getId())).toList();
+            var seats = new ArrayList<Integer>();
+            for (int i = 0; i < members.size(); i++) {
+                if (ids.contains(members.get(i).getId())) {
+                    seats.add(i);
+                }
+            }
+            return seats;
+        }
+
+        // End the process as a crash would, when a member has the block that names the next committee
+        private String assembled() {
+            var before = choams.stream().mapToLong(c -> c.currentHeight().longValue()).max().orElseThrow();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (System.nanoTime() < deadline) {
+                for (var choam : choams) {
+                    var head = choam.blockChainState().getHead();
+                    if (head.height().longValue() > before && head.block.hasAssemble()) {
+                        System.out.println(REPLY + head.height());
+                        System.out.flush();
+                        Runtime.getRuntime().halt(3);
+                    }
+                }
+                Thread.onSpinWait();
+            }
+            return "not assembled";
+        }
+
+        // <member> at <members>: whether these have the member in their membership
+        private String membership(String change, boolean known) {
+            var words = change.split(" at ");
+            var member = members.get(Integer.parseInt(words[0]));
+            Arrays.stream(words[1].split(",")).map(Integer::valueOf).map(contexts::get).forEach(c -> {
+                if (known) {
+                    c.activate(member);
+                } else {
+                    c.remove(member);
+                }
+            });
+            return "ok";
+        }
+
+        // the height of the last view block of each member, -1 for one that has no chain
+        private String views() {
+            return IntStream.range(0, choams.size()).mapToObj(this::view).toList().toString();
+        }
+
+        private long highestView() {
+            return IntStream.range(0, choams.size()).mapToLong(this::view).max().orElseThrow();
         }
 
         // the height of the last view block the member has stored
@@ -300,8 +581,8 @@ class CommitteeProcess implements AutoCloseable {
 
         // all members, or those of the numbers
         private String start(String numbers) {
-            var starting = numbers.isEmpty() ? java.util.stream.IntStream.range(0, choams.size()).boxed().toList()
-                                             : java.util.Arrays.stream(numbers.split(",")).map(Integer::valueOf).toList();
+            var starting = numbers.isEmpty() ? IntStream.range(0, choams.size()).boxed().toList()
+                                             : Arrays.stream(numbers.split(",")).map(Integer::valueOf).toList();
             starting.forEach(i -> routers.get(i).start());
             starting.forEach(i -> choams.get(i).start());
             started.addAll(starting);
