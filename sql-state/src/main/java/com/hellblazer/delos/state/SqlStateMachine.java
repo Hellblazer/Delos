@@ -724,6 +724,10 @@ public class SqlStateMachine {
         } catch (SQLException e) {
             throw new IllegalStateException("Unable to commit on: " + id, e);
         }
+        // The store closes when it cannot write. A commit then does nothing, and does not say so
+        if (getSession().getDatabase().getStore().getMvStore().isClosed()) {
+            throw new IllegalStateException("The database was closed before the commit on: " + id);
+        }
         trampoline.evaluate();
     }
 
@@ -1132,10 +1136,7 @@ public class SqlStateMachine {
 
     private void exception(@SuppressWarnings("rawtypes") CompletableFuture onCompletion, Throwable e) {
         if (onCompletion != null) {
-            // Normalize exception to strip non-deterministic content (thread IDs, memory addresses, timestamps)
-            // CRITICAL: Replicas must return identical exception messages for Byzantine consensus
-            Throwable normalized = ExceptionNormalizer.normalize(e);
-            onCompletion.completeExceptionally(normalized); // the sender may have given up on it
+            onCompletion.completeExceptionally(e); // the sender may have given up on it
         }
     }
 
@@ -1216,17 +1217,23 @@ public class SqlStateMachine {
                 }
             }
             updateCurrent(executing.height, executing.blkHash, index, txnHash);
-        } catch (Exception | AssertionError | LinkageError | StackOverflowError e) {
+        } catch (Throwable e) {
+            if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError) && !runsJava(tx)) {
+                throw vm; // of this member, and not of the transaction
+            }
             // Whatever a sender can bring about fails the transaction alone. If the database is lost, this throws
             rollback();
             updateCurrent(executing.height, executing.blkHash, index, txnHash);
-            exception(onCompletion, e);
-            if (e instanceof BatchedTransactionException bte) {
-                log.error("error executing: {}: {} on: {}", tx.getExecutionCase(), bte.getCause().getMessage(), id);
+            // Strips what differs between members (thread IDs, memory addresses, timestamps). The class of the failure
+            // can be the sender's: from here on none of its methods are called, as they could throw as well
+            var failure = ExceptionNormalizer.normalize(e);
+            if (e instanceof BatchedTransactionException && failure.getCause() != null) {
+                log.error("error executing: {}: {} on: {}", tx.getExecutionCase(), failure.getCause().getMessage(), id);
             } else {
-                log.error("error executing: {} on: {}", tx.getExecutionCase(), id, e);
+                log.error("error executing: {} on: {}", tx.getExecutionCase(), id, failure);
             }
             commit();
+            exception(onCompletion, failure);
             return;
         }
         // commit first: whoever is told of the result must find it in the replica
@@ -1236,6 +1243,14 @@ public class SqlStateMachine {
         } else if (onCompletion != null) {
             onCompletion.completeExceptionally(refusal);
         }
+    }
+
+    /** @return true if the transaction brings Java code */
+    private static boolean runsJava(Txn txn) {
+        return txn.hasScript() || txn.hasBatched() && txn.getBatched()
+                                                         .getTransactionsList()
+                                                         .stream()
+                                                         .anyMatch(SqlStateMachine::runsJava);
     }
 
     private <T> T execute(String sql, CheckedFunction<PreparedStatement, T> execution) throws SQLException {

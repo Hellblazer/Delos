@@ -46,10 +46,19 @@ public class FailedCommitTest {
     }
 
     @Test
-    public void aFailedCommitIsSeen() {
-        breakOff();
+    public void aFailedCommitIsSeen() throws Exception {
+        // before the genesis there are no events to publish, so nothing but the commit can fail
+        var empty = new SqlStateMachine(DIGEST.getOrigin(),
+                                        "jdbc:h2:file:" + new File(directory, "b").getAbsolutePath(),
+                                        new Properties(), new File(directory, "checkpoints"));
+        try (var statement = empty.connection().createStatement()) {
+            statement.execute("create table t (id int primary key)");
+            statement.execute("insert into t values (1)");
+        }
+        empty.commit();
+        empty.getSession().getDatabase().shutdownImmediately();
 
-        assertThrows(IllegalStateException.class, state::commit);
+        assertThrows(IllegalStateException.class, empty::commit);
     }
 
     @Test
