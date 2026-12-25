@@ -192,6 +192,11 @@ public class MtlsServer implements RouterSupplier {
             public String endpointFor(Member to) {
                 return epProvider.endpointFor(to);
             }
+
+            @Override
+            public boolean isNowhere(Member to) {
+                return epProvider.isNowhere(to);
+            }
         };
     }
 

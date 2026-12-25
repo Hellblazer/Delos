@@ -51,6 +51,11 @@ public interface EndpointProvider {
         return null;
     }
 
+    /** @return whether the member has not said yet where it is, so there is nowhere to connect to */
+    default boolean isNowhere(Member to) {
+        return false;
+    }
+
     String getAlias();
 
     SocketAddress getBindAddress();

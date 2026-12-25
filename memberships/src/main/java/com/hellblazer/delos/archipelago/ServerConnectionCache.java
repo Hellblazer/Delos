@@ -87,6 +87,15 @@ public class ServerConnectionCache {
             throw new IllegalStateException("not open on: " + member);
         }
 
+        // Not a failure of the member, which is called as soon as it has said where it is
+        if (isNowhere(to)) {
+            log.debug("No endpoint yet for: {} on: {}", to.getId(), member);
+            if (metrics != null) {
+                metrics.recordFailedConnection();
+            }
+            return null;
+        }
+
         // ================================================================
         // PHASE 1: Circuit breaker fast-fail (NO LOCK)
         // ================================================================
@@ -256,6 +265,15 @@ public class ServerConnectionCache {
         } catch (Throwable t) {
             log.debug("No endpoint for: {} on: {}", to.getId(), member, t);
             return null;
+        }
+    }
+
+    private boolean isNowhere(Member to) {
+        try {
+            return factory.isNowhere(to);
+        } catch (Throwable t) {
+            log.debug("Cannot tell the endpoint of: {} on: {}", to.getId(), member, t);
+            return false;
         }
     }
 
@@ -439,6 +457,11 @@ public class ServerConnectionCache {
          */
         default String endpointFor(Member to) {
             return null;
+        }
+
+        /** @return whether the member has not said yet where it is. That does not count as a failure to connect */
+        default boolean isNowhere(Member to) {
+            return false;
         }
     }
 
