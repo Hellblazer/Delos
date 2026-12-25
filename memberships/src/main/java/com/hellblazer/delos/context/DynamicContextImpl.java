@@ -260,9 +260,7 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
 
     @Override
     public T getMember(int i, int r) {
-        i = i % size();
-        var ring = ring(i);
-        return (T) ring.get(i);
+        return size() == 0 ? null : (T) ring(r).get(i);
     }
 
     @Override

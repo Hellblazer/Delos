@@ -203,8 +203,9 @@ public class CombinerFSM implements Combine {
             return;
         }
         if (choam.asyncOperationState().getBootstrapRestarts() > 0 && choam.committeeState().getCommittee() == null) {
-            // A chain exists, as a bootstrap from one of its blocks has been abandoned: wait, never form genesis
-            awaitSynchronization();
+            // A chain exists, as an attempt to join it has been abandoned: never form a genesis. The group may make no
+            // more blocks for a long time, so ask its members again without waiting for one
+            choam.transitionsBootstrap(choam.lastHeard());
             return;
         }
         Context<Member> memberContext = choam.context();

@@ -151,7 +151,7 @@ public class BlockProcessorImpl implements BlockProcessor {
             while (started.get()) {
                 HashedCertifiedBlock next = null;
                 try {
-                    next = replay.get();
+                    next = stored();
                     if (next == null || next.hash.equals(refused)) {
                         next = pending.poll(500, TimeUnit.MILLISECONDS);
                     } else {
@@ -207,6 +207,17 @@ public class BlockProcessorImpl implements BlockProcessor {
             }
         } finally {
             log.debug("Consumer thread exiting on: {}", params.member().getId());
+        }
+    }
+
+    /** @return the block after the head if it is in the store, or null. A store that fails must not end the consumer */
+    private HashedCertifiedBlock stored() {
+        try {
+            return replay.get();
+        } catch (RuntimeException e) {
+            log.error("Cannot read the next block from the store on: {}", params.member().getId(), e);
+            pause(100);
+            return null;
         }
     }
 

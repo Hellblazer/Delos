@@ -64,7 +64,7 @@ record Votes(DigestAlgorithm digestAlgorithm, Digest member) {
             var offer = new Offer(checkpoint, hashed(vote.getCheckpointView()),
                                   Digest.from(checkpoint.block.getHeader().getLastCheckpointHash()));
             return checkpoint.hash.equals(genesis.hash) || offer.hasOwnView() ? offer : null;
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | AssertionError e) { // a digest of the wrong size is an assertion
             log.warn("Ignoring offer of malformed checkpoint: {} on: {}", checkpoint.hash, member, e);
             return null;
         }

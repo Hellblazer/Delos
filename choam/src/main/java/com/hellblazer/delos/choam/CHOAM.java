@@ -125,6 +125,7 @@ public class CHOAM implements ConsensusEngine {
     private final    StateSnapshotCapture                                stateSnapshotCapture;
     public final     ReadWriteLock                                         headLock;
     public final     ReentrantLock                                         viewStateLock;
+    private volatile HashedCertifiedBlock                                  lastHeard;
 
     public CHOAM(Parameters params) {
         scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
@@ -1054,6 +1055,7 @@ public class CHOAM implements ConsensusEngine {
     @Override
     public void recover(HashedCertifiedBlock heard) {
         requireRecoverable(heard);
+        lastHeard = heard;
         log.info("Recovering, having heard of: {} height: {} on: {}", heard.hash, heard.height(),
                  params.member().getId());
         cancelSynchronization();
@@ -1076,6 +1078,13 @@ public class CHOAM implements ConsensusEngine {
                 bootstrapped(heard, attempt.anchor(), s, t);
             }
         }, action -> Thread.ofVirtual().start(action));
+    }
+
+    /**
+     * @return the block that shows that there is a chain, whichever attempt to join it began with, or null
+     */
+    public HashedCertifiedBlock lastHeard() {
+        return lastHeard;
     }
 
     private void bootstrapped(HashedCertifiedBlock heard, HashedCertifiedBlock anchor, SynchronizedState state,
@@ -1252,7 +1261,7 @@ public class CHOAM implements ConsensusEngine {
 
     /**
      * The attempt could not obtain what it needed. Discard it and return to RECOVERING, to try again when there is a
-     * block later than the anchor. Nothing fetched has been applied, and all of it is removed from the store, so the next
+     * block later than the anchor, or when none has come for a while. Nothing fetched has been applied, and all of it is removed from the store, so the next
      * attempt validates from the beginning.
      *
      * @param anchor the block elected to join from, or null if the attempt did not get that far

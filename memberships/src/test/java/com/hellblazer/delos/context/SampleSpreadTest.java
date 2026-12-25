@@ -73,6 +73,11 @@ public class SampleSpreadTest {
                 assertEquals(context.rank(ring, point, stop), fixed.rank(ring, point, stop));
             }
         }
+        for (var i = 0; i < 3 * MEMBERS; i++) {
+            for (var ring = 0; ring < context.getRingCount(); ring++) {
+                assertEquals(context.getMember(i, ring), fixed.getMember(i, ring), "member: " + i + " ring: " + ring);
+            }
+        }
         for (var start : members) {
             for (var stop : members) {
                 for (var ring = 0; ring < context.getRingCount(); ring++) {
