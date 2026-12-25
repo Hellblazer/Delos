@@ -338,6 +338,7 @@ abstract public class AbstractOracle implements Oracle {
 
     public static void addEdge(DSLContext context, Long parent, String type, Long child, long timestamp)
     throws SQLException {
+        oneAtATime(context);
         if (context.fetchExists(context.select(EDGE.ID)
                                        .from(EDGE)
                                        .where(EDGE.TYPE.eq(type))
@@ -438,6 +439,7 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     static void delete(DSLContext context, Namespace namespace, long timestamp) throws SQLException {
+        oneAtATime(context);
         var resolved = resolve(context, namespace);
         if (resolved == null) {
             return;
@@ -447,6 +449,7 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     static void delete(DSLContext context, Object object, long timestamp) throws SQLException {
+        oneAtATime(context);
         var resolved = resolve(context, object);
         if (resolved == null) {
             return;
@@ -456,6 +459,7 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     static void delete(DSLContext context, Relation relation, long timestamp) throws SQLException {
+        oneAtATime(context);
         var resolved = resolve(context, relation);
         if (resolved == null) {
             return;
@@ -465,6 +469,7 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     static void delete(DSLContext context, Subject subject, long timestamp) throws SQLException {
+        oneAtATime(context);
         var resolved = resolve(context, subject);
         if (resolved == null) {
             return;
@@ -510,6 +515,7 @@ abstract public class AbstractOracle implements Oracle {
      * Remove every mapping of a node, and what was derived through it
      */
     static void deleteNode(DSLContext context, String type, Long node) {
+        oneAtATime(context);
         // There are no cycles, so only the pairs with one end above the node and the other below can go through it
         var through = context.select(A.PARENT, B.CHILD)
                              .from(A)
@@ -530,6 +536,13 @@ abstract public class AbstractOracle implements Oracle {
         if (marked > 0) {
             rederive(context, type);
         }
+    }
+
+    // One write that changes mappings at a time, until its transaction ends. Each works out what is derived from what it
+    // reads, and two at once leave pairs that no mapping gives, or delete ones that some mapping does. The lock is the
+    // history row's, and is taken before the write reads or locks anything else
+    private static void oneAtATime(DSLContext context) {
+        context.select(HISTORY_CHANGE.CHANGED_AT).from(HISTORY_CHANGE).forUpdate().fetch();
     }
 
     // How things were was overwritten at this time. Only the latest is kept, so the time never goes back
@@ -655,18 +668,22 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     static void map(Object parent, DSLContext context, Object child, long timestamp) throws SQLException {
+        oneAtATime(context);
         addEdge(context, resolveAdd(context, parent).id(), OBJECT_TYPE, resolveAdd(context, child).id(), timestamp);
     }
 
     static void map(Relation parent, DSLContext context, Relation child, long timestamp) throws SQLException {
+        oneAtATime(context);
         addEdge(context, resolveAdd(context, parent).id(), RELATION_TYPE, resolveAdd(context, child).id(), timestamp);
     }
 
     static void map(Subject parent, DSLContext context, Subject child, long timestamp) throws SQLException {
+        oneAtATime(context);
         addEdge(context, resolveAdd(context, parent).id(), SUBJECT_TYPE, resolveAdd(context, child).id(), timestamp);
     }
 
     static void remove(Object parent, DSLContext context, Object child, long timestamp) throws SQLException {
+        oneAtATime(context);
         var a = resolve(context, parent);
         if (a == null) {
             return;
@@ -679,6 +696,7 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     static void remove(Relation parent, DSLContext context, Relation child, long timestamp) throws SQLException {
+        oneAtATime(context);
         var a = resolve(context, parent);
         if (a == null) {
             return;
@@ -691,6 +709,7 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     static void remove(Subject parent, DSLContext context, Subject child, long timestamp) throws SQLException {
+        oneAtATime(context);
         var a = resolve(context, parent);
         if (a == null) {
             return;
