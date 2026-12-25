@@ -336,6 +336,7 @@ public class SqlStateMachine {
     public SqlStateMachine(Digest id, String url, Properties info, File cpDir) {
         // Validate JVM compatibility before any initialization
         validateJvmCompatibility();
+        ThreadLocalFactories.require();
 
         this.id = id;
         this.url = url;
