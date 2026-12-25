@@ -155,3 +155,13 @@ state/Retry  RetryCopiedKept    holds
 state/Retry  RetryReachApplied  UnknownIsNever
 state/Retry  RetryReachNot      UnknownIsNot
 state/Retry  RetryReachRefused  NeverRefused
+keys/Witnesses  WitnessFour        holds
+keys/Witnesses  WitnessFourComes   holds
+keys/Witnesses  WitnessTwoOfFour   OnlyOne
+keys/Witnesses  WitnessThreeLow    OnlyOne
+keys/Witnesses  WitnessThreeHigh   holds
+keys/Witnesses  WitnessThreeStops  Comes
+keys/Witnesses  WitnessAnySeen     OnlyOne
+keys/Witnesses  WitnessForgets     OnlyOne
+keys/Witnesses  WitnessBothSplit   Comes
+keys/Witnesses  WitnessReach       NeverWitnessed
