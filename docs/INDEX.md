@@ -152,6 +152,12 @@ These documents establish the core concepts, security model, and deployment proc
 - ADR-0002: KERI implementation architecture
 - ADR-0003: Byzantine consensus design
 - ADR-0004: CHOAM committee-based consensus
+- [ADR-0014](adr/0014-ethereal-three-unit-window.md): Ethereal's three-unit window and the hand-over between epochs
+- [ADR-0015](adr/0015-ethereal-separately-signed-votes.md): Separately signed votes, quorum and message sizes in Ethereal
+- [ADR-0016](adr/0016-choam-joining-and-catching-up.md): Joining a CHOAM chain and catching up
+- [ADR-0017](adr/0017-member-selection.md): Selection of members on the rings
+- [ADR-0018](adr/0018-key-history-rules.md): Rules for key histories
+- [ADR-0019](adr/0019-restart-of-a-stopped-cluster.md): Restart of a fully stopped cluster (proposed)
 - [More ADRs available in adr/ directory](../adr/)
 
 ### Contributing Guide

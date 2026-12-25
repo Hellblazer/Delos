@@ -6,15 +6,19 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import com.google.protobuf.ByteString;
+import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import org.h2.mvstore.MVStore;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -223,4 +227,82 @@ public class MVBlockStoreTest {
     // the core getBlockBits, hashes, gcFrom, and rollbackTo functionality.
     // lastViewChainFrom() requires specific view chain setup that happens
     // through the normal put() path in the store.
+
+    // ============ Tests for the size of a reply ============
+
+    @Test
+    public void aReplyStopsAtItsSizeLimit() {
+        store(1, 8, 1024 * 1024);
+
+        assertEquals(List.of(8L, 7L), fetched(8, 1, false));
+        assertEquals(List.of(1L, 2L), fetched(8, 1, true));
+    }
+
+    @Test
+    public void aReplyHasABlockWhateverItsSize() {
+        store(1, 3, BlockStore.MAX_REPLY_BYTES + 1);
+
+        assertEquals(List.of(3L), fetched(3, 1, false));
+        assertEquals(List.of(1L), fetched(3, 1, true));
+    }
+
+    @Test
+    public void aReplyWithRoomHasEveryBlockAskedFor() {
+        store(1, 8, 1024);
+
+        assertEquals(List.of(6L, 5L, 4L, 3L), fetched(6, 3, false));
+        assertEquals(List.of(3L, 4L, 5L, 6L), fetched(6, 3, true));
+    }
+
+    /** gRPC refuses the whole message if it is over the limit, so the limit has to hold for what is sent */
+    @Test
+    public void aReplyFitsInAMessage() {
+        store(1, 100, 100 * 1024);
+
+        var blocks = Blocks.newBuilder();
+        store.fetchBlocks(NONE, blocks, 100, ULong.valueOf(100), ULong.valueOf(1), false);
+        assertTrue(blocks.getBlocksCount() > 1);
+        assertTrue(blocks.build().getSerializedSize() < 4 * 1024 * 1024);
+    }
+
+    @Test
+    public void aReplyWithTheViewChainStopsAtItsSizeLimit() {
+        var padding = Certification.newBuilder()
+                                   .setSignature(Sig.newBuilder()
+                                                    .addSignatures(ByteString.copyFrom(new byte[1024 * 1024])));
+        for (int height = 1; height <= 6; height++) {
+            var block = Block.newBuilder()
+                             .setHeader(Header.newBuilder().setHeight(height).setLastReconfig(height - 1))
+                             .setReconfigure(Reconfigure.getDefaultInstance())
+                             .build();
+            store.put(new HashedCertifiedBlock(digestAlgorithm, CertifiedBlock.newBuilder()
+                                                                              .setBlock(block)
+                                                                              .addCertifications(padding)
+                                                                              .build()));
+        }
+
+        var blocks = Blocks.newBuilder();
+        store.fetchViewChain(NONE, blocks, 100, ULong.valueOf(6), ULong.valueOf(1));
+        assertEquals(List.of(6L, 5L),
+                     blocks.getBlocksList().stream().map(b -> b.getBlock().getHeader().getHeight()).toList());
+    }
+
+    private static final BloomFilter<ULong> NONE = new BloomFilter.ULongBloomFilter(0, 1, 0.1);
+
+    private void store(int from, int to, int size) {
+        for (int height = from; height <= to; height++) {
+            var transaction = Transaction.newBuilder().setContent(ByteString.copyFrom(new byte[size]));
+            var block = Block.newBuilder()
+                             .setHeader(Header.newBuilder().setHeight(height))
+                             .setExecutions(Executions.newBuilder().addExecutions(transaction))
+                             .build();
+            store.put(new HashedCertifiedBlock(digestAlgorithm, CertifiedBlock.newBuilder().setBlock(block).build()));
+        }
+    }
+
+    private List<Long> fetched(int from, int to, boolean lowestFirst) {
+        var blocks = Blocks.newBuilder();
+        store.fetchBlocks(NONE, blocks, 100, ULong.valueOf(from), ULong.valueOf(to), lowestFirst);
+        return blocks.getBlocksList().stream().map(b -> b.getBlock().getHeader().getHeight()).toList();
+    }
 }

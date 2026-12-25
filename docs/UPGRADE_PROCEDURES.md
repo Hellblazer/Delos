@@ -202,6 +202,9 @@ order Ethereal units differently.
 
 There is no tested upgrade procedure for an existing chain across this change.
 
+**Exception: builds before and after the commit "The header of a block names the kind of its body"** (Delos-8ktu). An
+existing chain cannot be upgraded across it. See [Node Version Mixing](#node-version-mixing).
+
 ### Step-by-Step Procedure
 
 **Step 1: Update node 1 (non-critical)**
@@ -530,11 +533,17 @@ State: NOT acceptable
 └─────────────┘
 ```
 
-**Forming a new chain needs one build on every founder.** The header of a new genesis block names the hash of the whole genesis body, so the founders' certifications cover the initialization transactions. Earlier builds put the hash of the initial view there. This matters in three cases:
+**All members of a group change over together.** Besides the header of a block, these are decided differently than in earlier builds, so members of both kinds would disagree:
 
-- *An existing chain* keeps its genesis block and the hash of it. Its members can be upgraded one at a time. No founder ever certified the initialization transactions of such a chain, and an upgrade does not change that: a member that takes this block from a single sender cannot tell whether they are genuine. One that joins a running group takes the block that more than f members offer.
+- which members a context selects for a digest, and so the seats of committees and the holders of keys in the DHTs (ADR-0017)
+- the digest of a key event, so key logs stored by earlier builds are not valid (ADR-0018)
+- the bytes that votes in Ethereal sign, and the quorum in committees of five members and more (ADR-0015)
+
+**Forming a new chain needs one build on every founder.** The header of every block names the hash of the whole body and of the kind of body it is, so the certifications cover both. Earlier builds put another hash there. This matters in three cases:
+
+- *A chain that an earlier build made* cannot go on with this one. This build refuses its blocks. Start a new chain, with this build and an empty block store on every member. A member that keeps its old store holds on to the genesis block in it, and does not join the new chain.
 - *A new chain* forms only if all founders run the same build and make the same genesis data, to the byte. If they do not, no genesis block is published and the group waits without a time limit. Each founder then logs `certifies another genesis than`, and names the founder that differs. Every founder also logs `Certifying genesis` with the hash of its own block and the number of transactions, so the logs can be compared. Give all founders the same build and the same data, then restart all of them.
-- *Members of an earlier build that were not founders* can join a new chain. They do not check that the initialization transactions are the ones certified. Upgrade them.
+- *Members of an earlier build that were not founders* may not be stopped from joining a new chain. Many earlier builds do not compare a block with the hash in its header, so they accept the blocks of this build, and also a certified block whose body someone has replaced. Upgrade every member, founder or not.
 
 ---
 

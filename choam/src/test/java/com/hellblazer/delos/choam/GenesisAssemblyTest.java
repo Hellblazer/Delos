@@ -87,7 +87,7 @@ public class GenesisAssemblyTest {
                           (_, block) -> block);
     }
 
-    /** The header that an earlier build makes names the hash of the initial view */
+    /** The header that the other build makes names something else */
     @Test
     public void foundersOfTwoBuildsPublishNone() throws Exception {
         var earlier = new AtomicInteger(2);

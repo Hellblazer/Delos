@@ -208,6 +208,8 @@ message BlockReplication {
   uint64 from = 1;
   uint64 to = 2;
   crypto.Biff blocksBff = 3;
+  // A reply that has no room for all the blocks asked for leaves out the lowest, or with this the highest
+  bool lowestFirst = 4;
 }
 
 message Blocks {

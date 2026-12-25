@@ -8,10 +8,12 @@
 package com.hellblazer.delos.choam;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.StringValue;
 import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.Certification;
+import com.hellblazer.delos.choam.proto.Checkpoint;
 import com.hellblazer.delos.choam.proto.Executions;
 import com.hellblazer.delos.choam.proto.Header;
 import com.hellblazer.delos.choam.support.HashedBlock;
@@ -28,7 +30,9 @@ import java.util.HexFormat;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What a node keeps of the blocks it is sent by gossip, and passes on
@@ -85,6 +89,22 @@ public class BlockGossipTest {
         var former = CHOAM.gossipAdapter(ALGO).formerHasher().apply(block.build().toByteString());
         assertEquals("9f6478fbf348670106d743d73b8d3e7ceacd3eb44bacffe847ac2261775d0b51",
                      HexFormat.of().formatHex(former.getBytes()));
+    }
+
+    /** Gossip drops a block that carries the body of another kind, whatever its certifications */
+    @Test
+    public void dropsABlockOfAnotherKind() {
+        var genuine = block("genuine");
+        var verifier = CHOAM.gossipAdapter(ALGO).verifier();
+        assertTrue(verifier.test(genuine.toByteString()));
+        var changed = genuine.toBuilder();
+        try {
+            changed.getBlockBuilder()
+                   .setCheckpoint(Checkpoint.parseFrom(genuine.getBlock().getExecutions().toByteString()));
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalStateException(e);
+        }
+        assertFalse(verifier.test(changed.build().toByteString()));
     }
 
     /** An earlier build throws on such a block, and does not have it */
