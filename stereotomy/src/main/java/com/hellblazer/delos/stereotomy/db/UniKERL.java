@@ -48,6 +48,7 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.sql.Connection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -634,25 +635,22 @@ abstract public class UniKERL implements DigestKERL {
             return Collections.emptyMap();
         }
 
-        record validation(EventCoords coordinates, Sig signature) {
-        }
-        var validations = dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
-                             .from(VALIDATION)
-                             .where(VALIDATION.FOR.eq(resolved.value1()))
-                             .fetch()
-                             .stream()
-                             .map(r -> {
-                                 try {
-                                     return new validation(EventCoords.parseFrom(b64(r.value1())),
-                                                           Sig.parseFrom(b64(r.value2())));
-                                 } catch (InvalidProtocolBufferException e) {
-                                     log.error("Error deserializing signature witness: {}", e);
-                                     return null;
-                                 }
-                             })
-                             .filter(Objects::nonNull)
-                             .collect(Collectors.toMap(v -> EventCoordinates.from(v.coordinates),
-                                                       v -> JohnHancock.from(v.signature)));
+        // Anybody can add a validation, so none of them may keep the others from being read. Rows of different bytes can
+        // name the same validator: the sequence number of the signature in a self signing identifier is not compared
+        var validations = new HashMap<EventCoordinates, JohnHancock>();
+        dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
+           .from(VALIDATION)
+           .where(VALIDATION.FOR.eq(resolved.value1()))
+           .orderBy(VALIDATION.VALIDATOR)
+           .fetch()
+           .forEach(r -> {
+               try {
+                   validations.putIfAbsent(EventCoordinates.from(EventCoords.parseFrom(b64(r.value1()))),
+                                           JohnHancock.from(Sig.parseFrom(b64(r.value2()))));
+               } catch (InvalidProtocolBufferException | RuntimeException e) {
+                   log.error("Cannot read a validation of: {}", coordinates, e);
+               }
+           });
         log.trace("Resolve validations: {} result: {}", coordinates, validations);
         return validations;
     }

@@ -66,7 +66,11 @@ class ValidationConflicts {
 
     private Validations settle(EventCoordinates coordinates, Validations offered) {
         var stored = local.getValidations(coordinates);
-        if (stored == null || stored.isEmpty()) {
+        if (stored == null) {
+            // the read failed, so there may be some to replace
+            return offered.toBuilder().clearValidations().build();
+        }
+        if (stored.isEmpty()) {
             return offered;
         }
         var event = local.getKeyEvent(coordinates);

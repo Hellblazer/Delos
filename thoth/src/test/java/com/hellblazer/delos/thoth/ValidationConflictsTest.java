@@ -12,6 +12,7 @@ import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.ControlledIdentifier;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
@@ -23,9 +24,11 @@ import com.hellblazer.delos.stereotomy.event.proto.Validation_;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
+import com.hellblazer.delos.stereotomy.identifier.SelfSigningIdentifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.utils.Utils;
 import org.h2.jdbcx.JdbcConnectionPool;
+import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -35,6 +38,9 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 
 /**
  * A replica that holds an event, but not the log of its validator, keeps a good validation whoever brings another
@@ -194,6 +200,39 @@ public class ValidationConflictsTest extends AbstractDhtTest {
                 space.update(conflicts.settle(List.of(item)), local);
                 assertEquals(good, local.getValidations(event.getCoordinates()));
             }
+
+            // Two spellings of one validator that nobody has. They must not hide the others
+            for (var sequence : List.of(0, 1)) {
+                var invented = new SelfSigningIdentifier(
+                new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[][] { new byte[64] }, ULong.valueOf(sequence)));
+                space.update(List.of(KeyEventWithAttachmentAndValidations_.newBuilder()
+                                                                          .setEvent(event.toKeyEvent_())
+                                                                          .setValidations(validations(event,
+                                                                                                      new EventCoordinates(
+                                                                                                      invented,
+                                                                                                      ULong.valueOf(0),
+                                                                                                      ALGORITHM.getOrigin(),
+                                                                                                      "icp"), junk))
+                                                                          .build()), local);
+            }
+            try (var connection = pool.getConnection(); var statement = connection.createStatement();
+                 var rows = statement.executeQuery("select count(*) from stereotomy.validation")) {
+                assertTrue(rows.next());
+                assertEquals(3, rows.getInt(1));
+            }
+            var again = KeyEventWithAttachmentAndValidations_.newBuilder()
+                                                             .setEvent(event.toKeyEvent_())
+                                                             .setValidations(validations(event, by, junk))
+                                                             .build();
+            space.update(conflicts.settle(List.of(again)), local);
+            assertEquals(2, local.getValidations(event.getCoordinates()).size());
+            assertEquals(good.get(by), local.getValidations(event.getCoordinates()).get(by));
+
+            // and when the log cannot be read, nothing is known not to be in conflict
+            var unreadable = mock(KERL.AppendKERL.class, delegatesTo(local));
+            doReturn(null).when(unreadable).getValidations(event.getCoordinates());
+            var left = new ValidationConflicts(unreadable, kerl, Runnable::run).settle(List.of(again));
+            assertEquals(0, left.getFirst().getValidations().getValidationsCount());
         } finally {
             pool.dispose();
         }
