@@ -132,7 +132,15 @@ public class CheckpointRestoreTest {
         checkpointsAreEqual(List.of("create table a(id int primary key)", "create table b(id int primary key)",
                                     "create table c(id int primary key)", "drop table a", "drop table b"),
                             List.of("create table d(id int primary key)", "create table e(id int primary key)",
-                                    "create view v as select * from e", "alter table c add column n int"));
+                                    "create view v as select * from e"));
+    }
+
+    /** H2 alters a table by making another, and drops the one it was */
+    @Test
+    public void anAlteredTableLeavesNoPlaceForTheNext() throws Exception {
+        checkpointsAreEqual(List.of("create table a(id int primary key)", "create table b(id int primary key)",
+                                    "alter table a add column n int"),
+                            List.of("create table c(id int primary key)", "alter table b add column n int"));
     }
 
     @Test
