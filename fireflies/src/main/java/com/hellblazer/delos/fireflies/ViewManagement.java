@@ -354,6 +354,9 @@ public class ViewManagement {
                           joins.size(), view.streamShunned().count(), node.getId());
                 return;
             }
+            if (joins.isEmpty() && shunnedCount == 0) {
+                return; // It knows of no change but by the votes of the others, and has none of its own to vote for
+            }
             log.debug("Initiating (observer) view change vote: {} joins: {} leaves: {} observers: {} on: {}",
                       currentView(), joins.size(), view.streamShunned().count(), observersList(), node.getId());
             final var builder = ViewChange.newBuilder()
@@ -546,7 +549,7 @@ public class ViewManagement {
             setDiadem(calculated);
             view.notifyListeners(calculated.compactWrapped(), context.allMembers()
                                         .filter(java.util.Objects::nonNull)
-                                        .map(p -> p.note.getIdentifier())
+                                        .map(Participant::getIdentifier)
                                         .toList(),
                                  Collections.emptyList());
 
@@ -882,7 +885,9 @@ public class ViewManagement {
                 return;
             }
         }
-        var change = context.offlineCount() > 0 || !joins.isEmpty();
+        // The votes can come before the join they are for. Those that have installed the view do not gossip with this member
+        // any more, so it may never hear of the join, and goes by the votes
+        var change = context.offlineCount() > 0 || !joins.isEmpty() || view.hasMajorityObservations(false);
         // Non-observers with pending changes should also initiate view change
         // They schedule finalizeViewChange() and wait for observations from observers
         // hasAnyObservations = non-observer has received at least one observation

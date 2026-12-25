@@ -148,6 +148,32 @@ public class ViewAgreementTest {
         assertEquals(9, onlyView(views));
     }
 
+    /** Those that have installed the view do not gossip with it any more, so the join may never come */
+    @Test
+    public void aMemberThatHasOnlyTheVotesInstallsTheView() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var observer = observers.getFirst();
+        var other = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var join = joinOf(member(), views.getFirst());
+        var informed = views.stream().filter(v -> v != other && v != observer).toList();
+        informed.forEach(v -> assertTrue(v.addJoin(join.getNote())));
+        informed.forEach(this::vote);
+        deliver(observers.subList(1, observers.size()), views);
+        informed.forEach(View::finalizeViewChange);
+        assertEquals(9, onlyView(informed));
+
+        for (var v : List.of(other, observer)) {
+            assertEquals(8, v.getContext().size());
+            v.viewManagement.maybeViewChange();
+            assertNull(voteOf(v), "a vote for no change");
+            for (int i = 0; i < 300 && v.getContext().size() == 8; i++) {
+                v.tick();
+            }
+        }
+        assertEquals(9, onlyView(views));
+    }
+
     /** One member has three equal votes and installs. The others have two of them and another, and wait for the third */
     @Test
     public void aMemberWaitsForAVoteThatMayDecide() {
