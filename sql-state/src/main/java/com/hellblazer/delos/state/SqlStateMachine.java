@@ -1140,7 +1140,8 @@ public class SqlStateMachine {
 
     private void exception(@SuppressWarnings("rawtypes") CompletableFuture onCompletion, Throwable e) {
         if (onCompletion != null) {
-            onCompletion.completeExceptionally(e); // the sender may have given up on it
+            // the sender may have given up on it, and what it does with the failure is not for the thread that executes blocks
+            Thread.ofVirtual().start(() -> onCompletion.completeExceptionally(e));
         }
     }
 

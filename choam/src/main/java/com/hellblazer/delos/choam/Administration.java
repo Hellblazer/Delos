@@ -153,7 +153,7 @@ abstract class Administration implements Committee {
                       choam.params().member().getId());
             return SubmitResult.newBuilder()
                                .setResult(SubmitResult.Result.ERROR_SUBMITTING)
-                               .setErrorMsg(e.getStatus().toString())
+                               .setErrorMsg("%s, the transaction may have been accepted".formatted(e.getStatus()))
                                .build();
         } catch (Throwable e) {
             servers.avoid(target);

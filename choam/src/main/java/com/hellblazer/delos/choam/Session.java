@@ -219,18 +219,23 @@ public class Session {
 
     private record TransactionEntry(int index, Transaction transaction, Verifier verifier) {}
 
+    /**
+     * Attempt, and again when an attempt fails. The first attempt is made by the caller. Each later one has a thread of its
+     * own: an attempt may wait for another member, and the thread that fails one may be the one that executes blocks or
+     * changes the view.
+     */
     public static <T> CompletableFuture<T> retryNesting(Supplier<CompletableFuture<T>> supplier, int maxRetries) {
         CompletableFuture<T> cf = supplier.get();
         for (int i = 0; i < maxRetries; i++) {
             final var attempt = i;
-            cf = cf.thenApply(CompletableFuture::completedFuture).exceptionally(e -> {
+            cf = cf.exceptionallyComposeAsync(e -> {
                 if (e instanceof CompletionException ce) {
                     log.info("resubmitting after attempt: {} exception: {}", attempt + 1, ce.toString());
                 } else {
                     log.info("resubmitting after attempt: {} exception: {}", attempt + 1, e.toString());
                 }
                 return supplier.get();
-            }).thenCompose(java.util.function.Function.identity());
+            }, task -> Thread.ofVirtual().start(task));
         }
         return cf;
     }
@@ -242,14 +247,29 @@ public class Session {
         submitted.values().forEach(stx -> stx.onCompletion().cancel(true));
     }
 
+    /** Take up a view, and cancel what was submitted in an earlier one */
     public void setView(HashedCertifiedBlock v) {
+        enter(v);
+        cancelEarlier();
+    }
+
+    /** Take up a view: what is submitted from now on is of it */
+    public void enter(HashedCertifiedBlock v) {
         view.set(v);
-        var currentHeight = v.height();
+    }
+
+    /**
+     * Cancel what was submitted before the present view. What waits for a transaction may submit it again, so the committee
+     * of the view has to be in place.
+     */
+    public void cancelEarlier() {
+        var currentHeight = view.get().height();
         for (var it = submitted.entrySet().iterator(); it.hasNext(); ) {
             var e = it.next();
             if (e.getValue().view().compareTo(currentHeight) < 0) {
-                e.getValue().onCompletion().cancel(true);
                 it.remove();
+                // what the sender does then is not for the thread that changes the view
+                Thread.ofVirtual().start(() -> e.getValue().onCompletion().cancel(true));
             }
         }
     }

@@ -15,22 +15,37 @@ import com.hellblazer.delos.choam.proto.TransactionSubmissionGrpc.TransactionSub
 import com.hellblazer.delos.choam.support.ChoamMetrics;
 import com.hellblazer.delos.membership.Member;
 
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+
 /**
  * @author hal.hildebrand
  */
 public class TxnSubmitClient implements TxnSubmission {
 
+    /** The time a member has to answer. Without one, a member that never answers holds the sender for ever */
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
+
     private final ManagedServerChannel              channel;
     private final TransactionSubmissionBlockingStub client;
+    private final Duration                          timeout;
 
     public TxnSubmitClient(ManagedServerChannel channel, ChoamMetrics metrics) {
+        this(channel, metrics, DEFAULT_TIMEOUT);
+    }
+
+    public TxnSubmitClient(ManagedServerChannel channel, ChoamMetrics metrics, Duration timeout) {
         this.channel = channel;
+        this.timeout = timeout;
         this.client = channel.wrap(TransactionSubmissionGrpc.newBlockingStub(channel));
     }
 
     public static CreateClientCommunications<TxnSubmission> getCreate(ChoamMetrics metrics) {
-        return (c) -> new TxnSubmitClient(c, metrics);
+        return getCreate(metrics, DEFAULT_TIMEOUT);
+    }
 
+    public static CreateClientCommunications<TxnSubmission> getCreate(ChoamMetrics metrics, Duration timeout) {
+        return (c) -> new TxnSubmitClient(c, metrics, timeout);
     }
 
     @Override
@@ -47,8 +62,9 @@ public class TxnSubmitClient implements TxnSubmission {
         close();
     }
 
+    /** A call that ends without an answer, as at the end of its time, does not say whether the member took the transaction */
     @Override
     public SubmitResult submit(Transaction request) {
-        return client.submit(request);
+        return client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).submit(request);
     }
 }
