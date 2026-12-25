@@ -8,6 +8,7 @@
 package com.hellblazer.delos.thoth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -43,5 +44,16 @@ public class CombinedIntervalsTest {
         var compressed = combined.intervals().toList();
         System.out.println(compressed);
         assertEquals(4, compressed.size());
+    }
+
+    @Test
+    public void anIntervalWithinAnotherDoesNotShortenIt() {
+        var combined = new CombinedIntervals(new KeyInterval(at(10), at(100)), new KeyInterval(at(20), at(30)));
+        assertEquals(1, combined.intervals().count());
+        assertTrue(combined.test(at(50)));
+    }
+
+    private static Digest at(int location) {
+        return Digest.normalized(DigestAlgorithm.DEFAULT, new byte[] { 0, (byte) location });
     }
 }

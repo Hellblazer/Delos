@@ -45,13 +45,13 @@ public class BatchingQueue<T> {
         }
     }
 
-    public void clear() {
+    /**
+     * Start a new period: the limit of takes applies afresh. What was offered and not yet taken stays queued.
+     */
+    public void renew() {
         lock.lock();
         try {
-            oldBatches.clear();
-            currentBatch.clear();
-            size = 0;
-            added = 1;
+            added = oldBatches.size() + 1;
             taken = 0;
         } finally {
             lock.unlock();

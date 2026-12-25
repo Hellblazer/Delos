@@ -23,7 +23,6 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.model.delphinius.ShardedOracle;
 import com.hellblazer.delos.state.Mutator;
 import com.hellblazer.delos.state.SqlStateMachine;
-import com.hellblazer.delos.state.SqlStateMachine.Current;
 import com.hellblazer.delos.state.proto.Migration;
 import com.hellblazer.delos.state.proto.Txn;
 import com.hellblazer.delos.stereotomy.ControlledIdentifier;
@@ -127,10 +126,6 @@ abstract public class Domain {
     protected final SqlStateMachine            sqlStateMachine;
     protected final DataSource                 connectionPool;
 
-    // Cache for getCurrentBlock().height() to reduce DB query overhead
-    private volatile Current cachedBlock;
-    private volatile ULong   cachedBlockHeight;
-
     public Domain(ControlledIdentifierMember member, Parameters.Builder params, String dbURL, Path checkpointBaseDir,
                   RuntimeParameters.Builder runtime) {
         var paramsClone = params.clone();
@@ -164,7 +159,7 @@ abstract public class Domain {
         this.connectionPool = new SqlStateMachineDataSource(sqlStateMachine);
 
         this.oracle = new ShardedOracle(connectionPool, mutator, params.getSubmitTimeout(),
-                                        this::getCachedBlockHeight);
+                                        this::getCurrentBlockHeight);
         log.info("Domain: {} member: {} db URL: {} checkpoint base dir: {}", this.params.context().getId(),
                  member.getId(), dbURL, checkpointBaseDir);
     }
@@ -251,8 +246,16 @@ abstract public class Domain {
         choam.start();
     }
 
+    /**
+     * Stop the domain and close its database. Stopping is final. A database that is not closed is taken, when it is opened
+     * again, to be that of a member that was killed, and its chain is executed again.
+     */
     public void stop() {
-        choam.stop();
+        try {
+            choam.stop();
+        } finally {
+            sqlStateMachine.close();
+        }
     }
 
     @Override
@@ -278,6 +281,8 @@ abstract public class Domain {
         List<Transaction> transactions = new ArrayList<>();
         // Schemas
         transactions.add(transactionOf(boostrapMigration()));
+        // A new group has idempotency keys from the start; an existing one enables them with the same transaction
+        transactions.add(transactionOf(Txn.newBuilder().setIdempotency(Mutator.idempotencyConfig(0)).build()));
         var migrations = migrations();
         if (migrations != null) {
             // additional SQL migrations
@@ -310,6 +315,11 @@ abstract public class Domain {
     }
 
     private Transaction transactionOf(KeyEventWithAttachments ke) {
+        return transactionOf(appendTransaction(ke, mutator, params.digestAlgorithm()));
+    }
+
+    // The transaction that puts one event of a joining member's KERL, and its attachments, into the replicated KERL
+    static Txn appendTransaction(KeyEventWithAttachments ke, Mutator mutator, DigestAlgorithm digestAlgorithm) {
         var event = switch (ke.getEventCase()) {
             case EVENT_NOT_SET -> null;
             case INCEPTION -> ProtobufEventFactory.toKeyEvent(ke.getInception());
@@ -319,43 +329,24 @@ abstract public class Domain {
         var batch = mutator.batch();
         batch.execute(
         mutator.call("{ ? = call stereotomy.append(?, ?, ?) }", Collections.singletonList(JDBCType.BINARY),
-                     event.getBytes(), event.getIlk(), DigestAlgorithm.DEFAULT.digestCode()));
+                     event.getBytes(), event.getIlk(), digestAlgorithm.digestCode()));
         if (!ke.getAttachment().equals(Attachment.getDefaultInstance())) {
             var attach = AttachmentEvent.newBuilder()
                                         .setCoordinates(event.getCoordinates().toEventCoords())
                                         .setAttachment(ke.getAttachment())
                                         .build();
             batch.execute(
-            mutator.call("{ ? = call stereotomy.appendAttachment(?) }", Collections.singletonList(JDBCType.BINARY),
-                         attach.toByteArray()));
+            mutator.call("{ ? = call stereotomy.appendAttachments(?) }", Collections.singletonList(JDBCType.BINARY),
+                         List.of(attach.toByteArray())));
         }
-        return transactionOf(Txn.newBuilder().setBatched(batch.build()).build());
+        return Txn.newBuilder().setBatched(batch.build()).build();
     }
 
     /**
-     * Get the current block height with caching to reduce database query overhead.
-     * <p>
-     * Caches the current block and its height. On each call, checks if the current block has changed
-     * (by reference equality). If changed, updates the cache. Otherwise, returns cached height.
-     * <p>
-     * Thread-safe: Uses volatile fields for cache, ensuring visibility across threads.
-     * Multiple threads may redundantly update the cache during block transitions, but this is harmless.
-     * <p>
-     * Performance: Eliminates repeated {@code getCurrentBlock().height()} calls when block hasn't advanced.
-     * For high Oracle operation rates (100+ ops/sec), this reduces DB query load significantly.
-     *
-     * @return current block height
+     * @return the height of the current block, or zero when this domain has not yet applied a block
      */
-    private ULong getCachedBlockHeight() {
+    private ULong getCurrentBlockHeight() {
         var currentBlock = sqlStateMachine.getCurrentBlock();
-
-        // Check if block has changed (by reference - SqlStateMachine reuses same Block instance per height)
-        if (cachedBlock != currentBlock) {
-            // Block advanced or first call - update cache
-            cachedBlock = currentBlock;
-            cachedBlockHeight = currentBlock.height();
-        }
-
-        return cachedBlockHeight;
+        return currentBlock == null ? ULong.MIN : currentBlock.height();
     }
 }

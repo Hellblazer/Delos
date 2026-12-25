@@ -103,7 +103,7 @@ public class BootstrapperTest {
                                         .map(e -> (Member) e)
                                         .toList();
         var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2, members, 3);
-        TestChain testChain = new TestChain(bootstrapStore);
+        TestChain testChain = TestChain.certifiedBy(bootstrapStore, members, entropy);
         testChain.genesis()
                  .checkpoint()
                  .userBlocks(10)
@@ -184,7 +184,7 @@ public class BootstrapperTest {
             BlockReplication rep = invocation.getArgument(0, BlockReplication.class);
             BloomFilter<ULong> bff = BloomFilter.from(rep.getBlocksBff());
             Blocks.Builder blocks = Blocks.newBuilder();
-            bootstrapStore.fetchBlocks(bff, blocks, 5, ULong.valueOf(rep.getFrom()), ULong.valueOf(rep.getTo()));
+            bootstrapStore.fetchBlocks(bff, blocks, 5, ULong.valueOf(rep.getFrom()), ULong.valueOf(rep.getTo()), rep.getLowestFirst());
             return blocks.build();
         });
         return client;

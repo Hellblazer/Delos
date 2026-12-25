@@ -1,5 +1,7 @@
 package com.hellblazer.delos.stereotomy;
 
+import java.util.List;
+import java.security.PublicKey;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import org.joou.ULong;
 
@@ -15,6 +17,12 @@ public class KerlVerifier<D extends Identifier> extends KeyStateVerifier<D> {
     public KerlVerifier(D identifier, KERL kerl) {
         super(identifier);
         this.kerl = kerl;
+    }
+
+    @Override
+    public List<PublicKey> getKeys() {
+        var current = kerl.getKeyState(identifier);
+        return current == null ? List.of() : current.getKeys();
     }
 
     @Override

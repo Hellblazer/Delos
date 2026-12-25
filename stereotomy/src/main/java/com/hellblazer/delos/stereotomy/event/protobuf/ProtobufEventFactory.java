@@ -163,20 +163,10 @@ public class ProtobufEventFactory implements EventFactory {
 
             };
         } else {
-            return new SigningThreshold.Weighted() {
-
-                @Override
-                public Weight[][] getWeights() {
-                    Weight[][] weights = new Weight[signingThreshold.getWeightsCount()][];
-                    signingThreshold.getWeightsList()
-                                    .stream()
-                                    .map(w -> weightArrayFrom(w))
-                                    .collect(Collectors.toList())
-                                    .toArray(new Weight[signingThreshold.getWeightsCount()][]);
-                    return weights;
-                }
-
-            };
+            return new SigningThreshold.Weighted.WeightedImpl(signingThreshold.getWeightsList()
+                                                                              .stream()
+                                                                              .map(w -> weightArrayFrom(w))
+                                                                              .toArray(Weight[][]::new));
         }
     }
 
@@ -210,19 +200,8 @@ public class ProtobufEventFactory implements EventFactory {
     }
 
     private static Weight weightFrom(com.hellblazer.delos.stereotomy.event.proto.Weight w) {
-        return new Weight() {
-
-            @Override
-            public Optional<Integer> denominator() {
-                return Optional.ofNullable(w.getDenominator());
-            }
-
-            @Override
-            public int numerator() {
-                return w.getNumerator();
-            }
-        };
-
+        // a weight without a denominator has 0 on the wire
+        return new Weight.WeightImpl(w.getNumerator(), w.getDenominator() == 0 ? null : w.getDenominator());
     }
 
     @Override

@@ -25,8 +25,10 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -101,6 +103,35 @@ public class BlockProcessorStallTest {
         idle.get(60, TimeUnit.SECONDS);
 
         state.addPending(block(3));
+
+        assertEquals(ULong.valueOf(1), stalled.get(60, TimeUnit.SECONDS).lastProcessedHeight());
+    }
+
+    /** Nothing is reported while no block is due, however long that is. A stall that begins later is */
+    @Test
+    public void reportsNoStallWhileNoBlockIsDue() throws Exception {
+        var due = new AtomicBoolean();
+        var checks = new AtomicInteger();
+        processor.setIdleCheck(() -> {
+            checks.incrementAndGet();
+            return !due.get();
+        });
+        processor.start();
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> checks.get() > 25));
+        assertFalse(stalled.isDone());
+
+        due.set(true);
+
+        assertEquals(ULong.valueOf(1), stalled.get(60, TimeUnit.SECONDS).lastProcessedHeight());
+    }
+
+    /** A block that waits for the one below it shows that there is one */
+    @Test
+    public void reportsGapThoughNoBlockIsDue() throws Exception {
+        processor.setIdleCheck(() -> true);
+        state.addPending(block(3));
+
+        processor.start();
 
         assertEquals(ULong.valueOf(1), stalled.get(60, TimeUnit.SECONDS).lastProcessedHeight());
     }

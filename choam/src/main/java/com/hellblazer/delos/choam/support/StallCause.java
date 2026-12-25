@@ -21,16 +21,21 @@ package com.hellblazer.delos.choam.support;
  * Causes are determined by analyzing multiple signals over time windows:
  * </p>
  * <ul>
- *   <li><b>PARTITION</b>: gossipHeartbeatFailures &gt; 3 consecutive (30s window)</li>
- *   <li><b>CONSENSUS_SLOW</b>: consensusParticipationRate &lt; 50% (1 minute window)</li>
- *   <li><b>BYZANTINE</b>: signatureFailureRate &gt; 5% OR timingAnomalyRate &gt; 10% (5 minute window)</li>
+ *   <li><b>PARTITION</b>: some member has &gt; 3 consecutive failures, and no more members than can be faulty have been
+ *   reached during the stall, or in the last 30s of it</li>
+ *   <li><b>CONSENSUS_SLOW</b>: neither of the others</li>
+ *   <li><b>BYZANTINE</b>: signatureFailureRate &gt; 5% OR timingAnomalyRate &gt; 10% (5 minute window). Nothing records
+ *   these rates yet, so this is never the diagnosis</li>
  * </ul>
  *
  * <h2>Recovery Strategies</h2>
+ * A node that has state asks for the blocks it missed, whatever the cause: see {@link MissedBlocks}. The strategies are
+ * for a node without state. There is nothing to synchronize it from until it hears of a block, so they only log that the
+ * stall is unresolved.
  * <ul>
- *   <li><b>PARTITION</b> → {@link StallRecoveryStrategy.ReconnectRecovery}: Reconnect to healed partition</li>
- *   <li><b>CONSENSUS_SLOW</b> → {@link StallRecoveryStrategy.ResyncRecovery}: Resynchronize with healthy nodes</li>
- *   <li><b>BYZANTINE</b> → {@link StallRecoveryStrategy.ViewChangeRecovery}: Force view change to exclude Byzantine node</li>
+ *   <li><b>PARTITION</b> → {@link StallRecoveryStrategy.ReconnectRecovery}</li>
+ *   <li><b>CONSENSUS_SLOW</b> → {@link StallRecoveryStrategy.ResyncRecovery}</li>
+ *   <li><b>BYZANTINE</b> → {@link StallRecoveryStrategy.ViewChangeRecovery}</li>
  * </ul>
  *
  * @see StallDiagnostics
@@ -39,40 +44,13 @@ package com.hellblazer.delos.choam.support;
  */
 public enum StallCause {
     /**
-     * Network partition detected - gossip heartbeat failures exceed threshold.
-     * <p>
-     * <b>Signals</b>:
-     * <ul>
-     *   <li>Consecutive gossip heartbeat failures &gt; 3 (30s window)</li>
-     *   <li>Membership provider reports unreachable nodes</li>
-     *   <li>Network connectivity lost to majority of cluster</li>
-     * </ul>
-     * <p>
-     * <b>Recovery</b>: {@link StallRecoveryStrategy.ReconnectRecovery}
-     * <ul>
-     *   <li>Wait for partition healing (gossip heartbeats resume)</li>
-     *   <li>Reconnect to majority partition</li>
-     *   <li>Resynchronize state if necessary</li>
-     * </ul>
+     * Gossip reaches no more members than can be faulty. This node, or it and a few others, are cut off.
      */
     PARTITION,
 
     /**
-     * Consensus slowdown detected - participation rate below threshold.
-     * <p>
-     * <b>Signals</b>:
-     * <ul>
-     *   <li>Consensus participation rate &lt; 50% (1 minute window)</li>
-     *   <li>Block production velocity decreased significantly</li>
-     *   <li>No Byzantine indicators (signatures valid, timing normal)</li>
-     * </ul>
-     * <p>
-     * <b>Recovery</b>: {@link StallRecoveryStrategy.ResyncRecovery}
-     * <ul>
-     *   <li>Resynchronize with healthy nodes (fetch missing blocks)</li>
-     *   <li>Validate chain continuity</li>
-     *   <li>Resume consensus participation</li>
-     * </ul>
+     * No other cause was found. The node reaches enough members, and a block is due that does not arrive: consensus is
+     * slow or has stopped, or this node has missed a block.
      */
     CONSENSUS_SLOW,
 

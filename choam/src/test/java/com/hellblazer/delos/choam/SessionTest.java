@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -42,8 +43,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.Executors;
 import java.util.stream.IntStream;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * @author hal.hildebrand
@@ -106,6 +106,65 @@ public class SessionTest {
         // submitted() decrements in a whenComplete callback that may not have run yet
         assertTrue(Utils.waitForCondition(2_000, 50, () -> session.submitted() == 0),
                    "submitted count should reach 0 after completion");
+    }
+
+    @Test
+    public void invalidSubmissionIsNotKept() throws Exception {
+        var session = session(_ -> SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build());
+        assertNotKept(session, session.submit(TXN, null));
+    }
+
+    @Test
+    public void submissionOutOfRetriesIsNotKept() throws Exception {
+        var session = session(_ -> SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build());
+        assertNotKept(session, session.submit(TXN, Duration.ofMillis(50)));
+    }
+
+    @Test
+    public void cancelledSubmissionIsNotKept() throws Exception {
+        var session = session(_ -> SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build());
+        var result = session.submit(TXN, Duration.ofMinutes(1));
+        assertEquals(1, session.submitted());
+        result.cancel(true);
+        assertNotKept(session, result);
+    }
+
+    /** The service may complete the transaction before it answers */
+    @Test
+    public void submissionCompletedAtOnceIsNotKept() throws Exception {
+        var session = session(stx -> {
+            stx.onCompletion().complete(null);
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+        });
+        session.submit(TXN, null).get(10, TimeUnit.SECONDS);
+        assertEquals(0, session.submitted());
+    }
+
+    private static final Message TXN = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("txn")).build();
+
+    private static void assertNotKept(Session session, CompletableFuture<?> result) {
+        assertTrue(Utils.waitForCondition(10_000, 5, result::isCompletedExceptionally));
+        assertTrue(Utils.waitForCondition(1_000, 5, () -> session.submitted() == 0), "still kept");
+    }
+
+    private static Session session(java.util.function.Function<SubmittedTransaction, SubmitResult> service)
+    throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
+        var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, Collections.emptyList(), 3);
+        var runtime = RuntimeParameters.newBuilder()
+                                       .setContext(context)
+                                       .setMember(new ControlledIdentifierMember(stereotomy.newIdentifier()))
+                                       .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                       .setRestorer(RuntimeParameters.NOOP_RESTORER)
+                                       .build();
+        var session = new Session(Parameters.newBuilder().build(runtime), service,
+                                  Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
+        var view = Block.newBuilder().setHeader(Header.newBuilder().setHeight(100));
+        session.setView(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT,
+                                                 CertifiedBlock.newBuilder().setBlock(view).build()));
+        return session;
     }
 
     @Test
@@ -189,5 +248,110 @@ public class SessionTest {
         }
         System.out.println();
         // Metrics reporting removed - use Micrometer exporters for production monitoring
+    }
+
+    /**
+     * What retries mean today: any failure of an attempt, including a view change or a timeout after the committee has
+     * accepted the transaction, submits the content again as a new transaction with a new nonce and a new hash. Both
+     * can commit, and both can be dropped, so this is neither at-least-once nor at-most-once. CHOAM cannot tell the pair
+     * from two intended submissions.
+     */
+    @Test
+    public void aRetryAfterAViewChangeIsASecondTransaction() throws Exception {
+        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
+        var session = acceptingSession(accepted);
+
+        var result = session.submit(message("once"), 1, Duration.ofMinutes(1));
+        assertEquals(1, accepted.size());
+        session.setView(viewAt(101));
+
+        assertEquals(2, accepted.size());
+        var first = accepted.get(0);
+        var second = accepted.get(1);
+        assertEquals(first.transaction().getContent(), second.transaction().getContent());
+        assertNotEquals(first.transaction().getNonce(), second.transaction().getNonce());
+        assertNotEquals(first.hash(), second.hash());
+        assertFalse(result.isDone());
+        assertNull(session.complete(first.hash()), "the session no longer knows the first attempt");
+    }
+
+    @Test
+    public void aRetryAfterATimeoutIsASecondTransaction() throws Exception {
+        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
+        var timeouts = new LinkedBlockingQueue<Callable<?>>();
+        var session = acceptingSession(accepted, new ScheduledThreadPoolExecutor(1) {
+            @Override
+            public <V> ScheduledFuture<V> schedule(Callable<V> timeout, long delay, TimeUnit unit) {
+                timeouts.add(timeout);
+                return super.schedule(() -> null, delay, unit);
+            }
+        });
+
+        var result = session.submit(message("once"), 1, Duration.ofMinutes(1));
+        // the test fires the timeouts, one per attempt, and no clock does
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var timeout = timeouts.poll(60, TimeUnit.SECONDS);
+            assertNotNull(timeout, "no timeout for attempt: " + attempt);
+            timeout.call();
+        }
+        var failure = assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
+
+        assertInstanceOf(TimeoutException.class, failure.getCause());
+        assertEquals(2, accepted.size());
+        assertNotEquals(accepted.get(0).hash(), accepted.get(1).hash());
+    }
+
+    /**
+     * With no retries one submission is one transaction. A failed result does not say that the transaction will not
+     * commit: the committee has it, and the session has forgotten it.
+     */
+    @Test
+    public void withoutRetriesASubmissionIsOneTransaction() throws Exception {
+        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
+        var session = acceptingSession(accepted);
+
+        var result = session.submit(message("once"), 0, Duration.ofMinutes(1));
+        session.setView(viewAt(101));
+
+        assertTrue(result.isCancelled());
+        assertEquals(1, accepted.size());
+        assertNull(session.complete(accepted.getFirst().hash()));
+    }
+
+    /** a session whose committee accepts every transaction and never completes one */
+    private Session acceptingSession(List<SubmittedTransaction> accepted) throws Exception {
+        return acceptingSession(accepted, Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
+    }
+
+    private Session acceptingSession(List<SubmittedTransaction> accepted, ScheduledExecutorService scheduler)
+    throws Exception {
+        var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, Collections.emptyList(), 2);
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var member = new ControlledIdentifierMember(
+        new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
+        var params = Parameters.newBuilder()
+                               .build(RuntimeParameters.newBuilder()
+                                                       .setContext(context)
+                                                       .setMember(member)
+                                                       .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
+                                                       .setRestorer(RuntimeParameters.NOOP_RESTORER)
+                                                       .build());
+        Function<SubmittedTransaction, SubmitResult> service = stx -> {
+            accepted.add(stx);
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+        };
+        var session = new Session(params, service, scheduler);
+        session.setView(viewAt(100));
+        return session;
+    }
+
+    private Message message(String content) {
+        return ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8(content)).build();
+    }
+
+    private HashedCertifiedBlock viewAt(long height) {
+        var block = Block.newBuilder().setHeader(Header.newBuilder().setHeight(height));
+        return new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder().setBlock(block).build());
     }
 }

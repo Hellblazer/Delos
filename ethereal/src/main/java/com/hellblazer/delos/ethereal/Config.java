@@ -63,12 +63,13 @@ import java.util.Objects;
  * @param shutdownDrainTimeoutMillis Timeout for draining pending units during shutdown (1000-60000ms, default 5000ms)
  * @param parentFailureRetryTimeoutMillis Timeout for retrying transient parent failures before cascading (1000-120000ms, default 30000ms)
  * @param consumerErrorHandler Error handler for consumer failures (null for default behavior)
- * @param gossipRetryLimit Maximum number of retries for failed gossip RPC calls (1-10, default 3)
+ * @param gossipRetryLimit Maximum number of in line retries of a failed gossip RPC call (0-10, default 0). The gossip
+ *                         loop talks to one member at a time, so a retry delays gossip with all other members by the
+ *                         backoff.
  * @param gossipBaseBackoffMs Base backoff delay in milliseconds for gossip retry (50-1000ms, default 100ms)
  * @param gossipMaxBackoffMs Maximum backoff delay in milliseconds for gossip retry (1000-30000ms, default 5000ms)
  * @param consumerThreadCount Number of threads for parallel unit consumption (1-32, default min(4, cores-1))
- * @param replayCacheSize Size of replay protection caches for signatures (1-1000000, default 10000). Gossip messages grow with it: at
- *                          several times the default they can exceed the 4 MiB which gRPC takes
+ * @param replayCacheSize Size of replay protection caches for signatures (1-1000000, default 10000)
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,
@@ -150,7 +151,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                                                                                       ULong.MIN);
         private long                   timeoutCheckIntervalMillis   = 1000L;  // Default 1 second
         private long                   unitTimeoutMillis            = 5000L;  // Default 5 seconds
-        private int                    gossipRetryLimit             = 3;      // Default 3 retries
+        private int                    gossipRetryLimit             = 0;      // Default no in line retry
         private long                   gossipBaseBackoffMs          = 100L;   // Default 100ms
         private long                   gossipMaxBackoffMs           = 5000L;  // Default 5000ms
         private int                    consumerThreadCount          = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
@@ -199,9 +200,9 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException(
                     "parentFailureRetryTimeoutMillis must be between 1000 and 120000 (1-120 seconds): " + parentFailureRetryTimeoutMillis);
             }
-            if (gossipRetryLimit < 1 || gossipRetryLimit > 10) {
+            if (gossipRetryLimit < 0 || gossipRetryLimit > 10) {
                 throw new IllegalArgumentException(
-                    "gossipRetryLimit must be between 1 and 10: " + gossipRetryLimit);
+                    "gossipRetryLimit must be between 0 and 10: " + gossipRetryLimit);
             }
             if (gossipBaseBackoffMs < 50 || gossipBaseBackoffMs > 1000) {
                 throw new IllegalArgumentException(

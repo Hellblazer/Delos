@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.Adder.State;
 import com.hellblazer.delos.ethereal.PreUnit.preUnit;
@@ -182,18 +183,23 @@ public class CombinedByzantineAttackTest {
         var byzantineCreator = (short) 1;
         var adder0 = adders.get(0);
 
-        // Phase 1: Byzantine creates parent but withholds it from gossip
-        var withheldParent = createTestPreUnit(byzantineCreator, 1, currentEpoch, "withheld-parent");
-
-        // Byzantine creates child referencing withheld parent
-        var childUnit = createTestPreUnit(byzantineCreator, 2, currentEpoch, "child-unit");
+        // Phase 1: this node is far enough for the child, so that only its parents are lacking
+        produce(adder0, 0);
+        var childUnit = createTestPreUnit(byzantineCreator, 1, currentEpoch, "child-unit");
 
         // Child arrives at honest node but parent missing (Byzantine withholding)
         adder0.propose(childUnit.hash(), childUnit.toPreUnit_s());
+        // Its parents are looked for once a quorum has prevoted it. This node's own prevote is not one of those: a test
+        // unit is not sent under the hash which its bytes have.
+        for (short member = 1; member < N_PROC; member++) {
+            adder0.prevote(childUnit.hash(), member);
+        }
 
         // Verify child in waiting state (waiting for parent)
         var waiting = adder0.getWaiting().get(childUnit.hash());
         assertNotNull(waiting, "Child unit should be waiting for parent");
+        assertTrue(adder0.getWaitingForRound().isEmpty(), "The child waits for its parents, not for its round");
+        assertEquals(N_PROC - 1, waiting.missingParents(), "The child should lack every parent but this node's own: " + waiting);
 
         // Phase 2: the child is kept, waiting, and honest nodes proceed
         var honestUnit1 = createTestPreUnit((short) 2, 1, currentEpoch, "honest-2");
@@ -312,18 +318,17 @@ public class CombinedByzantineAttackTest {
             "The unit whose parent is withheld is kept");
 
         // Demonstrate consensus can recover: create honest units from non-Byzantine nodes
-        var honestUnit0 = createTestPreUnit((short) 0, 1, currentEpoch, "honest-0");
         var honestUnit3 = createTestPreUnit((short) 3, 1, currentEpoch, "honest-3");
 
-        // Propose honest units - they should be accepted (not rejected)
-        adder0.propose(honestUnit0.hash(), honestUnit0.toPreUnit_s());
+        // Propose the honest unit - it should be accepted (not rejected)
         adder0.propose(honestUnit3.hash(), honestUnit3.toPreUnit_s());
+        assertTrue(adder0.getWaiting().containsKey(honestUnit3.hash()), "The honest unit should be held");
 
-        // Verify honest units can receive votes (voting mechanism still works)
-        adder0.prevote(honestUnit0.hash(), (short) 0);
-        adder0.prevote(honestUnit0.hash(), (short) 3);
+        // Verify the honest unit can receive votes (voting mechanism still works)
+        adder0.prevote(honestUnit3.hash(), (short) 0);
+        adder0.prevote(honestUnit3.hash(), (short) 3);
 
-        var prevotes = adder0.getPrevotes().get(honestUnit0.hash());
+        var prevotes = adder0.getPrevotes().get(honestUnit3.hash());
         assertNotNull(prevotes);
         assertTrue(prevotes.size() >= 2,
             "Consensus should proceed with honest majority despite Byzantine attacks");
@@ -418,11 +423,13 @@ public class CombinedByzantineAttackTest {
             "Child of a withheld parent should be waiting");
 
         // Phase 3: System should fully recover - demonstrate voting still works
-        var freshUnit1 = createTestPreUnit((short) 0, 2, currentEpoch, "fresh-1");
+        var freshUnit1 = createTestPreUnit((short) 3, 1, currentEpoch, "fresh-1");
         var freshUnit2 = createTestPreUnit((short) 3, 2, currentEpoch, "fresh-2");
 
         adder0.propose(freshUnit1.hash(), freshUnit1.toPreUnit_s());
         adder0.propose(freshUnit2.hash(), freshUnit2.toPreUnit_s());
+        assertTrue(adder0.getWaiting().containsKey(freshUnit1.hash()), "A new unit should be held");
+        assertTrue(adder0.getWaiting().containsKey(freshUnit2.hash()), "A new unit should be held");
 
         // Verify voting mechanism still works after recovery (no exceptions thrown)
         adder0.prevote(freshUnit1.hash(), (short) 0);
@@ -440,6 +447,13 @@ public class CombinedByzantineAttackTest {
     }
 
     // ===== Test Helper Methods =====
+
+    /** This node makes its dealing unit */
+    private void produce(Adder adder, int epoch) {
+        adder.produce(PreUnit.newFreeUnit((short) 0, epoch, new Unit[N_PROC], 0, ByteString.EMPTY, DIGEST_ALGO,
+                                          new Signer.SignerImpl(SignatureAlgorithm.DEFAULT.generateKeyPair().getPrivate(),
+                                                                ULong.MIN)));
+    }
 
     /**
      * Create a test PreUnit with specified parameters and unique data. Its parents are every creator's unit one height

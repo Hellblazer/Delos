@@ -194,7 +194,7 @@ public interface Context<T extends Member> {
     T getMember(Digest memberID);
 
     /**
-     * @return the i'th Member in Ring 0 of the receiver
+     * @return the i'th member, counted around the ring, or null if there are none
      */
     T getMember(int i, int ring);
 

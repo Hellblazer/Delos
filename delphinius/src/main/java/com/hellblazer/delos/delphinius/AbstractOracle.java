@@ -329,11 +329,12 @@ abstract public class AbstractOracle implements Oracle {
                                            .and(EDGE.TRANSITIVE.isFalse()))) {
                 return;
             }
-            if (parent == child || context.fetchExists(context.select(EDGE.ID)
-                                                              .from(EDGE)
-                                                              .where(EDGE.TYPE.eq(type))
-                                                              .and(EDGE.PARENT.eq(parent))
-                                                              .and(EDGE.CHILD.eq(child)))) {
+            // EDGE holds the transitive closure, so an edge from the child to the parent is any path between them
+            if (parent.equals(child) || context.fetchExists(context.select(EDGE.ID)
+                                                                   .from(EDGE)
+                                                                   .where(EDGE.TYPE.eq(type))
+                                                                   .and(EDGE.PARENT.eq(child))
+                                                                   .and(EDGE.CHILD.eq(parent)))) {
                 throw new SQLException(String.format("Cycle inserting: %s to: %s", parent, child));
             }
 
@@ -369,7 +370,8 @@ abstract public class AbstractOracle implements Oracle {
                                   .from(candidates)
                                   .whereNotExists(context.select(E.TRANSITIVE)
                                                          .from(E)
-                                                         .where(E.PARENT.eq(cParent))
+                                                         .where(E.TYPE.eq(type))
+                                                         .and(E.PARENT.eq(cParent))
                                                          .and(E.CHILD.eq(cChild))
                                                          .and(E.TRANSITIVE.isTrue())))
                    .execute();
@@ -440,6 +442,7 @@ abstract public class AbstractOracle implements Oracle {
                 return; // Does not exist
             }
 
+            // The ids of subjects, relations and objects overlap, so everything here is limited to the edges of the type
             context.update(EDGE)
                    .set(EDGE.MARK, true)
                    .where(EDGE.ID.in(context.select(EDGE.ID)
@@ -447,24 +450,32 @@ abstract public class AbstractOracle implements Oracle {
                                             .join(context.select(EDGE.PARENT, DSL.val(child).as(EDGE.CHILD))
                                                          .from(EDGE)
                                                          .where(EDGE.CHILD.eq(parent))
-
+                                                         .and(EDGE.TYPE.eq(type))
                                                          .union(
                                                          context.select(DSL.val(parent), EDGE.CHILD.as(EDGE.CHILD))
                                                                 .from(EDGE)
-                                                                .where(EDGE.PARENT.eq(child)))
+                                                                .where(EDGE.PARENT.eq(child))
+                                                                .and(EDGE.TYPE.eq(type)))
 
                                                          .union(context.select(A.PARENT, B.CHILD)
                                                                        .from(A)
                                                                        .crossJoin(B)
                                                                        .where(A.CHILD.eq(parent))
-                                                                       .and(B.PARENT.eq(child)))
+                                                                       .and(B.PARENT.eq(child))
+                                                                       .and(A.TYPE.eq(type))
+                                                                       .and(B.TYPE.eq(type)))
                                                          .asTable(suspect))
                                             .on(sParent.eq(EDGE.PARENT))
-                                            .and(sChild.eq(EDGE.CHILD))).and(EDGE.TRANSITIVE.isTrue()))
+                                            .and(sChild.eq(EDGE.CHILD)))
+                                 .and(EDGE.TYPE.eq(type))
+                                 .and(EDGE.TRANSITIVE.isTrue()))
                    .execute();
 
             context.with(ROWZ)
-                   .as(context.select(EDGE.PARENT, EDGE.CHILD).from(EDGE).where(EDGE.MARK.isFalse()))
+                   .as(context.select(EDGE.PARENT, EDGE.CHILD)
+                                   .from(EDGE)
+                                   .where(EDGE.MARK.isFalse())
+                                   .and(EDGE.TYPE.eq(type)))
                    .update(EDGE)
                    .set(EDGE.MARK, DSL.val(false))
                    .where(EDGE.ID.in(context.select(EDGE.ID)
@@ -474,11 +485,15 @@ abstract public class AbstractOracle implements Oracle {
                                             .innerJoin(s2)
                                             .on(s1Child.eq(s2Parent))
                                             .and(s2Child.eq(EDGE.CHILD))))
+                   .and(EDGE.TYPE.eq(type))
                    .and(EDGE.MARK.isTrue())
                    .execute();
 
             context.with(ROWZ)
-                   .as(context.select(EDGE.PARENT, EDGE.CHILD).from(EDGE).where(EDGE.MARK.isFalse()))
+                   .as(context.select(EDGE.PARENT, EDGE.CHILD)
+                                   .from(EDGE)
+                                   .where(EDGE.MARK.isFalse())
+                                   .and(EDGE.TYPE.eq(type)))
                    .update(EDGE)
                    .set(EDGE.MARK, DSL.val(false))
                    .where(EDGE.ID.in(context.select(EDGE.ID)
@@ -490,6 +505,7 @@ abstract public class AbstractOracle implements Oracle {
                                             .innerJoin(s3)
                                             .on(s2Child.eq(s3Parent))
                                             .and(s3Child.eq(EDGE.CHILD))))
+                   .and(EDGE.TYPE.eq(type))
                    .and(EDGE.MARK.isTrue())
                    .execute();
 
@@ -909,21 +925,22 @@ abstract public class AbstractOracle implements Oracle {
             }
         }
 
-        var subject = dslCtx.select(EDGE.PARENT.as("INFERRED"), EDGE.CHILD.as("DIRECT"))
+        // The holders are those check() accepts: the subjects asserted on the object, or on an object it is mapped to,
+        // and the subjects mapped to one of those. EDGE holds the transitive closure: PARENT is mapped to CHILD
+        var objects = dslCtx.select(EDGE.CHILD)
+                            .from(EDGE)
+                            .where(EDGE.TYPE.eq(OBJECT_TYPE))
+                            .and(EDGE.PARENT.eq(resolved.id()))
+                            .union(DSL.select(DSL.val(resolved.id())));
+        var asserted = dslCtx.select(ASSERTION.SUBJECT)
+                             .from(ASSERTION)
+                             .where(ASSERTION.OBJECT.in(objects))
+                             .and(ASSERTION.DELETED_AT.isNull());
+        var holders = dslCtx.select(EDGE.PARENT)
                             .from(EDGE)
                             .where(EDGE.TYPE.eq(SUBJECT_TYPE))
-                            .asTable("S");
-
-        var direct = subject.field("DIRECT", Long.class);
-        var inferred = subject.field("INFERRED", Long.class);
-
-        var o = dslCtx.select(EDGE.CHILD.as("OBJECT_ID"))
-                      .from(EDGE)
-                      .where(EDGE.TYPE.eq(OBJECT_TYPE))
-                      .and(EDGE.PARENT.eq(resolved.id()))
-                      .union(DSL.select(DSL.val(resolved.id()).as("OBJECT_ID")))
-                      .asTable();
-        var objectId = o.field("OBJECT_ID", Long.class);
+                            .and(EDGE.CHILD.in(asserted))
+                            .union(asserted);
 
         var relNs = NAMESPACE.as("REL_NS");
         var subNs = NAMESPACE.as("SUB_NS");
@@ -936,15 +953,8 @@ abstract public class AbstractOracle implements Oracle {
                          .on(RELATION.ID.eq(SUBJECT.RELATION))
                          .join(relNs)
                          .on(relNs.ID.eq(RELATION.NAMESPACE))
-                         .join(dslCtx.select(inferred, direct)
-                                     .from(subject.crossJoin(o)
-                                                  .innerJoin(ASSERTION)
-                                                  .on(direct.eq(ASSERTION.SUBJECT).or(inferred.eq(ASSERTION.SUBJECT)))
-                                                  .and(objectId.eq(ASSERTION.OBJECT)))
-                                     .asTable("S"))
-                         .on(SUBJECT.ID.eq(direct))
-                         .or(SUBJECT.ID.eq(inferred));
-        var query = relation == null ? base : base.where(SUBJECT.RELATION.eq(relation.id()));
+                         .where(SUBJECT.ID.in(holders));
+        var query = relation == null ? base : base.and(SUBJECT.RELATION.eq(relation.id()));
         return query.stream()
                     .map(r -> new Subject(new Namespace(r.value1()), r.value2(),
                                           new Relation(new Namespace(r.value3()), r.value4())));
@@ -975,7 +985,8 @@ abstract public class AbstractOracle implements Oracle {
                           .on(relNs.ID.eq(RELATION.NAMESPACE))
                           .join(ASSERTION)
                           .on(OBJECT.ID.eq(ASSERTION.OBJECT))
-                          .and(ASSERTION.SUBJECT.eq(resolved.id()));
+                          .and(ASSERTION.SUBJECT.eq(resolved.id()))
+                          .and(ASSERTION.DELETED_AT.isNull());
         if (relation != null) {
             query = query.and(OBJECT.RELATION.eq(relation.id()));
         }
@@ -1009,7 +1020,8 @@ abstract public class AbstractOracle implements Oracle {
                           .on(relNs.ID.eq(RELATION.NAMESPACE))
                           .join(ASSERTION)
                           .on(SUBJECT.ID.eq(ASSERTION.SUBJECT))
-                          .and(ASSERTION.OBJECT.eq(resolved.id()));
+                          .and(ASSERTION.OBJECT.eq(resolved.id()))
+                          .and(ASSERTION.DELETED_AT.isNull());
         if (relation != null) {
             query = query.and(SUBJECT.RELATION.eq(relation.id()));
         }
@@ -1052,21 +1064,18 @@ abstract public class AbstractOracle implements Oracle {
         var assertedObjects = dslCtx.selectDistinct(ASSERTION.OBJECT.as("OBJECT_ID"))
                                     .from(ASSERTION)
                                     .where(ASSERTION.SUBJECT.in(subjectExpansion))
+                                    .and(ASSERTION.DELETED_AT.isNull())
                                     .asTable();
         var assertedObjectId = assertedObjects.field("OBJECT_ID", Long.class);
 
-        // Expand objects: include children of asserted objects (transitive access)
-        // Use union to include both the direct objects and their children
+        // An assertion on an object also covers the objects mapped to it
         var expandedObjects = dslCtx.select(assertedObjectId.as("OBJECT_ID"))
                                     .from(assertedObjects)
-                                    .union(
-                                        dslCtx.select(EDGE.CHILD.as("OBJECT_ID"))
-                                              .from(EDGE)
-                                              .where(EDGE.TYPE.eq(OBJECT_TYPE))
-                                              .and(EDGE.PARENT.in(
-                                                  dslCtx.select(assertedObjectId).from(assertedObjects)
-                                              ))
-                                    )
+                                    .union(dslCtx.select(EDGE.PARENT.as("OBJECT_ID"))
+                                                 .from(EDGE)
+                                                 .where(EDGE.TYPE.eq(OBJECT_TYPE))
+                                                 .and(EDGE.CHILD.in(
+                                                 dslCtx.select(assertedObjectId).from(assertedObjects))))
                                     .asTable();
         var objectId = expandedObjects.field("OBJECT_ID", Long.class);
 

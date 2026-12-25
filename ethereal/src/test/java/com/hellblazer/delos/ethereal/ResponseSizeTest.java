@@ -9,6 +9,7 @@ package com.hellblazer.delos.ethereal;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.UnknownFieldSet;
+import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.ethereal.proto.Commit;
@@ -208,6 +209,23 @@ public class ResponseSizeTest {
         assertTrue(room.forUnit(large));
         assertFalse(room.forUnit(large));
         assertFalse(room.forVote(vote));
+    }
+
+    /** Whatever the replayCacheSize, votes and a full unit fit beside the filters of two epochs */
+    @Test
+    public void theFiltersNamingVotesAreBounded() {
+        for (int votes : new int[] { 1, 10_000, 80_000, 250_000, 1_000_000 }) {
+            var fpr = Adder.voteFpr(votes);
+            var filter = new BloomFilter.DigestBloomFilter(6, votes, fpr);
+            assertTrue(fpr < 2.0 / 3, "the filter hides too many votes: " + fpr);
+            for (int i = 0; i < votes; i++) {
+                filter.add(DigestAlgorithm.DEFAULT.digest("vote " + i));
+            }
+            assertTrue(filter.toBff().getSerializedSize() <= Adder.VOTE_FILTER_BYTES + 64,
+                       votes + " votes: " + filter.toBff().getSerializedSize());
+        }
+        assertTrue(4 * (Adder.VOTE_FILTER_BYTES + 64) + Room.VOTES + BATCH < GRPC_LIMIT);
+        assertEquals(1.0 / 20_000, Adder.voteFpr(10_000));
     }
 
     /** The filters naming the votes a member has can be larger than the votes there would be room for */

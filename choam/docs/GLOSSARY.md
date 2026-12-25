@@ -210,12 +210,14 @@ The **Committee** component manages the current view's membership and BFT proper
 
 ### Session
 A **Session** provides the client API for submitting transactions to CHOAM:
-- `submit(Transaction)`: Submit single transaction
-- `submitBatch(List<Transaction>)`: Batch submission
-- Automatic retry logic on transient failures
-- View change handling (routes to current committee)
+- `submit(Message, Duration)`: Sign and submit a transaction
+- `submit(Message, int retries, Duration)`: The same, submitting a new transaction on failure
+- A refused submission is sent again until the timeout; an accepted one is not, and can be lost
+- Pending submissions are cancelled at a view change; they are not moved to the new committee
+- No exactly-once or submission-order guarantee, see
+  [What a submitted transaction is promised](../../docs/API_REFERENCE.md#what-a-submitted-transaction-is-promised)
 
-Sessions are obtained via `choam.session()`.
+Sessions are obtained via `choam.getSession()`.
 
 **Related**: Transaction, Client API
 

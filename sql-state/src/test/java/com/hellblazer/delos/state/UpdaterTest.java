@@ -103,7 +103,7 @@ public class UpdaterTest {
                                                       new File("target/chkpoints"));
         updater.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
 
-        Connection connection = updater.newConnection();
+        Connection connection = updater.connection();
 
         Statement statement = connection.createStatement();
         statement.execute(

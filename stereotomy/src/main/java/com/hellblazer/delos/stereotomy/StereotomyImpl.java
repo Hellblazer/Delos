@@ -26,6 +26,9 @@ import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification.Builder;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
+import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,6 +40,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static com.hellblazer.delos.cryptography.SigningThreshold.unweighted;
@@ -54,6 +58,8 @@ public class StereotomyImpl implements Stereotomy {
     final                KERL.AppendKERL    kerl;
     private final        SecureRandom       entropy;
     private final        StereotomyKeyStore keyStore;
+    // Rotations that may have reached some replicas of the log, but were not confirmed
+    private final        Map<Identifier, Attempt> attempts = new ConcurrentHashMap<>();
 
     public StereotomyImpl(StereotomyKeyStore keyStore, KERL.AppendKERL kerl, SecureRandom entropy) {
         this(keyStore, kerl, entropy, new ProtobufEventFactory());
@@ -227,6 +233,59 @@ public class StereotomyImpl implements Stereotomy {
         return order < 0 ? state : stored;
     }
 
+    /**
+     * The state to build the next event on, once a rotation that was not confirmed is in the log. A replica that holds
+     * this rotation refuses whatever else follows the same event.
+     */
+    private KeyState settled(KeyState state) {
+        return latest(finish(state.getIdentifier()).orElse(state));
+    }
+
+    /**
+     * Append the rotation of the identifier that was not confirmed, if there is one
+     *
+     * @return the state after the rotation, or empty if there is none or the log has refused it
+     */
+    private Optional<KeyState> finish(Identifier identifier) {
+        var attempt = attempts.get(identifier);
+        if (attempt == null) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(append(attempt));
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
+            log.info("Rotation: {} is refused", attempt.rotation.getCoordinates(), e);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Append a rotation, and forget the keys it replaces. Unless the log accepts or refuses it, the rotation is kept,
+     * and is appended again before any other event of the identifier.
+     */
+    private KeyState append(Attempt attempt) {
+        var identifier = attempt.rotation.getIdentifier();
+        attempts.put(identifier, attempt);
+        KeyState state;
+        try {
+            if (attempt.attachments.isEmpty()) {
+                state = append(attempt.rotation);
+            } else {
+                var states = kerl.append(Collections.singletonList(attempt.rotation), attempt.attachments);
+                if (states == null || states.isEmpty() || states.getFirst() == null) {
+                    throw new IllegalStateException("Unable to append event: " + attempt.rotation.getCoordinates());
+                }
+                state = states.getFirst();
+            }
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
+            attempts.remove(identifier, attempt);
+            throw e;
+        }
+        retireKeys(attempt.replaced);
+        attempts.remove(identifier, attempt);
+        return state;
+    }
+
     private KeyState append(KeyEvent event) {
         var state = kerl.append(event);
         if (state == null) {
@@ -249,7 +308,7 @@ public class StereotomyImpl implements Stereotomy {
 
         // Interaction event with the seal
         kerl.append(event);
-        delegator.setState(latest(delegator.getState()));
+        delegator.setState(settled(delegator.getState()));
         var interaction = interaction(delegator.getState(), seals);
         // Attachment of the interaction event, verifying the delegated inception
         var attachment = eventFactory.attachment(event, new AttachmentImpl(
@@ -300,7 +359,14 @@ public class StereotomyImpl implements Stereotomy {
                                       .orElseThrow(() -> new IllegalArgumentException(
                                       "next key pair for identifier not found in keystore: " + currentKeyCoordinates));
 
-        KeyPair newNextKeyPair = spec.getSignatureAlgorithm().generateKeyPair(entropy);
+        // An append that is reported as failed may still have reached some replicas. A second rotation from the same
+        // event would conflict with it there, so the next attempt commits to the same key.
+        var attempt = nextAttempt(establishing);
+        KeyPair newNextKeyPair = keyStore.getNextKey(attempt).orElseGet(() -> {
+            var generated = spec.getSignatureAlgorithm().generateKeyPair(entropy);
+            keyStore.storeNextKey(attempt, generated);
+            return generated;
+        });
 
         specification.setSigningThreshold(unweighted(1))
                      .setIdentifier(identifier)
@@ -311,6 +377,11 @@ public class StereotomyImpl implements Stereotomy {
                      .setNextKeys(List.of(newNextKeyPair.getPublic()))
                      .setSigner(new SignerImpl(nextKeyPair.getPrivate(), state.getCoordinates().getSequenceNumber()));
 
+        if (specification.getWitnessThreshold() == 0) {
+            // not specified: the witnesses stay, and so does the number of them that must witness an event
+            specification.setWitnessThreshold(state.getWitnessThreshold());
+        }
+
         RotationEvent event = eventFactory.rotation(specification.build(), delegated);
         KeyCoordinates nextKeyCoordinates = KeyCoordinates.of(event, 0);
 
@@ -320,18 +391,25 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     /**
+     * Where the next key of a rotation from the establishing event is kept until the rotation is in the log
+     */
+    private static KeyCoordinates nextAttempt(EstablishmentEvent establishing) {
+        return KeyCoordinates.of(establishing, Integer.MAX_VALUE);
+    }
+
+    /**
      * Forget the keys that controlled the state before a rotation
      */
     private void retireKeys(KeyState rotated) {
-        var retired = KeyCoordinates.of(getLastEstablishingEvent(rotated), 0);
+        var establishing = getLastEstablishingEvent(rotated);
+        var retired = KeyCoordinates.of(establishing, 0);
+        keyStore.removeNextKey(nextAttempt(establishing));
         keyStore.removeKey(retired);
         keyStore.removeNextKey(retired);
     }
 
     private KeyState rotateDelegated(KeyState state, RotationSpecification.Builder spec) {
-        RotationEvent re = rotate(spec, state, true);
-        var ks = append(re);
-        retireKeys(state);
+        var ks = append(new Attempt(rotate(spec, state, true), Collections.emptyList(), state));
         var delegator = ks.getDelegatingIdentifier();
         log.info("Rotated delegated: {} identifier: {} coordinates: {} old coordinates: {}", delegator.get(),
                  state.getIdentifier(), ks.getCoordinates(), state.getCoordinates());
@@ -339,9 +417,7 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     private KeyState rotateUndelegated(KeyState state, RotationSpecification.Builder spec) {
-        RotationEvent event = rotate(spec, state, false);
-        KeyState ks = append(event);
-        retireKeys(state);
+        var ks = append(new Attempt(rotate(spec, state, false), Collections.emptyList(), state));
 
         log.info("Rotated identifier: {} coordinates: {} old coordinates: {}", state.getIdentifier(),
                  ks.getCoordinates(), state.getCoordinates());
@@ -350,6 +426,14 @@ public class StereotomyImpl implements Stereotomy {
 
     private KeyState seal(KeyState state, InteractionSpecification.Builder spec) {
         return append(interaction(state, spec));
+    }
+
+    /**
+     * @param rotation    the event
+     * @param attachments what is appended with it
+     * @param replaced    the state the rotation was built on
+     */
+    private record Attempt(RotationEvent rotation, List<AttachmentEvent> attachments, KeyState replaced) {
     }
 
     private abstract static class AbstractCtrlId implements KeyState {
@@ -527,9 +611,10 @@ public class StereotomyImpl implements Stereotomy {
         public Void commit(DelegatedRotationEvent delegation, AttachmentEvent commitment) {
             stateLock.lock();
             try {
-                List<KeyState> ks = kerl.append(Collections.singletonList(delegation),
-                                                Collections.singletonList(commitment));
-                setState(ks.getFirst());
+                // the log may hold the rotation already, so the state it replaces is the one it was built on
+                var replaced = kerl.getKeyState(delegation.getPrevious());
+                setState(append(new Attempt(delegation, Collections.singletonList(commitment),
+                                            replaced == null ? getState() : replaced)));
                 return null;
             } finally {
                 stateLock.unlock();
@@ -540,10 +625,14 @@ public class StereotomyImpl implements Stereotomy {
         public DelegatedRotationEvent delegateRotate(Builder spec) {
             stateLock.lock();
             try {
+                var attempt = attempts.get(getIdentifier());
+                if (attempt != null && attempt.rotation instanceof DelegatedRotationEvent delegated) {
+                    // the commit of this one was not confirmed, and any other would conflict with it
+                    return delegated;
+                }
                 var state = latest(getState());
-                RotationEvent rot = StereotomyImpl.this.rotate(spec, state, true);
-                retireKeys(state);
-                return (DelegatedRotationEvent) rot;
+                // the keys are retired when the rotation is committed: until then the current ones are in force
+                return (DelegatedRotationEvent) StereotomyImpl.this.rotate(spec, state, true);
             } finally {
                 stateLock.unlock();
             }
@@ -622,8 +711,10 @@ public class StereotomyImpl implements Stereotomy {
         public Void rotate() {
             stateLock.lock();
             try {
-                KeyState state = StereotomyImpl.this.rotate(latest(getState()));
-                setState(state);
+                // completing a rotation that was not confirmed is the rotation asked for
+                var finished = finish(getIdentifier());
+                setState(finished.isPresent() ? latest(finished.get())
+                                              : StereotomyImpl.this.rotate(latest(getState())));
                 return null;
             } finally {
                 stateLock.unlock();
@@ -634,7 +725,7 @@ public class StereotomyImpl implements Stereotomy {
         public Void rotate(Builder spec) {
             stateLock.lock();
             try {
-                KeyState state = StereotomyImpl.this.rotate(latest(getState()), spec);
+                KeyState state = StereotomyImpl.this.rotate(settled(getState()), spec);
                 setState(state);
                 return null;
             } finally {
@@ -646,7 +737,7 @@ public class StereotomyImpl implements Stereotomy {
         public EventCoordinates seal(InteractionSpecification.Builder spec) {
             stateLock.lock();
             try {
-                final var state = latest(getState());
+                final var state = settled(getState());
                 KeyState ks = StereotomyImpl.this.seal(state, spec);
                 setState(ks);
                 log.info("Seal interaction identifier: {} coordinates: {} old coordinates: {}", ks.getIdentifier(),

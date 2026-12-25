@@ -11,6 +11,7 @@ import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -42,7 +43,9 @@ public record ImmutablePendingViews(Map<Digest, PendingView> views) {
      * Create with defensive copy to ensure immutability.
      */
     public ImmutablePendingViews {
-        views = Map.copyOf(views);
+        // The order is the order the views were announced in, which is all that says which view is the newest. Not
+        // Map.copyOf: its iteration order is undefined
+        views = Collections.unmodifiableMap(new LinkedHashMap<>(views));
     }
 
     /**
@@ -50,13 +53,16 @@ public record ImmutablePendingViews(Map<Digest, PendingView> views) {
      *
      * @param diadem  the view's diadem digest
      * @param context the membership context
-     * @return new ImmutablePendingViews with the added entry (or same if already present)
+     * @return new ImmutablePendingViews with the added entry (or this one if the view is already the newest)
      */
     public ImmutablePendingViews add(Digest diadem, Context<Member> context) {
-        if (views.containsKey(diadem)) {
-            return this; // Already present, no change
+        var newest = last();
+        if (newest != null && newest.diadem().equals(diadem)) {
+            return this;
         }
         var newViews = new LinkedHashMap<>(views);
+        // A view announced again, as when a member leaves and returns, is the newest
+        newViews.remove(diadem);
         newViews.put(diadem, new PendingView(diadem, context));
         return new ImmutablePendingViews(newViews);
     }

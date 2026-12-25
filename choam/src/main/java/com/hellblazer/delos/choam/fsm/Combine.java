@@ -35,6 +35,8 @@ public interface Combine {
 
     void regenerate();
 
+    void resume();
+
     void rotateViewKeys();
 
     enum Mercantile implements Transitions {
@@ -89,6 +91,12 @@ public interface Combine {
             @Override
             public Transitions bootstrap(HashedCertifiedBlock anchor) {
                 return null;
+            }
+
+            /** The anchor was no good. Take the next */
+            @Override
+            public Transitions synchronizationFailed() {
+                return RECOVERING;
             }
         },
         /**
@@ -265,6 +273,19 @@ public interface Combine {
             }
 
             @Override
+            public Transitions resume() {
+                // Within the transition, as the producer of the committee begins at once, on a thread of its own, and
+                // can want a checkpoint before anything else
+                try {
+                    context().resume();
+                } catch (Throwable e) {
+                    LoggerFactory.getLogger(Mercantile.class).error("Unable to resume the stored chain", e);
+                    return PROTOCOL_FAILURE;
+                }
+                return OPERATIONAL;
+            }
+
+            @Override
             public Transitions synchronizationFailed() {
                 return AWAITING_REGENERATION;
             }
@@ -359,6 +380,11 @@ public interface Combine {
         }
 
         default Transitions regenerated() {
+            throw fsm().invalidTransitionOn();
+        }
+
+        /** Go on with the chain and the view the member had when it stopped */
+        default Transitions resume() {
             throw fsm().invalidTransitionOn();
         }
 

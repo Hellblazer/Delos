@@ -129,12 +129,15 @@ public class ProcessDomain extends Domain {
     @Override
     public void stop() {
         stopped = true;
-        super.stop();
-        foundation.deregister(listener);
         try {
-            stopServices();
-        } catch (RejectedExecutionException e) {
+            super.stop();
+        } finally {
+            foundation.deregister(listener);
+            try {
+                stopServices();
+            } catch (RejectedExecutionException e) {
 
+            }
         }
     }
 

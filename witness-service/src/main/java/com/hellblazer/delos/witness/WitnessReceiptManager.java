@@ -33,8 +33,10 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -86,6 +88,7 @@ public class WitnessReceiptManager {
 
     // Map: EventCoordinates -> CollectionState
     private final Map<String, CollectionState> collections = new ConcurrentHashMap<>();
+    private final List<Consumer<AggregateWitnessReceipt>> receiptListeners = new CopyOnWriteArrayList<>();
 
     // Map: BufferKey -> committeeIndex (for buffered BLS signatures)
     private final Map<BufferKey, Integer> committeeIndexMap = new ConcurrentHashMap<>();
@@ -304,6 +307,7 @@ public class WitnessReceiptManager {
 
         // Start latency measurement
         var startNanos = System.nanoTime();
+        var thresholdMet = false;
 
         lock.writeLock().lock();
         try {
@@ -335,6 +339,7 @@ public class WitnessReceiptManager {
                 case AccumulationResult.ThresholdMet tm -> {
                     state.recordSignature(member);
                     state.markThresholdMet(tm.snapshot());
+                    thresholdMet = true;
                     // Record successful accumulation latency
                     recordLatency(startNanos);
                     // Record completion
@@ -409,6 +414,9 @@ public class WitnessReceiptManager {
         } finally {
             lock.writeLock().unlock();
         }
+        if (thresholdMet) {
+            announce(event);
+        }
     }
 
     /**
@@ -473,6 +481,7 @@ public class WitnessReceiptManager {
 
         // Start latency measurement
         var startNanos = System.nanoTime();
+        var thresholdMet = false;
 
         lock.writeLock().lock();
         try {
@@ -509,6 +518,7 @@ public class WitnessReceiptManager {
                 case AccumulationResult.ThresholdMet tm -> {
                     state.recordSignature(member);
                     state.markThresholdMet(tm.snapshot());
+                    thresholdMet = true;
                     recordLatency(startNanos);
                     if (metrics != null) {
                         metrics.recordCompletedAccumulation();
@@ -574,6 +584,9 @@ public class WitnessReceiptManager {
             };
         } finally {
             lock.writeLock().unlock();
+            if (thresholdMet) {
+                announce(event);
+            }
         }
     }
 
@@ -582,6 +595,29 @@ public class WitnessReceiptManager {
      *
      * @param startNanos Start time in nanoseconds
      */
+    /**
+     * Have the listener called with each aggregate receipt when its signatures reach the threshold
+     */
+    public void addReceiptListener(Consumer<AggregateWitnessReceipt> listener) {
+        receiptListeners.add(Objects.requireNonNull(listener, "listener required"));
+    }
+
+    /**
+     * Tell the listeners of the event's receipt. Called without the lock
+     */
+    private void announce(EventCoordinates event) {
+        if (receiptListeners.isEmpty()) {
+            return;
+        }
+        getAggregateReceipt(event).ifPresent(receipt -> receiptListeners.forEach(listener -> {
+            try {
+                listener.accept(receipt);
+            } catch (RuntimeException e) {
+                log.warn("Receipt listener failed for event: {}", event, e);
+            }
+        }));
+    }
+
     private void recordLatency(long startNanos) {
         if (metrics != null) {
             var endNanos = System.nanoTime();
@@ -862,6 +898,7 @@ public class WitnessReceiptManager {
 
         var replayedCount = 0;
         var skippedCount = 0;
+        var completed = new ArrayList<EventCoordinates>();
 
         lock.writeLock().lock();
         try {
@@ -928,6 +965,7 @@ public class WitnessReceiptManager {
                             );
                             state.recordSignature(member);
                             state.markThresholdMet(tm.snapshot());
+                            completed.add(event);
                         }
                         case AccumulationResult.AlreadyPresent ap -> {
                             // Duplicate during replay - acceptable, just skip
@@ -955,6 +993,7 @@ public class WitnessReceiptManager {
 
         // Clear buffered signatures for drained epoch
         signatureBuffer.clearEpoch(previousEpoch);
+        completed.forEach(this::announce);
 
         log.info("Drain complete: {} replayed, {} skipped", replayedCount, skippedCount);
     }

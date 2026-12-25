@@ -41,7 +41,7 @@ public final class BoundDatatype extends BasicDataType<Bound> {
         byte[] data = new byte[size];
         buff.get(data);
         try {
-            return Bound.parseFrom(buff);
+            return Bound.parseFrom(data);
         } catch (InvalidProtocolBufferException e) {
             throw new IllegalArgumentException(e);
         }

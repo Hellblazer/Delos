@@ -11,6 +11,7 @@ import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.archipelago.server.FernetServerInterceptor;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.ethereal.Processor;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
 import com.hellblazer.delos.ethereal.memberships.comm.Gossiper;
@@ -65,12 +66,25 @@ public class ChRbcGossip {
     private final    IntSupplier                                     pendingUnitsSupplier;
     private final    Duration                                        minGossipInterval;
     private final    Duration                                        maxGossipInterval;
+    private          Sleeper                                         sleeper  = Thread::sleep;
     private volatile ScheduledFuture<?>                              scheduled;
 
+    /**
+     * A failed peer is not retried in line; the ring comes back to it on its turn.
+     */
     public ChRbcGossip(Digest id, SigningMember member, Collection<Member> membership, Processor processor,
                        Router communications, EtherealMetrics m, ScheduledExecutorService scheduler) {
-        this(id, member, membership, processor, communications, m, scheduler, 3, 100L, 5000L, () -> 0,
+        this(id, member, membership, processor, communications, m, scheduler, 0, 100L, 5000L, () -> 0,
              Duration.ofMillis(10), Duration.ofMillis(1000));
+    }
+
+    /**
+     * Gossip with the retry settings of the supplied configuration
+     */
+    public ChRbcGossip(Digest id, SigningMember member, Collection<Member> membership, Processor processor,
+                       Router communications, EtherealMetrics m, ScheduledExecutorService scheduler, Config config) {
+        this(id, member, membership, processor, communications, m, scheduler, config.gossipRetryLimit(),
+             config.gossipBaseBackoffMs(), config.gossipMaxBackoffMs());
     }
 
     public ChRbcGossip(Digest id, SigningMember member, Collection<Member> membership, Processor processor,
@@ -230,16 +244,24 @@ public class ChRbcGossip {
         }, frequency);
     }
 
+    // Test seam: the only way this class blocks the gossip thread
+    void setSleeper(Sleeper sleeper) {
+        this.sleeper = sleeper;
+    }
+
     /**
-     * Perform the first phase of the gossip. Send our partner the Have state of the receiver
+     * Perform the first phase of the gossip. Send our partner the Have state of the receiver.
+     * <p>
+     * The gossip loop talks to one partner at a time, so an in-line retry stops gossip with every other member for the
+     * whole backoff. By default there is none.
      */
-    private Update gossipRound(Gossiper link) {
+    Update gossipRound(Gossiper link) {
         if (!started.get()) {
             return null;
         }
         log.trace("gossiping[{}] with {} on {}", id, link.getMember(), member.getId());
 
-        // Retry logic with exponential backoff
+        // In line retry with exponential backoff, when configured
         for (int attempt = 0; attempt <= retryLimit; attempt++) {
             try {
                 return link.gossip(processor.gossip(id));
@@ -250,7 +272,7 @@ public class ChRbcGossip {
                              id, attempt + 1, retryLimit + 1, e.getMessage(), link.getMember().getId(),
                              member.getId(), backoffMs);
                     try {
-                        Thread.sleep(backoffMs);
+                        sleeper.sleep(backoffMs);
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
                         log.debug("gossiping[{}] retry interrupted with: {} on: {}", id,
@@ -268,7 +290,7 @@ public class ChRbcGossip {
                     log.warn("gossiping[{}] failed unexpectedly (attempt {}/{}): with: {} on: {} - retrying in {}ms",
                             id, attempt + 1, retryLimit + 1, link.getMember().getId(), member.getId(), backoffMs, e);
                     try {
-                        Thread.sleep(backoffMs);
+                        sleeper.sleep(backoffMs);
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
                         log.warn("gossiping[{}] retry interrupted with: {} on: {}", id,
@@ -326,6 +348,11 @@ public class ChRbcGossip {
             log.warn("gossiping[{}] failed: {} with: {} with {} on: {}", id, e.getMessage(), member.getId(),
                      link.getMember().getId(), member.getId(), e);
         }
+    }
+
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
     }
 
     /**

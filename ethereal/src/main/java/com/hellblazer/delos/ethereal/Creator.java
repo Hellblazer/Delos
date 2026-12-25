@@ -157,6 +157,35 @@ public class Creator {
         newEpoch(epoch.get() + 1, ByteString.EMPTY, -1);
     }
 
+    /**
+     * Go on after the units this member made before it stopped, in place of {@link #start}. It then is in the epoch of
+     * the last of them, with that as the parent of its next. The units of the others are consumed after this.
+     *
+     * @param own - its units, in the order they were made
+     */
+    synchronized void restore(List<Unit> own) {
+        final var last = own.getLast();
+        final var e = last.epoch();
+        epoch.set(e);
+        resetEpoch(e);
+        epochProof.set(epochProofBuilder.apply(e));
+        updateCandidates(last);
+        ByteString proof = null;
+        for (var u : own) {
+            if (u.epoch() != e || u.level() < conf.lastLevel() || u.data().isEmpty()) {
+                continue;
+            }
+            // from the last level on, the only data a unit has is the one share of its epoch
+            epochDone.set(true);
+            var built = epochProof.get().tryBuilding(u);
+            proof = built == null ? proof : built;
+        }
+        log.info("Going on after unit: {} on: {}", last, conf.logLabel());
+        if (proof != null) {
+            newEpoch(e + 1, proof, e);
+        }
+    }
+
     public void stop() {
     }
 

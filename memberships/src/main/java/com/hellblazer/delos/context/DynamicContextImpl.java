@@ -260,9 +260,7 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
 
     @Override
     public T getMember(int i, int r) {
-        i = i % size();
-        var ring = ring(i);
-        return (T) ring.get(i);
+        return size() == 0 ? null : (T) ring(r).get(i);
     }
 
     @Override
@@ -1184,17 +1182,17 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
          * @return a iterable of all items counter-clock wise in the ring from (but excluding) start location to (but
          * excluding) the first item where predicate(item) evaluates to True.
          */
-        public T successor(Digest hash) {
-            return successor(hash, e -> true);
+        public T successor(Digest location) {
+            return successor(location, e -> true);
         }
 
         /**
-         * @param hash      - the location to start on the ring
+         * @param location  - the location to start on the ring
          * @param predicate - the test predicate
          * @return the first successor of m for which predicate evaluates to True. m is never evaluated..
          */
-        public T successor(Digest hash, Predicate<T> predicate) {
-            return succ(hash, predicate);
+        public T successor(Digest location, Predicate<T> predicate) {
+            return succ(hash(location), predicate);
         }
 
         /**

@@ -348,19 +348,22 @@ public void onConsensus(PreBlock preBlock) {
 
 **API**:
 ```java
-public interface Session {
-    CompletableFuture<Receipt> submit(Transaction tx);
-    CompletableFuture<List<Receipt>> submitBatch(List<Transaction> txs);
-    void close();
-}
+<T> CompletableFuture<T> submit(Message transaction, Duration timeout) throws InvalidTransaction
+<T> CompletableFuture<T> submit(Message transaction, int retries, Duration timeout) throws InvalidTransaction
+int submitted()
+void cancelAll()
 ```
 
 **Retry logic**:
-- Transient failures (network): Exponential backoff retry
-- View changes: Route to new committee automatically
-- Byzantine detection: Fail-fast with exception
+- A submission a committee member refuses (rate limited, buffer full, no committee, unreachable) is sent again with
+  exponential backoff until the timeout. An accepted transaction is not sent again
+- View changes: submissions pending from an earlier view are cancelled, not routed to the new committee
+- With `retries`, any failure or cancellation submits a new transaction
 
-**Thread model**: Async API returns futures, callbacks on router thread pool
+**What is not promised**: delivery, submission order or exactly-once application. See
+[What a submitted transaction is promised](../../docs/API_REFERENCE.md#what-a-submitted-transaction-is-promised)
+
+**Thread model**: Async API returns futures
 
 ### 7. Committee
 

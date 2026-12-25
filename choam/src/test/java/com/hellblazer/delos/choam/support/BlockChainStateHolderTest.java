@@ -9,6 +9,7 @@
 package com.hellblazer.delos.choam.support;
 
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -127,19 +128,51 @@ public class BlockChainStateHolderTest {
     }
 
     /**
-     * Test pending queue bounds: should reject when full.
+     * Test pending queue bounds: a node which is applying blocks rejects when full.
      */
     @Test
     public void testPendingQueueBounded() {
+        holder.setHead(createBlock(0));
         // Fill queue to capacity
-        for (int i = 0; i < 100; i++) {
+        for (int i = 1; i <= 100; i++) {
             assertTrue(holder.addPending(createBlock(i)), "Should add block " + i);
         }
         assertEquals(100, holder.getPendingSize(), "Should be at capacity");
 
         // Next add should fail (queue full)
-        assertFalse(holder.addPending(createBlock(100)), "Should reject when full");
+        assertFalse(holder.addPending(createBlock(101)), "Should reject when full");
         assertEquals(100, holder.getPendingSize(), "Size should remain at capacity");
+    }
+
+    /** The lowest blocks are needed next, and anyone can make up a high one */
+    @Test
+    public void testTheHighestBlockMakesRoom() {
+        for (int i = 0; i < 100; i++) {
+            assertTrue(holder.addPending(createBlock(1000 + i)));
+        }
+
+        assertTrue(holder.addPending(createBlock(51)), "the highest makes room");
+        assertEquals(100, holder.getPendingSize());
+        assertFalse(holder.addPending(createBlock(1099)), "the highest was given up");
+        assertEquals(ULong.valueOf(51), holder.pollPending().height());
+    }
+
+    /** Blocks this node has, or is about to join from, are given up before any other */
+    @Test
+    public void testBlocksItHasMakeRoomFirst() {
+        holder.joiningFrom(ULong.valueOf(50));
+        for (int i = 1; i <= 100; i++) {
+            assertTrue(holder.addPending(createBlock(i)));
+        }
+        assertTrue(holder.addPending(createBlock(101)), "blocks at or below the one it joins from make room");
+        assertEquals(51, holder.getPendingSize());
+
+        holder.setHead(createBlock(80));
+        for (int i = 102; holder.getPendingSize() < 100; i++) {
+            holder.addPending(createBlock(i));
+        }
+        assertTrue(holder.addPending(createBlock(1000)), "blocks at or below the head make room");
+        assertEquals(ULong.valueOf(81), holder.pollPending().height());
     }
 
     /**

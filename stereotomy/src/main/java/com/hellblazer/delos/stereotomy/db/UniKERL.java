@@ -21,6 +21,7 @@ import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.proto.EventCoords;
 import com.hellblazer.delos.stereotomy.event.proto.Sealed;
+import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
@@ -44,6 +45,7 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.sql.Connection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -66,8 +68,8 @@ import static com.hellblazer.delos.utils.Utils.b64;
  * @author hal.hildebrand
  */
 abstract public class UniKERL implements DigestKERL {
-    public static final String DIGEST_NONE_ENCODED = b64(Digest.NONE.getBytes());
 
+    public static final String DIGEST_NONE_ENCODED = b64(Digest.NONE.getBytes());
     private static final Logger            log = LoggerFactory.getLogger(UniKERL.class);
     protected final      DigestAlgorithm   digestAlgorithm;
     protected final      DSLContext        dsl;
@@ -143,6 +145,23 @@ abstract public class UniKERL implements DigestKERL {
                  attachment.attachments().endorsements().size(), coordinates);
     }
 
+    public static void register(DSLContext context, String identBytes) {
+        try {
+            context.mergeInto(IDENTIFIER)
+                   .using(context.selectOne())
+                   .on(IDENTIFIER.PREFIX.eq(identBytes))
+                   .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
+                   .values(identBytes)
+                   .execute();
+        } catch (DataAccessException e) {
+            if (e.getCause() instanceof JdbcSQLIntegrityConstraintViolationException icv) {
+                log.trace("Constraint violation ignored: {}", icv.toString());
+            } else {
+                throw e;
+            }
+        }
+    }
+
     public static void append(DSLContext context, KeyEvent event, KeyState newState, DigestAlgorithm digestAlgorithm) {
         assert newState != null;
         final EventCoordinates prevCoords = event.getPrevious();
@@ -161,26 +180,8 @@ abstract public class UniKERL implements DigestKERL {
             throw new IllegalArgumentException(
             "Cannot find previous coordinates: " + prevCoords + " for inserted event");
         }
-        final var prevDigest = context.select(EVENT.DIGEST)
-                                      .from(EVENT)
-                                      .where(EVENT.COORDINATES.eq(prev.value1()))
-                                      .fetchOne();
-
         final var identBytes = b64(event.getIdentifier().toIdent());
-        try {
-            context.mergeInto(IDENTIFIER)
-                   .using(context.selectOne())
-                   .on(IDENTIFIER.PREFIX.eq(identBytes))
-                   .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
-                   .values(identBytes)
-                   .execute();
-        } catch (DataAccessException e) {
-            if (e.getCause() instanceof JdbcSQLIntegrityConstraintViolationException icv) {
-                log.trace("Constraint violation ignored: {}", icv.toString());
-            } else {
-                throw e;
-            }
-        }
+        register(context, identBytes);
 
         var identifierId = context.select(IDENTIFIER.ID)
                                   .from(IDENTIFIER)
@@ -189,7 +190,8 @@ abstract public class UniKERL implements DigestKERL {
         long id;
         try {
             id = context.insertInto(COORDINATES)
-                        .set(COORDINATES.DIGEST, prevDigest == null ? DIGEST_NONE_ENCODED : prevDigest.value1())
+                        // as the event names it: a rotation may retire a conflicting event with the same coordinates
+                        .set(COORDINATES.DIGEST, b64(event.getCoordinates().getDigest().getBytes()))
                         .set(COORDINATES.IDENTIFIER,
                              context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(identBytes)))
                         .set(COORDINATES.ILK, event.getIlk())
@@ -253,6 +255,24 @@ abstract public class UniKERL implements DigestKERL {
                 append(context, event);
             });
         });
+    }
+
+    /**
+     * The {@code stereotomy.appendValidations} SQL alias: {@link #appendValidations} for a change that reaches the
+     * database through consensus
+     *
+     * @param serialized the bytes of a {@code Validations} message
+     */
+    public static void appendValidationsCall(Connection connection, byte[] serialized)
+    throws InvalidProtocolBufferException {
+        var validations = Validations.parseFrom(serialized);
+        // the order of the message, so every replica inserts the rows in the same order
+        var signatures = new LinkedHashMap<EventCoordinates, JohnHancock>();
+        validations.getValidationsList()
+                   .forEach(v -> signatures.put(EventCoordinates.from(v.getValidator()),
+                                                JohnHancock.from(v.getSignature())));
+        appendValidations(DSL.using(connection, SQLDialect.H2),
+                          EventCoordinates.from(validations.getCoordinates()), signatures);
     }
 
     public static byte[] appendEvent(Connection connection, byte[] event, String ilk, int digestCode) {
@@ -406,7 +426,7 @@ abstract public class UniKERL implements DigestKERL {
                        .stream()
                        .map(r -> {
                            try {
-                               return Seal.from(Sealed.parseFrom(decompress(r.value1())));
+                               return Seal.from(Sealed.parseFrom(b64(r.value1())));
                            } catch (InvalidProtocolBufferException e) {
                                log.error("Error deserializing seal: {}", e);
                                return null;
@@ -424,7 +444,7 @@ abstract public class UniKERL implements DigestKERL {
                           .stream()
                           .map(r -> {
                               try {
-                                  return new receipt(r.value1(), Sig.parseFrom(decompress(r.value2())));
+                                  return new receipt(r.value1(), Sig.parseFrom(b64(r.value2())));
                               } catch (InvalidProtocolBufferException e) {
                                   log.error("Error deserializing signature witness: {}", e);
                                   return null;

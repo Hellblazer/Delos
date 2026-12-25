@@ -103,20 +103,28 @@ public interface BlockStore {
     MVMap<Integer, byte[]> createCheckpoint(ULong blockHeight);
 
     /**
-     * Fetches blocks for replication, filtering by a Bloom filter.
+     * The most bytes of blocks in one reply. gRPC refuses a message over 4 MiB, and the whole reply is lost with it. A
+     * reply has at least one block, whatever its size: without one the requester could never go on.
+     */
+    int MAX_REPLY_BYTES = 3 * 1024 * 1024;
+
+    /**
+     * Fetches blocks for replication, filtering by a Bloom filter. Stops at {@link #MAX_REPLY_BYTES}.
      *
      * @param blocksBff the Bloom filter of blocks already held by the requester
      * @param replication the builder to populate with blocks
-     * @param max maximum number of blocks to fetch
-     * @param from the starting height
-     * @param to the target height
+     * @param max maximum number of heights to look through, from the starting height down
+     * @param from the starting height, the highest
+     * @param to the target height, the lowest
+     * @param lowestFirst whether to take the blocks from the lowest up, rather than from the highest down
      * @throws IllegalStateException if fetch fails
      */
-    void fetchBlocks(BloomFilter<ULong> blocksBff, Blocks.Builder replication, int max, ULong from, ULong to)
-    throws IllegalStateException;
+    void fetchBlocks(BloomFilter<ULong> blocksBff, Blocks.Builder replication, int max, ULong from, ULong to,
+                     boolean lowestFirst) throws IllegalStateException;
 
     /**
-     * Fetches view chain blocks for replication, filtering by a Bloom filter.
+     * Fetches view chain blocks for replication, from the highest down, filtering by a Bloom filter. Stops at
+     * {@link #MAX_REPLY_BYTES}.
      *
      * @param chainBff the Bloom filter of view chain blocks already held
      * @param replication the builder to populate with blocks
@@ -187,6 +195,9 @@ public interface BlockStore {
      */
     HashedCertifiedBlock getLastBlock();
 
+    /** Have all that was put on the disk itself, so that it outlasts a loss of power and not only the process */
+    void sync();
+
     /**
      * Retrieves the last view (checkpoint) block.
      *
@@ -223,6 +234,14 @@ public interface BlockStore {
      * @param cb the hashed certified block to store
      */
     void put(HashedCertifiedBlock cb);
+
+    /**
+     * Removes the block at the height, with its certifications, hash and view chain entry. Unlike {@link #gcFrom},
+     * nothing is retained. For discarding what was stored but never applied.
+     *
+     * @param height the block height
+     */
+    void remove(ULong height);
 
     /**
      * Stores a checkpoint state file as segments in the checkpoint map.

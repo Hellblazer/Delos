@@ -58,7 +58,7 @@ This threat model covers:
 
 **Mitigations**:
 - Message authentication codes prevent tampering
-- Nonce tracking prevents replay attacks
+- Nonce tracking prevents replay of Gorgoneion credentials (CHOAM transactions: see Section 2.5)
 - Cryptographic signature verification validates source
 - See Section 2.2: Message Authentication & Replay Prevention
 
@@ -186,6 +186,9 @@ cert.verify(publicKey);
 
 **Threat**: Message tampering, replay attacks, credential reuse
 
+The replay cache below covers Gorgoneion attestation only. For CHOAM transactions, whose nonce nothing checks, see
+Section 2.5.
+
 **Defense - Replay Cache**:
 - Central cache of (noise, issuer, timestamp) tuples
 - TTL: maxDuration + clockSkewTolerance (default: 35 seconds)
@@ -291,6 +294,16 @@ assertTrue(validator.hasMajority(validSignatures),
 
 ### 2.5 Replication: CHOAM Deterministic Execution
 
+**Transaction authentication**: a committee member takes a transaction only from the member that is its source, and only
+with that member's valid signature. It withholds its Ethereal prevote from a unit of another committee member that holds
+a transaction without a valid signature of its source, so with fewer than n/3 Byzantine members no such transaction
+reaches a block. The genesis transactions are not signed by a member and are not checked.
+
+**Not covered - transaction replay**: a member cannot replay the transaction of another member. The source itself can, and
+so can a Byzantine committee member through its own units: nothing rejects a committed transaction that enters consensus
+again, and every member executes it again. The transaction nonce makes the signatures of a member's submissions differ; no
+member checks it. The `knownLimit` tests of `TransactionVerificationTest` record this.
+
 **Threat**: State divergence, non-deterministic execution, transaction ordering violations
 
 **Defense**:
@@ -317,6 +330,46 @@ SELECT UUID()                                      -- Random value
 - [ ] Replication lag < 100ms in steady state
 - [ ] View changes don't cause state divergence
 - [ ] Byzantine member can't cause divergence
+
+#### Committee seats without a key
+
+A committee is seated with all n members of the selected view. A member whose view key has not reached consensus
+when assembly ends keeps its seat without a key, and no certification of that seat is accepted. Assembly ends only when at
+least n - floor((n-1)/3) seats have keys: 3 of 4, 4 of 5, 5 of 7, 6 of 8.
+
+Safety does not change, because every quorum is counted over all n seats. Availability does. With k keyless seats the
+committee tolerates only f - k further faults, f = floor((n-1)/3), for as long as it serves. At k = f one more failure
+halts block production, and rotation with it, since rotation is decided by that committee. There is no re-selection: a
+selected member which never returns stays seated until a later rotation replaces the committee, and with f+1 selected
+members absent, assembly never completes. Genesis needs all n.
+
+Earlier releases shrank some committees which were missing members, and their thresholds with them. This one does not.
+
+#### What a joining node trusts
+
+The genesis block and the latest checkpoint are taken on the word of more members than can be faulty. A node has no
+other source for the genesis block, unless it has stored it. From genesis to the checkpoint, each view block and the
+checkpoint itself must be certified by the committee of the view below, so those are not a matter of the members' word.
+
+A gossiped block tells a joining node only that there is a chain. The joiner cannot check it yet, so it neither joins
+from it, nor stores it, nor offers it to others. It asks the members for their latest checkpoint and then for the blocks
+they hold above it, and joins from the highest that more members hold than can be faulty. If too few answer to tell
+whether there is a higher one, it asks again, and gives the attempt up rather than join on the word of members that could
+all be faulty. If more members than can be faulty have a later checkpoint than the block found, it takes the vote again,
+since the blocks above that one may have been collected. A node that has applied no block yet answers such requests with
+none. A member that lags, or stays silent, can make the joiner start from a lower block, never from a false one. The
+joiner then depends on gossip for the blocks above, as every member does for blocks it has missed.
+
+Blocks heard while joining wait in a queue of `maxPendingBlocks`. Anyone can fill it with made-up blocks of a view to
+come. A full queue gives up its highest block for a lower one, so those do not displace the blocks needed next.
+
+The blocks from the checkpoint up to the block joined from are linked by hash and then certified, each by the committee
+of its view, before the checkpoint is restored. A certification a member left out is asked of the others. A block nobody
+can certify ends that attempt. The joiner makes the next one when it hears of a later block, or after
+`synchronizationCycles` rounds without one. After `maxSyncAttempts` it completes `onFailure` and stops.
+
+A proposal for the next committee is a vote for a view diadem only. The members and majority of the committee are those
+of the view a node holds under that diadem, and a node which does not hold it takes no part.
 
 ### 2.6 Identity Management: Stereotomy / KERI
 
@@ -578,7 +631,8 @@ Conditions: Partition 1: 4 nodes (2 Byzantine, 2 correct) | Partition 2: 3 nodes
 ### Attack Vector: Replay Attacks
 - **Threat**: Old credentials reused
 - **Mitigation**: Nonce tracking, TTL enforcement, timestamp validation
-- **Residual Risk**: Clock skew exploitation (mitigated via tolerance)
+- **Residual Risk**: Clock skew exploitation (mitigated via tolerance); a committed CHOAM transaction can be replayed by
+  its source or by a Byzantine committee member (Section 2.5)
 
 ### Attack Vector: Byzantine Consensus Attacks
 - **Threat**: Incorrect state, forked history
@@ -647,7 +701,7 @@ Conditions: Partition 1: 4 nodes (2 Byzantine, 2 correct) | Partition 2: 3 nodes
 | **KERI Identity** | ED25519 | X25519 | SHA-256 | All identity events signed with ED25519 |
 | **Fireflies Gossip** | ED25519 | TLS 1.3 | SHA-256 | Ring messages signed by members |
 | **Ethereal Consensus** | ED25519 | TLS 1.3 | SHA-256 | Block signatures from committee |
-| **CHOAM Replication** | ED25519 | TLS 1.3 | SHA-256 | Transaction signatures |
+| **CHOAM Replication** | ED25519 | TLS 1.3 | SHA-256 | Transaction signatures, checked before a transaction enters a block (see 2.5) |
 | **Witness Service** | ED25519 + BLS-12-381 | TLS 1.3 | SHA-256 | Dual signatures: ED25519 (Phase 1A), BLS aggregates (Phase 1B+) |
 | **Gorgoneion Bootstrap** | ED25519 | TLS 1.3 | SHA-256 | Credential attestation |
 
@@ -659,7 +713,7 @@ Conditions: Partition 1: 4 nodes (2 Byzantine, 2 correct) | Partition 2: 3 nodes
 | **No Malleability** | ED25519 | ✓ | Unique signature per message |
 | **Signature Aggregation** | BLS-12-381 | ✓ | Pairing-friendly curve property |
 | **Forward Secrecy** | X25519 ephemeral | ✓ | Ephemeral ECDH per session |
-| **Replay Prevention** | (TLS nonce tracking) | ✓ | Nonce validation + timestamp TTL |
+| **Replay Prevention** | (TLS nonce tracking) | ✓ | Nonce validation + timestamp TTL; not CHOAM transactions |
 
 ### A.4 Hash Functions
 

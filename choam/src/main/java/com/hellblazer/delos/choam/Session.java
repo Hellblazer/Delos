@@ -34,6 +34,12 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
+ * Submits the transactions of a member.
+ * <p>
+ * CHOAM does not reject a replayed transaction. A member cannot replay the transaction of another member, but the source
+ * itself can, and so can a Byzantine committee member through its own units. A committed transaction that is submitted
+ * again is executed again, on every member. The nonce makes the transactions of a member differ; no member checks it.
+ *
  * @author hal.hildebrand
  */
 public class Session {
@@ -59,7 +65,7 @@ public class Session {
                                     params.context().getId().shortString() + ".txnLimiter"));
         this.scheduler = scheduler;
 
-        // Initialize nonce tracker with persistent storage for replay protection
+        // Initialize nonce tracker for the nonces of this member's transactions
         var nonceStoreFile = new File(System.getProperty("user.home"),
                                       ".delos/nonces/" + params.member().getId().shortString() + ".mv.db");
         nonceStoreFile.getParentFile().mkdirs();
@@ -276,19 +282,20 @@ public class Session {
         var hash = CHOAM.hashOf(txn, params.digestAlgorithm());
         final long startNanos = params.metrics() != null ? System.nanoTime() : 0;
 
-        var result = new CompletableFuture<T>().whenComplete((r, t) -> {
-            if (params.metrics() != null) {
-                if (t instanceof CancellationException) {
-                    params.metrics().transactionCancelled();
-                }
-            }
-        });
+        var result = new CompletableFuture<T>();
         if (timeout == null) {
             timeout = params.submitTimeout();
         }
 
         var stxn = new SubmittedTransaction(txnView.height(), hash, txn, result, startNanos);
         submitted.put(stxn.hash(), stxn);
+        // however it ends: a submission may fail, or be cancelled, before a member has taken it
+        result.whenComplete((r, t) -> {
+            submitted.remove(hash, stxn);
+            if (params.metrics() != null && t instanceof CancellationException) {
+                params.metrics().transactionCancelled();
+            }
+        });
 
         var backoff = params.submitPolicy().build();
         var target = Instant.now().plus(timeout);
@@ -405,15 +412,23 @@ public class Session {
         final var delay = backoff.nextBackoff();
         log.debug("Failed submitting: {} retry: {} delay: {}ms on: {}", stxn.hash(),
                   retryCount, delay.toMillis(), params.member().getId());
-        scheduler.schedule(() -> submitWithRetry(stxn, retryCount, backoff, target, result, hash, startNanos, timeout),
-                          delay.toMillis(), TimeUnit.MILLISECONDS);
+        // the limiter may block, and others depend on the thread of the scheduler
+        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(
+        () -> submitWithRetry(stxn, retryCount, backoff, target, result, hash, startNanos, timeout), log)),
+                           delay.toMillis(), TimeUnit.MILLISECONDS);
     }
 
     /**
-     * Submit a transaction.
+     * Submit a transaction, and submit it again if the attempt fails for any reason: a view change, a timeout, or a
+     * failure of the execution. Each attempt is a new transaction with its own nonce and hash, and a failed attempt may
+     * still commit, so with retries > 0 the content can be executed more than once.
+     * <p>
+     * With retries == 0 one transaction is submitted. It may never execute, and a cancelled or timed out result leaves
+     * the outcome unknown. It executes no more than once provided that every member that can submit is honest and that
+     * the whole committee runs one version: nothing rejects a resubmitted copy of a transaction.
      *
      * @param transaction - the Message to submit as a transaction
-     * @param retries     - the number of retries for Cancelled transaction submissions
+     * @param retries     - how many times to submit again after a failed attempt
      * @param timeout     - non-null timeout of the transaction
      * @return onCompletion - the future result of the submitted transaction
      * @throws InvalidTransaction - if the submitted transaction is invalid in any way
@@ -442,7 +457,6 @@ public class Session {
     }
 
     private void complete(Digest hash, final long startNanos, Throwable t) {
-        submitted.remove(hash);
         if (params.metrics() != null && startNanos > 0) {
             params.metrics().recordTransactionLatencyDuration(System.nanoTime() - startNanos);
             log.trace("Transaction lifecycle complete: {} error: {} on: {}", hash, t, params.member().getId());
@@ -457,7 +471,7 @@ public class Session {
             if (params.metrics() != null) {
                 params.metrics().transactionSubmittedFail();
             }
-            stx.onCompletion().completeExceptionally(new TransactionFailed("Transaction rate limited"));
+            // the transaction stays open: the caller schedules another try
             return new Submission(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(),
                                   listener);
         }

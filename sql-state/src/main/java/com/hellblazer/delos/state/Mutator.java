@@ -9,6 +9,7 @@ package com.hellblazer.delos.state;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.state.proto.*;
 import com.hellblazer.delos.state.proto.ChangeLog.Builder;
 import com.hellblazer.delos.choam.Session;
@@ -21,6 +22,7 @@ import liquibase.LabelExpression;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.Serial;
 import java.net.URL;
 import java.nio.file.FileVisitOption;
@@ -29,25 +31,47 @@ import java.nio.file.Path;
 import java.sql.ResultSet;
 import java.sql.SQLType;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
  * The mutation API for the materialized view
+ * <p>
+ * The execute methods without a retries argument submit again once if the first attempt fails for any reason: a view
+ * change, a timeout, or a failure of the statement. The retry is a new transaction, and the first attempt can still
+ * commit, so both can be applied. Pass 0 retries to submit one transaction; if its future is then cancelled or times
+ * out, the outcome is unknown. See {@link Session#submit(com.google.protobuf.Message, int, java.time.Duration)}.
  *
  * @author hal.hildebrand
  */
 public class Mutator {
-    private final deterministic.org.h2.engine.Session h2Session;
-    private final Session                             session;
+    /**
+     * The time of every entry of a zip. A zip stores the year, month, day and time of day without a zone. An entry
+     * dated 1980-01-01, the earliest it can say, gets a second time that depends on the zone.
+     */
+    private static final LocalDateTime ENTRY_TIME = LocalDateTime.of(2000, 1, 1, 0, 0);
+
+    private final Supplier<deterministic.org.h2.engine.Session> h2Session;
+    private final Session                                       session;
 
     public Mutator(Session session, deterministic.org.h2.engine.Session h2Session) {
+        this(session, () -> h2Session);
+    }
+
+    // the session of a state machine changes when the machine replaces its database
+    Mutator(Session session, Supplier<deterministic.org.h2.engine.Session> h2Session) {
         this.session = session;
         this.h2Session = h2Session;
     }
@@ -128,44 +152,69 @@ public class Mutator {
         return changeLog(resourcesFrom(resources), root, context, labels).setTag(tag).build();
     }
 
+    /**
+     * A zip of the resources. Its bytes depend on their names and content only. They go into the genesis block, which
+     * every founder of a chain makes for itself, so they must not depend on the time, on the order of the map or on the
+     * compression library that a platform has.
+     */
     public static ByteString resourcesFrom(Map<Path, URL> resources) {
+        return zip(resources.entrySet()
+                            .stream()
+                            .collect(Collectors.toMap(e -> nameOf(e.getKey()), e -> () -> e.getValue().openStream())));
+    }
+
+    /**
+     * The files below a directory, as {@link #resourcesFrom(Map)} has them
+     */
+    public static ByteString resourcesFrom(Path sourceDirectory, FileVisitOption... options) {
+        try (var files = Files.walk(sourceDirectory, options)) {
+            return zip(files.filter(path -> !Files.isDirectory(path))
+                            .collect(Collectors.toMap(path -> nameOf(sourceDirectory.relativize(path)),
+                                                      path -> () -> Files.newInputStream(path))));
+        } catch (IOException e) {
+            throw new IllegalStateException("error reading resources: " + sourceDirectory, e);
+        }
+    }
+
+    private interface Resource {
+        InputStream open() throws IOException;
+    }
+
+    private static String nameOf(Path path) {
+        return path.toString().replace(path.getFileSystem().getSeparator(), "/");
+    }
+
+    private static ByteString zip(Map<String, Resource> resources) {
         final var baos = new ByteArrayOutputStream();
         try (ZipOutputStream zs = new ZipOutputStream(baos)) {
-            resources.forEach((key, value) -> {
-                ZipEntry zipEntry = new ZipEntry(key.toString());
-                try {
-                    zs.putNextEntry(zipEntry);
-                    try (var is = value.openStream()) {
-                        is.transferTo(zs);
-                    }
-                    zs.closeEntry();
-                } catch (IOException e) {
-                    throw new IllegalStateException("error creating entry: " + key, e);
+            for (var resource : new TreeMap<>(resources).entrySet()) {
+                byte[] content;
+                try (var is = resource.getValue().open()) {
+                    content = is.readAllBytes();
                 }
-            });
+                var crc = new CRC32();
+                crc.update(content);
+                var entry = new ZipEntry(resource.getKey());
+                entry.setTimeLocal(ENTRY_TIME);
+                entry.setMethod(ZipEntry.STORED);
+                entry.setSize(content.length);
+                entry.setCrc(crc.getValue());
+                zs.putNextEntry(entry);
+                zs.write(content);
+                zs.closeEntry();
+            }
         } catch (IOException e) {
-            throw new IllegalStateException("error creating resources: " + resources, e);
+            throw new IllegalStateException("error creating resources: " + resources.keySet(), e);
         }
         return ByteString.copyFrom(baos.toByteArray());
     }
 
-    public static ByteString resourcesFrom(Path sourceDirectory, FileVisitOption... options) {
-        final var baos = new ByteArrayOutputStream();
-        try (ZipOutputStream zs = new ZipOutputStream(baos)) {
-            Files.walk(sourceDirectory, options).filter(path -> !Files.isDirectory(path)).forEach(path -> {
-                ZipEntry zipEntry = new ZipEntry(sourceDirectory.relativize(path).toString());
-                try {
-                    zs.putNextEntry(zipEntry);
-                    Files.copy(path, zs);
-                    zs.closeEntry();
-                } catch (IOException e) {
-                    throw new IllegalStateException("error creating entry: " + path, e);
-                }
-            });
-        } catch (IOException e) {
-            throw new IllegalStateException("error creating resources: " + sourceDirectory, e);
-        }
-        return ByteString.copyFrom(baos.toByteArray());
+    /**
+     * @param retentionBlocks how many block heights a recorded key is remembered for; 0 for the default
+     * @return the transaction body that turns idempotency keys on, or changes the retention
+     */
+    public static IdempotencyConfig idempotencyConfig(long retentionBlocks) {
+        return IdempotencyConfig.newBuilder().setRetentionBlocks(retentionBlocks).build();
     }
 
     public static Migration update(ChangeLog changeLog) {
@@ -179,7 +228,7 @@ public class Mutator {
     public BatchUpdate batch(String sql, List<List<Value>> batch) {
         BatchUpdate.Builder builder = BatchUpdate.newBuilder().setSql(sql);
         for (List<Value> arguments : batch) {
-            StreamTransfer tfr = new StreamTransfer(h2Session);
+            StreamTransfer tfr = new StreamTransfer(h2Session.get());
             builder.addBatch(Arguments.newBuilder().setVersion(tfr.getVersion()).setArgs(tfr.write(arguments)));
         }
 
@@ -201,7 +250,7 @@ public class Mutator {
     }
 
     public Call call(EXECUTION execution, String sql, List<SQLType> outParameters, Value... arguments) {
-        StreamTransfer tfr = new StreamTransfer(h2Session);
+        StreamTransfer tfr = new StreamTransfer(h2Session.get());
         return Call.newBuilder()
                    .setExecution(execution)
                    .addAllOutParameters(outParameters.stream().map(SQLType::getVendorTypeNumber).toList())
@@ -226,7 +275,7 @@ public class Mutator {
     }
 
     public Script callScript(String className, String method, String source, Value... args) {
-        StreamTransfer tfr = new StreamTransfer(h2Session);
+        StreamTransfer tfr = new StreamTransfer(h2Session.get());
         return Script.newBuilder()
                      .setClassName(className)
                      .setMethod(method)
@@ -237,29 +286,47 @@ public class Mutator {
     }
 
     public Value convert(Object x) {
-        return ValueToObjectConverter.objectToValue(h2Session, x, Value.UNKNOWN);
+        return ValueToObjectConverter.objectToValue(h2Session.get(), x, Value.UNKNOWN);
     }
 
+    /**
+     * {@link #execute(Batch, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<int[]> execute(Batch batch, Duration timeout) throws InvalidTransaction {
         return execute(batch, 1, timeout);
     }
 
+    /**
+     * {@link #execute(BatchUpdate, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<int[]> execute(BatchUpdate batchUpdate, Duration timeout) throws InvalidTransaction {
         return execute(batchUpdate, 1, timeout);
     }
 
+    /**
+     * {@link #execute(Call, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<CallResult> execute(Call call, Duration timeout) throws InvalidTransaction {
         return execute(call, 1, timeout);
     }
 
+    /**
+     * {@link #execute(Migration, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<Boolean> execute(Migration migration, Duration timeout) throws InvalidTransaction {
         return execute(migration, 1, timeout);
     }
 
+    /**
+     * {@link #execute(Script, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public <T> CompletableFuture<T> execute(Script script, Duration timeout) throws InvalidTransaction {
         return execute(script, 1, timeout);
     }
 
+    /**
+     * {@link #execute(Statement, int, Duration)} with 1 retry, a new transaction: both attempts can be applied.
+     */
     public CompletableFuture<List<ResultSet>> execute(Statement statement, Duration timeout) throws InvalidTransaction {
         return execute(statement, 1, timeout);
     }
@@ -291,8 +358,139 @@ public class Mutator {
         return session.submit(Txn.newBuilder().setStatement(statement).build(), retries, timeout);
     }
 
+    /**
+     * {@link #execute(Batch, Duration)} under an idempotency key: every attempt carries the key, so at most one of them
+     * is applied.
+     */
+    public CompletableFuture<int[]> execute(Batch batch, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(batch, 1, timeout, key);
+    }
+
+    public CompletableFuture<int[]> execute(Batch batch, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setBatch(batch), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(BatchUpdate, Duration)} under an idempotency key: every attempt carries the key, so at most one
+     * of them is applied.
+     */
+    public CompletableFuture<int[]> execute(BatchUpdate batchUpdate, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(batchUpdate, 1, timeout, key);
+    }
+
+    public CompletableFuture<int[]> execute(BatchUpdate batchUpdate, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setBatchUpdate(batchUpdate), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(Call, Duration)} under an idempotency key: every attempt carries the key, so at most one of them
+     * is applied.
+     */
+    public CompletableFuture<CallResult> execute(Call call, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(call, 1, timeout, key);
+    }
+
+    public CompletableFuture<CallResult> execute(Call call, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setCall(call), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(Migration, Duration)} under an idempotency key: every attempt carries the key, so at most one of
+     * them is applied.
+     */
+    public CompletableFuture<Boolean> execute(Migration migration, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(migration, 1, timeout, key);
+    }
+
+    public CompletableFuture<Boolean> execute(Migration migration, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setMigration(migration), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(Script, Duration)} under an idempotency key: every attempt carries the key, so at most one of
+     * them is applied.
+     */
+    public <T> CompletableFuture<T> execute(Script script, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(script, 1, timeout, key);
+    }
+
+    public <T> CompletableFuture<T> execute(Script script, int retries, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setScript(script), retries, timeout, key);
+    }
+
+    /**
+     * {@link #execute(Statement, Duration)} under an idempotency key: every attempt carries the key, so at most one of
+     * them is applied.
+     */
+    public CompletableFuture<List<ResultSet>> execute(Statement statement, Duration timeout, IdempotencyKey key)
+    throws InvalidTransaction {
+        return execute(statement, 1, timeout, key);
+    }
+
+    public CompletableFuture<List<ResultSet>> execute(Statement statement, int retries, Duration timeout,
+                                                      IdempotencyKey key)
+    throws InvalidTransaction {
+        return submit(session, Txn.newBuilder().setStatement(statement), retries, timeout, key);
+    }
+
+    /**
+     * Turns idempotency keys on for the replicated state, or changes the retention. Every member must already run code
+     * that knows this transaction: one that does not ignores it, and then executes the duplicates the others refuse.
+     */
+    public CompletableFuture<Boolean> execute(IdempotencyConfig config, Duration timeout) throws InvalidTransaction {
+        return session.submit(Txn.newBuilder().setIdempotency(config).build(), 1, timeout);
+    }
+
     public Session getSession() {
         return session;
+    }
+
+    /**
+     * As {@link #execute(Call, Duration, IdempotencyKey)}, for a call that carries a value its sender reads afresh each
+     * time, such as a clock reading
+     *
+     * @param sameWriteAs the call without that value: a repeat under the key has to match it, not the call itself
+     * @param note        kept with the key, at most 64 bytes. The result's note is the one of the attempt that was
+     *                    applied
+     */
+    public CompletableFuture<CallResult> execute(Call call, Call sameWriteAs, ByteString note, Duration timeout,
+                                                 IdempotencyKey key) throws InvalidTransaction {
+        var digest = DigestAlgorithm.DEFAULT.digest(Txn.newBuilder().setCall(sameWriteAs).build().toByteString());
+        return submit(session, Txn.newBuilder()
+                                  .setCall(call)
+                                  .setIdempotencyDigest(ByteString.copyFrom(digest.getBytes()))
+                                  .setIdempotencyNote(note), 1, timeout, key);
+    }
+
+    // One logical write: the key is part of the message, so every resubmission of it carries the key
+    private static <T> CompletableFuture<T> submit(Session session, Txn.Builder txn, int retries, Duration timeout,
+                                                   IdempotencyKey key) throws InvalidTransaction {
+        Objects.requireNonNull(key, "key cannot be null");
+        var transaction = txn.setIdempotencyKey(key.bytes()).build();
+        CompletableFuture<Attempt<T>> attempts = Session.retryNesting(() -> attempt(session, transaction, timeout),
+                                                                      retries);
+        return attempts.thenCompose(Attempt::toFuture);
+    }
+
+    // One submission. "Already applied" is its final answer and must not be retried, so it does not fail the attempt
+    private static <T> CompletableFuture<Attempt<T>> attempt(Session session, Txn transaction, Duration timeout) {
+        CompletableFuture<T> submitted;
+        try {
+            submitted = session.submit(transaction, timeout);
+        } catch (InvalidTransaction e) {
+            throw new IllegalStateException("Invalid txn", e);
+        }
+        return submitted.handle(Attempt::of);
     }
 
     public Statement statement(EXECUTION execution, String sql, Object... args) {
@@ -305,7 +503,7 @@ public class Mutator {
     }
 
     public Statement statement(EXECUTION execution, String sql, Value... args) {
-        var tfr = new StreamTransfer(h2Session);
+        var tfr = new StreamTransfer(h2Session.get());
         return Statement.newBuilder()
                         .setSql(sql)
                         .setExecution(execution)
@@ -363,6 +561,42 @@ public class Mutator {
         public CompletableFuture<List<?>> submit(Duration timeout) throws InvalidTransaction {
             CompletableFuture<?> submit = session.submit(Txn.newBuilder().setBatched(build()).build(), timeout);
             return (CompletableFuture<List<?>>) submit;
+        }
+
+        /**
+         * {@link #submit(Duration)} under an idempotency key
+         */
+        public CompletableFuture<List<?>> submit(Duration timeout, IdempotencyKey key) throws InvalidTransaction {
+            return submit(0, timeout, key);
+        }
+
+        public CompletableFuture<List<?>> submit(int retries, Duration timeout, IdempotencyKey key)
+        throws InvalidTransaction {
+            return Mutator.submit(session, Txn.newBuilder().setBatched(build()), retries, timeout, key);
+        }
+    }
+
+    private record Attempt<T>(T result, RuntimeException refused) {
+
+        @SuppressWarnings("unchecked")
+        private static <T> Attempt<T> of(T result, Throwable failure) {
+            if (failure == null) {
+                return new Attempt<>(result, null);
+            }
+            var cause = failure instanceof CompletionException && failure.getCause() != null ? failure.getCause()
+                                                                                            : failure;
+            if (cause instanceof AlreadyAppliedException applied) {
+                return applied.hasResult() ? new Attempt<>((T) applied.result(), null) : new Attempt<>(null, applied);
+            }
+            if (cause instanceof IdempotencyKeyConflictException conflict) {
+                return new Attempt<>(null, conflict);
+            }
+            throw failure instanceof CompletionException completion ? completion : new CompletionException(failure);
+        }
+
+        private CompletableFuture<T> toFuture() {
+            return refused == null ? CompletableFuture.completedFuture(result)
+                                   : CompletableFuture.failedFuture(refused);
         }
     }
 

@@ -289,6 +289,14 @@ public class ServerConnectionCacheTest {
     }
 
     @Test
+    public void noClientIsCreatedWithoutAConnection() {
+        cache = buildCache(5, Duration.ZERO);
+        var member = testMembers.get(0);
+        when(mockFactory.connectTo(member)).thenReturn(null);
+        assertThat(cache.<Object>borrow(contextDigest, member, channel -> new Object())).isNull();
+    }
+
+    @Test
     public void testConcurrentBorrowAndRelease_sameMember() throws Exception {
         cache = buildCache(5, Duration.ZERO);
         var member = testMembers.get(0);
@@ -802,5 +810,128 @@ public class ServerConnectionCacheTest {
         public Instant instant() {
             return instant;
         }
+    }
+
+    /** Releasing one borrowed channel twice does not give up another borrower's hold on the connection */
+    @Test
+    public void releasingAChannelTwiceReleasesItOnce() {
+        var cache = evictingCache(to -> InProcessChannelBuilder.forName("unused").build());
+        try {
+            cache.borrow(contextDigest, testMembers.get(0));
+            var first = cache.borrow(contextDigest, testMembers.get(1));
+            var second = cache.borrow(contextDigest, testMembers.get(1));
+
+            first.release();
+            first.release();
+
+            assertThat(second.isShutdown()).isFalse();
+        } finally {
+            cache.close();
+        }
+    }
+
+    /** Whoever asked for it has given up, so nobody else can shut it down */
+    @Test
+    public void aChannelThatArrivesTooLateIsShutDown() {
+        var arrive = new CountDownLatch(1);
+        var channel = mock(ManagedChannel.class);
+        var slow = ServerConnectionCache.newBuilder()
+                                        .setMember(memberDigest)
+                                        .setTarget(5)
+                                        .setConnectionTimeout(Duration.ofMillis(50))
+                                        .setFactory(_ -> {
+                                            try {
+                                                arrive.await(30, TimeUnit.SECONDS);
+                                            } catch (InterruptedException e) {
+                                                Thread.currentThread().interrupt();
+                                            }
+                                            return channel;
+                                        })
+                                        .build();
+        try {
+            assertThat(slow.borrow(contextDigest, testMembers.get(0))).isNull();
+            verify(channel, never()).shutdown();
+            arrive.countDown();
+            verify(channel, timeout(10_000)).shutdown();
+        } finally {
+            slow.close();
+        }
+    }
+
+    @Test
+    public void aClosedChannelIsNotCached() {
+        var attempts = new AtomicInteger();
+        var cache = evictingCache(to -> {
+            var channel = InProcessChannelBuilder.forName("unused").build();
+            if (attempts.getAndIncrement() == 0) {
+                channel.shutdown(); // closed between connecting and being cached
+            }
+            return channel;
+        });
+        try {
+            var channel = cache.borrow(contextDigest, testMembers.get(0));
+
+            assertThat(channel).isNotNull();
+            assertThat(channel.isShutdown()).isFalse();
+        } finally {
+            cache.close();
+        }
+    }
+
+    /**
+     * Many borrowers wait on one connection attempt while the cache, over its target, closes whatever nobody holds.
+     * No borrower may be handed a closed channel.
+     */
+    @Test
+    public void borrowersOfASharedAttemptAreNeverHandedAClosedChannel() throws Exception {
+        var gate = new java.util.concurrent.atomic.AtomicReference<>(new CountDownLatch(0));
+        var cache = evictingCache(to -> {
+            try {
+                gate.get().await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return InProcessChannelBuilder.forName("unused").build();
+        });
+        try {
+            cache.borrow(contextDigest, testMembers.get(0)); // held, so the cache is over its target
+            var closed = new AtomicInteger();
+            var served = new AtomicInteger();
+            for (int round = 0; round < 20; round++) {
+                gate.set(new CountDownLatch(1));
+                var borrowers = new ArrayList<Thread>();
+                for (int i = 0; i < 100; i++) {
+                    borrowers.add(Thread.ofVirtual().start(() -> {
+                        var channel = cache.borrow(contextDigest, testMembers.get(1));
+                        if (channel.isShutdown()) {
+                            closed.incrementAndGet();
+                        }
+                        served.incrementAndGet();
+                        channel.release();
+                    }));
+                }
+                assertThat(Utils.waitForCondition(10_000, () -> borrowers.stream()
+                                                                         .allMatch(t -> t.getState()
+                                                                         == Thread.State.TIMED_WAITING || t.getState()
+                                                                         == Thread.State.WAITING))).isTrue();
+                gate.get().countDown();
+                for (var borrower : borrowers) {
+                    assertThat(borrower.join(Duration.ofSeconds(10))).isTrue();
+                }
+            }
+            assertThat(served.get()).isEqualTo(2000);
+            assertThat(closed.get()).isZero();
+        } finally {
+            cache.close();
+        }
+    }
+
+    private ServerConnectionCache evictingCache(ServerConnectionCache.ServerConnectionFactory factory) {
+        return ServerConnectionCache.newBuilder()
+                                    .setMember(memberDigest)
+                                    .setFactory(factory)
+                                    .setTarget(1)
+                                    .setMinIdle(Duration.ofSeconds(-1))
+                                    .build();
     }
 }

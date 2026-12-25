@@ -65,7 +65,7 @@ class StallRecoveryFullIntegrationTest {
         var byzantineMapper = mock(ByzantineDetectionMapper.class);
         var bftValidator = new com.hellblazer.delos.choam.validation.DefaultBFTValidator(byzantineMapper);
         var metrics = mock(MeterRegistry.class);
-        diagnostics = new StallDiagnostics(context, communications, bftValidator, metrics);
+        diagnostics = new StallDiagnostics(context, communications, bftValidator, List::of, metrics);
     }
 
     /**

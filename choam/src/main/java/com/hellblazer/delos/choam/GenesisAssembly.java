@@ -111,7 +111,8 @@ public class GenesisAssembly implements Genesis {
                 genesisVerifiers[memberPid] = member;
             }
         });
-        controller = new Ethereal(config.build(), params().producer().maxBatchByteSize(), dataSource(),
+        final var etherealConfig = config.build();
+        controller = new Ethereal(etherealConfig, params().producer().maxBatchByteSize(), dataSource(),
                                   transitions::process, e -> {
             epoch.set(e);
             transitions.nextEpoch(e);
@@ -120,7 +121,7 @@ public class GenesisAssembly implements Genesis {
         coordinator = new ChRbcGossip(reContext.getId(), params().member(), nextAssembly.values(),
                                       controller.processor(), params().communications(),
                                       params().metrics() == null ? null : params().metrics().getGensisMetrics(),
-                                      scheduler);
+                                      scheduler, etherealConfig);
         log.debug("Genesis Assembly: {} recontext: {} next assembly: {} on: {}", view.context().getId(),
                   reContext.getId(), nextAssembly.keySet(), params().member().getId());
     }
@@ -136,8 +137,9 @@ public class GenesisAssembly implements Genesis {
                                                                                    new NullBlock(
                                                                                    params().digestAlgorithm())));
         var validate = view.generateValidation(reconfiguration);
-        log.debug("Certifying genesis block: {} for: {} slate: {} on: {}", reconfiguration.hash, view.context().getId(),
-                  slate.keySet().stream().sorted().toList(), params().member().getId());
+        log.info("Certifying genesis: {} transactions: {} for: {} slate: {} on: {}", reconfiguration.hash,
+                 reconfiguration.block.getGenesis().getInitializeCount(), view.context().getId(),
+                 slate.keySet().stream().sorted().toList(), params().member().getId());
         ds.add(Bootstrapping_.newBuilder().addValidations(validate).build());
         witnesses.put(params().member(), validate);
         pendingValidations.forEach(this::certify);
@@ -257,7 +259,9 @@ public class GenesisAssembly implements Genesis {
         log.trace("Validating reconfiguration block: {} height: {} on: {}", reconfiguration.hash,
                   reconfiguration.height(), params().member().getId());
         if (!view.validate(reconfiguration, v)) {
-            log.warn("Cannot validate reconfiguration block: {} produced on: {}", reconfiguration.hash,
+            log.warn("Founder: {} certifies another genesis than: {}, or its signature is wrong. No genesis is published "
+                     + "until every founder makes the same one: compare the genesis data and the build of each, for: {} on: {}",
+                     Digest.from(v.getWitness().getId()), reconfiguration.hash, view.context().getId(),
                      params().member().getId());
             return;
         }

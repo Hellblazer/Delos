@@ -183,7 +183,8 @@ public class HaltedMemberTest {
         var member = members.getFirst().getId();
         var choam = choams.get(member);
         var associate = committee(choam);
-        var transaction = Transaction.newBuilder().setContent(ByteString.copyFromUtf8("hello")).build();
+        var content = Transaction.newBuilder().setContent(ByteString.copyFromUtf8("hello")).build();
+        var transaction = Session.transactionOf(member, 0, content, members.getFirst());
         assertEquals(SubmitResult.Result.PUBLISHED, choam.submit(transaction, member).getResult());
 
         var ethereal = read(read(read(associate, "producer"), "consensusOracle"), "ethereal");

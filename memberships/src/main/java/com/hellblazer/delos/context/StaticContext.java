@@ -142,9 +142,7 @@ public class StaticContext<T extends Member> implements Context<T> {
 
     @Override
     public T getMember(int i, int r) {
-        i = i % size();
-        var ring = new StaticRing(r);
-        return ring.get(i);
+        return size() == 0 ? null : new StaticRing(r).get(i % size());
     }
 
     @Override
@@ -159,13 +157,8 @@ public class StaticContext<T extends Member> implements Context<T> {
     @Override
     public Digest hashFor(T m, int r) {
         assert r >= 0 && r < rings.length : "Invalid ring: " + r + " max: " + (rings.length - 1);
-        var ring = ring(r);
         int index = Arrays.binarySearch(members, m);
-        var tracked = members[index];
-        if (tracked == null) {
-            return hashFor(m.getId(), r);
-        }
-        return tracked.hash(r);
+        return index < 0 ? hashFor(m.getId(), r) : members[index].hash(r);
     }
 
     @Override
@@ -533,23 +526,20 @@ public class StaticContext<T extends Member> implements Context<T> {
                 return Collections.emptyList();
             }
             var ring = ring();
-            Digest startHash = hashFor(start);
-            Digest stopHash = hashFor(stop);
-            int startIndex = Arrays.binarySearch(ring.rehashed, startHash);
-            int endIndex = Arrays.binarySearch(ring.rehashed, stopHash);
-            return () -> new HeadIntervalIterator(startIndex, t -> true, endIndex);
+            var startHash = hashFor(start);
+            return walk(ring, ring.below(startHash) - 1, -1, rankBetween(hashFor(stop), startHash), _ -> false);
         }
 
         /**
          * @return all clockwise items between (but not including) start item and stop item.
          */
         public Iterable<T> betweenSuccessor(T start, T stop) {
+            if (start.equals(stop)) {
+                return Collections.emptyList();
+            }
             var ring = ring();
-            Digest startHash = hashFor(start);
-            Digest stopHash = hashFor(stop);
-            int startIndex = Arrays.binarySearch(ring.rehashed, startHash);
-            int endIndex = Arrays.binarySearch(ring.rehashed, stopHash);
-            return () -> new TailIntervalIterator(startIndex, t -> true, endIndex);
+            var startHash = hashFor(start);
+            return walk(ring, ring.above(startHash), 1, rankBetween(startHash, hashFor(stop)), _ -> false);
         }
 
         /**
@@ -821,93 +811,22 @@ public class StaticContext<T extends Member> implements Context<T> {
         }
 
         public Iterable<T> traverse(T member) {
-            var ring = ring();
-            var digest = hashFor(member);
-            int startIndex = Arrays.binarySearch(ring.rehashed, digest);
-            final Iterator<T> iterator = new TailIterator(startIndex, t -> true);
-            return () -> iterator;
+            return succs(hashFor(member), _ -> false);
         }
 
         private T pred(Digest digest, Predicate<T> test) {
-            var ring = ring();
-            short startIndex = (short) Arrays.binarySearch(ring.rehashed, digest);
-            if (startIndex < 0) {
-                for (short i = (short) (ring.rehashed.length - 1); i >= 0; i--) {
-                    final var tested = ring.get(i, members);
-                    if (test.test(tested.member)) {
-                        return tested.member;
-                    }
-                }
-                return null;
-            }
-            for (short i = (short) (startIndex - 1); i >= 0; i--) {
-                final var tested = ring.get(i, members);
-                if (test.test(tested.member)) {
-                    return tested.member;
-                }
-            }
-            for (short i = (short) (ring.rehashed.length - 1); i > startIndex; i--) {
-                final var tested = ring.get(i, members);
-                if (test.test(tested.member)) {
-                    return tested.member;
-                }
-            }
-            return null;
+            return pred(digest, (Function<T, IterateResult>) m -> test.test(m) ? IterateResult.SUCCESS
+                                                                               : IterateResult.CONTINUE);
         }
 
         private T pred(Digest digest, Function<T, IterateResult> predicate) {
             var ring = ring();
-            short startIndex = (short) Arrays.binarySearch(ring.rehashed, digest);
-            if (startIndex < 0) {
-                for (short i = (short) (ring.rehashed.length - 1); i >= 0; i--) {
-                    final var member = ring.get(i, members);
-                    switch (predicate.apply(member.member)) {
-                    case CONTINUE:
-                        continue;
-                    case FAIL:
-                        return null;
-                    case SUCCESS:
-                        return member.member;
-                    default:
-                        throw new IllegalStateException();
-                    }
-                }
-                return null;
-            }
-            for (short i = (short) (startIndex - 1); i >= 0; i--) {
-                final var member = ring.get(i, members);
-                switch (predicate.apply(member.member)) {
-                case CONTINUE:
-                    continue;
-                case FAIL:
-                    return null;
-                case SUCCESS:
-                    return member.member;
-                default:
-                    throw new IllegalStateException();
-                }
-            }
-            for (short i = (short) (ring.rehashed.length - 1); i > startIndex; i--) {
-                final var member = ring.get(i, members);
-                switch (predicate.apply(member.member)) {
-                case CONTINUE:
-                    continue;
-                case FAIL:
-                    return null;
-                case SUCCESS:
-                    return member.member;
-                default:
-                    throw new IllegalStateException();
-                }
-            }
-            return null;
+            return find(ring, ring.below(digest) - 1, -1, ring.others(digest), predicate);
         }
 
-        private Iterable<T> preds(Digest hash, Predicate<T> predicate) {
+        private Iterable<T> preds(Digest digest, Predicate<T> test) {
             var ring = ring();
-            int startIndex = Arrays.binarySearch(ring.rehashed, hash);
-            final var iterator = new HeadIterator(startIndex, predicate);
-            return () -> iterator;
+            return walk(ring, ring.below(digest) - 1, -1, ring.others(digest), test);
         }
 
         /**
@@ -915,15 +834,8 @@ public class StaticContext<T extends Member> implements Context<T> {
          */
         private int rankBetween(Digest item, Digest dest) {
             var ring = ring();
-            int startIndex = Arrays.binarySearch(ring.rehashed, item);
-            int endIndex = Arrays.binarySearch(ring.rehashed, dest);
-            int count = 0;
-            var i = new TailIntervalIterator(startIndex, t -> false, endIndex);
-            while (i.hasNext()) {
-                i.next();
-                count++;
-            }
-            return count;
+            var count = ring.below(dest) - ring.above(item);
+            return item.compareTo(dest) < 0 ? count : count + ring.rehashed.length;
         }
 
         private Ring<T> ring() {
@@ -931,216 +843,98 @@ public class StaticContext<T extends Member> implements Context<T> {
         }
 
         private T succ(Digest digest, Predicate<T> test) {
-            var ring = ring();
-            short startIndex = (short) Arrays.binarySearch(ring.rehashed, digest);
-            if (startIndex < 0) {
-                for (short i = 0; i < ring.rehashed.length; i++) {
-                    final var tested = ring.get(i, members);
-                    if (test.test(tested.member)) {
-                        return tested.member;
-                    }
-                }
-                return null;
-            }
-            for (short i = (short) (startIndex + 1); i < ring.rehashed.length; i++) {
-                final var tested = ring.get(i, members);
-                if (test.test(tested.member)) {
-                    return tested.member;
-                }
-            }
-            for (short i = 0; i < startIndex; i++) {
-                final var tested = ring.get(i, members);
-                if (test.test(tested.member)) {
-                    return tested.member;
-                }
-            }
-            return null;
+            return succ(digest, (Function<T, IterateResult>) m -> test.test(m) ? IterateResult.SUCCESS
+                                                                               : IterateResult.CONTINUE);
         }
 
-        private T succ(Digest hash, Function<T, IterateResult> predicate) {
+        private T succ(Digest digest, Function<T, IterateResult> predicate) {
             var ring = ring();
-            short startIndex = (short) Arrays.binarySearch(ring.rehashed, hash);
-            if (startIndex < 0) {
-                for (short i = 0; i < ring.rehashed.length; i++) {
-                    final var member = ring.get(i, members);
-                    switch (predicate.apply(member.member)) {
-                    case CONTINUE:
-                        continue;
-                    case FAIL:
-                        return null;
-                    case SUCCESS:
-                        return member.member;
-                    default:
-                        throw new IllegalStateException();
-
-                    }
-                }
-                return null;
-            }
-            for (short i = (short) (startIndex + 1); i < ring.rehashed.length; i++) {
-                final var member = ring.get(i, members);
-                switch (predicate.apply(member.member)) {
-                case CONTINUE:
-                    continue;
-                case FAIL:
-                    return null;
-                case SUCCESS:
-                    return member.member;
-                default:
-                    throw new IllegalStateException();
-
-                }
-            }
-            for (short i = 0; i < startIndex; i++) {
-                final var member = ring.get(i, members);
-                switch (predicate.apply(member.member)) {
-                case CONTINUE:
-                    continue;
-                case FAIL:
-                    return null;
-                case SUCCESS:
-                    return member.member;
-                default:
-                    throw new IllegalStateException();
-
-                }
-            }
-            return null;
+            return find(ring, ring.above(digest), 1, ring.others(digest), predicate);
         }
 
         private Iterable<T> succs(Digest digest, Predicate<T> test) {
             var ring = ring();
-            int startIndex = Arrays.binarySearch(ring.rehashed, digest);
-            final Iterator<T> iterator = new TailIterator(startIndex, test);
-            return () -> iterator;
+            return walk(ring, ring.above(digest), 1, ring.others(digest), test);
         }
 
-        // A Ring is a list of rehashed ids and a map from these ids to the original id
+        /** The first of a number of members, from an index on in the direction of the step, that the predicate selects */
+        private T find(Ring<T> ring, int from, int step, int count, Function<T, IterateResult> predicate) {
+            for (var i = 0; i < count; i++) {
+                var member = ring.at(from + i * step, members);
+                switch (predicate.apply(member)) {
+                case CONTINUE:
+                    continue;
+                case FAIL:
+                    return null;
+                case SUCCESS:
+                    return member;
+                default:
+                    throw new IllegalStateException();
+                }
+            }
+            return null;
+        }
+
+        /** A number of members, from an index on in the direction of the step, up to the first that the test selects */
+        private Iterable<T> walk(Ring<T> ring, int from, int step, int count, Predicate<T> test) {
+            return () -> new Iterator<>() {
+                private int i    = 0;
+                private T   next = advance();
+
+                @Override
+                public boolean hasNext() {
+                    return next != null;
+                }
+
+                @Override
+                public T next() {
+                    if (next == null) {
+                        throw new NoSuchElementException();
+                    }
+                    var returned = next;
+                    next = advance();
+                    return returned;
+                }
+
+                private T advance() {
+                    if (i >= count) {
+                        return null;
+                    }
+                    var member = ring.at(from + i++ * step, members);
+                    return test.test(member) ? null : member;
+                }
+            };
+        }
+
+        /**
+         * A Ring is a list of rehashed ids and a map from these ids to the original id. A point on the ring need not be
+         * the id of a member: it lies between two of them.
+         */
         private record Ring<T extends Member>(Digest[] rehashed, int[] mapping) {
             private Tracked<T> get(int i, Tracked<T>[] members) {
                 return members[mapping[i]];
             }
-        }
 
-        private class HeadIntervalIterator extends HeadIterator {
-            final int endExclusive;
-
-            private HeadIntervalIterator(int start, Predicate<T> test, int endExclusive) {
-                super(start, test);
-                this.endExclusive = endExclusive;
+            /** The member at an index that may lie beyond either end */
+            private T at(int i, Tracked<T>[] members) {
+                return get(Math.floorMod(i, rehashed.length), members).member;
             }
 
-            @Override
-            public boolean hasNext() {
-                return current != endExclusive && super.hasNext();
+            /** The number of ids below the point, which is the index of the first that is not */
+            private int below(Digest point) {
+                var index = Arrays.binarySearch(rehashed, point);
+                return index < 0 ? -index - 1 : index;
             }
 
-            @Override
-            public T next() {
-                if (current != endExclusive) {
-                    throw new NoSuchElementException();
-                }
-                return super.next();
-            }
-        }
-
-        private class HeadIterator implements Iterator<T> {
-            private final int          start;
-            private final Predicate<T> test;
-            int current;
-            T   next;
-
-            private HeadIterator(int start, Predicate<T> test) {
-                assert start >= 0 && start < members.length && test != null;
-                this.start = start;
-                this.test = test;
-                if (!test.test(ring().get(start, members).member)) {
-                    next = ring().get(start, members).member();
-                }
-                current = (start - 1) % members.length;
-                if (current < 0) {
-                    current = members.length + current;
-                }
+            /** The index of the first id above the point */
+            private int above(Digest point) {
+                var index = Arrays.binarySearch(rehashed, point);
+                return index < 0 ? -index - 1 : index + 1;
             }
 
-            @Override
-            public boolean hasNext() {
-                return current != start && next != null;
-            }
-
-            @Override
-            public T next() {
-                if (next == null) {
-                    throw new NoSuchElementException();
-                }
-                var returned = next;
-                next = null;
-                current = (current - 1) % members.length;
-                if (current < 0) {
-                    current = members.length + current;
-                }
-                if (current != start && !test.test(ring().get(current, members).member)) {
-                    next = ring().get(current, members).member();
-                }
-                return returned;
-            }
-        }
-
-        private class TailIntervalIterator extends TailIterator {
-            final int endExclusive;
-
-            private TailIntervalIterator(int start, Predicate<T> test, int endExclusive) {
-                super(start, test);
-                this.endExclusive = endExclusive;
-            }
-
-            @Override
-            public boolean hasNext() {
-                return current != endExclusive && super.hasNext();
-            }
-
-            @Override
-            public T next() {
-                if (current == endExclusive) {
-                    throw new NoSuchElementException();
-                }
-                return super.next();
-            }
-        }
-
-        private class TailIterator implements Iterator<T> {
-            private final int          start;
-            private final Predicate<T> test;
-            int current;
-            T   next;
-
-            private TailIterator(int start, Predicate<T> test) {
-                assert start >= 0 && start < members.length && test != null;
-                this.start = start;
-                this.test = test;
-                if (!test.test(ring().get(start, members).member)) {
-                    next = ring().get(start, members).member();
-                }
-                current = (start + 1) % members.length;
-            }
-
-            @Override
-            public boolean hasNext() {
-                return current != start && next != null;
-            }
-
-            @Override
-            public T next() {
-                if (next == null) {
-                    throw new NoSuchElementException();
-                }
-                var returned = next;
-                next = null;
-                current = (current + 1) % members.length;
-                if (current != start && !test.test(ring().get(current, members).member)) {
-                    next = ring().get(current, members).member();
-                }
-                return returned;
+            /** The number of ids that are not the point */
+            private int others(Digest point) {
+                return rehashed.length - (above(point) - below(point));
             }
         }
     }

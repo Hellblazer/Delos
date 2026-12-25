@@ -24,6 +24,7 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.test.proto.ByteMessage;
+import com.hellblazer.delos.utils.Utils;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -98,6 +99,72 @@ class BoundedEpidemicGossipUnitTest {
         if (executor != null) {
             executor.shutdown();
         }
+    }
+
+    @Test
+    void connectionsAreReleased() {
+        connectionsAreReleased(false);
+    }
+
+    @Test
+    void connectionsAreReleasedWhenOneFails() {
+        connectionsAreReleased(true);
+    }
+
+    /**
+     * @return the router, but making a client for the member fails
+     */
+    private static Router failing(Router router, Member unreachable) {
+        return (Router) java.lang.reflect.Proxy.newProxyInstance(Router.class.getClassLoader(),
+                                                                 new Class<?>[] { Router.class }, (_, method, args) -> {
+            for (int i = 0; args != null && i < args.length; i++) {
+                if (args[i] instanceof ServerConnectionCache.CreateClientCommunications<?> create) {
+                    args[i] = (ServerConnectionCache.CreateClientCommunications<Object>) channel -> {
+                        if (channel.getMember().equals(unreachable)) {
+                            channel.release();
+                            throw new UnsupportedOperationException("unreachable");
+                        }
+                        return create.create(channel);
+                    };
+                }
+            }
+            return method.invoke(router, args);
+        });
+    }
+
+    private void connectionsAreReleased(boolean oneFails) {
+        var borrowed = new AtomicInteger();
+        var released = new AtomicInteger();
+        var type = ServerConnectionCache.ServerConnectionCacheMetrics.class;
+        var counting = (ServerConnectionCache.ServerConnectionCacheMetrics) java.lang.reflect.Proxy.newProxyInstance(
+        type.getClassLoader(), new Class<?>[] { type }, (proxy, method, args) -> {
+            switch (method.getName()) {
+            case "recordBorrow" -> borrowed.incrementAndGet();
+            case "recordRelease" -> released.incrementAndGet();
+            }
+            return null;
+        });
+        var prefix = UUID.randomUUID().toString();
+        for (var member : members) {
+            var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setMetrics(counting),
+                                                                executor);
+            // the last of the members does not answer
+            if (!member.equals(members.getLast())) {
+                router.start();
+            }
+            routers.add(router);
+            var communications = oneFails ? failing(router, members.getLast()) : router;
+            broadcasters.add(new BoundedEpidemicGossip(context, member, Parameters.newBuilder().build(),
+                                                       communications, null,
+                                                       BoundedEpidemicGossip.defaultMessageAdapter(context,
+                                                                                                   DigestAlgorithm.DEFAULT)));
+        }
+        broadcasters.subList(0, members.size() - 1).forEach(b -> b.start(Duration.ofMillis(10)));
+        assertTrue(Utils.waitForCondition(30_000, () -> borrowed.get() > 100),
+                   "a connection that is not released is borrowed once: " + borrowed.get());
+        broadcasters.forEach(BoundedEpidemicGossip::stop);
+        assertTrue(Utils.waitForCondition(10_000, () -> borrowed.get() == released.get()),
+                   "borrowed: " + borrowed + " released: " + released);
     }
 
     // === Parameter Validation Tests ===
@@ -332,6 +399,53 @@ class BoundedEpidemicGossipUnitTest {
         // Messages larger than 100 bytes should be rejected
         // The actual filtering happens on receive, not publish
         broadcaster.stop();
+    }
+
+    // === Contact Tests ===
+
+    @Test
+    @Timeout(60)
+    void shouldCountDistinctRecentContacts() throws Exception {
+        var gossips = createBroadcasters();
+        var first = gossips.getFirst();
+        var answered = new ConcurrentHashMap<Digest, Boolean>();
+        first.setContactListener((with, yes) -> answered.put(with.getId(), yes));
+        assertThat(first.recentContacts()).isEmpty();
+
+        gossips.forEach(g -> g.start(GOSSIP_DURATION));
+        await(() -> first.recentContacts().size() == partners(first, gossips).size());
+        assertThat(answered).containsOnlyKeys(partners(first, gossips)).doesNotContainValue(false);
+
+        // One of them remains
+        var remains = partners(first, gossips).iterator().next();
+        for (int i = 1; i < gossips.size(); i++) {
+            if (!members.get(i).getId().equals(remains)) {
+                gossips.get(i).stop();
+            }
+        }
+        await(() -> first.recentContacts().size() == 1);
+        await(() -> answered.containsValue(false));
+        assertThat(answered.get(remains)).isTrue();
+    }
+
+    /** The members next to it on some ring, on either side */
+    private Set<Digest> partners(BoundedEpidemicGossip gossip, List<BoundedEpidemicGossip> gossips) {
+        var member = members.get(gossips.indexOf(gossip));
+        var partners = new HashSet<Digest>();
+        for (int ring = 0; ring < context.getRingCount(); ring++) {
+            partners.add(context.successor(ring, member).getId());
+            partners.add(context.predecessor(ring, member).getId());
+        }
+        partners.remove(member.getId());
+        return partners;
+    }
+
+    private void await(Callable<Boolean> condition) throws Exception {
+        var deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (!condition.call()) {
+            assertThat(System.nanoTime()).as("deadline").isLessThan(deadline);
+            Thread.sleep(5);
+        }
     }
 
     // === Helper Methods ===

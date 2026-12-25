@@ -10,6 +10,7 @@ package com.hellblazer.delos.ethereal.linear;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,45 +20,48 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.Unit;
 
 /**
+ * @param currentTU the timing unit of this round
+ * @param level     the level of the timing unit
+ * @param ordered   the units ordered in this epoch, each with the level of the round that ordered it. The rounds of an
+ *                  epoch share it
  * @author hal.hildebrand
  *
  */
-public record TimingRound(Unit currentTU, int level, Unit lastTU) {
+public record TimingRound(Unit currentTU, int level, Map<Digest, Integer> ordered) {
 
     private static final Logger log = LoggerFactory.getLogger(TimingRound.class);
 
     @Override
     public String toString() {
-        return String.format("TimingRound [current: %s, level: %s, lastTU: %s]", currentTU.shortString(), level,
-                             lastTU == null ? null : lastTU.shortString());
+        return String.format("TimingRound [current: %s, level: %s]", currentTU.shortString(), level);
     }
 
     /**
-     * returns all units ordered in this timing round.
-     * 
+     * returns all units ordered in this timing round: the timing unit, and every unit below it that no earlier round
+     * ordered. Asked again, the round has the same answer.
+     * <p>
+     * Members that choose the same timing units order the same units in each round. What a round orders depends only on
+     * its timing unit and those before it: the units below a timing unit are fixed by the hashes in it, and arrive
+     * before it.
+     *
      * @param digestAlgorithm
      **/
     public List<Unit> orderedUnits(DigestAlgorithm digestAlgorithm, String logLabel) {
         var layers = getAntichainLayers(logLabel);
         var sortedUnits = mergeLayers(layers, digestAlgorithm);
+        sortedUnits.forEach(u -> ordered.putIfAbsent(u.hash(), level));
         return sortedUnits;
     }
 
     /**
-     * NOTE we can prove that comparing with last k timing units, where k is the
-     * first round for which the deterministic common vote is zero, is enough to
-     * verify if a unit was already ordered. Since the common vote for round k is 0,
-     * every unit on level tu.Level()+k must be above a timing unit tu, otherwise
-     * some unit would decide 0 for it.
+     * A round orders everything below its timing unit, so nothing below a unit of an earlier round is left to order.
+     * <p>
+     * The timing units before this one do not answer this, however many are looked at. A timing unit need not be above
+     * the ones before it, and how far back the last one that is not can be depends on how many parents a unit has.
      */
     private boolean checkIfAlreadyOrdered(Unit u) {
-        if (lastTU == null || u.level() > lastTU.level()) {
-            return false;
-        }
-        if (lastTU != null && lastTU.above(u)) {
-            return true;
-        }
-        return false;
+        var round = ordered.get(u.hash());
+        return round != null && round < level;
     }
 
     /**

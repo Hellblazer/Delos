@@ -68,6 +68,11 @@ public class ViewStateHolder {
     private final AtomicReference<ImmutablePendingViews> pendingViews;
 
     /**
+     * The views that were pending when the last reconfiguration took up the newest, with the one in use until then.
+     */
+    private volatile ImmutablePendingViews formerViews = ImmutablePendingViews.EMPTY;
+
+    /**
      * View coordinator: manages two-phase reconfigure pattern.
      */
     private final ViewCoordinator coordinator;
@@ -156,9 +161,10 @@ public class ViewStateHolder {
     }
 
     /**
-     * Set the pending views.
+     * Replace the pending views.
      * <p>
-     * Uses lock-free atomic swap. Prefer addPendingView() for adding views.
+     * Not for updating them: an update made from {@link #getPendingViews()} loses whatever lands in between. Use
+     * {@link #addPendingView} or {@link #advancePendingViews}.
      * </p>
      *
      * @param views new pending views
@@ -178,6 +184,25 @@ public class ViewStateHolder {
      */
     public void addPendingView(Digest diadem, Context<Member> context) {
         pendingViews.updateAndGet(pv -> pv.add(diadem, context));
+    }
+
+    /**
+     * Keep only the newest pending view, as a reconfiguration takes it up. Atomic: a view added at the same time is kept.
+     *
+     * @return the pending views after the update
+     */
+    public ImmutablePendingViews advancePendingViews() {
+        var former = pendingViews.getAndUpdate(ImmutablePendingViews::advance);
+        formerViews = former;
+        return former.advance();
+    }
+
+    /**
+     * The views that the last reconfiguration left behind. Members take up views at different times, so another may still
+     * go by one of these.
+     */
+    public ImmutablePendingViews getFormerViews() {
+        return formerViews;
     }
 
     /**

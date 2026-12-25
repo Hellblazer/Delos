@@ -82,17 +82,15 @@ public class ReconfigurationCoordinator {
     }
 
     /**
-     * Execute view reconfiguration with memory pressure check and atomic committee transition.
+     * Execute view reconfiguration with atomic committee transition.
      *
      * @param hash        view identifier hash
      * @param reconfigure reconfiguration proto
      */
     public void reconfigure(Digest hash, Reconfigure reconfigure) {
-        // Check memory pressure before proceeding with reconfiguration
-        if (isMemoryPressureHigh()) {
-            log.error("Rejecting reconfiguration due to high memory pressure on: {}", params.runtime().member().getId());
-            throw new IllegalStateException("Memory pressure too high for reconfiguration - heap usage exceeds threshold");
-        }
+        // Reported only. The members have agreed on this block, and a member that does not execute it can execute no later
+        // one. The heap in use also counts what has yet to be collected.
+        isMemoryPressureHigh();
 
         // Phase 1 (locked): Collect callbacks for deterministic computation
         List<Runnable> callbacks;
@@ -102,8 +100,7 @@ public class ReconfigurationCoordinator {
             viewStateHolder.setNextViewId(hash);
 
             // Update pending views
-            var advanced = viewStateHolder.getPendingViews().advance();
-            viewStateHolder.setPendingViews(advanced);
+            var advanced = viewStateHolder.advancePendingViews();
             var pv = advanced.last();
             if (pv != null) {
                 params.runtime().context().setContext(pv.context());
@@ -137,7 +134,33 @@ public class ReconfigurationCoordinator {
     }
 
     /**
-     * Check if memory pressure is too high for safe reconfiguration.
+     * Take up the view this member was in when it stopped. The chain is restored, and there is no committee yet.
+     *
+     * @param view the block that began the view
+     */
+    public void resume(HashedCertifiedBlock view) {
+        var reconfigure = view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
+                                                  : view.block.getReconfigure();
+        viewStateLock.lock();
+        try {
+            viewStateHolder.setNextViewId(view.hash);
+        } finally {
+            viewStateLock.unlock();
+        }
+        session.setView(view);
+        var validators = validatorsOf(reconfigure, params.runtime().context(), params.runtime().member().getId(), log);
+        var committee = validators.containsKey(params.runtime().member()) ? callbacks.createAssociate(view, validators,
+                                                                                                      (NextView) viewStateHolder.getNext())
+                                                                          : callbacks.createClient(validators,
+                                                                                                   view.hash);
+        committeeState.setCommittee(committee);
+        callbacks.entered(view.hash);
+        log.info("Resumed view: {} height: {} committee: {} on: {}", view.hash, view.height(),
+                 committee.getClass().getSimpleName(), params.runtime().member().getId());
+    }
+
+    /**
+     * Whether little of the heap is free, which is logged.
      * Uses MemoryMXBean to check heap usage against configured threshold.
      *
      * @return true if heap usage exceeds (1.0 - minFreeMemoryRatio), false otherwise
@@ -203,7 +226,8 @@ public class ReconfigurationCoordinator {
             // Step 1: Create new committee (may throw, old committee remains active if this fails)
             try {
                 if (validators.containsKey(params.runtime().member())) {
-                    if (Dag.validate(validators.size())) {
+                    // validatorsOf has established that a quorum of the committee's seats have keys
+                    if (Dag.validate(reconfigure.getJoinsCount())) {
                         newCommittee = callbacks.createAssociate(h, validators, (NextView) currentView);
                     } else {
                         log.warn("Reconfiguration to associate failed: {} committee: {} in view: {} on:{}",
@@ -236,6 +260,8 @@ public class ReconfigurationCoordinator {
             } else {
                 log.debug("No old committee to complete (recovery scenario) on: {}", params.runtime().member().getId());
             }
+            // Not if the new committee could not be made: what is kept of the old one is then still needed
+            this.callbacks.entered(hash);
         });
 
         // Callback 4: Log completion

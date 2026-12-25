@@ -1,0 +1,228 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.delos.state;
+
+import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.File;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * All members of a committee stop, and start again on the stores they had.
+ */
+public class RestartFromStoreTest {
+    private static final int ROWS = 8;
+
+    @TempDir
+    private File directory;
+
+    @ParameterizedTest(name = "killed: {0}, may form a genesis: {1}")
+    @CsvSource({ "false, true", "false, false", "true, true", "true, false" })
+    public void aCommitteeKeepsItsChain(boolean kill, boolean generateGenesis) throws Exception {
+        String genesis;
+        List<Long> heights;
+        try (var committee = committee(true, "before")) {
+            genesis = run(committee);
+            heights = heights(committee);
+            if (kill) {
+                committee.kill();
+            } else {
+                committee.stop();
+            }
+        }
+        try (var committee = committee(generateGenesis, "after")) {
+            assertEquals("started", committee.ask("start"));
+            // the members of the first process needed less time to form a genesis
+            assertFalse(Utils.waitForCondition(15_000, 100, () -> !genesis(committee).equals(genesis)),
+                        "genesis before: " + genesis + " after: " + genesis(committee));
+            var after = heights(committee);
+            for (int i = 0; i < heights.size(); i++) {
+                // a block is stored before it is executed, and a member may have taken more after it answered
+                assertTrue(after.get(i) >= heights.get(i), "before: " + heights + " after: " + after);
+            }
+            assertEquals(all(ROWS), committee.ask("query select count(*) from t"));
+            // the members that were killed executed their chain again, those that stopped went on with their state
+            for (int i = 0; i < CommitteeProcess.CARDINALITY; i++) {
+                var files = new File(directory, "member-" + i).list();
+                assertEquals(kill, Arrays.stream(files).anyMatch(f -> f.startsWith("state.unclean-")),
+                             Arrays.toString(files));
+            }
+        }
+    }
+
+    @Test
+    public void aRestartedCommitteeGoesOn() throws Exception {
+        try (var committee = committee(true, "before")) {
+            run(committee);
+            committee.stop();
+        }
+        try (var committee = committee(true, "after")) {
+            assertEquals("started", committee.ask("start"));
+            awaitActive(committee);
+            assertEquals("ok", committee.ask("execute insert into t values (" + ROWS + ")"));
+            assertTrue(Utils.waitForCondition(30_000, 100, () -> rows(committee).equals(all(ROWS + 1))),
+                       "rows: " + rows(committee));
+        }
+    }
+
+    @ParameterizedTest(name = "members: {0}")
+    @ValueSource(ints = { 4, 5 })
+    public void aCommitteeKilledAtWorkGoesOnEachTime(int members) throws Exception {
+        try (var committee = committee(true, "before", members)) {
+            run(committee, members);
+            assertEquals("loading", committee.ask("load 1000"));
+            Thread.sleep(2_000);
+        }
+        for (int round = 1; round <= 5; round++) {
+            try (var committee = committee(false, "round-" + round, members)) {
+                assertEquals("started", committee.ask("start"));
+                goesOn(committee, round);
+                assertEquals("loading", committee.ask("load " + 1000 * (round + 1)));
+                Thread.sleep(1_000 + 700 * round); // so that it ends at another point of a view each time
+            }
+        }
+    }
+
+    /** Stopped at the end of a view, with some members in the next one and too few on either side to go on alone */
+    @ParameterizedTest(name = "members: {0}, ahead: {1}")
+    @CsvSource({ "4, 1", "4, 2", "5, 1", "5, 2", "5, 3" })
+    public void aCommitteeSplitBetweenTwoViewsGoesOn(int members, int ahead) throws Exception {
+        try (var committee = committee(true, "before", members)) {
+            run(committee, members);
+            assertEquals("loading", committee.ask("load 1000"));
+            committee.split(ahead);
+        }
+        try (var committee = committee(false, "after", members)) {
+            assertEquals("started", committee.ask("start"));
+            goesOn(committee, 1);
+        }
+    }
+
+    @Test
+    public void aMemberWhichComesBackLateGoesOnToo() throws Exception {
+        try (var committee = committee(true, "before")) {
+            run(committee);
+            assertEquals("loading", committee.ask("load 1000"));
+            Thread.sleep(2_000);
+        }
+        try (var committee = committee(false, "after")) {
+            assertEquals("started", committee.ask("start 0,1,2"));
+            goesOn(committee, 1);
+            assertEquals("loading", committee.ask("load 2000"));
+            Thread.sleep(8_000); // several views
+            assertEquals("started", committee.ask("start 3"));
+            awaitActive(committee);
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> {
+                try {
+                    var heights = heights(committee);
+                    return heights.getLast() >= heights.getFirst() - 5;
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }), "heights: " + heights(committee));
+            assertEquals("ok", committee.ask("chains"));
+        }
+    }
+
+    private void goesOn(CommitteeProcess committee, int round) throws InterruptedException {
+        awaitActive(committee);
+        execute(committee, "merge into t values (" + -round + ")");
+        assertTrue(Utils.waitForCondition(30_000, 100, () -> {
+            try {
+                var found = committee.ask("query select count(*) from t where id = " + -round);
+                var rows = rows(committee);
+                var each = rows.substring(1, rows.length() - 1).split(", ");
+                return !found.contains("0") && Arrays.stream(each).distinct().count() == 1;
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }), "round: " + round + " rows: " + rows(committee));
+        assertEquals("ok", committee.ask("chains"));
+    }
+
+    private String all(int count) {
+        return Collections.nCopies(CommitteeProcess.CARDINALITY, String.valueOf(count)).toString();
+    }
+
+    private void awaitActive(CommitteeProcess committee) {
+        assertTrue(Utils.waitForCondition(60_000, 100, () -> {
+            try {
+                return committee.ask("active").equals("true");
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }), "not active");
+    }
+
+    private CommitteeProcess committee(boolean generateGenesis, String name) throws Exception {
+        return committee(generateGenesis, name, CommitteeProcess.CARDINALITY);
+    }
+
+    private CommitteeProcess committee(boolean generateGenesis, String name, int members) throws Exception {
+        var logs = new File("target/restart-from-store");
+        logs.mkdirs();
+        return new CommitteeProcess(directory, generateGenesis,
+                                    new File(logs, directory.getName() + "-" + name + ".log"), members);
+    }
+
+    // A view change cancels the transactions that wait at that time. These can be sent again, whether they ran or not
+    private void execute(CommitteeProcess committee, String idempotent) throws InterruptedException {
+        var answer = committee.ask("execute " + idempotent);
+        for (int i = 0; i < 5 && answer.contains("CancellationException"); i++) {
+            answer = committee.ask("execute " + idempotent);
+        }
+        assertEquals("ok", answer);
+    }
+
+    private String genesis(CommitteeProcess committee) {
+        try {
+            return committee.ask("genesis");
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private List<Long> heights(CommitteeProcess committee) throws InterruptedException {
+        var heights = committee.ask("heights");
+        return Arrays.stream(heights.substring(1, heights.length() - 1).split(", ")).map(
+        h -> h.equals("null") ? -1L : Long.parseLong(h)).toList();
+    }
+
+    private String rows(CommitteeProcess committee) {
+        try {
+            return committee.ask("query select count(*) from t");
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // start a new committee and give it a table with rows, the genesis is the answer
+    private String run(CommitteeProcess committee) throws Exception {
+        return run(committee, CommitteeProcess.CARDINALITY);
+    }
+
+    private String run(CommitteeProcess committee, int members) throws Exception {
+        assertEquals("started", committee.ask("start"));
+        awaitActive(committee);
+        execute(committee, "create table if not exists t (id int primary key)");
+        for (int i = 0; i < ROWS; i++) {
+            execute(committee, "merge into t values (" + i + ")");
+        }
+        assertTrue(Utils.waitForCondition(30_000, 100, () -> rows(committee).equals(
+                   Collections.nCopies(members, String.valueOf(ROWS)).toString())),
+                   "rows: " + rows(committee));
+        return genesis(committee);
+    }
+}

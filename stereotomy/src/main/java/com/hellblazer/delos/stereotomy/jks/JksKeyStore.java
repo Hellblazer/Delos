@@ -89,6 +89,7 @@ public class JksKeyStore implements StereotomyKeyStore {
     public void removeKey(KeyCoordinates keyCoordinates) {
         try {
             keyStore.deleteEntry(current(keyCoordinates));
+            cached.invalidate(current(keyCoordinates));
         } catch (KeyStoreException e) {
             throw new IllegalStateException("Error deleting current: " + keyCoordinates, e);
         }
@@ -98,6 +99,7 @@ public class JksKeyStore implements StereotomyKeyStore {
     public void removeKey(String alias) {
         try {
             keyStore.deleteEntry(alias);
+            cached.invalidate(alias);
         } catch (KeyStoreException e) {
             throw new IllegalStateException("Error deleting: " + alias, e);
         }
@@ -107,6 +109,7 @@ public class JksKeyStore implements StereotomyKeyStore {
     public void removeNextKey(KeyCoordinates keyCoordinates) {
         try {
             keyStore.deleteEntry(next(keyCoordinates));
+            cached.invalidate(next(keyCoordinates));
         } catch (KeyStoreException e) {
             throw new IllegalStateException("Error deleting next: " + keyCoordinates, e);
         }

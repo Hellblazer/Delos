@@ -14,16 +14,43 @@ import org.junit.jupiter.api.Test;
 import java.math.BigInteger;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.SecureRandom;
 import java.security.interfaces.EdECPrivateKey;
 import java.security.interfaces.EdECPublicKey;
 import java.security.spec.EdECPoint;
 import java.security.spec.EdECPrivateKeySpec;
 import java.security.spec.EdECPublicKeySpec;
 import java.security.spec.NamedParameterSpec;
+import java.util.List;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 public class EdDSAOperationsTests {
+
+    @Test
+    public void everyKeySignsTheWholeMessage() throws GeneralSecurityException {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        // longer than the buffer the message is read through
+        var message = new byte[4096];
+        entropy.nextBytes(message);
+        for (var algorithm : List.of(SignatureAlgorithm.ED_25519, SignatureAlgorithm.ED_448)) {
+            var keys = Stream.generate(() -> algorithm.generateKeyPair(entropy)).limit(3).toList();
+            var signature = new Signer.SignerImpl(keys.stream().map(KeyPair::getPrivate).toList(), ULong.MIN).sign(
+            message);
+            var verifier = new Verifier.DefaultVerifier(keys.stream().map(KeyPair::getPublic).toList());
+
+            assertEquals(3, signature.signatureCount());
+            assertTrue(verifier.verify(SigningThreshold.unweighted(3), signature, message));
+            assertFalse(verifier.verify(SigningThreshold.unweighted(1), signature, new byte[0]));
+
+            var received = JohnHancock.from(signature.toSig());
+            assertEquals(signature, received);
+            assertTrue(verifier.verify(SigningThreshold.unweighted(3), received, message));
+        }
+    }
 
     @Test
     public void test_ED25519_decode() {

@@ -24,7 +24,6 @@ import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.StreamSupport;
 
 import static com.hellblazer.delos.choam.support.HashedBlock.height;
 
@@ -157,21 +156,21 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
-    public void fetchBlocks(BloomFilter<ULong> blocksBff, Blocks.Builder replication, int max, ULong from, ULong to)
-    throws IllegalStateException {
-        StreamSupport.stream(((Iterable<ULong>) () -> blocksFrom(from, to, max)).spliterator(), false)
-                     .filter(s -> !blocksBff.contains(s))
-                     .map(height -> getCertifiedBlock(height))
-                     .forEach(block -> replication.addBlocks(block));
+    public void fetchBlocks(BloomFilter<ULong> blocksBff, Blocks.Builder replication, int max, ULong from, ULong to,
+                            boolean lowestFirst) throws IllegalStateException {
+        var heights = blocksFrom(from, to, max);
+        if (lowestFirst) {
+            var ascending = new ArrayList<ULong>();
+            heights.forEachRemaining(ascending::addFirst);
+            heights = ascending.iterator();
+        }
+        fill(replication, heights, blocksBff);
     }
 
     @Override
     public void fetchViewChain(BloomFilter<ULong> chainBff, Blocks.Builder replication, int maxChainCount,
                                ULong incompleteStart, ULong target) throws IllegalStateException {
-        StreamSupport.stream(((Iterable<ULong>) () -> viewChainFrom(incompleteStart, target)).spliterator(), false)
-                     .filter(s -> !chainBff.contains(s))
-                     .map(height -> getCertifiedBlock(height))
-                     .forEach(block -> replication.addBlocks(block));
+        fill(replication, viewChainFrom(incompleteStart, target), chainBff);
     }
 
     @Override
@@ -343,6 +342,19 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
+    public void remove(ULong height) {
+        transactionally(() -> {
+            blocks.remove(height);
+            certifications.remove(height);
+            viewChain.remove(height);
+            var digest = hashes.remove(height);
+            if (digest != null) {
+                hashToHeight.remove(digest);
+            }
+        });
+    }
+
+    @Override
     public void rollbackTo(long version) {
         blocks.store.rollbackTo(version);
     }
@@ -377,27 +389,30 @@ public class MVBlockStore implements BlockStore {
 
     @Override
     public void validateViewChain(ULong from) throws IllegalStateException {
-        HashedBlock previous = getBlock(from);
-        if (previous == null) {
+        HashedBlock current = getBlock(from);
+        if (current == null) {
             throw new IllegalStateException(String.format("Invalid view chain (%s, %s) missing: %s", from, 0, from));
         }
-        ULong next = ULong.valueOf(previous.block.getHeader().getLastReconfig());
-        HashedBlock current = getBlock(next);
-        while (current != null) {
-            if (current.height().equals(ULong.valueOf(0))) {
-                break;
-            }
-
-            Digest pointer = new Digest(previous.block.getHeader().getLastReconfigHash());
-            if (pointer.equals(current.hash)) {
-                previous = current;
-                next = ULong.valueOf(current.block.getHeader().getLastReconfig());
-                current = getBlock(next);
-            } else {
+        while (!current.height().equals(ULong.valueOf(0))) {
+            var header = current.block.getHeader();
+            var below = ULong.valueOf(header.getLastReconfig());
+            if (below.compareTo(current.height()) >= 0) {
                 throw new IllegalStateException(
-                String.format("Invalid view chain (%s, %s) invalid: %s expected: %s have: %s", from, 0,
-                              current.height(), pointer, current.hash));
+                String.format("Invalid view chain (%s, %s) block: %s names a view above it: %s", from, 0,
+                              current.height(), below));
             }
+            HashedBlock next = getBlock(below);
+            if (next == null) {
+                throw new IllegalStateException(
+                String.format("Invalid view chain (%s, %s) missing: %s", from, 0, below));
+            }
+            var pointer = new Digest(header.getLastReconfigHash());
+            if (!pointer.equals(next.hash)) {
+                throw new IllegalStateException(
+                String.format("Invalid view chain (%s, %s) invalid: %s expected: %s have: %s", from, 0, below, pointer,
+                              next.hash));
+            }
+            current = next;
         }
     }
 
@@ -527,6 +542,23 @@ public class MVBlockStore implements BlockStore {
         };
     }
 
+    /** Add the blocks that the requester lacks, in the order given, as far as the reply has room */
+    private void fill(Blocks.Builder replication, Iterator<ULong> heights, BloomFilter<ULong> held) {
+        long size = 0;
+        while (heights.hasNext()) {
+            var height = heights.next();
+            if (held.contains(height)) {
+                continue;
+            }
+            var block = getCertifiedBlock(height);
+            size += block.getSerializedSize();
+            if (size > MAX_REPLY_BYTES && replication.getBlocksCount() > 0) {
+                return;
+            }
+            replication.addBlocks(block);
+        }
+    }
+
     private void delete(ULong block) {
         if (viewChain.containsKey(block)) {
             log.trace("Retaining reconfiguration: {}", block);
@@ -560,6 +592,11 @@ public class MVBlockStore implements BlockStore {
         } else {
             log.trace("insert: {}:{}", height, hash);
         }
+    }
+
+    @Override
+    public void sync() {
+        blocks.store.sync();
     }
 
     private <T> T transactionally(Callable<T> action) throws ExecutionException {

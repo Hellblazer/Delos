@@ -14,6 +14,8 @@ import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.membership.Member;
 import org.slf4j.Logger;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
  * FSM Combiner for CHOAM consensus - handles block combination and synchronization
  *
@@ -22,15 +24,23 @@ import org.slf4j.Logger;
 public class CombinerFSM implements Combine {
     private final CHOAM  choam;
     private final Logger log;
+    // whether it has been logged that this member will not form a genesis
+    private final AtomicBoolean refusedGenesis = new AtomicBoolean();
 
     public CombinerFSM(CHOAM choam, Logger log) {
         this.choam = choam;
         this.log = log;
     }
 
+    /**
+     * Synchronize from the lowest block that has come by gossip, once there are as many as a majority has members. The
+     * number is of blocks: gossip does not say which members they came from, and one can send any number. It shows no
+     * more than that the group is making blocks. Without it, {@link #awaitSynchronization()} takes the first block there
+     * is some rounds later. Whether the block is genuine is found out in the course of synchronizing.
+     */
     @Override
     public void anchor() {
-        HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
+        HashedCertifiedBlock anchor = nextAnchor();
         if (anchor == null) {
             return;
         }
@@ -55,7 +65,7 @@ public class CombinerFSM implements Combine {
         if (g != null) {
             return;
         }
-        HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
+        HashedCertifiedBlock anchor = nextAnchor();
         if (anchor != null) {
             log.info("Synchronizing from anchor: {} on: {}", anchor.hash, choam.params().member().getId());
             choam.transitionsBootstrap(anchor);
@@ -74,7 +84,7 @@ public class CombinerFSM implements Combine {
         if (!choam.controlState().isStarted()) {
             return;
         }
-        HashedCertifiedBlock anchor = choam.blockChainState().pollPending();
+        HashedCertifiedBlock anchor = nextAnchor();
         if (anchor != null) {
             log.info("Synchronizing from anchor: {} on: {}", anchor.hash, choam.params().member().getId());
             choam.asyncOperationState().resetSyncAttempts();  // Reset attempts on successful anchor acquisition
@@ -123,7 +133,13 @@ public class CombinerFSM implements Combine {
     }
 
     @Override
+    public void resume() {
+        choam.resumeCommittee();
+    }
+
+    @Override
     public void recover(HashedCertifiedBlock anchor) {
+        choam.requireRecoverable(anchor); // before the committee is replaced
         choam.committeeState().setCommittee(new GenesisFormation(choam, log));
         choam.asyncOperationState().resetSyncAttempts();  // Reset attempts on successful recovery
         log.info("Anchor discovered: {} hash: {} height: {} committee: {} on: {}", anchor.block.getBodyCase(),
@@ -141,20 +157,67 @@ public class CombinerFSM implements Combine {
         choam.rotateViewKeys();
     }
 
+    /**
+     * Hearing no block is not evidence that there is no chain: a quiet group makes few. A genesis is formed only when a
+     * quorum of members answers and none reports one. Otherwise this member keeps waiting for a block, and asks again
+     * when it has waited as long as before.
+     */
+    private void formGenesisUnlessThereIsAChain(int activeCount, int required) {
+        choam.membersAllowAGenesis().whenComplete((allowed, t) -> {
+            if (!choam.controlState().isStarted() || choam.getCurrentState() != Combine.Mercantile.RECOVERING) {
+                return;
+            }
+            if (t != null || !allowed) {
+                log.info("A chain exists, or too few members answer: not forming a genesis, waiting for a block on: {}",
+                         choam.params().member().getId(), t);
+                awaitSynchronization();
+            } else if (choam.committeeState().compareAndSetCommittee(null, new GenesisFormation(choam, log))) {
+                log.info(
+                "Quorum achieved, triggering regeneration. members: {} required: {} forming Genesis committee on: {}",
+                activeCount, required, choam.params().member().getId());
+                choam.transitionsRegenerate();
+            }
+        });
+    }
+
+    /**
+     * The lowest pending block, null if there is none, or if this member has restored its chain. It then goes on from that,
+     * and what has come is left for when it does
+     */
+    private HashedCertifiedBlock nextAnchor() {
+        return choam.blockChainState().getHead().height() != null ? null : choam.blockChainState().pollPending();
+    }
+
     private void synchronizationFailed() {
         choam.cancelSynchronization();
+        if (choam.storedChain().exists()) {
+            if (choam.resume()) {
+                return;
+            }
+            if (refusedGenesis.compareAndSet(false, true)) {
+                log.error(
+                "The block store holds a chain, height: {}. Not forming a genesis, waiting for its committee on: {}",
+                choam.currentHeight(), choam.params().member().getId());
+            }
+            awaitSynchronization();
+            return;
+        }
+        if (choam.asyncOperationState().getBootstrapRestarts() > 0 && choam.committeeState().getCommittee() == null) {
+            // A chain exists, as an attempt to join it has been abandoned: never form a genesis. The group may make no
+            // more blocks for a long time, so ask its members again without waiting for one
+            choam.transitionsBootstrap(choam.lastHeard());
+            return;
+        }
         Context<Member> memberContext = choam.context();
         var activeCount = memberContext.size();
         var count = choam.context().getRingCount();
         if (choam.params().generateGenesis() && activeCount >= choam.context().getRingCount()) {
-            if (choam.committeeState().getCommittee() == null && choam.committeeState().compareAndSetCommittee(null, new GenesisFormation(choam, log))) {
-                log.info(
-                "Quorum achieved, triggering regeneration. members: {} required: {} forming Genesis committee on: {}",
-                activeCount, count, choam.params().member().getId());
-                choam.transitionsRegenerate();
+            final var c = choam.committeeState().getCommittee();
+            if (c == null) {
+                formGenesisUnlessThereIsAChain(activeCount, count);
             } else {
                 log.info("Quorum achieved, members: {} required: {} existing committee: {} on: {}", activeCount,
-                         count, choam.committeeState().getCommittee().getClass().getSimpleName(), choam.params().member().getId());
+                         count, c.getClass().getSimpleName(), choam.params().member().getId());
             }
         } else {
             final var c = choam.committeeState().getCommittee();

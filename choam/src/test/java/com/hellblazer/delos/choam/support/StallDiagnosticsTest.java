@@ -9,6 +9,7 @@ package com.hellblazer.delos.choam.support;
 
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.context.Context;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -50,6 +51,7 @@ class StallDiagnosticsTest {
     private SimpleMeterRegistry      metrics;
     private StallDiagnostics         diagnostics;
     private List<Member>             members;
+    private List<Digest>             contacts = List.of();
 
     @BeforeEach
     void setUp() {
@@ -70,7 +72,7 @@ class StallDiagnosticsTest {
 
         // Wrap concrete implementation with adapter
         var bftValidator = new com.hellblazer.delos.choam.validation.DefaultBFTValidator(byzantineMapper);
-        diagnostics = new StallDiagnostics(context, communications, bftValidator, metrics);
+        diagnostics = new StallDiagnostics(context, communications, bftValidator, () -> contacts, metrics);
     }
 
     /**
@@ -320,7 +322,7 @@ class StallDiagnosticsTest {
 
         var bftValidator = new com.hellblazer.delos.choam.validation.DefaultBFTValidator(byzantineMapper);
         var customDiagnostics = new StallDiagnostics(
-            context, communications, bftValidator, customThresholds, metrics);
+            context, communications, bftValidator, List::of, customThresholds, metrics);
 
         // When: 4 heartbeat failures (would trigger default, but not custom threshold of 5)
         var member = members.get(0);
@@ -415,7 +417,7 @@ class StallDiagnosticsTest {
         // Given: Diagnostics with null metrics
         var bftValidator = new com.hellblazer.delos.choam.validation.DefaultBFTValidator(byzantineMapper);
         var diagnosticsWithoutMetrics = new StallDiagnostics(
-            context, communications, bftValidator, null);
+            context, communications, bftValidator, List::of, null);
 
         // When: Diagnose stall with Byzantine condition
         for (int i = 0; i < 100; i++) {
@@ -449,6 +451,41 @@ class StallDiagnosticsTest {
 
         // Then: Should diagnose PARTITION (max is 4 > 3 threshold)
         assertThat(cause).isEqualTo(StallCause.PARTITION);
+    }
+
+    /**
+     * A member that is down is no partition, while more members than can be faulty are in reach.
+     */
+    @Test
+    void oneMemberOutOfReach_IsNoPartition() {
+        when(context.toleranceLevel()).thenReturn(1);
+        for (int i = 0; i < 4; i++) {
+            diagnostics.recordHeartbeatFailure(members.get(0));
+        }
+        contacts = List.of(members.get(1).getId(), members.get(2).getId());
+        var event = new StallDetectedEvent(ULong.valueOf(100), Duration.ofMinutes(2), 10, context);
+        assertThat(diagnostics.diagnose(event)).isEqualTo(StallCause.CONSENSUS_SLOW);
+
+        for (int i = 0; i < 4; i++) {
+            diagnostics.recordHeartbeatFailure(members.get(1));
+        }
+        assertThat(diagnostics.diagnose(event)).isEqualTo(StallCause.PARTITION);
+    }
+
+    /**
+     * A member that this node does not gossip to does not fail to answer. It is only heard from no longer.
+     */
+    @Test
+    void membersHeardFromNoLonger_AreOutOfReach() {
+        when(context.toleranceLevel()).thenReturn(1);
+        for (int i = 0; i < 4; i++) {
+            diagnostics.recordHeartbeatFailure(members.get(0));
+        }
+        diagnostics.recordHeartbeatSuccess(members.get(1));
+        diagnostics.recordHeartbeatSuccess(members.get(2));
+        contacts = List.of(members.get(1).getId());
+        var event = new StallDetectedEvent(ULong.valueOf(100), Duration.ofMinutes(2), 10, context);
+        assertThat(diagnostics.diagnose(event)).isEqualTo(StallCause.PARTITION);
     }
 
     /**

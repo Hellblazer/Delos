@@ -6,6 +6,8 @@
  */
 package com.hellblazer.delos.membership.stereotomy;
 
+import java.util.List;
+import java.security.PublicKey;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SigningThreshold;
@@ -45,6 +47,11 @@ public class IdentifierMember implements Member {
     @Override
     public Digest getId() {
         return id;
+    }
+
+    @Override
+    public List<PublicKey> getKeys() {
+        return verifier.getKeys();
     }
 
     @Override

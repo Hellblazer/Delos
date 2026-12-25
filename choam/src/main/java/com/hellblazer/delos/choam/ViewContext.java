@@ -17,6 +17,7 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.*;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.MockMember;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -144,6 +145,9 @@ public class ViewContext {
 
     public Verifier[] verifiersByPid() {
         var result = new Verifier[roster.size()];
+        // Ethereal accepts units unverified from a process with a null verifier. A seat without a consensus key gets a
+        // verifier which accepts nothing.
+        Arrays.fill(result, new MockMember(params.digestAlgorithm().getOrigin()));
         validators.forEach((member, verifier) -> {
             var pid = roster.get(member.getId());
             if (pid != null && pid >= 0 && pid < result.length) {

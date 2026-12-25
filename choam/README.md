@@ -378,14 +378,18 @@ Main interface for state machine replication.
 Client session for transaction submission.
 
 **Key Methods**:
-- `submit(transaction: Transaction): CompletableFuture<Result>` - Submit transaction
-- `submitBatch(txs: List<Transaction>): CompletableFuture<List<Result>>` - Batch submission
-- `close()` - Close session
+- `submit(Message transaction, Duration timeout)` - Sign and submit; the future completes with the executor's result
+- `submit(Message transaction, int retries, Duration timeout)` - The same, submitting a new transaction on failure
+- `submitted()` - Number of submissions still pending
+- `cancelAll()` - Cancel them
 
-**Guarantees**:
-- **Linearizability**: Operations appear atomic and in order
-- **Retry logic**: Automatic retry on transient failures
-- **View change handling**: Transparent committee rotation
+**What is and is not promised**:
+- Replicas apply committed transactions in one order, which is not the order of submission
+- A submission refused by a committee member is sent again with backoff until the timeout. An accepted one is not, and
+  can be lost
+- Submissions still pending from an earlier view are cancelled at a view change
+- A transaction may be applied once, not at all, or more than once. See
+  [What a submitted transaction is promised](../docs/API_REFERENCE.md#what-a-submitted-transaction-is-promised)
 
 #### `Block` (Replicated State)
 

@@ -94,7 +94,7 @@ public class OvertakenAnchorTest {
 
         var log = LoggerFactory.getLogger(OvertakenAnchorTest.class);
         memberStore = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
-        chain = new TestChain(memberStore);
+        chain = TestChain.certifiedBy(memberStore, members, entropy);
         chainState = new BlockChainStateHolder(DigestAlgorithm.DEFAULT, 100);
         checkpoints = new CheckpointManagerImpl(memberStore, params);
         var committee = new CommitteeStateHolder();
@@ -224,7 +224,7 @@ public class OvertakenAnchorTest {
             BloomFilter<ULong> have = BloomFilter.from(request.getBlocksBff());
             var blocks = Blocks.newBuilder();
             memberStore.fetchBlocks(have, blocks, 100, ULong.valueOf(request.getFrom()),
-                                    ULong.valueOf(request.getTo()));
+                                    ULong.valueOf(request.getTo()), request.getLowestFirst());
             return blocks.build();
         });
         when(client.fetchViewChain(any())).then(invoke -> {

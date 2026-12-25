@@ -32,7 +32,6 @@ import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
-import com.hellblazer.delos.stereotomy.event.InceptionEvent;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.Validation_;
@@ -53,6 +52,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.io.Closeable;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -784,10 +784,12 @@ public class Gorgoneion implements Closeable {
     }
 
     private Validation_ validate(Credentials credentials) {
-        var event = (InceptionEvent) ProtobufEventFactory.from(
-        credentials.getAttestation().getAttestation().getKerl().getEvents(0)).event();
+        // The validation is of the applicant's current establishment event, the last of its chain: that is the event
+        // the notarization is verified against
+        final var kerl = credentials.getAttestation().getAttestation().getKerl();
+        var event = (EstablishmentEvent) ProtobufEventFactory.from(kerl.getEvents(kerl.getEventsCount() - 1)).event();
         Signer signer = member.getIdentifier().getSigner();
-        var johnHancock = signer.sign(event.toKeyEvent_().toByteString());
+        var johnHancock = signer.sign(event.getSignedBytes());
         log.info("Signed credentials for: {} on: {}", event.getIdentifier(), member.getId());
         var validation = Validation_.newBuilder()
                                     .setValidator(member.getIdentifier().getCoordinates().toEventCoords())
@@ -810,6 +812,9 @@ public class Gorgoneion implements Closeable {
      * - Event signatures against prior state
      * - Sequence number monotonicity
      * - KERL ends with EstablishmentEvent
+     * <p>
+     * A chain that is valid in itself is still refused if this member's KERL knows that its keys have since been
+     * rotated out.
      *
      * @param kerl the KERL protobuf containing the event chain
      * @return the final KeyState after validating all events
@@ -818,7 +823,9 @@ public class Gorgoneion implements Closeable {
     private KeyState validateChain(KERL_ kerl) throws StatusRuntimeException {
         try {
             var validator = new KerlValidator(parameters.kerl());
-            return validator.validateChain(kerl);
+            var presented = validator.validateChain(kerl);
+            refuseConflicting(kerl, presented);
+            return presented;
         } catch (KerlValidationException e) {
             log.warn("KERL validation failed: {} (type: {})", e.getMessage(), e.getFailureType());
             // Map validation exceptions to appropriate gRPC status codes using type-safe discrimination
@@ -829,6 +836,29 @@ public class Gorgoneion implements Closeable {
             } else {
                 throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription(e.getMessage()));
             }
+        }
+    }
+
+    /**
+     * The presented chain is valid in itself, but whoever holds a retired key can make such a chain, and of any length.
+     * If the identifier is known here, the chain has to include the establishment event whose keys are current here.
+     */
+    private void refuseConflicting(KERL_ kerl, KeyState presented) {
+        var known = parameters.kerl().getKeyState(presented.getIdentifier());
+        if (known == null || known.getKeys().isEmpty()) {
+            return; // unknown here: a KERL service answers a state without keys rather than null
+        }
+        // conflicting events can share coordinates, so compare the events themselves
+        var current = parameters.kerl().getKeyEvent(known.getLastEstablishmentEvent());
+        var index = known.getLastEstablishmentEvent().getSequenceNumber().intValue();
+        var same = current != null && index < kerl.getEventsCount() && Arrays.equals(current.getSignedBytes(),
+                                                                                     ProtobufEventFactory.from(
+                                                                                     kerl.getEvents(index))
+                                                                                                         .event()
+                                                                                                         .getSignedBytes());
+        if (!same) {
+            throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription(
+            "KERL has been superseded for: %s".formatted(presented.getIdentifier())));
         }
     }
 
@@ -860,13 +890,6 @@ public class Gorgoneion implements Closeable {
         if (!credentialValidator.isTimestampValid(nonceTimestamp)) {
             log.warn("Invalid credential nonce, invalid timestamp: {} (tolerance: {}ms) from: {} on: {}", nInstant,
                      parameters.clockSkewTolerance().toMillis(), from, member.getId());
-            return false;
-        }
-
-        // Replay attack prevention: Check if we've seen this nonce before
-        var nonceKey = new ReplayCache.NonceKey(Digest.from(sn.getNonce().getNoise()), issuer, sn.getNonce().getTimestamp());
-        if (!replayCache.tryAdmit(nonceKey)) {
-            log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
             return false;
         }
 
@@ -954,6 +977,13 @@ public class Gorgoneion implements Closeable {
         } else {
             log.warn("Invalid credential attestation, no establishment event in validated state for: {} from: {} on: {}",
                      identifier, from, member.getId());
+            return false;
+        }
+
+        // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
+        var nonceKey = new ReplayCache.NonceKey(Digest.from(sn.getNonce().getNoise()), issuer, nonceTimestamp);
+        if (!replayCache.tryAdmit(nonceKey)) {
+            log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
             return false;
         }
 
@@ -1139,7 +1169,7 @@ public class Gorgoneion implements Closeable {
 
             // NOTE: We do NOT check replay cache here during nonce endorsement. The endorsement phase is part
             // of nonce generation and involves multiple BFT members signing the same nonce. The replay cache
-            // is enforced during credential registration in validateCredentials() where we check if a completed
+            // is enforced during credential registration in validateCredentials() where we check if an authenticated
             // credential was already submitted. This prevents replay of finished registrations while allowing
             // legitimate nonce endorsements to proceed.
 
@@ -1166,8 +1196,19 @@ public class Gorgoneion implements Closeable {
                                      validator.getIdentifier(), identifier, from, member.getId());
                             continue;
                         }
-                        if (new DefaultVerifier(parameters.kerl().getKeyState(validator).getKeys()).verify(
-                        JohnHancock.from(validation.getSignature()), establishment.toKeyEvent_().toByteString())) {
+                        // Nothing signs the coordinates, so the sender of the notarization chooses them. The signature
+                        // has to be by the validator's current keys, and the coordinates have to name those keys
+                        var current = parameters.kerl().getKeyState(id);
+                        var stated = parameters.kerl().getKeyState(validator);
+                        if (current == null || current.getKeys().isEmpty() || stated == null
+                        || !stated.getLastEstablishmentEvent()
+                                                                       .equals(current.getLastEstablishmentEvent())) {
+                            log.warn("Invalid notarization, validator: {} keys are not current, for: {} from: {} on: {}",
+                                     validator, identifier, from, member.getId());
+                            continue;
+                        }
+                        if (new DefaultVerifier(current.getKeys()).verify(
+                        JohnHancock.from(validation.getSignature()), establishment.getSignedBytes())) {
                             validators.add(validator.getIdentifier());
                         } else {
                             log.warn("Invalid notarization, invalid validation signature for: {} from: {} on: {}", identifier, from,

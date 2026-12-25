@@ -10,6 +10,7 @@ package com.hellblazer.delos.state;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.bloomFilters.Hash.DigestHasher;
 import com.hellblazer.delos.choam.TransactionExecutor;
@@ -17,6 +18,7 @@ import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.support.CheckpointState;
 import com.hellblazer.delos.choam.support.HashedBlock;
+import com.hellblazer.delos.choam.support.StoredChain;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.QualifiedBase64;
@@ -28,6 +30,7 @@ import com.hellblazer.delos.state.proto.*;
 import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Utils;
 import deterministic.org.h2.api.ErrorCode;
+import deterministic.org.h2.engine.ReadOnlySession;
 import deterministic.org.h2.engine.SessionLocal;
 import deterministic.org.h2.jdbc.JdbcConnection;
 import deterministic.org.h2.jdbc.JdbcSQLNonTransientConnectionException;
@@ -62,7 +65,6 @@ import java.sql.*;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -134,6 +136,21 @@ import java.util.zip.GZIPOutputStream;
  * </ul>
  * <p>
  * Related: Delos-hvpj (Transaction isolation and sequential execution documentation)
+ * <p>
+ * <strong>Idempotency keys:</strong> a transaction may carry the key of the logical write it is an attempt at (see
+ * {@link IdempotencyKey}). Once an {@link IdempotencyConfig} transaction has been applied, the key of every applied
+ * transaction is recorded with its block height, in the H2 transaction that commits the work, and a later transaction
+ * with a recorded key is not executed: it completes with {@link AlreadyAppliedException}. A key recorded at height h is
+ * recognised up to and including height h + retention, and forgotten after that. Before the configuration transaction,
+ * keys are ignored.
+ * <p>
+ * The key is recorded only for work that was applied, not for work that failed. Work that commits on the way (DDL, a migration, a stored procedure that commits) and then fails stays
+ * partly applied with its key unrecorded, so a retry runs it again.
+ * <p>
+ * <strong>Restarts:</strong> a database in files is gone on with only if {@link #close()} closed it between blocks: see
+ * {@link StateFiles} for why. Any other is left as it is, and {@link TxnExec#lastExecuted()} asks for the chain to be
+ * executed again. When that starts, with the genesis or a checkpoint, the old database is kept beside the new one, as
+ * {@code <name>.unclean-<n>.mv.db}, and is never removed here.
  *
  * @author hal.hildebrand
  * @see TxnExec Single-threaded transaction executor
@@ -141,7 +158,7 @@ import java.util.zip.GZIPOutputStream;
 public class SqlStateMachine {
 
     private static final String        CREATE_ALIAS_DALOS_INTERNAL_PUBLISH   = String.format(
-    "CREATE ALIAS delos_internal.publish FOR \"%s.publish\"", SqlStateMachine.class.getCanonicalName());
+    "CREATE ALIAS IF NOT EXISTS delos_internal.publish FOR \"%s.publish\"", SqlStateMachine.class.getCanonicalName());
     private static final String        DELETE_FROM_DALOS_INTERNAL_TRAMPOLINE = "DELETE FROM delos_internal.trampoline";
     private static final RowSetFactory factory;
     private static final Logger        log                                    = LoggerFactory.getLogger(
@@ -149,6 +166,8 @@ public class SqlStateMachine {
     private static final ObjectMapper  MAPPER                                 = new ObjectMapper();
     private static final String        PUBLISH_INSERT                         = "INSERT INTO delos_internal.trampoline(channel, body) VALUES(?1, ?2 FORMAT JSON)";
     private static final String        SELECT_FROM_DALOS_INTERNAL_TRAMPOLINE = "SELECT * FROM delos_internal.trampoline";
+    private static final String        SELECT_CURRENT                         = "SELECT height, block_hash, transaction FROM delos_internal.current";
+    private static final String        SELECT_CURRENT_TABLE                   = "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'DELOS_INTERNAL' AND table_name = 'CURRENT'";
     private static final String        SQL_STATE_INTERNAL                     = "/sql-state/internal.xml";
     private static final String        UPDATE_CURRENT                         = "MERGE INTO delos_internal.current(_u, height, block_hash, transaction, transaction_hash) KEY(_U) VALUES(1, ?1, ?2, ?3, ?4)";
 
@@ -168,33 +187,17 @@ public class SqlStateMachine {
     private final File                          checkpointDirectory;
     private final BlockClock                    clock          = new BlockClock();
     private final ScriptCompiler                compiler       = new ScriptCompiler();
-    private final JdbcConnection                connection;
+    private volatile JdbcConnection             connection;
     private final AtomicReference<Current>      currentBlock   = new AtomicReference<>();
-    private final AtomicReference<SecureRandom> entropy        = new AtomicReference<>();
     private final AtomicReference<Current>      executingBlock = new AtomicReference<>();
     private final TxnExec                       executor       = new TxnExec();
     /**
-     * Guard to ensure secureEntropy is not used before seeding.
+     * The secure random of the block that executes, null before the first block.
      * <p>
-     * CRITICAL: This prevents non-deterministic self-seeding. If SecureRandom is accessed
-     * before the first begin() call seeds it, SHA1PRNG will self-seed from /dev/random,
-     * making replicas diverge. This guard fails-fast if code attempts to use unseeded entropy.
-     * <p>
-     * Related: Delos-a0mt (SecureRandom seeding guard and validation)
-     */
-    private final AtomicBoolean                 seeded         = new AtomicBoolean(false);
-    /**
-     * Deterministic secure random for replica synchronization.
-     * <p>
-     * CRITICAL: This instance is seeded with block hashes via begin() to ensure all replicas
-     * produce identical random values. The determinism relies on:
-     * 1. All replicas create SecureRandom.getInstance("SHA1PRNG") identically
-     * 2. setSeed() is called with same block hash sequence across all replicas
-     * 3. All replicas generate same number of random values per block (CHOAM guarantees this)
-     * 4. This instance is NEVER used before the first begin() call (enforced by seeded guard)
-     * <p>
-     * SHA1PRNG.setSeed() supplements internal state deterministically - as long as all replicas
-     * start from getInstance() and follow the same setSeed() sequence, they remain synchronized.
+     * Every block has an instance of its own, seeded with nothing but the hash of the block. SHA1PRNG.setSeed()
+     * supplements the state of an instance that is in use. One instance for all blocks would give a member values that
+     * depend on every block it has executed since it started, and a member that was restarted, or that joined from a
+     * checkpoint, has not executed the same ones.
      * <p>
      * <strong>JVM COMPATIBILITY VALIDATION:</strong>
      * SqlStateMachine validates JVM compatibility at construction via {@link #validateJvmCompatibility()}.
@@ -213,27 +216,29 @@ public class SqlStateMachine {
      *   <li>Runtime validation at startup detects incompatible configurations</li>
      * </ul>
      * <p>
-     * See SecureRandomDeterminismTest and SqlStateMachineEntropyPatternTest for verification.
+     * See SecureRandomDeterminismTest for verification.
      * <p>
-     * Related: Delos-a0mt (SecureRandom seeding guard), Delos-rjtp (JVM validation)
+     * Related: Delos-rjtp (JVM validation)
      */
-    private final SecureRandom                  secureEntropy;
+    private final AtomicReference<SecureRandom> entropy        = new AtomicReference<>();
     private final EventTrampoline               trampoline     = new EventTrampoline();
+    private final IdempotencyLedger             ledger         = new IdempotencyLedger();
     private final String                        url;
+    private final Properties                    info;
+    /** null if the database does not outlive the process */
+    private final StateFiles                    files;
     private final Digest                        id;
+    private final Object                        lifecycle      = new Object();
+    /** the database holds what was not closed cleanly, and no chain has replaced it yet */
+    private volatile boolean                    unclean;
+    /** guarded by lifecycle: a block has begun and not ended */
+    private       boolean                       blockOpen;
+    /** guarded by lifecycle */
+    private       boolean                       closed;
     private final Map<String, CallService>      services       = new HashMap<>();
     private       PreparedStatement             deleteEvents;
     private       PreparedStatement             getEvents;
     private       PreparedStatement             updateCurrent;
-
-    {
-        try {
-            // Create deterministic random instance - MUST NOT be used before first begin() call
-            secureEntropy = SecureRandom.getInstance("SHA1PRNG");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("Unable to get SHA1PRNG secure random instance", e);
-        }
-    }
 
     /**
      * Validate JVM compatibility for Byzantine fault tolerance.
@@ -344,7 +349,92 @@ public class SqlStateMachine {
                 "Cannot create checkpoint directory: " + checkpointDirectory.getAbsolutePath());
             }
         }
-        connection = withContext(() -> {
+        this.info = (Properties) info.clone();
+        files = StateFiles.of(url, this.info);
+        unclean = files != null && files.unclean();
+        if (files != null) {
+            files.inUse();
+        }
+        connection = connect();
+        if (unclean) {
+            log.warn("The state: {} was not closed cleanly, the chain has to be executed again on: {}", url, id);
+            return;
+        }
+        withContext(() -> {
+            var executed = stored();
+            if (executed != null) {
+                try {
+                    initializeStatements();
+                } catch (SQLException e) {
+                    throw new IllegalStateException("Unable to open the state of block: " + executed + " on: " + id, e);
+                }
+                currentBlock.set(new Current(executed.height(), executed.block()));
+                log.info("Opened state: {} of: {} on: {}", url, executed, id);
+            }
+            return null;
+        });
+    }
+
+    public static boolean publish(Connection connection, String channel, String jsonBody) {
+        try (PreparedStatement statement = connection.prepareStatement(PUBLISH_INSERT)) {
+            statement.setString(1, channel);
+            statement.setString(2, jsonBody);
+            statement.execute();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Unable to publish: " + channel, e);
+        }
+        return true;
+    }
+
+    /**
+     * Close the database. It can be gone on with when it is opened again only if this is done, and no block has begun and
+     * not ended. Closing a closed state machine does nothing.
+     */
+    public void close() {
+        boolean clean;
+        synchronized (lifecycle) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            clean = files != null && !unclean && !blockOpen;
+        }
+        log.info("Closing: {} on: {}", url, id);
+        closeStatements();
+        try {
+            connection.rollback();
+        } catch (SQLException e) {
+            log.debug("Unable to rollback: {} on: {}", url, id, e);
+        }
+        // the last connection does not close the database in every configuration, the command does
+        clean = clean && shutdown();
+        try {
+            connection.close();
+        } catch (SQLException e) {
+            log.debug("Unable to close: {} on: {}", url, id, e);
+        }
+        if (clean) {
+            try {
+                files.closedCleanly();
+            } catch (IOException | RuntimeException e) {
+                log.error("Unable to mark: {} as closed, its chain will be executed again on: {}", url, id, e);
+            }
+        }
+    }
+
+    // close the database, for this and every other connection
+    private boolean shutdown() {
+        try (var statement = connection.createStatement()) {
+            statement.execute("SHUTDOWN");
+            return true;
+        } catch (SQLException e) {
+            log.warn("Unable to shut down: {} on: {}", url, id, e);
+            return false;
+        }
+    }
+
+    private JdbcConnection connect() {
+        return withContext(() -> {
             JdbcConnection c;
             try {
                 c = new JdbcConnection(url, info, "", "", false);
@@ -387,31 +477,57 @@ public class SqlStateMachine {
         });
     }
 
-    public static boolean publish(Connection connection, String channel, String jsonBody) {
-        try (PreparedStatement statement = connection.prepareStatement(PUBLISH_INSERT)) {
-            statement.setString(1, channel);
-            statement.setString(2, jsonBody);
-            statement.execute();
-        } catch (SQLException e) {
-            throw new IllegalStateException("Unable to publish: " + channel, e);
+    /**
+     * A chain is about to be executed from its start. A database that was not closed cleanly is kept aside, and a new one
+     * takes its place
+     */
+    private void replaceUnclean() {
+        synchronized (lifecycle) {
+            if (!unclean) {
+                return;
+            }
+            if (closed) {
+                throw new IllegalStateException("Closed: " + url + " on: " + id);
+            }
+            closeStatements();
+            if (!shutdown()) {
+                throw new IllegalStateException(
+                "Unable to close the state that is to be replaced: " + url + " on: " + id);
+            }
+            try {
+                connection.close();
+            } catch (SQLException e) {
+                log.debug("Unable to close: {} on: {}", url, id, e);
+            }
+            log.warn("The state that was not closed cleanly is kept as: {} on: {}", files.setAside(), id);
+            connection = connect();
+            currentBlock.set(null);
+            unclean = false;
         }
-        return true;
     }
 
-    public void close() {
-        log.info("Closing: {} on: {}", url, id);
-        closeStatements();
-        try {
-            connection().rollback();
-        } catch (SQLException e1) {
+    // the database is not all of a block until the block ends
+    private void blockBegun() {
+        synchronized (lifecycle) {
+            if (closed) {
+                throw new IllegalStateException("Closed: " + url + " on: " + id);
+            }
+            blockOpen = true;
         }
-        try {
-            connection().close();
-        } catch (SQLException e) {
+    }
+
+    private void blockEnded() {
+        synchronized (lifecycle) {
+            blockOpen = false;
         }
     }
 
     private void closeStatements() {
+        try {
+            ledger.close();
+        } catch (SQLException e) {
+            log.warn("Error closing idempotency statements on: {}", id, e);
+        }
         if (deleteEvents != null) {
             try {
                 deleteEvents.close();
@@ -443,33 +559,36 @@ public class SqlStateMachine {
         trampoline.deregister();
     }
 
+    /**
+     * @return the function that restores the state of a checkpoint. It throws IllegalStateException if the whole of the
+     * state was not restored: this member then has a part of the state, or none, and must not execute the blocks after
+     * the checkpoint
+     */
     public BiConsumer<HashedBlock, CheckpointState> getBootstrapper() {
         return (block, state) -> {
+            replaceUnclean();
+            blockBegun();
             begin(block.height(), block.hash);
             withContext(() -> {
-                String rndm = UUID.randomUUID().toString();
+                var temp = new File(checkpointDirectory,
+                                    String.format("checkpoint-%s--%s.sql", block.height(), UUID.randomUUID()));
                 try (java.sql.Statement statement = connection().createStatement()) {
-                    File temp = new File(checkpointDirectory,
-                                         String.format("checkpoint-%s--%s.sql", block.height(), rndm));
-                    try {
-                        state.assemble(temp);
-                    } catch (IOException e) {
-                        log.error("unable to assemble checkpoint: {} into: {} on: {}", block.height(), temp, id, e);
-                        return;
-                    }
-                    try {
-                        log.info("Restoring checkpoint: {} on: {}", block.height(), id);
-                        statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath()));
-                        log.info("Restored from checkpoint: {}", block.height());
-                        statement.close();
-                        initializeStatements();
-                        endBlock(block.height(), block.hash);
-                    } catch (SQLException e) {
-                        log.error("unable to restore checkpoint: {} on: {}", block.height(), id, e);
-                    }
-                } catch (SQLException e) {
-                    log.error("unable to restore from checkpoint: {} on: {}", block.height(), id, e);
+                    state.assemble(temp);
+                    log.info("Restoring checkpoint: {} on: {}", block.height(), id);
+                    statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath()));
+                    log.info("Restored from checkpoint: {}", block.height());
+                    initializeStatements();
+                    // the script has the block the checkpoint was made of
+                    updateCurrent(block.height(), block.hash, -1, Digest.NONE);
+                    commit();
+                } catch (IOException | SQLException e) {
+                    throw new IllegalStateException(
+                    "Unable to restore checkpoint: %s on: %s".formatted(block.height(), id), e);
+                } finally {
+                    temp.delete();
                 }
+                endBlock(block.height(), block.hash);
+                return null;
             });
         };
     }
@@ -484,6 +603,7 @@ public class SqlStateMachine {
                     statement.close();
                 } catch (SQLException e) {
                     log.error("unable to checkpoint: {} on: {}", height, id, e);
+                    temp.delete(); // whatever the script wrote before it failed
                     return null;
                 }
                 if (!temp.exists()) {
@@ -537,16 +657,24 @@ public class SqlStateMachine {
     }
 
     public Mutator getMutator(Session session) {
-        return new Mutator(session, getSession());
+        return new Mutator(session, () -> connection.getSession());
     }
 
     public SessionServices getServices() {
         return getSession().getServices();
     }
 
+    /**
+     * Answer a connection to this replica for reading. It sees committed data, and nothing it does changes the replica:
+     * writes, DDL, commit, locking rows and advancing a sequence fail. A change to the replica goes through consensus, see
+     * {@link #getMutator(Session)}
+     * <p>
+     * A connection taken from a database that was not closed cleanly is closed when the chain replaces that database.
+     */
     public Connection newConnection() {
         try {
-            return new ReadOnlyConnector(new JdbcConnection(getSession(), "", url), getSession());
+            var reader = ReadOnlySession.open(getSession());
+            return new ReadOnlyConnector(new JdbcConnection(reader, "", url), reader);
         } catch (SQLException e) {
             throw new IllegalStateException(e);
         }
@@ -558,6 +686,31 @@ public class SqlStateMachine {
 
     public void register(Consumer<List<Event>> handler) {
         trampoline.register(handler);
+    }
+
+    /** What the current block has as its transaction while the transaction of the index executes. -1 is none */
+    private static int begun(int index) {
+        return -2 - index;
+    }
+
+    /**
+     * @return the current block of the database and its transaction, null if it holds no state
+     */
+    private TransactionExecutor.Executed stored() {
+        try (var statement = connection().createStatement()) {
+            try (var tables = statement.executeQuery(SELECT_CURRENT_TABLE)) {
+                if (!tables.next() || tables.getInt(1) == 0) {
+                    return null;
+                }
+            }
+            try (var current = statement.executeQuery(SELECT_CURRENT)) {
+                return current.next() ? new TransactionExecutor.Executed(ULong.valueOf(current.getLong(1)),
+                                                                         QualifiedBase64.digest(current.getString(2)),
+                                                                         current.getInt(3)) : null;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Unable to read the current block on: " + id, e);
+        }
     }
 
     // Test accessible
@@ -676,23 +829,14 @@ public class SqlStateMachine {
                     break;
                 default:
                     log.debug("Invalid statement execution enum: {} on: {}", call.getExecution(), id);
-                    return new CallResult(out, results);
+                    return new CallResult(out, results, executingBlock.get().height, ByteString.EMPTY);
                 }
                 for (int j = 1; j <= call.getOutParametersCount(); j++) {
                     out.add(exec.getObject(j));
                 }
 
-                CachedRowSet rowset = factory.createCachedRowSet();
-
-                rowset.populate(exec.getResultSet());
-                results.add(rowset);
-
-                while (exec.getMoreResults()) {
-                    rowset = factory.createCachedRowSet();
-                    rowset.populate(exec.getResultSet());
-                    results.add(rowset);
-                }
-                return new CallResult(out, results);
+                addResultSets(exec, results);
+                return new CallResult(out, results, executingBlock.get().height, ByteString.EMPTY);
             } finally {
                 try {
                     exec.clearBatch();
@@ -703,6 +847,27 @@ public class SqlStateMachine {
                 }
             }
         });
+    }
+
+    // A statement or call may answer no rows at all, as DML and DDL do. A member of an earlier version fails there and
+    // rolls the work back, so this one does too until the keys are enabled: every member is of this version by then
+    private void addResultSets(PreparedStatement exec, List<ResultSet> results) throws SQLException {
+        var rows = exec.getResultSet();
+        if (rows != null || !ledger.enabled()) {
+            var rowset = factory.createCachedRowSet();
+            rowset.populate(rows);
+            results.add(rowset);
+        }
+        while (exec.getMoreResults()) {
+            var rowset = factory.createCachedRowSet();
+            rowset.populate(exec.getResultSet());
+            results.add(rowset);
+        }
+    }
+
+    private Boolean acceptIdempotencyConfig(IdempotencyConfig config) throws SQLException {
+        ledger.configure(connection(), config.getRetentionBlocks());
+        return Boolean.TRUE;
     }
 
     private Boolean acceptMigration(Migration migration) throws SQLException {
@@ -745,7 +910,7 @@ public class SqlStateMachine {
 
         // CRITICAL: Validate SQL against function whitelist (Delos-a5g5)
         // Rejects non-deterministic functions that cause consensus divergence
-        FunctionWhitelist.validate(sql);
+        FunctionWhitelist.validate(sql, ledger.enabled());
 
         return execute(sql, exec -> {
             List<ResultSet> results = new ArrayList<>();
@@ -764,16 +929,7 @@ public class SqlStateMachine {
                     log.debug("Invalid statement execution enum: {} on: {}", statement.getExecution(), id);
                     return Collections.emptyList();
                 }
-                CachedRowSet rowset = factory.createCachedRowSet();
-
-                rowset.populate(exec.getResultSet());
-                results.add(rowset);
-
-                while (exec.getMoreResults()) {
-                    rowset = factory.createCachedRowSet();
-                    rowset.populate(exec.getResultSet());
-                    results.add(rowset);
-                }
+                addResultSets(exec, results);
                 return results;
             } finally {
                 try {
@@ -833,11 +989,7 @@ public class SqlStateMachine {
      * This ensures all replicas produce identical random values when SQL code uses
      * RAND(), RANDOM_UUID(), or other random functions.
      * <p>
-     * The seeding pattern relies on SHA1PRNG.setSeed() mixing the seed into internal
-     * state deterministically. All replicas maintain synchronized state by:
-     * 1. Processing blocks in same order (CHOAM consensus guarantee)
-     * 2. Calling setSeed() with identical block hashes
-     * 3. Generating same number of random values per block (deterministic execution)
+     * What a block draws depends on that block only, and not on the blocks this member executed before it.
      */
     private void begin(ULong height, Digest blkHash) {
         final var session = getSession();
@@ -848,17 +1000,35 @@ public class SqlStateMachine {
         // Seed H2 session random for RAND() function
         session.getRandom().setSeed(new DigestHasher(blkHash, height.longValue()).identityHash());
         // Seed secure entropy for RANDOM_UUID() and crypto operations
-        secureEntropy.setSeed(blkHash.getBytes());
-        // Mark as seeded to prevent non-deterministic self-seeding (Delos-a0mt)
-        seeded.set(true);
-        entropy.set(secureEntropy);
-        clock.incrementHeight();
+        entropy.set(seededWith(blkHash));
+        // The clock of a member that starts at a later block than the genesis has the height of those that did not
+        while (clock.getHeight() <= height.longValue()) {
+            clock.incrementHeight();
+        }
+    }
+
+    private static SecureRandom seededWith(Digest hash) {
+        try {
+            var random = SecureRandom.getInstance("SHA1PRNG");
+            // the first seed of an instance is its whole state
+            random.setSeed(hash.getBytes());
+            return random;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("Unable to get SHA1PRNG secure random instance", e);
+        }
     }
 
     private void beginBlock(ULong height, Digest hash) {
+        blockBegun();
         begin(height, hash);
         withContext(() -> {
+            try {
+                ledger.prune(height);
+            } catch (SQLException e) {
+                throw new IllegalStateException("Cannot prune idempotency keys on: " + id, e);
+            }
             updateCurrent(height, hash, -1, Digest.NONE);
+            commit();
             log.debug("Begin block: {} hash: {} on: {}", height, hash, id);
         });
     }
@@ -920,6 +1090,7 @@ public class SqlStateMachine {
 
     private void endBlock(ULong height, Digest blkHash) {
         currentBlock.set(new Current(height, blkHash));
+        blockEnded();
     }
 
     private void exception(@SuppressWarnings("rawtypes") CompletableFuture onCompletion, Throwable e) {
@@ -962,41 +1133,77 @@ public class SqlStateMachine {
      * @param tx          Transaction to execute
      * @param onCompletion Future to complete with results or exception
      */
-    private void execute(int index, Digest txnHash, Txn tx,
+    private void execute(int index, Digest txnHash, Txn tx, ByteString content,
                          @SuppressWarnings("rawtypes") CompletableFuture onCompletion) {
         log.debug("executing: {} on: {}", tx.getExecutionCase(), id);
         var executing = executingBlock.get();
-        updateCurrent(executing.height, executing.blkHash, index, txnHash);
 
         // CRITICAL: Advance BlockClock for this transaction.
         // This MUST be called exactly once per transaction, in transaction order.
         // Multi-threaded execution would cause non-deterministic timestamp ordering.
+        // The database transaction starts with the next statement, and has the time of the clock at its start.
         clock.incrementTxn();
 
+        // The index is committed with the transaction, so a restarted member knows which transactions the database has.
+        // DDL commits what is before it: if the member dies then, the database says that the transaction was begun.
+        updateCurrent(executing.height, executing.blkHash, begun(index), txnHash);
+
+        Object results = null;
+        Throwable refusal = null;
         try {
-            Object results = switch (tx.getExecutionCase()) {
-                case BATCH -> SqlStateMachine.this.acceptBatch(tx.getBatch());
-                case CALL -> acceptCall(tx.getCall());
-                case BATCHUPDATE -> SqlStateMachine.this.acceptBatchUpdate(tx.getBatchUpdate());
-                case STATEMENT -> SqlStateMachine.this.acceptPreparedStatement(tx.getStatement());
-                case SCRIPT -> SqlStateMachine.this.acceptScript(tx.getScript());
-                case BATCHED -> acceptBatchTransaction(tx.getBatched());
-                case MIGRATION -> acceptMigration(tx.getMigration());
-                default -> null;
-            };
-            this.complete(onCompletion, results);
+            var keyed = false;
+            if (ledger.enabled()) {
+                ledger.validate(tx);
+                keyed = !tx.getIdempotencyKey().isEmpty();
+            }
+            var recorded = keyed ? ledger.find(tx.getIdempotencyKey()) : null;
+            if (recorded != null) {
+                log.debug("key already recorded: {} hash: {} on: {}", tx.getExecutionCase(), txnHash, id);
+                refusal = recorded.refusal(tx, content);
+            } else {
+                results = switch (tx.getExecutionCase()) {
+                    case BATCH -> SqlStateMachine.this.acceptBatch(tx.getBatch());
+                    case CALL -> acceptCall(tx.getCall());
+                    case BATCHUPDATE -> SqlStateMachine.this.acceptBatchUpdate(tx.getBatchUpdate());
+                    case STATEMENT -> SqlStateMachine.this.acceptPreparedStatement(tx.getStatement());
+                    case SCRIPT -> SqlStateMachine.this.acceptScript(tx.getScript());
+                    case BATCHED -> acceptBatchTransaction(tx.getBatched());
+                    case MIGRATION -> acceptMigration(tx.getMigration());
+                    case IDEMPOTENCY -> acceptIdempotencyConfig(tx.getIdempotency());
+                    default -> null;
+                };
+                if (results instanceof CallResult call && !tx.getIdempotencyNote().isEmpty()) {
+                    results = new CallResult(call.outValues, call.results, call.height, tx.getIdempotencyNote());
+                }
+                if (keyed && tx.getExecutionCase() != Txn.ExecutionCase.EXECUTION_NOT_SET) {
+                    ledger.record(tx, IdempotencyLedger.digestOf(tx, content), executing.height, results);
+                }
+            }
+            updateCurrent(executing.height, executing.blkHash, index, txnHash);
         } catch (JdbcSQLNonTransientConnectionException e) {
-            // ignore
+            commit();
+            return;
         } catch (Exception e) {
             rollback();
+            updateCurrent(executing.height, executing.blkHash, index, txnHash);
             exception(onCompletion, e);
             if (e instanceof BatchedTransactionException bte) {
                 log.error("error executing: {}: {} on: {}", tx.getExecutionCase(), bte.getCause().getMessage(), id);
             } else {
                 log.error("error executing: {} on: {}", tx.getExecutionCase(), id, e);
             }
-        } finally {
             commit();
+            return;
+        }
+        // commit first: whoever is told of the result must find it in the replica
+        try {
+            commit();
+        } finally {
+            if (refusal == null) {
+                this.complete(onCompletion, results);
+            } else if (onCompletion != null) {
+                onCompletion.completeExceptionally(refusal);
+            }
         }
     }
 
@@ -1005,8 +1212,6 @@ public class SqlStateMachine {
         try {
             ps = connection().prepareStatement(sql);
             return execution.apply(ps);
-        } catch (JdbcSQLNonTransientException e) {
-            return null;
         } finally {
             if (ps != null) {
                 try {
@@ -1026,6 +1231,8 @@ public class SqlStateMachine {
             case STATEMENT -> acceptPreparedStatement(txn.getStatement());
             case BATCHED -> acceptBatchTransaction(txn.getBatched());
             case MIGRATION -> acceptMigration(txn.getMigration());
+            case IDEMPOTENCY -> throw new IllegalArgumentException(
+            "Idempotency configuration is not an element of a batched transaction");
             default -> null;
         };
     }
@@ -1035,6 +1242,7 @@ public class SqlStateMachine {
         deleteEvents = connection.prepareStatement(DELETE_FROM_DALOS_INTERNAL_TRAMPOLINE);
         getEvents = connection.prepareStatement(SELECT_FROM_DALOS_INTERNAL_TRAMPOLINE);
         updateCurrent = connection.prepareStatement(UPDATE_CURRENT);
+        ledger.load(connection);
         log.info("Engine statements initialized on: {}", id);
     }
 
@@ -1161,23 +1369,11 @@ public class SqlStateMachine {
                       txnHash, id);
             throw new IllegalStateException("Cannot update the CURRENT BLOCK on: " + id, e);
         }
-        commit();
     }
 
     private <T> T withContext(Callable<T> action) {
-        // Guard against using unseeded SecureRandom (Delos-a0mt)
-        // If entropy is set but not seeded, we risk non-deterministic self-seeding
-        SecureRandom entropyInstance = entropy.get();
-        if (entropyInstance != null && !seeded.get()) {
-            throw new IllegalStateException(
-                "SecureRandom accessed before seeding. Must call begin() first to seed with block hash. " +
-                "This guard prevents non-deterministic self-seeding from /dev/random, which would " +
-                "cause replica state divergence in Byzantine fault tolerance. See Delos-a0mt."
-            );
-        }
-
         SecureRandom prev = MathUtils.SECURE_RANDOM.get();
-        MathUtils.SECURE_RANDOM.set(entropyInstance);
+        MathUtils.SECURE_RANDOM.set(entropy.get());
         BlockClock prevClock = DateTimeUtils.CLOCK.get();
         DateTimeUtils.CLOCK.set(clock);
         try {
@@ -1209,10 +1405,20 @@ public class SqlStateMachine {
     public static class CallResult {
         public final List<Object>    outValues;
         public final List<ResultSet> results;
+        /** the height of the block that applied the call */
+        public final ULong           height;
+        /** the note of the transaction that applied it, empty if it had none */
+        public final ByteString      note;
 
         public CallResult(List<Object> out, List<ResultSet> results) {
+            this(out, results, null, ByteString.EMPTY);
+        }
+
+        CallResult(List<Object> out, List<ResultSet> results, ULong height, ByteString note) {
             this.outValues = out;
             this.results = results;
+            this.height = height;
+            this.note = note;
         }
 
         public <ValueType> ValueType get(int index) {
@@ -1235,13 +1441,13 @@ public class SqlStateMachine {
         public ReadOnlyConnector(Connection wrapped, deterministic.org.h2.engine.Session session) throws SQLException {
             super(wrapped);
             wrapped.setReadOnly(true);
-            wrapped.setAutoCommit(false);
             this.watcher = CloseWatcher.register(this, session, false);
         }
 
         @Override
         public void close() throws SQLException {
             CloseWatcher.unregister(watcher);
+            super.close();
         }
 
         @Override
@@ -1327,6 +1533,20 @@ public class SqlStateMachine {
 
     public class TxnExec implements TransactionExecutor {
         @Override
+        public Executed lastExecuted() {
+            var executed = stored();
+            if (executed != null && unclean) {
+                return new Executed(executed.height(), executed.block(), StoredChain.REBUILD);
+            }
+            if (executed != null && executed.transaction() < -1) {
+                throw new IllegalStateException(
+                "The state has a part of transaction: " + begun(executed.transaction()) + " of block: "
+                + executed.block() + " height: " + executed.height() + " on: " + id);
+            }
+            return executed;
+        }
+
+        @Override
         public void beginBlock(ULong height, Digest hash) {
             SqlStateMachine.this.beginBlock(height, hash);
         }
@@ -1353,25 +1573,44 @@ public class SqlStateMachine {
                 txn = Txn.parseFrom(tx.getContent());
             } catch (InvalidProtocolBufferException e) {
                 log.warn("invalid txn: {} on: {}", tx, id, e);
-                onComplete.completeExceptionally(e);
+                withContext(() -> {
+                    var executing = executingBlock.get();
+                    updateCurrent(executing.height, executing.blkHash, index, txnHash);
+                    commit();
+                });
+                if (onComplete != null) {
+                    onComplete.completeExceptionally(e);
+                }
                 return;
             }
             withContext(() -> {
-                SqlStateMachine.this.execute(index, txnHash, txn, onComplete);
+                SqlStateMachine.this.execute(index, txnHash, txn, tx.getContent(), onComplete);
             });
         }
 
+        /**
+         * @throws IllegalStateException if the database holds the state of a chain
+         */
         @Override
         public void genesis(Digest hash, List<Transaction> initialization) {
+            replaceUnclean();
+            var executed = stored();
+            if (executed != null) {
+                throw new IllegalStateException(
+                "Not initializing with genesis: " + hash + ", the state is of: " + executed + " on: " + id);
+            }
+            blockBegun();
             begin(ULong.valueOf(0), hash);
             withContext(() -> {
                 initializeState();
                 updateCurrent(ULong.valueOf(0), hash, -1, Digest.NONE);
+                commit();
+                return null;
             });
-            int i = 0;
-            for (Transaction txn : initialization) {
-                execute(i, Digest.NONE, txn, null);
+            for (int i = 0; i < initialization.size(); i++) {
+                execute(i, Digest.NONE, initialization.get(i), null);
             }
+            blockEnded();
             log.debug("Genesis executed on: {}", id);
         }
     }

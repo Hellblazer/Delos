@@ -96,6 +96,79 @@ This is a batch of any of the types (even recursively), executed in order in a s
 
 A Liquibase Database migration
 
+## Idempotency Keys
+
+A transaction may carry the key of the logical write it is an attempt at (`Txn.idempotencyKey`, 1 to 128 bytes). The
+keyed overloads of `Mutator.execute` and `Mutator.BatchBuilder.submit` take an `IdempotencyKey`, and every resubmission
+they make carries it.
+
+The state machine records the key in `delos_internal.idempotency`, in the H2 transaction that commits the work, with the
+block height and a digest of the transaction. A later transaction with a recorded key is not executed:
+
+- **The same write** (the same digest) completes with `AlreadyAppliedException`, which carries the first application's
+  result where that was kept. The keyed `Mutator` methods turn a kept result back into a normal completion, so a repeated
+  call returns what the first one did.
+- **A different write** completes with `IdempotencyKeyConflictException`, on every member alike. Retrying cannot help,
+  and the keyed methods do not retry it.
+
+The digest is of the ordered bytes, so send the transaction you sent before. Building it again is not always enough:
+`Mutator.resourcesFrom` stamps the time into the archive of a change log, so a rebuilt migration is a different write.
+A sender whose transaction carries a value read afresh on each call declares the digest itself
+(`Mutator.execute(call, sameWriteAs, note, timeout, key)`): the digest is then of `sameWriteAs`, and `note`, up to 64
+bytes, is kept with the key and handed back with the first result.
+
+Results that are kept: update counts, a call's out parameter values and the height that applied it, a migration's flag,
+a script's scalar return value, a `Statement` that answered no rows, and a batched transaction made of these. **Result
+sets are not kept.** A repeated call therefore returns its out parameter values with an empty list of result sets, and a
+repeated `Statement` that answered rows completes with `AlreadyAppliedException`. So does a result over 64 KiB, and a
+script returning anything other than a boolean, number, string or byte array.
+
+The key is recorded only for work that was applied. Work that fails leaves its key unused. Keys do not make a transaction atomic: DDL and migrations
+commit as they go, and so do stored procedures that commit (`UniKERL` appends do). If such work fails part way, what
+committed stays, the key is not recorded, and a retry runs the work again.
+
+### ShardedOracle and ShardedKERL
+
+In the model module every write runs under one key. The overloads that generate it protect the retries made inside that
+one call: the `Mutator`'s resubmission and, for `ShardedOracle`'s `(x, retries)` methods, their further rounds. Calling
+the method again is a new write.
+
+The overloads that take an `IdempotencyKey` (`(x, key)` and `(x, retries, key)` on `ShardedOracle`;
+`append(event, key)`, `append(attachments, key)` and `append(events, attachments, key)` on `ShardedKERL`) also protect
+the caller's own repeats, from another process too, for as long as the key is remembered. A repeat answers as the first
+application did: the height it was applied at, or, for adding and deleting an assertion, the time it wrote, although the
+repeat reads the clock again. The clock given to `ShardedOracle` must count block heights, as `Domain`'s does, since the
+other writes return the height that applied them.
+
+### Enabling, and the upgrade condition
+
+Keys are ignored until an `IdempotencyConfig` transaction has been applied
+(`mutator.execute(Mutator.idempotencyConfig(0), timeout)`). Until then the state machine behaves, and its checkpoints
+look, as they did before keys existed. New `Domain` groups include that transaction in their genesis, so the members
+that form a new group must run the same version: genesis blocks built with and without it differ.
+
+A `Statement` or `Call` that answers no rows, as DML does, used to fail and be rolled back. It succeeds once keys are
+enabled and not before, since members of the earlier version still roll it back.
+
+The function whitelist, which checks a `Statement`, used to read the parentheses of DDL as calls, so that
+`create table s.t(i int)` was refused as an unknown function `T()`. Once keys are enabled, and not before, the column
+list, constraint and type length parentheses of a single `CREATE TABLE`, `VIEW` or `INDEX` or `ALTER TABLE` statement
+are read as DDL. A function in a default, a check or a query is checked as before, and a statement with a comment in it
+is read as before.
+
+**Send the configuration transaction only after every member runs a version that knows it.** An older member ignores
+both the transaction and the key, so it executes a duplicate that the others skip, and the replicas diverge. After it,
+no member may be downgraded and no older member may join. There is no way to turn keys off again.
+
+### How long a key is remembered
+
+`IdempotencyConfig.retentionBlocks` (0 means 10,000) is replicated state. A key recorded at block height h is
+recognised up to and including height h + retention, and is deleted when a later block begins. **A retry that arrives
+after that is applied again.** Sending the transaction again changes the retention from the next block on. The session
+bounds its retries in time, not in blocks, and the protocol does not bound how many blocks are produced in a given
+time, so no retention guarantees that every retry is recognised. Every remembered key is a row in the H2 database and
+in each checkpoint.
+
 ## Stored Procedures, Functions, and Triggers
 
 The model provides the definition and execution of user-defined SQL stored procedures, functions, and triggers. These

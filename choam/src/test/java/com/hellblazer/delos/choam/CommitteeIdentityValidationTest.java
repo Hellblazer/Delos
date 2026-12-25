@@ -218,7 +218,7 @@ public class CommitteeIdentityValidationTest {
 
     /**
      * Integration test: BOTH NO_VERIFIER bypass paths in Committee are closed when flag is ON.
-     * Path 1: validatorsOf - missing consensus key → excluded → below BFT → throws
+     * Path 1: validatorsOf - two missing consensus keys → excluded → below the quorum → throws
      * Path 2: identityValidatorsOf - missing member → excluded → below BFT → throws
      */
     @Test
@@ -226,7 +226,7 @@ public class CommitteeIdentityValidationTest {
         // Default is true
         assertTrue(FeatureFlags.VERIFIER_VALIDATION.isEnabled());
 
-        // Path 1: validatorsOf excludes missing key, 3 remaining < BFT threshold
+        // Path 1: validatorsOf excludes the missing keys, 2 remaining of 4 < quorum
         var reconfigureNoKey = buildReconfigureWithMissingConsensusKey();
         assertThrows(IllegalStateException.class,
                      () -> Committee.validatorsOf(reconfigureNoKey, context,
@@ -242,36 +242,23 @@ public class CommitteeIdentityValidationTest {
                      "Path 2 (identityValidatorsOf): must fail BFT check when excluding member");
     }
 
-    /**
-     * Integration test: BOTH NO_VERIFIER bypass paths return NO_VERIFIER when flag is OFF.
-     * Backward compatibility preserved when flag is disabled.
-     */
+    /** With the flag off, a member missing from the context gets NO_VERIFIER */
     @Test
-    public void testBothBypassPathsReturnNoVerifierWhenFlagDisabled() {
+    public void testIdentityPathReturnsNoVerifierWhenFlagDisabled() {
         // Explicitly disable
         FeatureFlags.VERIFIER_VALIDATION.setEnabled(false);
         assertFalse(FeatureFlags.VERIFIER_VALIDATION.isEnabled());
 
-        // Path 1: validatorsOf returns NO_VERIFIER for missing consensus key
-        var reconfigureNoKey = buildReconfigureWithMissingConsensusKey();
-        var validators1 = assertDoesNotThrow(
-                () -> Committee.validatorsOf(reconfigureNoKey, context,
-                                             members.get(0).getId(), log));
-        assertNotNull(validators1);
-        boolean hasNoVerifier1 = validators1.values().stream()
-                .anyMatch(v -> v == Verifier.NO_VERIFIER);
-        assertTrue(hasNoVerifier1, "Path 1: must return NO_VERIFIER when flag disabled");
-
-        // Path 2: identityValidatorsOf returns NO_VERIFIER for missing member
+        // identityValidatorsOf returns NO_VERIFIER for missing member
         var outsider = createMemberNotInContext(new SecureRandom());
         var reconfigureWithOutsider = buildReconfigureWithMember(outsider);
-        var validators2 = assertDoesNotThrow(
+        var validators = assertDoesNotThrow(
                 () -> Committee.identityValidatorsOf(reconfigureWithOutsider, context,
                                                      members.get(0).getId(), log));
-        assertNotNull(validators2);
-        boolean hasNoVerifier2 = validators2.values().stream()
+        assertNotNull(validators);
+        boolean hasNoVerifier = validators.values().stream()
                 .anyMatch(v -> v == Verifier.NO_VERIFIER);
-        assertTrue(hasNoVerifier2, "Path 2: must return NO_VERIFIER when flag disabled");
+        assertTrue(hasNoVerifier, "must return NO_VERIFIER when flag disabled");
     }
 
     // ---- helper methods ----
@@ -343,8 +330,8 @@ public class CommitteeIdentityValidationTest {
         for (int i = 0; i < members.size(); i++) {
             var m = members.get(i);
             var vmBuilder = ViewMember.newBuilder().setId(m.getId().toDigeste());
-            if (i != 0) {
-                // Only first member lacks consensus key
+            if (i > 1) {
+                // The first two members lack a consensus key
                 var consensusKey = SignatureAlgorithm.DEFAULT.generateKeyPair(entropy);
                 vmBuilder.setConsensusKey(QualifiedBase64.bs(consensusKey.getPublic()));
             }

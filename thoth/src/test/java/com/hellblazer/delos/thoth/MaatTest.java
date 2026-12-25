@@ -23,8 +23,8 @@ import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.util.HashMap;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * @author hal.hildebrand
@@ -52,10 +52,12 @@ public class MaatTest {
                                                   nextKeyPair);
         var digest = ((SelfAddressingIdentifier) inception.getIdentifier()).getDigest();
 
-        var serialized = inception.toKeyEvent_().toByteString();
+        var serialized = inception.getSignedBytes();
         var validations = new HashMap<EventCoordinates, JohnHancock>();
 
-        context.successors(digest).stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
+        // the members that Maat takes validations from
+        var validators = context.bftSubset(digestOf(inception.getIdentifier().toIdent(), digest.getAlgorithm()));
+        validators.stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
             validations.put(m.getEvent().getCoordinates(), m.sign(serialized));
         });
 
@@ -66,5 +68,62 @@ public class MaatTest {
 
         inceptionState = maat.append(inception);
         assertNotNull(inceptionState, "Should have succeeded appending of test event (validation passed)");
+    }
+
+    /**
+     * A member that signs with the keys of two of its establishment events is still one validator
+     */
+    @Test
+    public void aMemberCountsOnce() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var b = DynamicContext.newBuilder();
+        b.setCardinality(4);
+        var context = b.build();
+        for (int i = 0; i < 4; i++) {
+            context.activate(new ControlledIdentifierMember(stereotomy.newIdentifier()));
+        }
+        var maat = new Maat(context, kerl, kerl);
+        var specification = IdentifierSpecification.newBuilder();
+        var inception = AbstractDhtTest.inception(specification,
+                                                  specification.getSignatureAlgorithm().generateKeyPair(entropy),
+                                                  ProtobufEventFactory.INSTANCE,
+                                                  specification.getSignatureAlgorithm().generateKeyPair(entropy));
+        var digest = ((SelfAddressingIdentifier) inception.getIdentifier()).getDigest();
+        var members = context.bftSubset(digestOf(inception.getIdentifier().toIdent(), digest.getAlgorithm()))
+                             .stream()
+                             .distinct()
+                             .map(m -> (ControlledIdentifierMember) m)
+                             .limit(context.majority() - 1)
+                             .toList();
+        assertEquals(context.majority() - 1, members.size());
+
+        var validations = new HashMap<EventCoordinates, JohnHancock>();
+        for (var member : members) {
+            var identifier = member.getIdentifier();
+            for (int i = 0; i < 2; i++) {
+                validations.put(kerl.getKeyState(identifier.getIdentifier()).getLastEstablishmentEvent(),
+                                identifier.getSigner().sign(inception.getSignedBytes()));
+                identifier.rotate();
+            }
+        }
+        assertTrue(validations.size() >= context.majority());
+        kerl.appendValidations(inception.getCoordinates(), validations);
+        assertNull(maat.append(inception), "too few members validated the event");
+
+        var another = context.bftSubset(digestOf(inception.getIdentifier().toIdent(), digest.getAlgorithm()))
+                             .stream()
+                             .distinct()
+                             .map(m -> (ControlledIdentifierMember) m)
+                             .filter(m -> !members.contains(m))
+                             .findFirst()
+                             .orElseThrow()
+                             .getIdentifier();
+        validations.put(kerl.getKeyState(another.getIdentifier()).getLastEstablishmentEvent(),
+                        another.getSigner().sign(inception.getSignedBytes()));
+        kerl.appendValidations(inception.getCoordinates(), validations);
+        assertNotNull(maat.append(inception), "a majority validated the event");
     }
 }

@@ -83,7 +83,6 @@ abstract public class AbstractLifecycleTest {
     //        ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(Fsm.class)).setLevel(Level.TRACE);
     //        ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(TxDataSource.class)).setLevel(Level.TRACE);
     //    }
-    private final          List<Transaction>            GENESIS_DATA;
     private final          Map<Member, Parameters>      parameters       = new HashMap<>();
     protected              ExecutorService              executor;
     protected              SecureRandom                 entropy;
@@ -99,14 +98,15 @@ abstract public class AbstractLifecycleTest {
     private List<Transactioneer>     transactioneers;
     private ScheduledExecutorService scheduler;
 
-    {
-        var txns = MigrationTest.initializeBookSchema();
-        txns.add(initialInsert());
-        GENESIS_DATA = CHOAM.toGenesisData(txns);
-    }
-
     public AbstractLifecycleTest() {
         super();
+    }
+
+    /** Made by every member for itself, as members in separate processes do */
+    private static List<Transaction> genesisData() {
+        var txns = MigrationTest.initializeBookSchema();
+        txns.add(initialInsert());
+        return CHOAM.toGenesisData(txns);
     }
 
     private static Txn initialInsert() {
@@ -289,6 +289,11 @@ abstract public class AbstractLifecycleTest {
         }
     }
 
+    /** the executor that the member's CHOAM drives */
+    protected TransactionExecutor processor(SigningMember member, SqlStateMachine stateMachine) {
+        return stateMachine.getExecutor();
+    }
+
     protected void pre() throws Exception {
 
         transactioneers = new ArrayList<>();
@@ -367,12 +372,12 @@ abstract public class AbstractLifecycleTest {
         return new CHOAM(params.setSynchronizationCycles(testSubject ? 100 : 10)
                                .build(RuntimeParameters.newBuilder()
                                                        .setContext(context)
-                                                       .setGenesisData(view -> GENESIS_DATA)
+                                                       .setGenesisData(_ -> genesisData())
                                                        .setMember(m)
                                                        .setCommunications(routers.get(m.getId()))
                                                        .setCheckpointer(wrap(up))
                                                        .setRestorer(testSubject ? recordRestore(up) : up.getBootstrapper())
-                                                       .setProcessor(testSubject ? recordApplied(up) : up.getExecutor())
+                                                       .setProcessor(testSubject ? recordApplied(processor(m, up)) : processor(m, up))
                                                        .build()));
     }
 
@@ -410,8 +415,7 @@ abstract public class AbstractLifecycleTest {
         };
     }
 
-    private TransactionExecutor recordApplied(SqlStateMachine up) {
-        final var delegate = up.getExecutor();
+    private TransactionExecutor recordApplied(TransactionExecutor delegate) {
         return new TransactionExecutor() {
             @Override
             public void beginBlock(ULong height, Digest hash) {

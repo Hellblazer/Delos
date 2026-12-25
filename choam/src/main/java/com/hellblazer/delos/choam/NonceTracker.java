@@ -12,11 +12,12 @@ import com.hellblazer.delos.cryptography.Digest;
 import java.io.File;
 
 /**
- * Interface for tracking transaction nonces to prevent replay attacks.
+ * Interface for tracking the nonces a member gives its transactions. {@link #validateNonce} has no caller: CHOAM does
+ * not reject a replayed transaction.
  * <p>
  * Implementations:
  * - PersistentNonceStore: Persists nonces to disk (MVStore)
- * - InMemoryNonceStore: In-memory only (legacy, no replay protection across restarts)
+ * - InMemoryNonceStore: In-memory only; the counter restarts at zero
  *
  * @author hal.hildebrand
  */

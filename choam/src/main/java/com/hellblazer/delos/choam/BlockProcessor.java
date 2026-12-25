@@ -10,7 +10,9 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.StallDetectedEvent;
 import org.joou.ULong;
 
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Manages block processing, validation, and consumption for the CHOAM consensus protocol.
@@ -21,7 +23,7 @@ import java.util.function.Consumer;
  * <p>
  * This component is responsible for:
  * - Accepting blocks from the consensus protocol
- * - Managing the block consumer thread (start/stop/interrupt)
+ * - Managing the block consumer thread (start/stop)
  * - Tracking the current block height
  * - Handling block recovery from synchronization
  * <p>
@@ -86,9 +88,9 @@ public interface BlockProcessor {
     /**
      * Stops the block consumer thread.
      * <p>
-     * This gracefully shuts down the linear thread by:
-     * 1. Interrupting the thread
-     * 2. Waiting up to 5 seconds for it to terminate
+     * The caller has first marked this member as no longer started. The thread is not
+     * interrupted, so the block it is at is finished. This waits up to 5 seconds for the
+     * thread to terminate, and not at all if called by the thread itself.
      * <p>
      * If the thread doesn't terminate within the timeout, the method returns
      * but the thread may still be running.
@@ -105,4 +107,19 @@ public interface BlockProcessor {
      * @param listener Consumer to handle stall events, or null to unregister
      */
     void setStallListener(Consumer<StallDetectedEvent> listener);
+
+    /**
+     * Say how to tell that no block is due. An empty queue is then a stall only while the check says otherwise, and a
+     * queue that holds a block always is one, since that block waits for the one below it.
+     *
+     * @param idle true while an empty queue is what this node should expect
+     */
+    void setIdleCheck(BooleanSupplier idle);
+
+    /**
+     * Say where to find blocks this node already has. They are taken before those of the queue.
+     *
+     * @param replay answers the block after the head, or null if there is none
+     */
+    void setReplay(Supplier<HashedCertifiedBlock> replay);
 }

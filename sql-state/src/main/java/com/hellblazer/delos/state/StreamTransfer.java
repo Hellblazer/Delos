@@ -12,6 +12,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.Reader;
+import java.io.StreamCorruptedException;
 import java.math.BigDecimal;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -21,18 +22,14 @@ import java.util.Map.Entry;
 import java.util.Set;
 
 import com.google.protobuf.ByteString;
-import com.hellblazer.delos.utils.BbBackedInputStream;
-import com.hellblazer.delos.utils.Entropy;
 
 import deterministic.org.h2.api.ErrorCode;
 import deterministic.org.h2.api.IntervalQualifier;
 import deterministic.org.h2.engine.Constants;
 import deterministic.org.h2.engine.Session;
 import deterministic.org.h2.message.DbException;
-import deterministic.org.h2.security.SHA256;
 import deterministic.org.h2.store.Data;
 import deterministic.org.h2.store.DataReader;
-import deterministic.org.h2.util.Bits;
 import deterministic.org.h2.util.DateTimeUtils;
 import deterministic.org.h2.util.IOUtils;
 import deterministic.org.h2.util.StringUtils;
@@ -74,9 +71,6 @@ import deterministic.org.h2.value.ValueUuid;
 import deterministic.org.h2.value.ValueVarbinary;
 import deterministic.org.h2.value.ValueVarchar;
 import deterministic.org.h2.value.ValueVarcharIgnoreCase;
-import deterministic.org.h2.value.lob.LobData;
-import deterministic.org.h2.value.lob.LobDataDatabase;
-import deterministic.org.h2.value.lob.LobDataFetchOnDemand;
 
 /**
  * The stream transfer class is used to read and write Value objects to streams
@@ -103,7 +97,8 @@ public class StreamTransfer {
     private static final int JAVA_OBJECT = 19;
     // 1.4.200
     private static final int   JSON                = 28;
-    private static final int   LOB_MAC_SALT_LENGTH = 16;
+    /** How deep arrays and rows may be nested. Reading one is a call, and the values come from a transaction */
+    private static final int   MAX_DEPTH           = 64;
     private static final int   LOB_MAGIC           = 0x1234;
     private static final int   NULL                = 0;
     private static final int   NUMERIC             = 6;
@@ -175,15 +170,12 @@ public class StreamTransfer {
         TI_TO_VALUE[typeInformationType + 1] = valueType;
     }
 
-    private final byte[]  lobMacSalt;
     private final Session session;
     private final int     version;
 
     public StreamTransfer(int version, Session session) {
         this.version = version;
         this.session = session;
-        lobMacSalt = new byte[LOB_MAC_SALT_LENGTH];
-        Entropy.nextBitsStreamBytes(lobMacSalt);
     }
 
     public StreamTransfer(Session session) {
@@ -195,11 +187,11 @@ public class StreamTransfer {
     }
 
     public Value[] read(ByteString bs) {
-        try (var in = new DataInputStream(BbBackedInputStream.aggregate(bs.asReadOnlyByteBufferList()))) {
+        try (var in = new DataInputStream(bs.newInput())) {
             int len = readInt(in);
-            return readArrayElements(len, null, in);
+            return readArrayElements(len, null, in, 0);
         } catch (IOException e) {
-            throw new IllegalStateException("Should never happen", e);
+            throw new IllegalStateException("Invalid values", e);
         }
     }
 
@@ -211,6 +203,16 @@ public class StreamTransfer {
      * @throws IOException on failure
      */
     public Value readValue(TypeInfo columnType, DataInputStream in) throws IOException {
+        return readValue(columnType, in, 0);
+    }
+
+    /**
+     * @param depth the number of arrays and rows the value is in
+     */
+    private Value readValue(TypeInfo columnType, DataInputStream in, int depth) throws IOException {
+        if (depth > MAX_DEPTH) {
+            throw new StreamCorruptedException("Values nested deeper than: " + MAX_DEPTH);
+        }
         int type = readInt(in);
         switch (type) {
         case NULL:
@@ -274,14 +276,8 @@ public class StreamTransfer {
             return ValueChar.get(readString(in));
         case BLOB: {
             long length = readLong(in);
-            if (length == -1) {
-                // fetch-on-demand LOB
-                int tableId = readInt(in);
-                long id = readLong(in);
-                byte[] hmac = readBytes(in);
-                long precision = readLong(in);
-                return new ValueBlob(new LobDataFetchOnDemand(session.getDataHandler(), tableId, id, hmac), precision);
-            }
+            refuseReference(length);
+            claimed(length, in);
             Value v = session.getDataHandler().getLobStorage().createBlob(in, length);
             int magic = readInt(in);
             if (magic != LOB_MAGIC) {
@@ -291,19 +287,9 @@ public class StreamTransfer {
         }
         case CLOB: {
             long charLength = readLong(in);
-            if (charLength == -1) {
-                // fetch-on-demand LOB
-                int tableId = readInt(in);
-                long id = readLong(in);
-                byte[] hmac = readBytes(in);
-                long octetLength = version >= Constants.TCP_PROTOCOL_VERSION_20 ? readLong(in) : -1L;
-                charLength = readLong(in);
-                return new ValueClob(new LobDataFetchOnDemand(session.getDataHandler(), tableId, id, hmac), octetLength,
-                                     charLength);
-            }
-            if (charLength < 0) {
-                throw DbException.get(ErrorCode.CONNECTION_BROKEN_1, "length=" + charLength);
-            }
+            refuseReference(charLength);
+            // a character takes one byte or more
+            claimed(charLength, in);
             Value v = session.getDataHandler().getLobStorage().createClob(new DataReader(in), charLength);
             int magic = readInt(in);
             if (magic != LOB_MAGIC) {
@@ -320,23 +306,23 @@ public class StreamTransfer {
             }
             if (columnType != null) {
                 TypeInfo elementType = (TypeInfo) columnType.getExtTypeInfo();
-                return ValueArray.get(elementType, readArrayElements(len, elementType, in), session);
+                return ValueArray.get(elementType, readArrayElements(len, elementType, in, depth + 1), session);
             }
-            return ValueArray.get(readArrayElements(len, null, in), session);
+            return ValueArray.get(readArrayElements(len, null, in, depth + 1), session);
         }
         case ROW: {
             int len = readInt(in);
-            Value[] list = new Value[len];
+            Value[] list = new Value[claimed(len, Integer.BYTES, in)];
             if (columnType != null) {
                 ExtTypeInfoRow extTypeInfoRow = (ExtTypeInfoRow) columnType.getExtTypeInfo();
                 Iterator<Entry<String, TypeInfo>> fields = extTypeInfoRow.getFields().iterator();
                 for (int i = 0; i < len; i++) {
-                    list[i] = readValue(fields.next().getValue(), in);
+                    list[i] = readValue(fields.next().getValue(), in, depth + 1);
                 }
                 return ValueRow.get(columnType, list);
             }
             for (int i = 0; i < len; i++) {
-                list[i] = readValue(null, in);
+                list[i] = readValue(null, in, depth + 1);
             }
             return ValueRow.get(list);
         }
@@ -369,21 +355,6 @@ public class StreamTransfer {
         }
         default:
             throw DbException.get(ErrorCode.CONNECTION_BROKEN_1, "type=" + type);
-        }
-    }
-
-    /**
-     * Verify the HMAC.
-     *
-     * @param hmac  the message authentication code
-     * @param lobId the lobId
-     * @throws DbException if the HMAC does not match
-     */
-    public void verifyLobMac(byte[] hmac, long lobId) {
-        byte[] result = calculateLobMac(lobId);
-        if (!Utils.compareSecure(hmac, result)) {
-            throw DbException.get(ErrorCode.CONNECTION_BROKEN_1,
-                                  "Invalid lob hmac; possibly the connection was re-opened internally");
         }
     }
 
@@ -538,17 +509,7 @@ public class StreamTransfer {
         case Value.BLOB: {
             writeInt(BLOB, out);
             ValueBlob lob = (ValueBlob) v;
-            LobData lobData = lob.getLobData();
             long length = lob.octetLength();
-            if (lobData instanceof LobDataDatabase) {
-                LobDataDatabase lobDataDatabase = (LobDataDatabase) lobData;
-                writeLong(-1, out);
-                writeInt(lobDataDatabase.getTableId(), out);
-                writeLong(lobDataDatabase.getLobId(), out);
-                writeBytes(calculateLobMac(lobDataDatabase.getLobId()), out);
-                writeLong(length, out);
-                break;
-            }
             if (length < 0) {
                 throw DbException.get(ErrorCode.CONNECTION_BROKEN_1, "length=" + length);
             }
@@ -563,20 +524,7 @@ public class StreamTransfer {
         case Value.CLOB: {
             writeInt(CLOB, out);
             ValueClob lob = (ValueClob) v;
-            LobData lobData = lob.getLobData();
             long charLength = lob.charLength();
-            if (lobData instanceof LobDataDatabase) {
-                LobDataDatabase lobDataDatabase = (LobDataDatabase) lobData;
-                writeLong(-1, out);
-                writeInt(lobDataDatabase.getTableId(), out);
-                writeLong(lobDataDatabase.getLobId(), out);
-                writeBytes(calculateLobMac(lobDataDatabase.getLobId()), out);
-                if (version >= Constants.TCP_PROTOCOL_VERSION_20) {
-                    writeLong(lob.octetLength(), out);
-                }
-                writeLong(charLength, out);
-                break;
-            }
             if (charLength < 0) {
                 throw DbException.get(ErrorCode.CONNECTION_BROKEN_1, "length=" + charLength);
             }
@@ -672,16 +620,42 @@ public class StreamTransfer {
         }
     }
 
-    private byte[] calculateLobMac(long lobId) {
-        byte[] data = new byte[8];
-        Bits.writeLong(data, 0, lobId);
-        return SHA256.getHashWithSalt(data, lobMacSalt);
+    /**
+     * The sender chooses the length that precedes the elements, so it is checked against the bytes there are before
+     * anything of that length is allocated.
+     *
+     * @param elementSize the fewest bytes that an element takes
+     * @return the length
+     */
+    private static int claimed(int len, int elementSize, DataInputStream in) throws IOException {
+        if (len < 0 || len > in.available() / elementSize) {
+            throw new StreamCorruptedException("Invalid length: " + len);
+        }
+        return len;
     }
 
-    private Value[] readArrayElements(int len, TypeInfo elementType, DataInputStream in) throws IOException {
-        Value[] list = new Value[len];
+    private static void claimed(long len, DataInputStream in) throws IOException {
+        if (len < 0 || len > in.available()) {
+            throw new StreamCorruptedException("Invalid length: " + len);
+        }
+    }
+
+    /**
+     * A large object travels as its content. A length of -1 would instead name one by id in the database of whoever
+     * reads it, which the sender does not share.
+     */
+    private static void refuseReference(long length) throws IOException {
+        if (length == -1) {
+            throw new StreamCorruptedException("A large object is transferred by content, not by reference");
+        }
+    }
+
+    private Value[] readArrayElements(int len, TypeInfo elementType, DataInputStream in, int depth)
+    throws IOException {
+        // each value starts with its type
+        Value[] list = new Value[claimed(len, Integer.BYTES, in)];
         for (int i = 0; i < len; i++) {
-            list[i] = readValue(elementType, in);
+            list[i] = readValue(elementType, in, depth);
         }
         return list;
     }
@@ -717,7 +691,7 @@ public class StreamTransfer {
         if (len == -1) {
             return null;
         }
-        byte[] b = Utils.newBytes(len);
+        byte[] b = Utils.newBytes(claimed(len, 1, in));
         in.readFully(b);
         return b;
     }
@@ -783,7 +757,7 @@ public class StreamTransfer {
         if (len == -1) {
             return null;
         }
-        StringBuilder buff = new StringBuilder(len);
+        StringBuilder buff = new StringBuilder(claimed(len, Character.BYTES, in));
         for (int i = 0; i < len; i++) {
             buff.append(in.readChar());
         }

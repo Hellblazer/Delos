@@ -9,6 +9,7 @@ package com.hellblazer.delos.archipelago;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
 import com.google.common.cache.LoadingCache;
+import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.netflix.concurrency.limits.Limit;
 import com.netflix.concurrency.limits.MetricRegistry;
 import com.netflix.concurrency.limits.grpc.server.GrpcServerLimiterBuilder;
@@ -40,6 +41,7 @@ import javax.net.ssl.SSLSession;
 import java.security.PrivateKey;
 import java.security.Provider;
 import java.security.Security;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.List;
@@ -183,7 +185,33 @@ public class MtlsServer implements RouterSupplier {
         var address = epProvider.addressFor(to);
         log.debug("Connecting to: {} address: {} on: {}", to.getId(), address, from.getId());
         return new MtlsClient(address, epProvider.getClientAuth(), epProvider.getAlias(), contextSupplier.apply(from),
-                              epProvider.getValidator()).getChannel();
+                              expecting(to, epProvider.getValidator())).getChannel();
+    }
+
+    /**
+     * The validator, with the further requirement that the server's certificate identifies the member being connected to
+     */
+    private CertificateValidator expecting(Member to, CertificateValidator validator) {
+        return new CertificateValidator() {
+            @Override
+            public void validateClient(X509Certificate[] chain) throws CertificateException {
+                validator.validateClient(chain);
+            }
+
+            @Override
+            public void validateServer(X509Certificate[] chain) throws CertificateException {
+                final Digest actual;
+                try {
+                    actual = cachedMembership.get(chain[0]);
+                } catch (ExecutionException | UncheckedExecutionException e) {
+                    throw new CertificateException("Unable to derive member id from server certificate", e.getCause());
+                }
+                if (!to.getId().equals(actual)) {
+                    throw new CertificateException("Server is: " + actual + ", expected: " + to.getId());
+                }
+                validator.validateServer(chain);
+            }
+        };
     }
 
     private X509Certificate getCert() {

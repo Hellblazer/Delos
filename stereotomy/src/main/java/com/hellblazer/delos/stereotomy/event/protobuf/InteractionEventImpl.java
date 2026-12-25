@@ -70,6 +70,11 @@ public class InteractionEventImpl extends KeyEventImpl implements InteractionEve
     }
 
     @Override
+    public byte[] getSignedBytes() {
+        return event.getSpecification().toByteArray();
+    }
+
+    @Override
     protected ByteString toByteString() {
         return event.toByteString();
     }

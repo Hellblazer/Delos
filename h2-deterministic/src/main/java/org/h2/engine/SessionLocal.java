@@ -144,6 +144,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     }
 
     private final int serialId = nextSerialId++;
+    private       boolean readOnly;
     private final Database database;
     private final User user;
     private final int id;
@@ -1044,6 +1045,18 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
         return trace;
     }
 
+    /** Make this a session that cannot advance a sequence or lock a row, whatever statement, view or function asks it to */
+    void setReadOnly() {
+        readOnly = true;
+    }
+
+    /** Refuse, if this session is read only. A row it locked would hold up the writer, whose statement then times out */
+    public void checkCanLock() {
+        if (readOnly) {
+            throw DbException.get(ErrorCode.DATABASE_IS_READ_ONLY);
+        }
+    }
+
     /**
      * Returns the next value of the sequence in this session.
      *
@@ -1054,6 +1067,9 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      * @return the next value of the sequence in this session
      */
     public Value getNextValueFor(Sequence sequence, Prepared prepared) {
+        if (readOnly) {
+            throw DbException.get(ErrorCode.DATABASE_IS_READ_ONLY);
+        }
         Value value;
         Mode mode = database.getMode();
         if (mode.nextValueReturnsDifferentValues || prepared == null) {

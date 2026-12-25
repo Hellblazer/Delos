@@ -68,7 +68,7 @@ import java.util.function.Supplier;
  * @param generateGenesis       whether to generate genesis block
  * @param maxPendingBlocks      maximum pending blocks in queue
  * @param maxSyncAttempts       maximum synchronization attempts
- * @param minFreeMemoryRatio       minimum free memory ratio for reconfiguration
+ * @param minFreeMemoryRatio       free part of the heap below which a reconfiguration logs a warning
  * @param maxCachedCheckpoints     maximum cached checkpoints in memory
  * @param asyncCheckpointCreation  whether to create checkpoints in background thread
  * @author hal.hildebrand
@@ -442,6 +442,12 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 return genesisData;
             }
 
+            /**
+             * @param genesisData the transactions of the genesis block, given the members that form it. Every founder
+             *                    calls this for itself, and the results have to be the same to the byte. No genesis
+             *                    block is published otherwise. So they must not depend on the time, on a random
+             *                    source, on the order of a hash map or on the platform.
+             */
             public Builder setGenesisData(Function<Map<Member, Join>, List<Transaction>> genesisData) {
                 this.genesisData = genesisData;
                 return this;
@@ -883,10 +889,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             if (Double.isNaN(minFreeMemoryRatio)) {
                 throw new IllegalArgumentException("minFreeMemoryRatio cannot be NaN");
             }
-            if (maxCachedCheckpoints < 1 || maxCachedCheckpoints > 100) {
-                throw new IllegalArgumentException(
-                "maxCachedCheckpoints must be in range [1, 100], got: " + maxCachedCheckpoints);
-            }
+            validateCachedCheckpoints(maxCachedCheckpoints);
             return new Parameters(runtime, combine, gossipDuration, maxCheckpointSegments, submitTimeout, genesisViewId,
                                   checkpointBlockDelta, crowns, digestAlgorithm, viewSigAlgorithm,
                                   synchronizationCycles, regenerationCycles, bootstrap, producer, mvBuilder,
@@ -1164,15 +1167,19 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             return this;
         }
 
+        private static void validateCachedCheckpoints(int maxCachedCheckpoints) {
+            if (maxCachedCheckpoints < 1 || maxCachedCheckpoints > 100) {
+                throw new IllegalArgumentException(
+                "maxCachedCheckpoints must be in range [1, 100], got: " + maxCachedCheckpoints);
+            }
+        }
+
         public int getMaxCachedCheckpoints() {
             return maxCachedCheckpoints;
         }
 
         public Builder setMaxCachedCheckpoints(int maxCachedCheckpoints) {
-            if (maxCachedCheckpoints < 1 || maxCachedCheckpoints > 100) {
-                throw new IllegalArgumentException(
-                "maxCachedCheckpoints must be in range [1, 100], got: " + maxCachedCheckpoints);
-            }
+            validateCachedCheckpoints(maxCachedCheckpoints);
             this.maxCachedCheckpoints = maxCachedCheckpoints;
             return this;
         }

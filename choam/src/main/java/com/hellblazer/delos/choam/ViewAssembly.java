@@ -6,6 +6,7 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.google.protobuf.ByteString;
 import com.chiralbehaviors.tron.Fsm;
 import com.google.common.collect.HashMultiset;
 import com.google.common.collect.Multiset;
@@ -19,7 +20,6 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.proto.PubKey;
 import com.hellblazer.delos.ethereal.Dag;
-import com.hellblazer.delos.membership.Member;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,10 +27,10 @@ import java.security.PublicKey;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.hellblazer.delos.choam.ViewContext.print;
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
@@ -42,12 +42,19 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.signature;
  * current views and reach 2/3 agreement on the diadem.  The next assembly members are contacted to retrieve their view
  * keys and signed commitments on such.  Protocol terminates after this next slate of members stabilizes or the last
  * epoch occurs.
+ * <p>
+ * Every member of the committee must come to the same slate, also one that has restarted and knows other members than the
+ * rest do. So the choice of the view, and which joins are taken, depend only on what consensus has ordered. What a member
+ * knows by itself decides only what it proposes and which joins it passes on.
  *
  * @author hal.hildebrand
  */
 public class ViewAssembly {
 
     private final static Logger                        log           = LoggerFactory.getLogger(ViewAssembly.class);
+    /* By diadem, and views of one diadem by content, so that no choice depends on the order of a hash table */
+    private final static Comparator<View>              ORDER         = Comparator.<View, Digest>comparing(
+    v -> Digest.from(v.getDiadem())).thenComparing(View::toByteString, ByteString.unsignedLexicographicalComparator());
     protected final      Transitions                   transitions;
     private final        Digest                        nextViewId;
     private final        Map<Digest, Views>            viewProposals = new ConcurrentHashMap<>();
@@ -57,9 +64,13 @@ public class ViewAssembly {
     private final        ViewContext                   view;
     private final        CompletableFuture<Vue>        onConsensus;
     private final        AtomicInteger                 countdown     = new AtomicInteger();
-    private final        List<SignedViewMember>        pendingJoins  = new CopyOnWriteArrayList<>();
+    /* By member of the next committee, the joins that this member has verified */
     private final        Map<Digest, SignedJoin>       joins         = new ConcurrentHashMap<>();
+    /* By member of this committee, the joins it has passed on, by the member that joins */
+    private final        Map<Digest, Map<Digest, SignedViewMember>> relayed = new HashMap<>();
     private volatile     Vue                           selected;
+    private              boolean                       voted;
+    private              long                          number; // of the last proposal of this member
 
     public ViewAssembly(Digest nextViewId, ViewContext vc, Consumer<Assemblies> publisher,
                         CompletableFuture<Vue> onConsensus) {
@@ -80,21 +91,30 @@ public class ViewAssembly {
         return slate;
     }
 
-    public void joined(SignedViewMember viewMember) {
+    /**
+     * Pass on the join of a member of the next committee, if this member can verify it.
+     *
+     * @return false if it cannot, which may change: this member may not know the other yet
+     */
+    public boolean joined(SignedViewMember viewMember) {
         final var mid = Digest.from(viewMember.getVm().getId());
-        joins.put(mid, SignedJoin.newBuilder()
-                                 .setMember(params().member().getId().toDigeste())
-                                 .setJoin(viewMember)
-                                 .setSignature(view.sign(viewMember).toSig())
-                                 .build());
-        if (selected != null && joins.size() >= selected.majority) {
-            publishJoins();
-        } else if (selected == null) {
-            log.trace("Awaiting view selection to publish joins: {} on: {}", joins.size(), params().member().getId());
-        } else {
-            log.trace("Awaiting required majority: {} of: {} to publish joins: {} on: {}", selected.diadem,
-                      selected.majority, joins.size(), params().member().getId());
+        final var held = joins.get(mid);
+        if (held != null && held.getJoin().equals(viewMember)) {
+            return true;
         }
+        if (!verify(mid, viewMember)) {
+            return false;
+        }
+        var join = SignedJoin.newBuilder()
+                             .setMember(params().member().getId().toDigeste())
+                             .setJoin(viewMember)
+                             .setSignature(view.sign(viewMember).toSig())
+                             .build();
+        joins.put(mid, join);
+        if (selected != null) {
+            publisher.accept(Assemblies.newBuilder().addJoins(join).build());
+        }
+        return true;
     }
 
     public void start() {
@@ -110,15 +130,9 @@ public class ViewAssembly {
         log.debug("Assemblies: {} joins: {} views: {} on: {}", asses.size(), joinz.size(), viewz.size(),
                   params().member().getId());
 
-        var joins = joinz.stream()
-                         .filter(SignedJoin::hasJoin)
-                         .filter(view -> !proposals.containsKey(Digest.from(view.getJoin().getVm().getId())))
-                         .filter(signedJoin -> !SignedJoin.getDefaultInstance().equals(signedJoin))
-                         .filter(view::validate)
-                         .toList();
-        if (!joins.isEmpty()) {
-            log.debug("Assembling joins: {} on: {}", joins.size(), params().member().getId());
-            join(joins.stream().map(SignedJoin::getJoin).toList());
+        joinz.stream().filter(SignedJoin::hasJoin).forEach(this::relayed);
+        if (selected != null && !joinz.isEmpty()) {
+            transitions.checkAssembly();
         }
 
         var views = viewz.stream().filter(SignedViews::hasViews).toList();
@@ -128,8 +142,7 @@ public class ViewAssembly {
         log.debug("Assembling views: {} on: {}", views.size(), params().member().getId());
 
         if (selected != null) {
-            log.trace("Already selected: {}, ignoring views: {} on: {}", selected.diadem, views.size(),
-                      params().member().getId());
+            log.trace("Already voted, ignoring views: {} on: {}", views.size(), params().member().getId());
             return;
         }
         views.forEach(svs -> {
@@ -137,18 +150,19 @@ public class ViewAssembly {
                 log.debug("Adding views: {} from: {} on: {}",
                           svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
                           Digest.from(svs.getViews().getMember()), params().member().getId());
-                viewProposals.put(Digest.from(svs.getViews().getMember()), svs.getViews());
+                viewProposals.merge(Digest.from(svs.getViews().getMember()), svs.getViews(),
+                                    (held, v) -> v.getNumber() > held.getNumber() ? v : held);
             } else {
                 log.warn("Invalid views: {} from: {} on: {}",
                          svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
                          Digest.from(svs.getViews().getMember()), params().member().getId());
             }
         });
-        if (viewProposals.size() >= params().majority()) {
+        if (viewProposals.size() >= majority()) {
             transitions.proposed();
         } else {
             log.trace("Incomplete view proposals: {} is less than majority: {} views: {} on: {}", viewProposals.size(),
-                      params().majority(), viewProposals.keySet().stream().sorted().toList(),
+                      majority(), viewProposals.keySet().stream().sorted().toList(),
                       params().member().getId());
         }
     }
@@ -160,16 +174,16 @@ public class ViewAssembly {
             transitions.failed();
             return false;
         }
-        if (proposals.size() < selected.majority) {
+        if (proposals.size() < required()) {
             log.error("Cannot complete view assembly: {} proposed: {} required: {} on: {}", nextViewId,
-                      proposals.keySet().stream().sorted().toList(), selected.majority, params().member().getId());
+                      proposals.keySet().stream().sorted().toList(), required(), params().member().getId());
             transitions.failed();
             return false;
         }
         proposals.forEach((d, svm) -> slate.put(d, Join.newBuilder().setMember(svm).build()));
 
         // Fill out the proposals with the unreachable members of the next assembly
-        var missing = Sets.difference(selected.assembly.keySet(), proposals.keySet());
+        var missing = Sets.difference(selected.assembly, proposals.keySet());
         if (!missing.isEmpty()) {
             log.info("Missing proposals: {} on: {}", missing.stream().sorted().toList(), params().member().getId());
             missing.forEach(m -> slate.put(m, Join.newBuilder()
@@ -188,39 +202,86 @@ public class ViewAssembly {
         return true;
     }
 
-    void join(List<SignedViewMember> joins) {
-        if (selected == null) {
-            pendingJoins.addAll(joins);
-            log.trace("Pending joins: {} on: {}", joins.size(), params().member().getId());
-            return;
-        }
-        for (var svm : joins) {
-            final var mid = Digest.from(svm.getVm().getId());
-            if (proposals.containsKey(mid)) {
-                log.trace("Redundant join from: {} on: {}", print(svm, params().digestAlgorithm()),
-                          params().member().getId());
-                continue;
-            }
-            if (validate(mid, svm)) {
-                proposals.put(mid, svm);
-            }
-        }
-        transitions.checkAssembly();
+    /**
+     * The keys the assembly waits for: at least the majority of the view, and at least the quorum of the seats, which is
+     * the larger when the view has more rings than three faults in four need (see {@link Committee#quorumOf(int)})
+     */
+    private int required() {
+        return Math.max(selected.majority, Committee.quorumOf(selected.assembly.size()));
     }
 
+    /**
+     * Take the join of a member of the next committee once more members of this one than can be faulty have passed on the
+     * same. One of them is correct, and has verified it. Joins ordered before the view is chosen are not from correct
+     * members, which wait for that, see {@link #joined(SignedViewMember)}.
+     */
+    private void relayed(SignedJoin join) {
+        var svm = join.getJoin();
+        final var mid = Digest.from(svm.getVm().getId());
+        if (selected == null || !selected.assembly.contains(mid) || proposals.containsKey(mid)
+        || !nextViewId.equals(Digest.from(svm.getVm().getView())) || !view.validate(join)) {
+            return;
+        }
+        relayed.computeIfAbsent(Digest.from(join.getMember()), _ -> new HashMap<>()).put(mid, svm);
+        var by = relayed.values().stream().filter(from -> svm.equals(from.get(mid))).count();
+        if (by > (view.roster().size() - 1) / 3) {
+            log.debug("Join of: {} on: {}", print(svm, params().digestAlgorithm()), params().member().getId());
+            proposals.put(mid, svm);
+        }
+    }
+
+    /**
+     * An epoch begins. While no view has been chosen the members propose again, as the views they know of change, and
+     * vote again over what has been ordered by now.
+     */
     void newEpoch() {
+        var again = voted;
         var current = countdown.decrementAndGet();
         if (current == 0) {
             transitions.countdownCompleted();
         }
+        if (again && selected == null) {
+            vote();
+        }
+        offerAgain();
     }
 
-    private Map<Digest, Member> assemblyOf(List<Digeste> committee) {
-        var last = view.pendingViews().last();
-        return committee.stream()
-                        .map(d -> last.context().getMember(Digest.from(d)))
-                        .filter(Objects::nonNull)
-                        .collect(Collectors.toMap(Member::getId, m -> m));
+    /** Offer what this member has to say and has not been ordered. It may have been lost at the end of an epoch */
+    void offerAgain() {
+        var mid = params().member().getId();
+        if (selected == null) {
+            var views = views();
+            var ordered = viewProposals.get(mid);
+            if (ordered == null || !views.equals(ordered.toBuilder().clearNumber().build())) {
+                propose(views);
+            }
+            return;
+        }
+        var ordered = relayed.getOrDefault(mid, Map.of());
+        var again = Assemblies.newBuilder();
+        joins.forEach((id, join) -> {
+            if (selected.assembly.contains(id) && !proposals.containsKey(id)
+            && !join.getJoin().equals(ordered.get(id))) {
+                again.addJoins(join);
+            }
+        });
+        if (again.getJoinsCount() > 0) {
+            publisher.accept(again.build());
+        }
+    }
+
+    /**
+     * Seat the committee of the chosen view as the proposals have it. A majority has proposed the very same view, so a
+     * correct member has found this committee and majority. This member may not know that view, nor all of its members.
+     */
+    private void select(View winner) {
+        selected = new Vue(Digest.from(winner.getDiadem()),
+                           winner.getCommitteeList().stream().map(Digest::from).collect(Collectors.toUnmodifiableSet()),
+                           winner.getMajority());
+        log.debug("Selected: {} on: {}", selected, params().member().getId());
+        onConsensus.complete(selected);
+        transitions.viewAcquired();
+        offerAgain();
     }
 
     private boolean checkAssembly() {
@@ -239,16 +300,14 @@ public class ViewAssembly {
     }
 
     private void propose(Views vs, List<View> majorities, Multiset<View> consensus) {
-        var ordered = vs.getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList();
         var lastIndex = -1;
         View last = null;
         for (var v : majorities) {
-            var i = ordered.indexOf(Digest.from(v.getDiadem()));
-            if (i != -1) {
-                if (i > lastIndex) {
-                    last = v;
-                    lastIndex = i;
-                }
+            // The view as the member listed it: another of the same diadem is another view
+            var i = vs.getViewsList().indexOf(v);
+            if (i > lastIndex) {
+                last = v;
+                lastIndex = i;
             }
         }
         if (last != null) {
@@ -256,12 +315,31 @@ public class ViewAssembly {
         }
     }
 
-    private void propose() {
-        var views = view.pendingViews()
-                        .getViews(nextViewId)
-                        .setMember(params().member().getId().toDigeste())
-                        .setVid(nextViewId.toDigeste())
-                        .build();
+    /** The views the next committee can be chosen from, as this member knows them. Not all have enough members for one */
+    private Views views() {
+        var known = view.pendingViews().getViews(nextViewId);
+        var fit = known.getViewsList().stream().filter(ViewAssembly::isCommittee).toList();
+        return known.clearViews()
+                    .addAllViews(fit)
+                    .setMember(params().member().getId().toDigeste())
+                    .setVid(nextViewId.toDigeste())
+                    .build();
+    }
+
+    /** Whether consensus can run in the committee of the view */
+    private static boolean isCommittee(View view) {
+        return Dag.validate((int) view.getCommitteeList().stream().distinct().count());
+    }
+
+    /** Those of this committee. The membership that a member knows can be another, and the choice must not depend on it */
+    private int majority() {
+        return Committee.quorumOf(view.roster().size());
+    }
+
+    private void propose(Views known) {
+        var ordered = viewProposals.get(params().member().getId());
+        number = Math.max(number, ordered == null ? 0 : ordered.getNumber()) + 1;
+        var views = known.toBuilder().setNumber(number).build();
         log.debug("Proposing for: {} views: {} on: {}", nextViewId,
                   views.getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
                   params().member().getId());
@@ -271,72 +349,60 @@ public class ViewAssembly {
                                    .build());
     }
 
-    private void publishJoins() {
-        log.trace("Publish joins: {} on: {}", joins.size(), params().member().getId());
-        var b = Assemblies.newBuilder();
-        joins.values().forEach(b::addJoins);
-        publisher.accept(b.build());
+    /** Whether this member knows the one that joins, by any view it has, and the join is signed by that */
+    private boolean verify(Digest mid, SignedViewMember svm) {
+        var seats = selected;
+        if (!nextViewId.equals(Digest.from(svm.getVm().getView())) || seats != null && !seats.assembly.contains(mid)) {
+            log.trace("Not of the next committee: {} on: {}", mid, params().member().getId());
+            return false;
+        }
+        PubKey encoded = svm.getVm().getConsensusKey();
+        PublicKey consensusKey = publicKey(encoded);
+        var verified = consensusKey != null && Stream.concat(Stream.of(params().context()),
+                                                             view.pendingViews().contexts())
+                                                     .map(context -> context.getMember(mid))
+                                                     .filter(Objects::nonNull)
+                                                     .anyMatch(m -> m.verify(JohnHancock.from(svm.getSignature()),
+                                                                             svm.getVm().toByteString()) && m.verify(
+                                                     signature(svm.getVm().getSignature()), encoded.toByteString()));
+        log.trace("Join of: {} verified: {} on: {}", mid, verified, params().member().getId());
+        return verified;
     }
 
-    private boolean validate(Digest mid, SignedViewMember svm) {
-        final var m = selected.assembly.get(mid);
-        if (m == null) {
-            if (log.isTraceEnabled()) {
-                log.trace("Invalid view member: {} on: {}", print(svm, params().digestAlgorithm()),
-                          params().member().getId());
-            }
-            return false;
-        }
-        var viewId = Digest.from(svm.getVm().getView());
-        if (!nextViewId.equals(viewId)) {
-            if (log.isTraceEnabled()) {
-                log.trace("Invalid view id for member: {} on: {}", print(svm, params().digestAlgorithm()),
-                          params().member().getId());
-            }
-            return false;
-        }
-        if (log.isDebugEnabled()) {
-            log.debug("Join of: {} on: {}", print(svm, params().digestAlgorithm()), params().member().getId());
-        }
-
-        if (!m.verify(JohnHancock.from(svm.getSignature()), svm.getVm().toByteString())) {
-            if (log.isTraceEnabled()) {
-                log.trace("Invalid signature for view member: {} on: {}", print(svm, params().digestAlgorithm()),
-                          params().member().getId());
-            }
-            return false;
-        }
-
-        PubKey encoded = svm.getVm().getConsensusKey();
-
-        if (!m.verify(signature(svm.getVm().getSignature()), encoded.toByteString())) {
-            if (log.isTraceEnabled()) {
-                log.trace("Could not verify consensus key from view member: {} on: {}",
-                          print(svm, params().digestAlgorithm()), params().member().getId());
-            }
-            return false;
-        }
-
-        PublicKey consensusKey = publicKey(encoded);
-        if (consensusKey == null) {
-            if (log.isTraceEnabled()) {
-                log.trace("Could not deserialize consensus key from view member: {} on: {}",
-                          print(svm, params().digestAlgorithm()), params().member().getId());
-            }
-            return false;
-        }
-        log.trace("Validated svm: {} on: {}", print(svm, params().digestAlgorithm()), params().member().getId());
-        return true;
+    /**
+     * The choice of a split vote, one where no view is the latest of a majority: of the views which are the latest of
+     * some member, the one which is the latest of the most members, and of those the one with the lowest diadem.
+     * <p>
+     * Every correct node computes the same choice. Views and epochs reach the assembly in the order consensus gives
+     * them, so correct nodes vote over the same proposals, and the choice depends only on what those hold: the counts,
+     * and the order of diadems, never the order in which the proposals are read.
+     * <p>
+     * The view chosen is the latest of fewer than a majority. A majority still proposes it, since only such views are
+     * counted here. What the split leaves open is which of those views is the newest.
+     */
+    private View mostProposed(Multiset<View> latest) {
+        return latest.entrySet()
+                     .stream()
+                     .min(Comparator.<Multiset.Entry<View>>comparingInt(e -> e.getCount())
+                                    .reversed()
+                                    .thenComparing(Multiset.Entry::getElement, ORDER))
+                     .map(Multiset.Entry::getElement)
+                     .orElseThrow();
     }
 
     private void vote() {
+        voted = true;
         Multiset<View> candidates = HashMultiset.create();
-        viewProposals.values().forEach(v -> candidates.addAll(v.getViewsList()));
-        var majority = params().majority();
+        // However often a member lists a view, it is one vote for it
+        viewProposals.values()
+                     .forEach(v -> candidates.addAll(
+                     v.getViewsList().stream().filter(ViewAssembly::isCommittee).collect(Collectors.toSet())));
+        var majority = majority();
         var majorities = candidates.entrySet()
                                    .stream()
                                    .filter(e -> e.getCount() >= majority)
                                    .map(Multiset.Entry::getElement)
+                                   .sorted(ORDER)
                                    .toList();
         if (majorities.isEmpty()) {
             log.info("No majority views: {} on: {}", candidates.entrySet()
@@ -356,7 +422,7 @@ public class ViewAssembly {
                                     .stream()
                                     .filter(e -> e.getCount() >= majority)
                                     .map(Multiset.Entry::getElement)
-                                    .sorted(Comparator.comparing(view -> Digest.from(view.getDiadem())))
+                                    .sorted(ORDER)
                                     .toList();
         if (consensus.isEmpty()) {
             log.debug("No consensus views on: {}", params().member().getId());
@@ -365,27 +431,14 @@ public class ViewAssembly {
             log.debug("Consensus views: {} on: {}", ratification.stream().map(v -> Digest.from(v.getDiadem())).toList(),
                       params().member().getId());
         }
-        var winner = ratification.getFirst();
-        assert Dag.validate(winner.getCommitteeCount()) : "Winner committee: %s is not BFT".formatted(
-        winner.getCommitteeList().size());
-        selected = new Vue(Digest.from(winner.getDiadem()), assemblyOf(winner.getCommitteeList()),
-                           winner.getMajority());
-        if (log.isDebugEnabled()) {
-            log.debug("Selected: {} on: {}", selected, params().member().getId());
-        }
-        onConsensus.complete(selected);
-        transitions.viewAcquired();
-        if (joins.size() >= selected.majority) {
-            publishJoins();
-        }
-        join(pendingJoins);
-        pendingJoins.clear();
+        var winner = ratification.isEmpty() ? mostProposed(consensus) : ratification.getFirst();
+        select(winner);
     }
 
-    public record Vue(Digest diadem, Map<Digest, Member> assembly, int majority) {
+    public record Vue(Digest diadem, Set<Digest> assembly, int majority) {
         @Override
         public String toString() {
-            return "View{" + "diadem=" + diadem + ", assembly=" + assembly.keySet().stream().sorted().toList() + '}';
+            return "View{" + "diadem=" + diadem + ", assembly=" + assembly.stream().sorted().toList() + '}';
         }
     }
 
@@ -408,7 +461,7 @@ public class ViewAssembly {
             if (ViewAssembly.this.checkAssembly()) {
                 return;
             }
-            if (proposals.size() >= selected.majority) {
+            if (proposals.size() >= required()) {
                 transitions.chill();
             } else {
                 log.trace("Check assembly: {} on: {}", proposals.size(), params().member().getId());
@@ -438,7 +491,7 @@ public class ViewAssembly {
 
         @Override
         public void convened() {
-            if (viewProposals.size() == params().context().getRingCount()) {
+            if (viewProposals.size() == view.roster().size()) {
                 transitions.proposed();
             } else {
                 countdown.set(2);
@@ -459,7 +512,7 @@ public class ViewAssembly {
 
         @Override
         public void publishViews() {
-            propose();
+            propose(views());
         }
 
         @Override

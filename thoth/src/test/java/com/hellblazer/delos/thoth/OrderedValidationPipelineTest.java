@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
 
+import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -61,9 +62,11 @@ class OrderedValidationPipelineTest {
 
         // Add BFT validations (enables Maat BFT signature validation)
         var digest = ((SelfAddressingIdentifier) inception.getIdentifier()).getDigest();
-        var serialized = inception.toKeyEvent_().toByteString();
+        var serialized = inception.getSignedBytes();
         var validations = new HashMap<EventCoordinates, JohnHancock>();
-        context.successors(digest).stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
+        // the members that Maat takes validations from
+        var validators = context.bftSubset(digestOf(inception.getIdentifier().toIdent(), digest.getAlgorithm()));
+        validators.stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
             validations.put(m.getEvent().getCoordinates(), m.sign(serialized));
         });
         kerl.appendValidations(inception.getCoordinates(), validations);
@@ -159,9 +162,11 @@ class OrderedValidationPipelineTest {
 
         // Add BFT validations
         var digest = ((SelfAddressingIdentifier) inception.getIdentifier()).getDigest();
-        var serialized = inception.toKeyEvent_().toByteString();
+        var serialized = inception.getSignedBytes();
         var validations = new HashMap<EventCoordinates, JohnHancock>();
-        context.successors(digest).stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
+        // the members that Maat takes validations from
+        var validators = context.bftSubset(digestOf(inception.getIdentifier().toIdent(), digest.getAlgorithm()));
+        validators.stream().map(m -> (ControlledIdentifierMember) m).forEach(m -> {
             validations.put(m.getEvent().getCoordinates(), m.sign(serialized));
         });
         kerl.appendValidations(inception.getCoordinates(), validations);

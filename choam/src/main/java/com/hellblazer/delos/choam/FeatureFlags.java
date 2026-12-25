@@ -31,11 +31,11 @@ public enum FeatureFlags {
     /**
      * Verifier Bypass Fix (Item 1, Delos-i642, Delos-izm.1.2)
      *
-     * When enabled (default): Fails fast if validator not found in context instead
-     * of returning NO_VERIFIER. Prevents Byzantine nodes from forging blocks.
-     * Both bypass paths in Committee are closed:
-     * - validatorsOf: rejects validators missing consensus keys
-     * - identityValidatorsOf: rejects members missing from context
+     * When enabled (default): identityValidatorsOf rejects members missing from
+     * the context, and requires the rest to be enough to tolerate a fault.
+     * Disabled, it gives such a member NO_VERIFIER, which verifies nothing, and
+     * skips that check. validatorsOf does not consult this flag: a seat without a
+     * consensus key is never a validator and the quorum of keys is always required.
      *
      * Grace period: 30s for slow-to-publish validators (documented, not blocking)
      * Monitoring: Alert if rejection rate > 1%
@@ -43,24 +43,25 @@ public enum FeatureFlags {
      * To disable for development/testing (NOT for production):
      *   -Dfeature.verifier.validation=false
      *
-     * Location: Committee.validatorsOf(), Committee.identityValidatorsOf()
+     * Location: Committee.identityValidatorsOf()
      */
     VERIFIER_VALIDATION("feature.verifier.validation",
                        "Strict validator verification with grace period",
                        true),  // Default: enabled (secure by default, Delos-izm.1.2)
 
     /**
-     * Nonce Persistence for Replay Protection (Item 2, Delos-0gps)
+     * Nonce Persistence (Item 2, Delos-0gps)
      *
      * When enabled: Persists transaction nonces across session restarts
      * using sliding window (10,000 nonces per source) with block height
-     * expiration (H to H+10,000). Prevents replay attacks.
+     * expiration (H to H+10,000). A member then does not reuse a nonce after a restart. No member checks the nonce of
+     * a transaction, so this does not reject a replayed one.
      *
      * Location: Session.java:49
      * Prerequisite: Nonce migration tool (Delos-g4sh) must complete first
      */
     NONCE_PERSISTENCE("feature.nonce.persistence",
-                     "Persistent nonce tracking for replay protection",
+                     "Persistent transaction nonce counter",
                      false),
 
     /**

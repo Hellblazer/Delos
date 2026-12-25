@@ -22,7 +22,6 @@ import org.slf4j.Logger;
 
 import java.util.function.BiConsumer;
 
-import static com.hellblazer.delos.choam.support.HashedBlock.height;
 
 /**
  * Coordinates state synchronization and recovery for CHOAM consensus. Builds initial sync state
@@ -124,8 +123,8 @@ public class RecoveryCoordinator {
 
     /**
      * Applies synchronized state to the local node during recovery. Transitions to synchronizing
-     * state, restores from checkpoint (if present), processes all synchronized blocks, and resumes
-     * normal operation.
+     * state, restores from checkpoint (if present), checks the first of the synchronized blocks, and resumes
+     * normal operation. The block processor then applies those blocks from the store, however many there are.
      *
      * @param state synchronized state with genesis, checkpoint, and blocks
      */
@@ -141,9 +140,8 @@ public class RecoveryCoordinator {
             restoreFromCallback.accept(state.lastCheckpoint(), state.checkpoint());
             current1 = store.getCertifiedBlock(state.lastCheckpoint().height().add(1));
         }
-        while (current1 != null) {
+        if (current1 != null) {
             syncValidator.processSynchronizedBlock(current1);
-            current1 = store.getCertifiedBlock(height(current1.getBlock()).add(1));
         }
         log.info("Synchronized, resuming view: {} deferred blocks: {} on: {}",
                  state.lastCheckpoint() != null ? state.lastCheckpoint().hash : state.genesis().hash, blockChainState.getPendingSize(),

@@ -34,15 +34,18 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 /**
  * @author hal.hildebrand
  */
 public class CheckpointAssembler {
-    private static final Logger log = LoggerFactory.getLogger(CheckpointAssembler.class);
+    /* Consecutive rounds of the committee without a new segment before the assembly is given up */
+    private static final int    MAX_STALLED_ROUNDS = 10;
+    private static final Logger log                = LoggerFactory.getLogger(CheckpointAssembler.class);
 
-    private final CompletableFuture<CheckpointState>        assembled = new CompletableFuture<>();
+    final CompletableFuture<CheckpointState>                assembled = new CompletableFuture<>();
     private final Checkpoint                                checkpoint;
     private final CommonCommunications<Terminal, Concierge> comms;
     private final Context<Member>                           context;
@@ -54,6 +57,8 @@ public class CheckpointAssembler {
     private final MVMap<Integer, byte[]>                    state;
     private final HexBloom                                  diadem;
     private final List<Member>                              committee;
+    private final AtomicInteger                             stalledRounds = new AtomicInteger();
+    private volatile int                                    assembledSegments;
 
     public CheckpointAssembler(List<Member> committee, Duration frequency, ULong height, Checkpoint checkpoint,
                                SigningMember member, BlockStore store, CommonCommunications<Terminal, Concierge> comms,
@@ -68,6 +73,7 @@ public class CheckpointAssembler {
         this.digestAlgorithm = digestAlgorithm;
         this.frequency = frequency;
         state = store.createCheckpoint(height);
+        assembledSegments = state.size();
         diadem = HexBloom.from(checkpoint.getCrown());
     }
 
@@ -123,7 +129,7 @@ public class CheckpointAssembler {
             log.debug("Requesting Seeding from: {} on: {}", link.getMember().getId(), member.getId());
             return gossip(link);
         }, (result, _, _, _) -> gossip(result), () -> {
-            if (!assembled.isDone()) {
+            if (!assembled.isDone() && progressing()) {
                 scheduler.schedule(
                 () -> Thread.ofVirtual().start(Utils.wrapped(() -> gossip(scheduler, duration), log)),
                 duration.toMillis(), TimeUnit.MILLISECONDS);
@@ -141,13 +147,43 @@ public class CheckpointAssembler {
         return link.fetch(buildRequest());
     }
 
-    private boolean process(CheckpointSegments segments) {
-        segments.getSegmentsList().forEach(segment -> {
-            Digest hash = digestAlgorithm.digest(segment.getBlock());
-            if (diadem.contains(hash)) {
-                state.computeIfAbsent(segment.getIndex(), i -> segment.getBlock().toByteArray());
+    /** Complete the assembly exceptionally once the committee has stopped supplying segments */
+    private boolean progressing() {
+        var have = state.size();
+        if (have > assembledSegments) {
+            assembledSegments = have;
+            stalledRounds.set(0);
+            return true;
+        }
+        if (stalledRounds.incrementAndGet() < MAX_STALLED_ROUNDS) {
+            return true;
+        }
+        assembled.completeExceptionally(new Bootstrapper.Unobtainable(
+        "Checkpoint: %s assembled: %s of: %s segments, no more in %s rounds".formatted(height, have,
+                                                                                        checkpoint.getCount(),
+                                                                                        MAX_STALLED_ROUNDS)));
+        return false;
+    }
+
+    /**
+     * Write the segments of a reply into the store, unless the assembly is over. A reply may arrive after the assembly
+     * was abandoned, when the store is no longer this attempt's to write. Held on the future so that whoever cancels it
+     * can wait out a write in progress.
+     *
+     * @return true if the checkpoint is complete
+     */
+    boolean process(CheckpointSegments segments) {
+        synchronized (assembled) {
+            if (assembled.isDone()) {
+                return false;
             }
-        });
-        return state.size() == checkpoint.getCount();
+            segments.getSegmentsList().forEach(segment -> {
+                Digest hash = digestAlgorithm.digest(segment.getBlock());
+                if (diadem.contains(hash)) {
+                    state.computeIfAbsent(segment.getIndex(), i -> segment.getBlock().toByteArray());
+                }
+            });
+            return state.size() == checkpoint.getCount();
+        }
     }
 }

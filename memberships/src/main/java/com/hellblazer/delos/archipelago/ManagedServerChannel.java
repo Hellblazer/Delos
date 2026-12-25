@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
 
@@ -25,6 +26,7 @@ public class ManagedServerChannel extends ManagedChannel {
     private final Digest          context;
     private final Releasable      delegate;
     private final CallCredentials credentials;
+    private final AtomicBoolean   released = new AtomicBoolean();
 
     ManagedServerChannel(Digest context, Releasable delegate, CallCredentials credentials) {
         this.context = context;
@@ -89,8 +91,14 @@ public class ManagedServerChannel extends ManagedChannel {
         delegate.getChannel().notifyWhenStateChanged(source, callback);
     }
 
+    /**
+     * Give up this borrower's hold on the pooled channel. Calls after the first do nothing, so one borrower cannot give up
+     * the hold of another.
+     */
     public void release() {
-        delegate.release();
+        if (released.compareAndSet(false, true)) {
+            delegate.release();
+        }
     }
 
     @Override
@@ -106,13 +114,13 @@ public class ManagedServerChannel extends ManagedChannel {
         } else if (log.isDebugEnabled()) {
             log.debug("Shutting down connection to: {} on: {}", delegate.getMember().getId(), delegate.getFrom());
         }
-        return delegate.shutdown();
+        return released.compareAndSet(false, true) ? delegate.shutdown() : delegate.getChannel();
     }
 
     @Override
     public ManagedChannel shutdownNow() {
         log.trace("Shutting down connection (now) to: {} on: {}", delegate.getMember().getId(), delegate.getFrom());
-        return delegate.shutdownNow();
+        return released.compareAndSet(false, true) ? delegate.shutdownNow() : delegate.getChannel();
     }
 
     @Override

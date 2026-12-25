@@ -152,12 +152,12 @@ public class IdentifierSpecification<D extends Identifier> {
 
     public static class Builder<D extends Identifier> implements Cloneable {
 
-        private final EnumSet<ConfigurationTrait> configurationTraits           = EnumSet.noneOf(
+        private       EnumSet<ConfigurationTrait> configurationTraits           = EnumSet.noneOf(
         ConfigurationTrait.class);
-        private final List<PublicKey>             keys                          = new ArrayList<>();
-        private final List<PublicKey>             nextKeys                      = new ArrayList<>();
+        private       List<PublicKey>             keys                          = new ArrayList<>();
+        private       List<PublicKey>             nextKeys                      = new ArrayList<>();
         private final DigestAlgorithm             nextKeysAlgorithm             = DigestAlgorithm.BLAKE3_256;
-        private final List<BasicIdentifier>       witnesses                     = new ArrayList<>();
+        private       List<BasicIdentifier>       witnesses                     = new ArrayList<>();
         private       Class<? extends Identifier> derivation                    = SelfAddressingIdentifier.class;
         private       DigestAlgorithm             identifierDigestAlgorithm     = DigestAlgorithm.BLAKE3_256;
         private       SigningThreshold            nextSigningThreshold;
@@ -218,31 +218,31 @@ public class IdentifierSpecification<D extends Identifier> {
 
             Digest nextKeyConfigurationDigest = null;
 
+            if (nextKeys.isEmpty()) {
+                throw new IllegalArgumentException("Next keys not provided");
+            }
+
             // if we don't have it defined already, we use default of majority
             // nextSigningThreshold
             if (nextSigningThreshold == null) {
-                nextSigningThreshold = SigningThreshold.unweighted((keys.size() / 2) + 1);
+                nextSigningThreshold = SigningThreshold.unweighted((nextKeys.size() / 2) + 1);
             } else if (nextSigningThreshold instanceof SigningThreshold.Unweighted) {
                 var unw = (SigningThreshold.Unweighted) nextSigningThreshold;
-                if (unw.getThreshold() > keys.size()) {
+                if (unw.getThreshold() > nextKeys.size()) {
                     throw new IllegalArgumentException(
-                    "Invalid unweighted signing threshold:" + " keys: " + keys.size() + " threshold: "
+                    "Invalid unweighted signing threshold:" + " next keys: " + nextKeys.size() + " threshold: "
                     + unw.getThreshold());
                 }
             } else if (nextSigningThreshold instanceof SigningThreshold.Weighted) {
                 var w = (SigningThreshold.Weighted) nextSigningThreshold;
                 var countOfWeights = Stream.of(w.getWeights()).mapToLong(wts -> wts.length).sum();
-                if (countOfWeights != keys.size()) {
+                if (countOfWeights != nextKeys.size()) {
                     throw new IllegalArgumentException(
-                    "Count of weights and count of keys are not equal: " + " keys: " + keys.size() + " weights: "
+                    "Count of weights and count of keys are not equal: " + " next keys: " + nextKeys.size() + " weights: "
                     + countOfWeights);
                 }
             } else {
                 throw new IllegalArgumentException("Unknown SigningThreshold type: " + nextSigningThreshold.getClass());
-            }
-
-            if (nextKeys.isEmpty()) {
-                throw new IllegalArgumentException("Next keys not provided");
             }
 
             nextKeyConfigurationDigest = KeyConfigurationDigester.digest(nextSigningThreshold, nextKeys,
@@ -280,6 +280,11 @@ public class IdentifierSpecification<D extends Identifier> {
             } catch (CloneNotSupportedException e) {
                 throw new IllegalStateException(e);
             }
+            // a clone that is given keys or witnesses must not give them to the builder it was made from
+            clone.configurationTraits = EnumSet.copyOf(configurationTraits);
+            clone.keys = new ArrayList<>(keys);
+            clone.nextKeys = new ArrayList<>(nextKeys);
+            clone.witnesses = new ArrayList<>(witnesses);
             return clone;
         }
 
@@ -427,7 +432,7 @@ public class IdentifierSpecification<D extends Identifier> {
         }
 
         public Builder<D> setWitnesses(List<BasicIdentifier> witnesses) {
-            witnesses.addAll(requireNonNull(witnesses));
+            this.witnesses = new ArrayList<>(requireNonNull(witnesses));
             return this;
         }
 

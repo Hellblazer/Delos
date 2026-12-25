@@ -12,6 +12,7 @@ import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.proto.*;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -43,7 +45,8 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Join notes and accusations are admitted only when the member they speak for signed them
+ * Join notes and accusations are admitted only when the member they speak for signed them, the note carries a usable
+ * ring mask, and the accusation belongs to the current view
  *
  * @author hal.hildebrand
  */
@@ -161,14 +164,126 @@ public class SignatureAdmissionTest {
         assertTrue(view.addJoin(note(joiner, joiner)));
     }
 
+    @Test
+    public void accusationsOfAnotherViewAreNotAccepted() {
+        for (var member : members.subList(1, CARDINALITY)) {
+            context.activate(view.new Participant(new NoteWrapper(note(member, member), DigestAlgorithm.DEFAULT)));
+        }
+        var elsewhere = DigestAlgorithm.DEFAULT.digest("another view");
+        var checked = 0;
+        for (var member : members.subList(1, CARDINALITY)) {
+            var accused = context.getMember(member.getId());
+            for (int ring = 0; ring < context.getRingCount(); ring++) {
+                var accuser = context.predecessor(ring, accused, m -> !m.isAccused());
+                if (accused.isDisabled(ring) || accuser == null || accuser.equals(accused)) {
+                    continue;
+                }
+                var signer = members.stream().filter(m -> m.getId().equals(accuser.getId())).findFirst().orElseThrow();
+
+                assertFalse(view.add(accusation(accuser, accused, ring, signer, elsewhere)),
+                            "an accusation made in another view");
+                assertFalse(accused.isAccusedOn(ring));
+                checked++;
+            }
+        }
+        assertTrue(checked > 0, "no accusation was exercised");
+    }
+
+    /** A member answers an accusation with a note of a later epoch, which an accusation made before does not outlive */
+    @Test
+    public void anAnsweredAccusationIsNotAcceptedAgain() {
+        for (var member : members.subList(1, CARDINALITY)) {
+            context.activate(view.new Participant(new NoteWrapper(note(member, member), DigestAlgorithm.DEFAULT)));
+        }
+        var checked = 0;
+        for (var member : members.subList(1, CARDINALITY)) {
+            var accused = context.getMember(member.getId());
+            for (int ring = 0; ring < context.getRingCount(); ring++) {
+                var accuser = context.predecessor(ring, accused, m -> !m.isAccused());
+                if (accused.isDisabled(ring) || accuser == null || accuser.equals(accused)) {
+                    continue;
+                }
+                var signer = members.stream().filter(m -> m.getId().equals(accuser.getId())).findFirst().orElseThrow();
+                var old = accusation(accuser, accused, ring, signer);
+                accused.setNote(new NoteWrapper(note(member, member, accused.getEpoch() + 1, initialMask()),
+                                                DigestAlgorithm.DEFAULT));
+
+                assertFalse(view.add(old));
+                assertFalse(accused.isAccusedOn(ring));
+                checked++;
+            }
+        }
+        assertTrue(checked > 0, "no accusation was exercised");
+    }
+
+    @Test
+    public void joinNotesWithAnUnusableMaskAreRefused() throws Exception {
+        var started = new CountDownLatch(1);
+        view.start(started::countDown, Duration.ofMillis(50), List.of());
+        assertTrue(started.await(30, TimeUnit.SECONDS));
+        var node = members.getFirst();
+        var joiner = members.get(1);
+        var allRings = new BitSet();
+        allRings.set(0, context.getRingCount());
+
+        var checked = 0;
+        for (var mask : List.of(new BitSet(), allRings)) {
+            var note = note(joiner, joiner, 0, mask);
+            var join = Join.newBuilder().setView(view.currentView().toDigeste()).setNote(note).build();
+
+            assertFalse(view.addJoin(note), "gossiped join with mask: " + mask);
+
+            var refused = assertThrows(StatusRuntimeException.class,
+                                       () -> view.new Service().enjoin(join, node.getId()),
+                                       "enjoin with mask: " + mask);
+            assertEquals(Status.Code.INVALID_ARGUMENT, refused.getStatus().getCode());
+
+            var response = join(join, joiner.getId());
+            var failure = assertThrows(ExecutionException.class, () -> response.get(10, TimeUnit.SECONDS),
+                                       "join with mask: " + mask);
+            var status = assertInstanceOf(StatusRuntimeException.class, failure.getCause()).getStatus();
+            assertEquals(Status.Code.INVALID_ARGUMENT, status.getCode());
+            assertEquals("Invalid mask", status.getDescription());
+            checked++;
+        }
+        assertEquals(2, checked);
+
+        assertTrue(view.addJoin(note(joiner, joiner)), "a refused join must not be left pending");
+    }
+
+    private CompletableFuture<JoinResponse> join(Join join, Digest from) {
+        var response = new CompletableFuture<JoinResponse>();
+        view.new Service().join(join, from, new StreamObserver<>() {
+            @Override
+            public void onCompleted() {
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                response.completeExceptionally(t);
+            }
+
+            @Override
+            public void onNext(JoinResponse value) {
+                response.complete(value);
+            }
+        }, System.nanoTime());
+        return response;
+    }
+
     private AccusationWrapper accusation(Participant accuser, Participant accused, int ring,
                                          ControlledIdentifierMember signer) {
+        return accusation(accuser, accused, ring, signer, view.currentView());
+    }
+
+    private AccusationWrapper accusation(Participant accuser, Participant accused, int ring,
+                                         ControlledIdentifierMember signer, Digest in) {
         var accusation = Accusation.newBuilder()
                                    .setEpoch(accused.getEpoch())
                                    .setRingNumber(ring)
                                    .setAccuser(accuser.getId().toDigeste())
                                    .setAccused(accused.getId().toDigeste())
-                                   .setCurrentView(view.currentView().toDigeste())
+                                   .setCurrentView(in.toDigeste())
                                    .build();
         return new AccusationWrapper(SignedAccusation.newBuilder()
                                                      .setAccusation(accusation)
@@ -176,12 +291,21 @@ public class SignatureAdmissionTest {
                                                      .build(), DigestAlgorithm.DEFAULT);
     }
 
+    private BitSet initialMask() {
+        return View.Node.createInitialMask(context);
+    }
+
     private SignedNote note(ControlledIdentifierMember subject, ControlledIdentifierMember signer) {
+        return note(subject, signer, 0, initialMask());
+    }
+
+    private SignedNote note(ControlledIdentifierMember subject, ControlledIdentifierMember signer, long epoch,
+                            BitSet mask) {
         var note = Note.newBuilder()
-                       .setEpoch(0)
+                       .setEpoch(epoch)
                        .setCurrentView(view.currentView().toDigeste())
                        .setIdentifier(subject.getIdentifier().getIdentifier().toIdent())
-                       .setMask(ByteString.copyFrom(View.Node.createInitialMask(context).toByteArray()))
+                       .setMask(ByteString.copyFrom(mask.toByteArray()))
                        .setEndpoint("0")
                        .build();
         return SignedNote.newBuilder().setNote(note).setSignature(signer.sign(note.toByteString()).toSig()).build();

@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.state;
 
+import java.sql.*;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.regex.Pattern;
@@ -130,14 +131,16 @@ public class ExceptionNormalizer {
 
         // Create new exception with normalized message
         Throwable normalized;
-        try {
-            // Try to create instance of same exception class with normalized message
-            normalized = t.getClass()
-                          .getConstructor(String.class)
-                          .newInstance(normalizedMessage);
-        } catch (Exception e) {
-            // If we can't create instance, wrap in RuntimeException
-            normalized = new RuntimeException(normalizedMessage);
+        if (t instanceof SQLException sql) {
+            normalized = normalized(sql, normalizedMessage);
+        } else {
+            try {
+                // Try to create instance of same exception class with normalized message
+                normalized = t.getClass().getConstructor(String.class).newInstance(normalizedMessage);
+            } catch (Exception e) {
+                // If we can't create instance, wrap in RuntimeException
+                normalized = new RuntimeException(normalizedMessage);
+            }
         }
 
         // Normalize and set stack trace
@@ -167,6 +170,33 @@ public class ExceptionNormalizer {
         }
 
         return normalized;
+    }
+
+    /**
+     * The driver's own exception classes cannot be rebuilt from a message. Answer the java.sql class that says the same
+     * kind of failure, with the SQLState and vendor code, which are what a caller decides by
+     */
+    private static SQLException normalized(SQLException e, String message) {
+        var state = e.getSQLState();
+        var code = e.getErrorCode();
+        // subclasses before their superclasses
+        return switch (e) {
+            case BatchUpdateException batch ->
+            new BatchUpdateException(message, state, code, batch.getUpdateCounts());
+            case SQLIntegrityConstraintViolationException x ->
+            new SQLIntegrityConstraintViolationException(message, state, code);
+            case SQLSyntaxErrorException x -> new SQLSyntaxErrorException(message, state, code);
+            case SQLDataException x -> new SQLDataException(message, state, code);
+            case SQLInvalidAuthorizationSpecException x ->
+            new SQLInvalidAuthorizationSpecException(message, state, code);
+            case SQLFeatureNotSupportedException x -> new SQLFeatureNotSupportedException(message, state, code);
+            case SQLNonTransientConnectionException x -> new SQLNonTransientConnectionException(message, state, code);
+            case SQLNonTransientException x -> new SQLNonTransientException(message, state, code);
+            case SQLTimeoutException x -> new SQLTimeoutException(message, state, code);
+            case SQLTransactionRollbackException x -> new SQLTransactionRollbackException(message, state, code);
+            case SQLTransientException x -> new SQLTransientException(message, state, code);
+            default -> new SQLException(message, state, code);
+        };
     }
 
     /**

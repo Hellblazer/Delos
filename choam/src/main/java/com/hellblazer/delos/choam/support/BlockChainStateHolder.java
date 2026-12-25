@@ -12,6 +12,8 @@ import com.hellblazer.delos.choam.support.BoundedPriorityBlockingQueue;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock.NullBlock;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 
+import org.joou.ULong;
+
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -68,6 +70,8 @@ public class BlockChainStateHolder {
      * Pending block queue: blocks waiting to be processed, bounded for DoS protection.
      */
     private final BoundedPriorityBlockingQueue<HashedCertifiedBlock> pending;
+
+    private volatile ULong joiningFrom;
 
     /**
      * Head lock: protects multi-step blockchain operations.
@@ -178,13 +182,24 @@ public class BlockChainStateHolder {
     }
 
     /**
-     * Add a block to the pending queue (non-blocking).
+     * Add a block to the pending queue (non-blocking). A full queue first gives up the blocks this node already has, or
+     * is about to join from, and then the highest. The lowest are those needed next, and anyone can make up a high one.
      *
      * @param block the block to add
-     * @return true if added, false if queue is full
+     * @return true if added, false if there is no room for it
      */
     public boolean addPending(HashedCertifiedBlock block) {
-        return pending.offer(block);
+        var applied = head.get();
+        var height = applied == null || applied.height() == null ? joiningFrom : applied.height();
+        return pending.offerDisplacingGreatest(block, b -> height != null && b.height().compareTo(height) <= 0);
+    }
+
+    /**
+     * This node, which has applied nothing yet, is joining from the block of this height, and needs only those above it
+     * from the pending queue.
+     */
+    public void joiningFrom(ULong height) {
+        joiningFrom = height;
     }
 
     /**

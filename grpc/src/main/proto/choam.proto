@@ -134,6 +134,8 @@ message Views {
   crypto.Digeste member = 1;
   crypto.Digeste vid = 2;
   repeated View views = 3;
+  /* Of the proposals of a member the one with the highest number counts. Anyone can send an older one again */
+  uint64 number = 4;
 }
 
 message View {
@@ -208,6 +210,8 @@ message BlockReplication {
   uint64 from = 1;
   uint64 to = 2;
   crypto.Biff blocksBff = 3;
+  // A reply that has no room for all the blocks asked for leaves out the lowest, or with this the highest
+  bool lowestFirst = 4;
 }
 
 message Blocks {
@@ -232,4 +236,39 @@ message Slice {
 message Bootstrapping_ {
   repeated Validate validations = 1;
   repeated Join joins = 2;
+}
+
+/* What a member keeps to take up its seat in a committee again after a restart. Holds a private key */
+message ConsensusKey {
+  ViewMember member = 1;
+  string algorithm = 2;
+  bytes privateKey = 3;
+}
+
+message ConsensusKeys {
+  repeated ConsensusKey keys = 1;
+}
+
+/* What the member of a committee writes in its consensus log, besides consensus itself */
+message ConsensusNote {
+  oneof note {
+    /* the key it has in this committee */
+    ConsensusKey key = 1;
+    /* a block it signed */
+    SignedBlock signed = 2;
+    /* the checkpoint it made at the start of the view */
+    Block checkpoint = 3;
+    /* a member it knew, that transactions can come from */
+    Source source = 4;
+  }
+}
+
+message SignedBlock {
+  uint64 height = 1;
+  crypto.Digeste hash = 2;
+}
+
+message Source {
+  crypto.Digeste id = 1;
+  repeated crypto.PubKey keys = 2;
 }

@@ -90,7 +90,8 @@ Initiate rollback if **ANY** of these conditions occur:
    jconsole -> enableForPercentage(100) # Week 3
    ```
 
-**Affected code**: `Committee.java:59 (validatorsOf method)`
+**Affected code**: `Committee.identityValidatorsOf`. `Committee.validatorsOf` does not consult the flag: a seat without
+a consensus key is never a validator, and the quorum of keys is always required.
 
 ---
 

@@ -178,14 +178,17 @@ public class StaticRingTest {
         assertEquals(proto, test);
 
         for (int start = 0; start < members.size(); start++) {
-            int index = start;
+            int index = start + 1;
+            int traversed = 0;
             for (Member member : context.traverse(0, members.get(start))) {
+                traversed++;
                 if (index == members.size()) {
                     index = 0; // wrap around
                 }
                 assertEquals(proto.get(index), member);
                 index++;
             }
+            assertEquals(members.size() - 1, traversed, "every member but the start");
         }
     }
 }

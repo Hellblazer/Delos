@@ -31,7 +31,7 @@ public class InteractionSpecification {
         private Identifier       identifier;
         private EventCoordinates lastEvent;
         private Digest           priorEventDigest;
-        private final List<Seal> seals   = new ArrayList<>();
+        private List<Seal>       seals   = new ArrayList<>();
         private Signer           signer;
         private Version          version = Stereotomy.currentVersion();
 
@@ -56,6 +56,7 @@ public class InteractionSpecification {
             } catch (CloneNotSupportedException e) {
                 throw new IllegalStateException(e);
             }
+            clone.seals = new ArrayList<>(seals);
             return clone;
         }
 

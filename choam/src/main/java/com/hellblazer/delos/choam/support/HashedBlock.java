@@ -7,17 +7,18 @@
 package com.hellblazer.delos.choam.support;
 
 import com.google.protobuf.Message;
+import com.hellblazer.delos.choam.proto.Assemble;
 import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.CertifiedBlock;
+import com.hellblazer.delos.choam.proto.Checkpoint;
+import com.hellblazer.delos.choam.proto.Executions;
+import com.hellblazer.delos.choam.proto.Genesis;
 import com.hellblazer.delos.choam.proto.Header;
+import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import org.joou.ULong;
 import org.joou.Unsigned;
-
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.List;
 
 public class HashedBlock implements Comparable<HashedBlock> {
     public final Block  block;
@@ -47,7 +48,7 @@ public class HashedBlock implements Comparable<HashedBlock> {
                      .setLastReconfigHash(lastReconfigHash.toDigeste())
                      .setHeight(height.longValue())
                      .setPrevious(previous.toDigeste())
-                     .setBodyHash(digestAlgorithm.digest(body.toByteString().asReadOnlyByteBufferList()).toDigeste())
+                     .setBodyHash(hashBody(withBody(body), digestAlgorithm).toDigeste())
                      .build();
     }
 
@@ -60,28 +61,32 @@ public class HashedBlock implements Comparable<HashedBlock> {
         return algo.digest(header.toByteString());
     }
 
-    public static Digest hashBody(Block block, DigestAlgorithm algo) {
-        List<ByteBuffer> buffers = new ArrayList<>();
-        switch (block.getBodyCase()) {
-        case BODY_NOT_SET:
-            break;
-        case CHECKPOINT:
-            buffers.addAll(block.getCheckpoint().toByteString().asReadOnlyByteBufferList());
-            break;
-        case EXECUTIONS:
-            buffers.addAll(block.getExecutions().toByteString().asReadOnlyByteBufferList());
-            break;
-        case GENESIS:
-            buffers.addAll(block.getGenesis().toByteString().asReadOnlyByteBufferList());
-            break;
-        case RECONFIGURE:
-            buffers.addAll(block.getReconfigure().toByteString().asReadOnlyByteBufferList());
-            break;
-        default:
-            break;
+    /** Whether the block has a body, and it is the one that its header names */
+    public static boolean hasOwnBody(Block block, DigestAlgorithm algo) {
+        // The name is not parsed: it need not be a digest
+        return block.getBodyCase() != Block.BodyCase.BODY_NOT_SET && hashBody(block, algo).toDigeste()
+                                                                                          .equals(block.getHeader()
+                                                                                                       .getBodyHash());
+    }
 
-        }
-        return algo.digest(buffers);
+    /**
+     * The hash that the header of the block names as that of its body: of all of the block but the header. That includes
+     * which kind of body it is. The bytes of one kind can parse as another, and the certifications cover the header only.
+     */
+    public static Digest hashBody(Block block, DigestAlgorithm algo) {
+        return algo.digest(block.toBuilder().clearHeader().build().toByteString().asReadOnlyByteBufferList());
+    }
+
+    private static Block withBody(Message body) {
+        var block = Block.newBuilder();
+        return (switch (body) {
+            case Genesis genesis -> block.setGenesis(genesis);
+            case Reconfigure reconfigure -> block.setReconfigure(reconfigure);
+            case Checkpoint checkpoint -> block.setCheckpoint(checkpoint);
+            case Executions executions -> block.setExecutions(executions);
+            case Assemble assemble -> block.setAssemble(assemble);
+            default -> throw new IllegalArgumentException("Not the body of a block: " + body.getClass());
+        }).build();
     }
 
     public static ULong height(Block block) {

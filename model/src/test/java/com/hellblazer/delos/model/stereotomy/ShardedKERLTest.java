@@ -20,6 +20,7 @@ import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.Seal.DigestSeal;
+import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
@@ -38,6 +39,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static com.hellblazer.delos.stereotomy.schema.tables.Validation.VALIDATION;
 import static org.junit.jupiter.api.Assertions.*;
@@ -132,6 +134,33 @@ public class ShardedKERLTest {
         identifier.seal(InteractionSpecification.newBuilder());
         identifier.rotate(RotationSpecification.newBuilder().addAllSeals(seals));
         identifier.seal(InteractionSpecification.newBuilder().addAllSeals(seals));
+    }
+
+    // Without idempotency keys, as in a group that has not enabled them
+    @Test
+    public void attachmentsAreStoredWithoutIdempotencyKeys() throws Exception {
+        Emulator emmy = new Emulator();
+        emmy.start(Domain.boostrapMigration());
+        ShardedKERL kerl = new ShardedKERL(emmy.newConnector(), emmy.getMutator(), Duration.ofSeconds(60),
+                                           DigestAlgorithm.DEFAULT);
+        var identifier = new StereotomyImpl(new MemKeyStore(), kerl, secureRandom).newIdentifier();
+        var coordinates = EventCoordinates.of(kerl.getKeyEvent(identifier.getLastEstablishmentEvent()));
+        var signature = JohnHancock.nullSignature(SignatureAlgorithm.DEFAULT);
+        var attachment = new AttachmentEventImpl(
+        com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent.newBuilder()
+                                                                   .setCoordinates(coordinates.toEventCoords())
+                                                                   .setAttachment(
+                                                                   com.hellblazer.delos.stereotomy.event.proto.Attachment.newBuilder()
+                                                                                                                         .putEndorsements(
+                                                                                                                         1,
+                                                                                                                         signature.toSig()))
+                                                                   .build());
+
+        kerl.append(List.of(attachment));
+        assertEquals(Set.of(1), kerl.getAttachment(coordinates).endorsements().keySet());
+
+        kerl.append(List.of(), List.of(attachment));
+        assertEquals(Set.of(1), kerl.getAttachment(coordinates).endorsements().keySet());
     }
 
     @Test

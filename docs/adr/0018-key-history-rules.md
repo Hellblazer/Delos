@@ -1,0 +1,111 @@
+# ADR-0018: Rules for key histories
+
+## Status
+
+Implemented; not yet accepted by the owner.
+
+## Context
+
+An identifier's keys are given by its key log: an inception event, then rotations that replace the keys and interactions that do not. Each event names the one before it. A rotation reveals the keys whose digest the previous establishment event committed to.
+
+Several kinds of log hold these events: `MemKERL` in memory, `UniKERL` and `UniKERLDirect` in a database, a replicated log over `sql-state`, and the DHT in Thoth. Events reach them from the controller, from other members and from applicants, in any order and more than once. All of them have to reach the same state, and a key that has been rotated out must not be able to extend the log.
+
+This record describes the rules for accepting an event, how an event is named, how a chain from outside is checked, and how a controller recovers from an append whose outcome it does not know.
+
+## Decision
+
+### An event is named by its signed bytes
+
+`KeyEvent.getSignedBytes()` returns the bytes that the event's authentication signs. They hold everything the event decides. `KeyEventImpl.hash` is the digest of those bytes only.
+
+The rest of the encoded event can be changed by anyone who passes it on without making its signature invalid. A digest over the whole encoding would therefore give two copies of one event different names, and the next event could name only one of them.
+
+### An event extends the current state
+
+`KeyEventProcessor.admit` decides whether an event may be appended. The rules are applied in this order.
+
+1. If the log holds an event at these coordinates with the same digest, the event is already there. The stored state is returned and nothing is written.
+2. If the identifier is not known, the event goes on to the checks in `process`.
+3. A second inception for a known identifier is refused.
+4. An event that follows the current state is admitted.
+5. A rotation may follow an earlier event if only interactions come after that event. It then supersedes those interactions. This is recovery: the pre-committed next key outranks the key that signed them.
+6. An event whose previous event is not in the log is reported as missing it. Anything else conflicts with the log and is refused with `InvalidKeyEventException`.
+
+An interaction supersedes nothing, and a rotation never supersedes a rotation.
+
+### What is checked on every new event
+
+`KeyEventProcessor.process` and `Validator` check the following.
+
+- The previous event exists and belongs to the same identifier.
+- An interaction names the digest of the stored event it follows. Coordinates alone do not show this, since conflicting events can share them.
+- The signature verifies over the signed bytes. An establishment event is checked against the keys it declares, and an interaction against the keys of the state. There may not be more signatures than keys.
+- The sequence number is one more than that of the previous state, and 0 for an inception.
+- An inception names no previous event, and a self-addressing identifier is the digest of its inception statement.
+- The keys and the signing threshold of a rotation match the digest that the previous establishment event committed to.
+- Weighted thresholds have positive weights with denominators of at most 1000 (`SigningThreshold.MAX_DENOMINATOR`), and each group of weights sums to at least 1.
+
+The prior digest of a rotation is deliberately not compared with the stored event. A replica that holds the wrong one of two conflicting interactions must still accept the rotation that directly follows them, because that rotation retires the key that signed both.
+
+### A chain from outside is checked in two steps
+
+`KerlValidator.validateChain` replays a presented chain in an empty log, so that the chain has to be valid in itself. Whether it agrees with what the receiver knows is a separate question, and the caller has to ask it.
+
+`Gorgoneion.refuseConflicting` asks it for enrolment. If the identifier is known, the presented chain must contain the establishment event whose keys are current here, compared by signed bytes at its sequence number. A chain that leaves it out is refused, whatever its length.
+
+### A vote on an event counts copies as one
+
+Members of the DHT can hold copies of an event that differ outside the signed bytes. `KerlDHT.nameOf` names a copy by its coordinates, its previous event and its digest, so that such copies count together. A copy whose signature has not been found good keeps the signature as part of its name, and so does not count for the event.
+
+### A controller finishes an unconfirmed rotation first
+
+An append to a remote log can fail after some members have taken the event. If the controller then made a new rotation from the same state, there would be two.
+
+`StereotomyImpl` therefore keeps a rotation whose append neither succeeded nor was refused. It appends the same rotation again before any other event of that identifier. The replaced keys are deleted only after the append has succeeded. A refusal, which is `InvalidKeyEventException`, `UnmetSigningThresholdException` or `UnmetWitnessThresholdException`, ends the attempt, and the current keys stay.
+
+## Consequences
+
+Every kind of log decides alike, because all of them use `KeyEventProcessor`. Receiving an event twice, or in another encoding, changes nothing.
+
+A log that refuses an event says so with an exception. A caller must not read a refusal as a failure to reach the log.
+
+### Invariants a change must not break
+
+The tests are in `stereotomy` unless another module is named. They run against the memory and the database log where the rule concerns both.
+
+1. An event chained to an earlier state is refused unless it is a recovery rotation. `KerlForkTest.retiredKeyCannotExtendTheLog`, `successorsOfAForkAreRefused`, `rotationSupersedesInteractions`.
+2. An event has one name, whatever its encoding. `KerlForkTest.aChangedCopyDoesNotReplaceTheEvent`, `aRepeatedRotationIsTheSameEvent`.
+3. Repeating an event leaves the current state alone. `KerlForkTest.replayLeavesTheCurrentStateAlone`.
+4. An interaction names the event it follows, and every event stays within its identifier. `KerlForkTest.interactionMustNameThePriorEvent`, `eventMustChainToItsOwnIdentifier`, `theFirstEventFollowsNoOther`.
+5. A rotation that directly follows a conflicting interaction is accepted. `KerlForkTest.aRotationRetiresAConflictingInteraction`.
+6. An unconfirmed rotation is appended before the next event, and a refused one leaves the keys. `KerlForkTest.anUnconfirmedRotationComesBeforeTheNextEvent`, `refusedRotationKeepsTheKeys`.
+7. A chain that is valid in itself is still compared with the known state at enrolment. `RetiredKeyTest.aLongerForkOfAKnownKerlIsRefused` and `applicationWithASupersededKerlIsRefused` in `gorgoneion`.
+8. An identifier without known keys verifies nothing. `RetiredKeyTest.nothingVerifiesAgainstAnUnknownMember` in `gorgoneion`.
+9. Weighted thresholds can be met and are read from the event. `WeightedThresholdTest`.
+
+### Upgrade effect
+
+The digest of an event differs from that of earlier builds, so logs stored by them are not valid. All members of a group have to run the same build, and replicated logs have to change over together. See `docs/UPGRADE_PROCEDURES.md`.
+
+## Alternatives considered
+
+Naming an event by its whole encoding, as before. Rejected, because the encoding is not covered by the signature.
+
+Comparing the prior digest of a rotation as well. Rejected for the reason given above: it would keep a replica from learning that a key is retired.
+
+Checking a presented chain against the receiver's log while replaying it. Rejected. The receiver need not know the identifier, and a member's log need not hold the presented events, so a good chain could be refused.
+
+Taking the longer of two chains. Rejected. Whoever holds a retired key can make a chain of any length.
+
+Making a new rotation when the last one was not confirmed. Rejected, because members can hold the first one already.
+
+## References
+
+- `stereotomy/src/main/java/com/hellblazer/delos/stereotomy/processing/KeyEventProcessor.java`
+- `stereotomy/src/main/java/com/hellblazer/delos/stereotomy/processing/Validator.java`
+- `stereotomy/src/main/java/com/hellblazer/delos/stereotomy/processing/KerlValidator.java`
+- `stereotomy/src/main/java/com/hellblazer/delos/stereotomy/StereotomyImpl.java`
+- `gorgoneion/src/main/java/com/hellblazer/delos/gorgoneion/Gorgoneion.java`
+- `thoth/src/main/java/com/hellblazer/delos/thoth/KerlDHT.java`
+- Commits: `a54504f6` (name an event by its signed bytes), `b8502da7` (conflicting events, repeated rotations, thresholds), `4aaf00d1` (results of the review of the key logs), `471e125d` (a repeated commit retires the keys), `f0592b45` (copies count as one vote), `4da82f41` and `13a9651e` (current keys at enrolment), `e4b5b283` (refuse a chain that forks from the known one), `e78b3715` and `bfad1dca` (which copies count).
+- ADR-0002 (KERI implementation), ADR-0013 (Thoth and Byzantine faults).

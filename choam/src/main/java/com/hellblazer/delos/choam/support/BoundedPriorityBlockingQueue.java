@@ -6,11 +6,13 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.PriorityQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 /**
  * A thread-safe bounded priority queue implementation.
@@ -30,6 +32,7 @@ public class BoundedPriorityBlockingQueue<T> {
     private final Condition        notEmpty;
     private final ReentrantLock    lock;
     private final PriorityQueue<T> queue;
+    private final Comparator<? super T> order;
 
     /**
      * Creates a BoundedPriorityBlockingQueue with the specified capacity and natural ordering.
@@ -53,9 +56,15 @@ public class BoundedPriorityBlockingQueue<T> {
             throw new IllegalArgumentException("Capacity must be positive");
         }
         this.capacity = capacity;
-        this.queue = (comparator == null) ? new PriorityQueue<>() : new PriorityQueue<>(comparator);
+        this.order = comparator == null ? natural() : comparator;
+        this.queue = new PriorityQueue<>(order);
         this.lock = new ReentrantLock();
         this.notEmpty = lock.newCondition();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> Comparator<T> natural() {
+        return (Comparator<T>) Comparator.naturalOrder();
     }
 
     /**
@@ -89,6 +98,28 @@ public class BoundedPriorityBlockingQueue<T> {
                 notEmpty.signal();
             }
             return result;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Add the element. When the queue is full, first discard every element which matches, and if there is none, the
+     * greatest, provided that the one to add is less.
+     *
+     * @return true if the element was added
+     */
+    public boolean offerDisplacingGreatest(T element, Predicate<? super T> discardable) {
+        lock.lock();
+        try {
+            if (queue.size() >= capacity && !queue.removeIf(discardable)) {
+                var greatest = Collections.max(queue, order);
+                if (order.compare(element, greatest) >= 0) {
+                    return false;
+                }
+                queue.removeIf(e -> e == greatest);
+            }
+            return offer(element);
         } finally {
             lock.unlock();
         }

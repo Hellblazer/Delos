@@ -27,6 +27,7 @@ import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static com.hellblazer.delos.ethereal.Creator.parentsOnPreviousLevel;
@@ -138,6 +139,10 @@ public class Adder {
     private final        int                        toleranceLevel;
     private final        int                        quorum;
     private final        Verifier[]                 verifiers;
+    private final        Predicate<ByteString>      vouches;
+    private final        ConsensusLog               journal;
+    // The units held whose data this process does not vouch for, see vouchedLater()
+    private final        Map<Digest, Unvouched>     unvouched       = new HashMap<>();
     private final        Map<Digest, Waiting>       waiting         = new TreeMap<>();
     private final        Map<Long, Waiting>         waitingById     = new TreeMap<>();
     private final        Map<Digest, Waiting>       waitingForRound = new TreeMap<>();
@@ -152,6 +157,12 @@ public class Adder {
     // haveUnits() does not name it, it is offered again. There is one unit per (creator, height), see
     // unitsByCreatorHeight, so no more than WINDOW units of a creator wait. This bounds their number, not their size.
     private static final int                        WINDOW          = 3;
+
+    /** The most that a filter naming the votes held may take. A response has two of them for each epoch */
+    static final int VOTE_FILTER_BYTES = 160 * 1024;
+
+    /** The most updates that go by before this process asks again whether it vouches for a unit */
+    private static final int                        MAX_UPDATES_UNASKED = 64;
     private final        int[]                      firstMissing;    // the lowest height the dag lacks, by creator
     private final        BitSet                     deferred        = new BitSet(); // creators with a unit deferred
     // A vote may name any digest, so a member could fill the vote maps with digests of units which do not exist. A
@@ -179,6 +190,32 @@ public class Adder {
 
     public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
                  BlacklistStore blacklistStore, EtherealMetrics metrics) {
+        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, _ -> true);
+    }
+
+    /**
+     * @param vouches - whether this process vouches for the data of a unit another process created. It withholds its
+     *                prevote from a unit it does not vouch for. A unit needs the prevotes of a quorum, so data that no
+     *                correct process vouches for never enters the DAG of any of them. When a quorum prevotes for a unit
+     *                this process does not vouch for, this process commits to it like the others, so a different answer
+     *                does not make the DAGs differ. It can keep the quorum from being reached, and with it every later
+     *                unit of that creator in the epoch. The answer is therefore asked for again while the prevote is
+     *                withheld, and must come to be the same at all correct processes. Called without the lock held.
+     */
+    public Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
+                 BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches) {
+        this(epoch, dag, maxSize, conf, failed, verifiers, blacklistStore, metrics, vouches, ConsensusLog.NONE);
+    }
+
+    /**
+     * @param journal - what this member's units and votes are written to, before the lock is released and so before a
+     *                peer can be told of them
+     */
+    Adder(int epoch, Dag dag, int maxSize, Config conf, Set<Digest> failed, Verifier[] verifiers,
+          BlacklistStore blacklistStore, EtherealMetrics metrics, Predicate<ByteString> vouches,
+          ConsensusLog journal) {
+        this.journal = journal;
+        this.vouches = vouches;
         this.epoch = epoch;
         this.dag = dag;
         this.conf = conf;
@@ -332,6 +369,7 @@ public class Adder {
             round = u.height(); // follow() raises it again where this member has left the epoch
             log.trace("Producing unit: {}:{} on: {}", u.hash(), u, conf.logLabel());
             final var wpu = new Waiting(u.toPreUnit(), u.toPreUnit_s());
+            write(wpu); // a unit which is held is offered to others
             hold(wpu.hash(), wpu);
             checkIfMissing(wpu);
             prevote(wpu);
@@ -403,20 +441,21 @@ public class Adder {
     public void updateFrom(Missing update) {
         assert update.getEpoch() == epoch : "Update from incorrect epoch: " + update.getEpoch() + " expected: " + epoch
         + " on: " + conf.logLabel();
+        final var proposals = proposals(update);
+        final var vouchedLater = vouchedLater();
         writeLocked(() -> {
-            update.getUnitsList().forEach(u -> {
-                final var signature = JohnHancock.from(u.getSignature());
-                final var digest = signature.toDigest(conf.digestAlgorithm());
-                if (!failed.contains(digest)) {
-                    log.trace("propose: {} : {} on: {}", digest, PreUnit.decode(u.getId()), conf.logLabel());
+            proposals.forEach(p -> {
+                if (!failed.contains(p.hash)) {
+                    log.trace("propose: {} : {} on: {}", p.hash, PreUnit.decode(p.unit.getId()), conf.logLabel());
                     try {
-                        propose(digest, u);
+                        propose(p.hash, p.unit, p.verified, p.vouched);
                     } catch (Equivocation e) {
                         // logged where it is found. The rest of the message is another matter, and is taken
                         log.trace("Continuing past: {} on: {}", e.getMessage(), conf.logLabel());
                     }
                 }
             });
+            vouchedLater.forEach(this::vouchLater);
 
             // CRITICAL: Sort prevotes by (unit_hash, source) for deterministic processing order.
             // This ensures Byzantine consensus safety by guaranteeing all honest nodes process
@@ -540,6 +579,7 @@ public class Adder {
         }
 
         switch (wpu.state()) {
+        case PROPOSED: // the prevote is withheld
         case PREVOTED:
             if (committed.size() > toleranceLevel) {
                 log.trace("Committing: {} on: {}", wpu, conf.logLabel());
@@ -656,6 +696,7 @@ public class Adder {
         log.trace("Prevoting: {} wpu: {} count: {} on: {}", digest, wpu, prepared.size(), conf.logLabel());
 
         switch (wpu.state()) {
+        case PROPOSED: // the prevote is withheld
         case PREVOTED:
             linkThenCommit(wpu);
             break;
@@ -678,6 +719,10 @@ public class Adder {
      * @param u      - the serialized preUnit
      */
     void propose(Digest digest, PreUnit_s u) {
+        propose(digest, u, false, vouches.test(u.getData()));
+    }
+
+    private void propose(Digest digest, PreUnit_s u, boolean verified, boolean vouched) {
         if (failed.contains(digest)) {
             log.trace("Failed preunit: {} on: {}", digest, conf.logLabel());
             return;
@@ -730,7 +775,7 @@ public class Adder {
                      conf.logLabel());
             return;
         }
-        if (verifiers != null && !preunit.verify(verifiers)) {
+        if (!verified && verifiers != null && !preunit.verify(verifiers)) {
             log.error("Signature verification failed for unit: {} from creator: {} on: {}", decoded, decoded.creator(),
                       conf.logLabel());
             return;
@@ -771,6 +816,7 @@ public class Adder {
                 if (blacklistStore != null) {
                     blacklistStore.blacklist(decoded.creator());
                 }
+                journal.append(entry().setEquivocator(decoded.creator()).build());
 
                 log.error("EQUIVOCATION DETECTED: creator={} height={} existing_hash={} new_hash={} on: {}. "
                           + "Creator blacklisted.", decoded.creator(), decoded.height(), existingAtHeight,
@@ -797,10 +843,13 @@ public class Adder {
                      conf.logLabel());
             return;
         }
-        if (blacklisted) {
+        if (blacklisted || !vouched) {
             wpu.withholdPrevote();
         }
         hold(digest, wpu);
+        if (!vouched) {
+            unvouched.put(digest, new Unvouched(wpu));
+        }
 
         // CRITICAL (Delos-wfz7): Track this unit by (creator, height) for equivocation detection
         heights.put(decoded.height(), digest);
@@ -840,11 +889,72 @@ public class Adder {
      */
     private boolean giveWay(Digest held) {
         var wpu = waiting.get(held);
-        if (wpu == null || (wpu.state() != State.PREVOTED && wpu.state() != State.WAITING_ON_ROUND)) {
+        if (wpu == null || (wpu.state() != State.PROPOSED && wpu.state() != State.PREVOTED
+        && wpu.state() != State.WAITING_ON_ROUND)) {
             return false;
         }
         remove(wpu);
         return true;
+    }
+
+    /**
+     * The units of the update which can be taken now, and whether this process vouches for the data of each. Checking the
+     * data can take a signature verification per transaction, so that is done without the lock, and not for units which
+     * {@link #propose} refuses by their id: a node which lags is offered those again and again. Nor is it done for units
+     * not signed by their creator, or named twice, so only a committee member can make this process check data, and once
+     * for each unit.
+     */
+    private List<Proposal> proposals(Missing update) {
+        final var candidates = new ArrayList<Signed<PreUnit_s>>();
+        writeLocked(() -> update.getUnitsList().forEach(u -> {
+            final var digest = JohnHancock.from(u.getSignature()).toDigest(conf.digestAlgorithm());
+            final var decoded = PreUnit.decode(u.getId());
+            if (!failed.contains(digest) && !waiting.containsKey(digest) && !dag.contains(digest)
+            && decoded.epoch() == epoch && decoded.creator() >= 0 && decoded.creator() < conf.nProc()
+            && decoded.creator() != conf.pid() && !beyondWindow(decoded)
+            && (blacklistStore == null || !blacklistStore.isBlacklisted(decoded.creator())
+                || committedByAnHonestMember(digest))) {
+                candidates.add(new Signed<>(digest, u));
+            }
+        }));
+        final var proposals = new ArrayList<Proposal>();
+        final var checked = new HashSet<Digest>();
+        for (var c : candidates) {
+            var preunit = (PreUnit.preUnit) PreUnit.from(c.signed, conf.digestAlgorithm());
+            if (!wellFormed(preunit) || verifiers != null && !preunit.verify(verifiers)) {
+                proposals.add(new Proposal(c.hash, c.signed, false, false)); // refused, and logged, by propose
+            } else if (checked.add(c.hash)) {
+                proposals.add(new Proposal(c.hash, c.signed, true, vouches.test(c.signed.getData())));
+            }
+        }
+        return proposals;
+    }
+
+    /**
+     * The units held whose data this process did not vouch for, and does now. What it knows of the sources of the data
+     * can lag behind that of the others. Asking can take a signature verification per transaction, so a unit is asked
+     * about after 1, 2, 4 updates and so on, and then after every MAX_UPDATES_UNASKED.
+     */
+    private List<Waiting> vouchedLater() {
+        final var due = new ArrayList<Waiting>();
+        writeLocked(() -> {
+            unvouched.values().removeIf(u -> waiting.get(u.unit.hash()) != u.unit || !u.unit.prevoteWithheld());
+            unvouched.values().stream().filter(Unvouched::isDue).map(u -> u.unit).forEach(due::add);
+        });
+        return due.stream().filter(wpu -> vouches.test(wpu.serialized().getData())).toList();
+    }
+
+    /** Prevote a unit whose data this process has come to vouch for, unless a quorum did without it */
+    private void vouchLater(Waiting wpu) {
+        if (waiting.get(wpu.hash()) != wpu || unvouched.remove(wpu.hash()) == null
+        || blacklistStore != null && blacklistStore.isBlacklisted(wpu.creator())) {
+            return;
+        }
+        log.debug("Vouching after all for: {} on: {}", wpu, conf.logLabel());
+        wpu.allowPrevote();
+        if (wpu.state() == State.PROPOSED) {
+            prevoteThenCatchUp(wpu);
+        }
     }
 
     /** Digests of different sizes can not be compared: one held among those of units would fail every later look-up */
@@ -961,10 +1071,118 @@ public class Adder {
         return maxHeights;
     }
 
+    private LogEntry.Builder entry() {
+        return LogEntry.newBuilder().setEpoch(epoch);
+    }
+
+    /** Write the unit down, ahead of this member's first vote for it */
+    private void write(Waiting wpu) {
+        if (!wpu.isWritten()) {
+            journal.append(entry().setUnit(wpu.serialized()).build());
+            wpu.setWritten();
+        }
+    }
+
+    /**
+     * Take up what this member wrote down of this epoch before it stopped. It then holds the units it had output, those
+     * it had voted for, and its own votes. The votes of others, and the units it had not voted for, come again by
+     * gossip. Nothing is written, except what a last entry shows to have been left unfinished.
+     *
+     * @param entries - of this epoch, in the order they were written
+     * @throws IllegalStateException if a unit of this member cannot be finished. It must then make no more, as the next
+     *                               would be a second unit for that height
+     */
+    void restore(List<LogEntry> entries) {
+        writeLocked(() -> {
+            entries.forEach(this::restore);
+            waiting.values().stream().sorted(Comparator.comparingInt(Waiting::height)).toList().forEach(wpu -> {
+                if (wpu.creator() == conf.pid()) {
+                    finish(wpu);
+                    if (wpu.state() != State.OUTPUT) {
+                        throw new IllegalStateException(
+                        "Cannot finish own unit: %s in epoch: %s on: %s".formatted(wpu, epoch, conf.logLabel()));
+                    }
+                } else if (wpu.state() == State.PROPOSED) {
+                    // This member stopped before it voted, and is free to vote for another
+                    remove(wpu);
+                    unitsByCreatorHeight.get(wpu.creator()).remove(wpu.height(), wpu.hash());
+                }
+            });
+        });
+    }
+
+    private void restore(LogEntry entry) {
+        switch (entry.getEntryCase()) {
+        case UNIT -> {
+            var unit = PreUnit.from(entry.getUnit(), conf.digestAlgorithm());
+            var wpu = new Waiting(unit, entry.getUnit());
+            wpu.setWritten();
+            var held = unitsByCreatorHeight.computeIfAbsent(wpu.creator(), _ -> new HashMap<>())
+                                           .put(wpu.height(), wpu.hash());
+            if (held != null && waiting.containsKey(held)) {
+                remove(waiting.get(held)); // it gave way to this one
+            }
+            hold(wpu.hash(), wpu);
+            if (wpu.creator() == conf.pid()) {
+                round = Math.max(round, wpu.height());
+            }
+        }
+        case PREVOTE -> {
+            var vote = entry.getPrevote();
+            signedPrevotes.put(JohnHancock.from(vote.getSignature()).toDigest(conf.digestAlgorithm()), vote);
+            var wpu = waiting.get(Digest.from(vote.getVote().getHash()));
+            if (wpu != null) {
+                wpu.setState(State.PREVOTED);
+                prevotes.computeIfAbsent(wpu.hash(), _ -> new HashSet<>()).add(conf.pid());
+            }
+        }
+        case COMMIT -> {
+            var vote = entry.getCommit();
+            signedCommits.put(JohnHancock.from(vote.getSignature()).toDigest(conf.digestAlgorithm()), vote);
+            var wpu = waiting.get(Digest.from(vote.getCommit().getHash()));
+            if (wpu != null) {
+                wpu.setState(State.COMMITTED);
+                waitingById.put(wpu.id(), wpu);
+                commits.computeIfAbsent(wpu.hash(), _ -> new HashSet<>()).add(conf.pid());
+            }
+        }
+        case OUTPUT -> {
+            var wpu = waiting.get(Digest.from(entry.getOutput()));
+            if (wpu == null || !decodeParents(wpu)) {
+                throw new IllegalStateException(
+                "The consensus log has output of a unit it does not have, or not the parents of: %s in epoch: %s on: %s".formatted(
+                Digest.from(entry.getOutput()), epoch, conf.logLabel()));
+            }
+            wpu.setState(State.OUTPUT);
+            dag.insert(wpu.decoded());
+            remove(wpu);
+        }
+        case EQUIVOCATOR -> blacklistStore.blacklist((short) entry.getEquivocator());
+        default -> {
+        }
+        }
+    }
+
+    /** Do what is left to do of {@link #produce} */
+    private void finish(Waiting own) {
+        log.info("Finishing own unit: {} on: {}", own, conf.logLabel());
+        if (own.state() == State.PROPOSED) {
+            prevote(own);
+        }
+        if (own.state() == State.PREVOTED) {
+            commit(own);
+        }
+        if (own.state() == State.COMMITTED) {
+            output(own);
+        }
+    }
+
     private void commit(Waiting wpu) {
         try {
-            wpu.setState(State.COMMITTED);
+            write(wpu);
             Signed<SignedCommit> sc = commit(wpu.id(), wpu.hash(), conf.pid(), conf.signer(), conf.digestAlgorithm());
+            journal.append(entry().setCommit(sc.signed()).build());
+            wpu.setState(State.COMMITTED);
             signedCommits.put(sc.hash(), sc.signed());
             log.trace("Committing unit: {} on: {}", wpu, conf.logLabel());
             if (metrics != null) {
@@ -972,7 +1190,7 @@ public class Adder {
             }
             commit(wpu.hash(), conf.pid());
         } catch (Throwable e) {
-            e.printStackTrace();
+            log.error("Cannot commit unit: {} on: {}", wpu, conf.logLabel(), e);
         }
     }
 
@@ -1029,7 +1247,7 @@ public class Adder {
      */
     private Biff haveCommits() {
         var n = votesToName(signedCommits);
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, 1.0 / ((double) n * 2.0));
+        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
         signedCommits.keySet().forEach(d -> bff.add(d));
         return bff.toBff();
     }
@@ -1039,9 +1257,19 @@ public class Adder {
      */
     private Biff havePreVotes() {
         var n = votesToName(signedPrevotes);
-        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, 1.0 / ((double) n * 2));
+        var bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), n, voteFpr(n));
         signedPrevotes.keySet().forEach(d -> bff.add(d));
         return bff.toBff();
+    }
+
+    /**
+     * The false positive rate for a filter naming n votes: half a vote per filter, or what keeps the filter to
+     * VOTE_FILTER_BYTES. Each filter has a seed of its own, so a vote that one hides is sent for a later one.
+     */
+    static double voteFpr(int n) {
+        var bits = VOTE_FILTER_BYTES / 10 * 64; // a word of 64 bits is sent as a varint, which can take 10 bytes
+        var ln2 = Math.log(2);
+        return Math.max(1.0 / (n * 2.0), Math.exp(-ln2 * ln2 * bits / n));
     }
 
     /**
@@ -1197,6 +1425,7 @@ public class Adder {
         if (!decodeParents(wpu)) {
             return;
         }
+        journal.append(entry().setOutput(wpu.hash().toDigeste()).build());
         wpu.setState(State.OUTPUT);
 
         final var decoded = wpu.decoded();
@@ -1223,8 +1452,10 @@ public class Adder {
     }
 
     private void prevote(Waiting wpu) {
-        wpu.setState(State.PREVOTED);
+        write(wpu);
         Signed<SignedPreVote> spv = prevote(wpu.id(), wpu.hash(), conf.pid(), conf.signer(), conf.digestAlgorithm());
+        journal.append(entry().setPrevote(spv.signed()).build());
+        wpu.setState(State.PREVOTED);
         signedPrevotes.put(spv.hash(), spv.signed());
         log.trace("Prevoting unit: {} on: {}", wpu, conf.logLabel());
         if (metrics != null) {
@@ -1239,7 +1470,13 @@ public class Adder {
      */
     private void prevoteThenCatchUp(Waiting wpu) {
         if (wpu.prevoteWithheld()) {
-            linkThenCommit(wpu); // taken only as an honest member had committed it
+            var prepared = prevotes.get(wpu.hash());
+            if (committedByAnHonestMember(wpu.hash()) || prepared != null && prepared.size() >= quorum) {
+                linkThenCommit(wpu);
+            } else {
+                wpu.setState(State.PROPOSED); // until a quorum prevotes it, or more than f members commit it
+                log.debug("Withholding prevote: {} on: {}", wpu, conf.logLabel());
+            }
             return;
         }
         prevote(wpu);
@@ -1563,6 +1800,29 @@ public class Adder {
     }
 
     public record Signed<T>(Digest hash, T signed) {
+    }
+
+    /** A unit whose prevote is withheld, and when to ask again whether this process vouches for its data */
+    private static final class Unvouched {
+        private final Waiting unit;
+        private       int     interval = 1;
+        private       int     left     = 1;
+
+        private Unvouched(Waiting unit) {
+            this.unit = unit;
+        }
+
+        private boolean isDue() {
+            if (--left > 0) {
+                return false;
+            }
+            interval = Math.min(interval * 2, MAX_UPDATES_UNASKED);
+            left = interval;
+            return true;
+        }
+    }
+
+    private record Proposal(Digest hash, PreUnit_s unit, boolean verified, boolean vouched) {
     }
 
     /** The digests charged to each member, of at most its share */

@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class FinalBlock {
 
     private final AtomicBoolean ending = new AtomicBoolean();
+    private final AtomicBoolean passed = new AtomicBoolean();
 
     private FinalBlock() {
     }
@@ -43,5 +44,14 @@ final class FinalBlock {
 
     boolean isFinal(boolean endsEpoch) {
         return endsEpoch && ending.get();
+    }
+
+    /** The final preblock has been processed */
+    void passed() {
+        passed.set(true);
+    }
+
+    boolean hasPassed() {
+        return passed.get();
     }
 }
