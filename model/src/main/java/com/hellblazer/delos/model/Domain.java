@@ -288,9 +288,10 @@ abstract public class Domain {
             transactions.add(migrations);
         }
         sorted.stream()
-              .map(e -> manifest(members.get(e)))
+              .map(e -> manifest(e.getId(), members.get(e).getKerl(), mutator, params.digestAlgorithm()))
               .filter(Objects::nonNull)
               .flatMap(Collection::stream)
+              .map(this::transactionOf)
               .forEach(transactions::add);
         return transactions;
     }
@@ -307,14 +308,15 @@ abstract public class Domain {
         return b.build();
     }
 
-    // Manifest the transactions that instantiate the KERL for this Join. The Join
-    // is validated as a side effect, and if invalid, NULL is returned.
-    private List<Transaction> manifest(Join join) {
-        return join.getKerl().getEventsList().stream().map(this::transactionOf).toList();
-    }
-
-    private Transaction transactionOf(KeyEventWithAttachments ke) {
-        return transactionOf(appendTransaction(ke, mutator, params.digestAlgorithm()));
+    // The transactions that instantiate the KERL of this Join, or null if there is an event in it that cannot be read.
+    // Every founder has the same Join and so leaves out the same.
+    static List<Txn> manifest(Digest founder, KERL_ kerl, Mutator mutator, DigestAlgorithm digestAlgorithm) {
+        try {
+            return kerl.getEventsList().stream().map(ke -> appendTransaction(ke, mutator, digestAlgorithm)).toList();
+        } catch (RuntimeException | AssertionError e) {
+            log.warn("The KERL of founder: {} cannot be read, the genesis is without it", founder, e);
+            return null;
+        }
     }
 
     // The transaction that puts one event of a joining member's KERL, and its attachments, into the replicated KERL
