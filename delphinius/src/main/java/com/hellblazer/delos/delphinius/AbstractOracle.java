@@ -221,29 +221,14 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     public static boolean addAssert(DSLContext context, long s, long o, long timestamp) {
-        // Check if assertion exists and is active (not deleted)
-        var existing = context.select(ASSERTION.CREATED_AT, ASSERTION.DELETED_AT)
-                              .from(ASSERTION)
-                              .where(ASSERTION.SUBJECT.eq(s))
-                              .and(ASSERTION.OBJECT.eq(o))
-                              .fetchOne();
-
-        if (existing != null) {
-            var deletedAt = existing.value2();
-            if (deletedAt == null) {
-                // Already exists and is active
-                return false;
-            }
-            // Was deleted, re-activate: clear deleted_at but keep original created_at
-            // This preserves the original grant time for temporal queries
-            return context.update(ASSERTION)
-                          .set(ASSERTION.DELETED_AT, (Long) null)
-                          .where(ASSERTION.SUBJECT.eq(s))
-                          .and(ASSERTION.OBJECT.eq(o))
-                          .execute() != 0;
+        // Each grant is a row of its own, closed by its revocation, so that a later grant leaves the past as it was
+        if (context.fetchExists(context.selectOne()
+                                       .from(ASSERTION)
+                                       .where(ASSERTION.SUBJECT.eq(s))
+                                       .and(ASSERTION.OBJECT.eq(o))
+                                       .and(ASSERTION.DELETED_AT.isNull()))) {
+            return false;
         }
-
-        // Insert new assertion
         return context.insertInto(ASSERTION)
                       .columns(ASSERTION.SUBJECT, ASSERTION.OBJECT, ASSERTION.CREATED_AT)
                       .values(s, o, timestamp)
