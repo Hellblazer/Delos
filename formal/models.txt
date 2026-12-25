@@ -112,3 +112,11 @@ choam/Joining  JoinWithoutMine  Joins
 choam/Joining  JoinWithoutGrow  LevelOrBehind
 choam/Joining  JoinReachBehind  NeverBehind
 choam/Joining  JoinReachAgain   NeverAgain
+choam/Assembly  AssemblyLive            holds
+choam/Assembly  AssemblyFewChooses      holds
+choam/Assembly  AssemblyFew             Closes
+choam/Assembly  AssemblyOfferOnce       Closes
+choam/Assembly  AssemblyVoteOnce        Closes
+choam/Assembly  AssemblyWithoutPropose  Closes
+choam/Assembly  AssemblyWithoutRelay    Closes
+choam/Assembly  AssemblyWithoutRest     Closes

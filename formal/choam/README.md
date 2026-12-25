@@ -65,3 +65,22 @@ Run by hand: JoinSafe with seven blocks, JoinSafeOften with six, JoinLive with f
 Java at `0149f59e`: Vote is `RecoveryCoordinator.buildSyncState`, Elected is `Votes.electCheckpoint`, Claim and Climb are `AnchorElection.climb`, Base is `Bootstrapper.resolve`, Again is `CHOAM.resynchronize`, Follow is `MissedBlocks`, and Lowest is `BlockDispatcher.collectBelow`.
 
 Assumed: the three correct members can be reached, and the newcomer tries as often as it needs. The Java stops after `maxSyncAttempts`, 10 by default. The state of a checkpoint is taken to be there as long as its block is, and certifications are left to CertifiedChain. Block 0 stands for the checkpoint that members begin with, and is dropped like any other, which the genesis block is not.
+
+# Does a committee come to a next one?
+
+[Assembly.tla](Assembly.tla) has a committee of four, one of them faulty. Its members propose the views they know, choose one, and pass on the joins of the members of that view. A slate closes once there are joins for a quorum of its seats. Members can learn of a second view at any time before the choice. That the committee agrees on the choice and on the slate is shown in [NextCommittee](../recovery/NextCommittee.tla), so here the ordered input is read once for all.
+
+**Result.** With three of four members of each view joining, a view is chosen and the slate closes (Closes). When all correct members have proposed the newer view, that one is chosen (NewestIfKnown). With two of four a view is still chosen (AssemblyFewChooses), and the slate never closes (AssemblyFew). The [threat model](../../docs/SECURITY_THREAT_MODEL.md) gives that as a limit.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| AssemblyLive | | Closes, NewestIfKnown and EnoughKeys hold |
+| AssemblyFewChooses | two members join | a view is chosen |
+| AssemblyFew | two members join | Closes is violated |
+| AssemblyOfferOnce | what is lost at the end of an epoch is not offered again | Closes is violated |
+| AssemblyVoteOnce | one vote only | Closes is violated |
+| AssemblyWithoutPropose, Relay, Rest | one fairness condition | Closes is violated |
+
+Java at `0149f59e`: Propose and Relay are `ViewAssembly.offerAgain` and `joined`, Vote is `vote` with `newEpoch`, Choice is `mostProposed`, Taken is `relayed`, Need is `required`, and Close is `complete`.
+
+Assumed: consensus goes on, and what is offered again and again gets ordered at some time. The waits of some epochs before the slate closes are left out, so a slate can close with a quorum of joins or with more. Joins of a faulty member are not counted. A member that restarts during the assembly is not in the model.
