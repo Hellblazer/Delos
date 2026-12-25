@@ -268,6 +268,28 @@ public class ViewAgreementTest {
         assertFalse(now.contains(o.get(1)));
     }
 
+    /** They would refuse the votes of each other for good otherwise */
+    @Test
+    public void theObserversDoNotDependOnTheOrderInWhichMembersAreShunned() {
+        for (int a = 0; a < 8; a++) {
+            for (int b = a + 1; b < 8; b++) {
+                for (int c = b + 1; c < 8; c++) {
+                    var views = formed(8, 0.1);
+                    var dead = List.of(views.get(a), views.get(b), views.get(c));
+                    var alive = views.stream().filter(v -> !dead.contains(v)).toList();
+                    for (int i = 0; i < alive.size(); i++) {
+                        for (int j = 0; j < 3; j++) {
+                            var next = dead.get(i < 3 ? (i + j) % 3 : (i + 3 - j) % 3);
+                            assertTrue(alive.get(i).shun(next.getNode().getId()).join());
+                        }
+                    }
+                    var expected = observers(List.of(alive.getFirst()), views);
+                    alive.forEach(v -> assertEquals(expected, observers(List.of(v), views)));
+                }
+            }
+        }
+    }
+
     /** Two votes of the first attempt and one of the second, all for the same view, are no majority of either */
     @Test
     public void votesOfTwoAttemptsAreNotCountedTogether() {

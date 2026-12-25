@@ -71,7 +71,7 @@ public class ViewManagement {
     }
 
     final            AtomicReference<HexBloom>                     diadem       = new AtomicReference<>();
-    /** Those that vote on the next view. The same for all members in a view, see {@link #resetObservers()} */
+    /** Those that vote on the next view, see {@link #resetObservers()} */
     final            Set<Digest>                                   observers    = new ConcurrentSkipListSet<>();
     final            AtomicLong                                    observerVersion = new AtomicLong(0);
     final            AtomicReference<HexBloom>                     cachedDiadem = new AtomicReference<>();
@@ -279,9 +279,7 @@ public class ViewManagement {
 
             if (observers.contains(member.id)) {
                 log.trace("Lost observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
-                if (tooFewObservers()) {
-                    resetObservers();
-                }
+                resetObservers();
                 // Schedule view change with stabilization window to allow leave/shun propagation
                 // 30 rounds provides ~1.5-2 seconds for offline status to propagate via gossip
                 // before ballot creation, preventing ballot divergence on leaves
@@ -1219,7 +1217,8 @@ public class ViewManagement {
      * times, and if each replaced an observer when it does, a vote of the one that is replaced would count for some and
      * that of its replacement for others, and they could install different views. A shunned observer is one that is
      * silent, and a vote that it has cast counts. Only when more are shunned than the vote can do without are they
-     * replaced, as there would never be another view otherwise.
+     * replaced, as there would never be another view otherwise. Then too the observers follow from the members and
+     * those that are shunned, not from the order in which they were, so those that shun the same agree on them.
      */
     private void resetObservers() {
         observers.clear();
