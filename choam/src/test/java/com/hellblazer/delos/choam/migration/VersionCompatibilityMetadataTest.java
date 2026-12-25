@@ -42,6 +42,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -565,18 +566,12 @@ public class VersionCompatibilityMetadataTest {
             var member = members.get(nodeIndex);
             var session = sessions.get(member.getId());
 
-            try {
-                session.submit(txMessage, Duration.ofSeconds(5))
-                       .whenComplete((result, error) -> {
-                           if (error == null) {
-                               successCount.incrementAndGet();
-                           }
-                           latch.countDown();
-                       });
-            } catch (InvalidTransaction e) {
-                log.warn("Invalid transaction", e);
+            submit(session, txMessage, 3, success -> {
+                if (success) {
+                    successCount.incrementAndGet();
+                }
                 latch.countDown();
-            }
+            });
         }
 
         try {
@@ -587,6 +582,22 @@ public class VersionCompatibilityMetadataTest {
         }
 
         return successCount.get();
+    }
+
+    /** A view change cancels what was submitted in the view before it, and it is for the submitter to submit it again */
+    private void submit(Session session, ByteMessage transaction, int attempts, Consumer<Boolean> done) {
+        try {
+            session.submit(transaction, Duration.ofSeconds(5)).whenCompleteAsync((_, error) -> {
+                if (error instanceof CancellationException && attempts > 1) {
+                    submit(session, transaction, attempts - 1, done);
+                } else {
+                    done.accept(error == null);
+                }
+            });
+        } catch (InvalidTransaction e) {
+            log.warn("Invalid transaction", e);
+            done.accept(false);
+        }
     }
 
     /**
