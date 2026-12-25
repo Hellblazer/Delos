@@ -31,7 +31,7 @@ public class NoteWrapper {
     public NoteWrapper(SignedNote note, DigestAlgorithm algo) {
         assert note != null;
         this.note = note;
-        this.hash = JohnHancock.from(note.getSignature()).toDigest(algo);
+        this.hash = algo.digest(note.getNote().toByteString()); // whoever passes it on could change the signature
         this.mask = BitSet.valueOf(note.getNote().getMask().asReadOnlyByteBuffer());
         currentView = Digest.from(note.getNote().getCurrentView());
     }

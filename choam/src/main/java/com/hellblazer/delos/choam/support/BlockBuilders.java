@@ -149,14 +149,17 @@ public class BlockBuilders {
     }
 
     /**
-     * Computes the hash of a transaction using its signature.
+     * Computes the hash of a transaction from its source, nonce and content. The signature is not part of it: a signer can
+     * make one that fits several transactions, and whoever passes a transaction on could change it.
      *
      * @param transaction     the transaction to hash
      * @param digestAlgorithm the digest algorithm to use
      * @return transaction hash
      */
     public static Digest hashOf(Transaction transaction, DigestAlgorithm digestAlgorithm) {
-        return JohnHancock.from(transaction.getSignature()).toDigest(digestAlgorithm);
+        var source = transaction.getSource().toByteString();
+        var numbers = ByteBuffer.allocate(8).putInt(source.size()).putInt(transaction.getNonce()).flip();
+        return digestAlgorithm.digest(ByteString.copyFrom(numbers), source, transaction.getContent());
     }
 
     /**

@@ -89,6 +89,29 @@ public class TransactionSignatureTest {
         assertDoesNotThrow(() -> session.submit(tx, null));
     }
 
+    /** Members log and look up the transactions of a block by their hash, so one must have it whatever its signature */
+    @Test
+    public void theHashDoesNotDependOnTheSignature() throws Exception {
+        Message content = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("test")).build();
+        var txn = Session.transactionOf(member1.getId(), 0, content, member1);
+        var hash = CHOAM.hashOf(txn, DigestAlgorithm.DEFAULT);
+
+        var longer = txn.getSignature().toBuilder().addSignatures(ByteString.EMPTY).build();
+        var relabelled = txn.getSignature().toBuilder().setCode(txn.getSignature().getCode() + 1).build();
+        var unknown = txn.getSignature().toBuilder().setCode(1000).build();
+        for (var signature : java.util.List.of(longer, relabelled, unknown)) {
+            var altered = Transaction.newBuilder(txn).setSignature(signature).build();
+            assertEquals(hash, CHOAM.hashOf(altered, DigestAlgorithm.DEFAULT));
+        }
+        assertFalse(Session.verify(Transaction.newBuilder(txn).setSignature(relabelled).build(), member1));
+        assertFalse(Session.verify(Transaction.newBuilder(txn).setSignature(unknown).build(), member1));
+
+        assertNotEquals(hash, CHOAM.hashOf(Session.transactionOf(member1.getId(), 1, content, member1),
+                                           DigestAlgorithm.DEFAULT));
+        assertNotEquals(hash, CHOAM.hashOf(Session.transactionOf(member2.getId(), 0, content, member2),
+                                           DigestAlgorithm.DEFAULT));
+    }
+
     @Test
     public void testInvalidSignatureRejected() throws Exception {
         // Create a transaction with a valid structure but invalid signature

@@ -240,11 +240,20 @@ public class Adder {
                                                     p -> p.getVote().getSource() == conf.pid());
     }
 
+    /** Votes are known by what they say, whatever the signature: whoever passes one on could change that */
+    private static Digest hashOf(Commit commit, DigestAlgorithm algo) {
+        return algo.digest(COMMIT, commit.toByteString());
+    }
+
+    private static Digest hashOf(PreVote vote, DigestAlgorithm algo) {
+        return algo.digest(PREVOTE, vote.toByteString());
+    }
+
     public static Signed<SignedCommit> commit(final Long id, final Digest hash, final short pid, Signer signer,
                                               DigestAlgorithm algo) {
         final var commit = Commit.newBuilder().setUnit(id).setSource(pid).setHash(hash.toDigeste()).build();
         JohnHancock signature = signer.sign(COMMIT, commit.toByteString());
-        return new Signed<>(signature.toDigest(algo),
+        return new Signed<>(hashOf(commit, algo),
                             SignedCommit.newBuilder().setCommit(commit).setSignature(signature.toSig()).build());
     }
 
@@ -252,7 +261,7 @@ public class Adder {
                                                 DigestAlgorithm algo) {
         final var prevote = PreVote.newBuilder().setUnit(id).setSource(pid).setHash(hash.toDigeste()).build();
         JohnHancock signature = signer.sign(PREVOTE, prevote.toByteString());
-        return new Signed<>(signature.toDigest(algo),
+        return new Signed<>(hashOf(prevote, algo),
                             SignedPreVote.newBuilder().setVote(prevote).setSignature(signature.toSig()).build());
     }
 
@@ -476,9 +485,9 @@ public class Adder {
                     if (failed.contains(hash) || ofAnotherEpoch(pv.getVote().getUnit())) {
                         return;
                     }
-                    final var signature = JohnHancock.from(pv.getSignature());
+                    final var digest = hashOf(pv.getVote(), conf.digestAlgorithm());
                     var validated = new AtomicBoolean();
-                    signedPrevotes.computeIfAbsent(signature.toDigest(conf.digestAlgorithm()), h -> {
+                    signedPrevotes.computeIfAbsent(digest, h -> {
                         validated.set(validate(pv));
                         if (validated.get()) {
                             return pv;
@@ -488,7 +497,7 @@ public class Adder {
                     });
                     if (validated.get() && !prevote(hash, (short) pv.getVote().getSource())) {
                         // not had, so that it is offered again
-                        signedPrevotes.remove(signature.toDigest(conf.digestAlgorithm()));
+                        signedPrevotes.remove(digest);
                     }
                 });
 
@@ -511,8 +520,7 @@ public class Adder {
                     if (failed.contains(hash) || ofAnotherEpoch(c.getCommit().getUnit())) {
                         return;
                     }
-                    final var signature = JohnHancock.from(c.getSignature());
-                    final var digest = signature.toDigest(conf.digestAlgorithm());
+                    final var digest = hashOf(c.getCommit(), conf.digestAlgorithm());
                     var validated = new AtomicBoolean();
                     signedCommits.computeIfAbsent(digest, h -> {
                         validated.set(validate(c));
@@ -767,9 +775,9 @@ public class Adder {
 
         // CRITICAL (Delos-rfgm): Verify signature before processing
         // Byzantine nodes may attempt to inject units with forged or missing signatures
-        // Nothing refused here is marked failed. The digest is that of the signature alone, so this may be an altered
-        // copy of a unit which is good, and the copy must not stand in the way of the unit
-        var preunit = (PreUnit.preUnit) PreUnit.from(u, conf.digestAlgorithm());
+        // Nothing refused here is marked failed. The digest is that of the contents alone, so this may be a copy, with
+        // another signature, of a unit which is good, and the copy must not stand in the way of the unit
+        var preunit = PreUnit.from(u, digest);
         if (!wellFormed(preunit)) {
             log.warn("Malformed unit: {} heights: {} on: {}", decoded, preunit.view().heights().length,
                      conf.logLabel());
@@ -905,22 +913,31 @@ public class Adder {
      * for each unit.
      */
     private List<Proposal> proposals(Missing update) {
-        final var candidates = new ArrayList<Signed<PreUnit_s>>();
+        // By their ids first, then by their hashes, which takes a pass over the data and so is done without the lock
+        final var near = new ArrayList<PreUnit_s>();
         writeLocked(() -> update.getUnitsList().forEach(u -> {
-            final var digest = JohnHancock.from(u.getSignature()).toDigest(conf.digestAlgorithm());
             final var decoded = PreUnit.decode(u.getId());
+            if (decoded.epoch() == epoch && decoded.creator() >= 0 && decoded.creator() < conf.nProc()
+            && decoded.creator() != conf.pid() && !beyondWindow(decoded)) {
+                near.add(u);
+            }
+        }));
+        final var offered = near.stream()
+                                .map(u -> new Signed<>(PreUnit.hashOf(u, conf.digestAlgorithm()), u))
+                                .toList();
+        final var candidates = new ArrayList<Signed<PreUnit_s>>();
+        writeLocked(() -> offered.forEach(o -> {
+            final var digest = o.hash;
             if (!failed.contains(digest) && !waiting.containsKey(digest) && !dag.contains(digest)
-            && decoded.epoch() == epoch && decoded.creator() >= 0 && decoded.creator() < conf.nProc()
-            && decoded.creator() != conf.pid() && !beyondWindow(decoded)
-            && (blacklistStore == null || !blacklistStore.isBlacklisted(decoded.creator())
+            && (blacklistStore == null || !blacklistStore.isBlacklisted(PreUnit.decode(o.signed.getId()).creator())
                 || committedByAnHonestMember(digest))) {
-                candidates.add(new Signed<>(digest, u));
+                candidates.add(o);
             }
         }));
         final var proposals = new ArrayList<Proposal>();
         final var checked = new HashSet<Digest>();
         for (var c : candidates) {
-            var preunit = (PreUnit.preUnit) PreUnit.from(c.signed, conf.digestAlgorithm());
+            var preunit = PreUnit.from(c.signed, c.hash);
             if (!wellFormed(preunit) || verifiers != null && !preunit.verify(verifiers)) {
                 proposals.add(new Proposal(c.hash, c.signed, false, false)); // refused, and logged, by propose
             } else if (checked.add(c.hash)) {
@@ -1129,7 +1146,7 @@ public class Adder {
         }
         case PREVOTE -> {
             var vote = entry.getPrevote();
-            signedPrevotes.put(JohnHancock.from(vote.getSignature()).toDigest(conf.digestAlgorithm()), vote);
+            signedPrevotes.put(hashOf(vote.getVote(), conf.digestAlgorithm()), vote);
             var wpu = waiting.get(Digest.from(vote.getVote().getHash()));
             if (wpu != null) {
                 wpu.setState(State.PREVOTED);
@@ -1138,7 +1155,7 @@ public class Adder {
         }
         case COMMIT -> {
             var vote = entry.getCommit();
-            signedCommits.put(JohnHancock.from(vote.getSignature()).toDigest(conf.digestAlgorithm()), vote);
+            signedCommits.put(hashOf(vote.getCommit(), conf.digestAlgorithm()), vote);
             var wpu = waiting.get(Digest.from(vote.getCommit().getHash()));
             if (wpu != null) {
                 wpu.setState(State.COMMITTED);

@@ -459,6 +459,10 @@ public class EdDSAOperations {
             // whoever sent the signature decides its form: a malformed one is a wrong one
             log.debug("Malformed signature", e);
             return false;
+        } catch (InvalidKeyException e) {
+            // and whoever sent the key decides its form: 32 bytes need not be a point of the curve
+            log.debug("Not a key", e);
+            return false;
         } catch (GeneralSecurityException e) {
             log.error("Unexpected error", e);
             throw new RuntimeException(e);
