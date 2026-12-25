@@ -194,6 +194,9 @@ public interface Oracle {
      * subject or object was deleted with its grants, as then today's state answers for it; otherwise the check is
      * refused, whether the answer would have been true or false. The time of a recent write, taken as a token, is such a
      * time until something is mapped, removed or deleted after it.
+     * <p>
+     * Rows deleted by SQL of one's own, and not by this interface, give no time. All such checks are refused then, until
+     * the next change with a time, which is taken for the time of the deletion too.
      *
      * @param valid - the time stamp at which the assertion is valid
      * @return true if the assertion is made, false if not
