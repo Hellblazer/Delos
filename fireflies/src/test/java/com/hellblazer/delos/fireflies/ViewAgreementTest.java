@@ -198,6 +198,143 @@ public class ViewAgreementTest {
         assertEquals(9, onlyView(o));
     }
 
+    /** One installs on three votes, and the others never get the third. They vote again, for the view it may have installed */
+    @Test
+    public void theNextVoteIsForTheViewThatAnotherMayHaveInstalled() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        split(views, o);
+        observe(o.get(2), o.get(0), o.get(1));
+        observe(o.get(0), o.get(1), o.get(3));
+        observe(o.get(1), o.get(0), o.get(3));
+        observe(o.get(3), o.get(0), o.get(1));
+        var third = vote(o.get(2));
+        o.get(2).finalizeViewChange();
+        assertEquals(9, o.get(2).getContext().size());
+
+        var rest = List.of(o.get(0), o.get(1), o.get(3));
+        var more = joinOf(member(), o.getFirst()).getNote();
+        rest.forEach(v -> assertTrue(v.addJoin(more)));
+        var votes = rest.stream().map(this::voteAgain).toList();
+        votes.forEach(v -> assertEquals(third.getChange().getJoinsList(), v.getChange().getJoinsList()));
+
+        // The third vote of the first attempt still counts, and so do three of the second
+        assertTrue(o.getFirst().add(third));
+        o.getFirst().finalizeViewChange();
+        assertEquals(9, o.getFirst().getContext().size());
+        for (var v : List.of(o.get(1), o.get(3))) {
+            votes.forEach(v::add);
+            v.finalizeViewChange();
+        }
+        assertEquals(9, onlyView(o));
+    }
+
+    /** Two votes of the first attempt and one of the second, all for the same view, are no majority of either */
+    @Test
+    public void votesOfTwoAttemptsAreNotCountedTogether() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var one = joinOf(member(), views.getFirst()).getNote();
+        var two = joinOf(member(), views.getFirst()).getNote();
+        o.subList(0, 2).forEach(v -> assertTrue(v.addJoin(one)));
+        o.subList(2, 4).forEach(v -> assertTrue(v.addJoin(two)));
+        o.forEach(this::vote);
+        var other = views.stream().filter(v -> !o.contains(v)).findFirst().orElseThrow();
+        observe(other, o.get(0), o.get(1), o.get(3));
+
+        var third = o.get(2);
+        var first = vote(third);
+        observe(third, o.get(0), o.get(1), o.get(3));
+        third.finalizeViewChange();
+        var again = signed(third, first.getChange()
+                                       .toBuilder()
+                                       .clearJoins()
+                                       .addAllJoins(vote(o.getFirst()).getChange().getJoinsList())
+                                       .setAttempt(1)
+                                       .build());
+        assertTrue(other.add(again));
+        other.finalizeViewChange();
+        assertEquals(8, other.getContext().size());
+    }
+
+    /** Else one faulty observer could vote ahead of all others, in any number of attempts */
+    @Test
+    public void aVoteIsTakenOnlyAfterAMajorityOfTheAttemptBefore() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        split(views, o);
+        var view = o.getFirst();
+        var vote = vote(o.get(1)).getChange();
+        var next = signed(o.get(1), vote.toBuilder().setAttempt(1).build());
+        assertFalse(view.add(signed(o.get(1), vote.toBuilder().setAttempt(-1).build())));
+        assertFalse(view.add(signed(o.get(1), vote.toBuilder().setAttempt(Integer.MAX_VALUE).build())));
+        assertFalse(view.add(next));
+        observe(view, o.get(1), o.get(3));
+        assertTrue(view.add(next));
+        assertFalse(view.add(signed(o.get(1), vote.toBuilder().setAttempt(3).build())));
+
+        var other = vote(o.get(3)).getChange().toBuilder().setObserver(vote.getObserver()).build();
+        assertFalse(view.add(signed(o.get(1), other)), "a second vote in one attempt");
+    }
+
+    /** The votes, and the join, may come long after the first of them */
+    @Test
+    public void aMemberThatGetsTheVotesOneByOneInstallsTheView() {
+        for (var withJoin : List.of(true, false)) {
+            var views = formed(8, 0.1);
+            var observers = observers(views);
+            var other = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+            var join = joinOf(member(), views.getFirst()).getNote();
+            var informed = views.stream().filter(v -> v != other).toList();
+            informed.forEach(v -> assertTrue(v.addJoin(join)));
+            var votes = observers.stream().map(this::vote).toList();
+            other.scheduleViewChange();
+            for (var vote : votes) {
+                other.add(vote); // the last one is too late
+                for (int i = 0; i < 300; i++) {
+                    other.tick();
+                }
+                if (withJoin) {
+                    other.addJoin(join);
+                }
+            }
+            assertEquals(9, other.getContext().size(), "with the join: " + withJoin);
+        }
+    }
+
+    /** It may be of a note that the member has replaced, and then nobody else has it, nor does the member answer it */
+    @Test
+    public void anAccusationOfAMemberWithoutANoteIsNotTaken() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var late = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var joiner = member();
+        var join = joinOf(joiner, views.getFirst()).getNote();
+        views.stream().filter(v -> v != late).forEach(v -> assertTrue(v.addJoin(join)));
+        views.stream().filter(v -> v != late).forEach(this::vote);
+        deliver(observers, views);
+        views.forEach(View::finalizeViewChange);
+        assertEquals(9, onlyView(views));
+
+        var accused = late.getContext().getMember(joiner.getId());
+        assertNull(accused.getNote());
+        assertTrue(late.exchange(accused, 0).isDone(), "connects to a member of which it does not know where it is");
+        var tried = 0;
+        for (int ring = 0; ring < late.getContext().getRingCount(); ring++) {
+            var id = late.getContext().predecessor(ring, accused, _ -> true).getId();
+            var accuser = views.stream().filter(v -> v.getNode().getId().equals(id)).findFirst().orElseThrow();
+            var target = accuser.getContext().getMember(joiner.getId());
+            if (accuser == late || target.isDisabled(ring)) {
+                continue;
+            }
+            assertFalse(late.add(accuser.getNode().accuse(target, ring)));
+            tried++;
+        }
+        assertTrue(tried > 0);
+        assertFalse(accused.isAccused());
+        assertFalse(late.awaitsRebuttal(accused));
+    }
+
     /** An observer that is silent does not keep the others from another vote */
     @Test
     public void aMemberDoesNotWaitForever() {
@@ -349,6 +486,24 @@ public class ViewAgreementTest {
             vote = voteOf(view);
         }
         return vote;
+    }
+
+    /** The vote of the member in the attempt after this one, when it has waited long enough for the votes that are missing */
+    private SignedViewChange voteAgain(View view) {
+        var before = vote(view);
+        for (int i = 0; i < 20_000 && voteOf(view).equals(before); i++) {
+            view.tick();
+        }
+        var next = voteOf(view);
+        assertEquals(before.getChange().getAttempt() + 1, next.getChange().getAttempt());
+        return next;
+    }
+
+    private static SignedViewChange signed(View voter, ViewChange change) {
+        return SignedViewChange.newBuilder()
+                               .setChange(change)
+                               .setSignature(voter.getNode().sign(change.toByteString()).toSig())
+                               .build();
     }
 
     private static SignedViewChange voteOf(View view) {

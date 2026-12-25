@@ -291,7 +291,6 @@ public class SignatureAdmissionTest {
         start();
         var unknown = DigestAlgorithm.DEFAULT.digest("a member").toDigeste().toBuilder().setType(99);
         view.initiate(observed(ViewChange.newBuilder().addJoins(unknown)));
-        assertTrue(view.hasOngoingViewChange());
 
         view.removeTimer("Scheduled View Change"); // the one from the start
         view.finalizeViewChange();
@@ -323,7 +322,7 @@ public class SignatureAdmissionTest {
         var node = members.getFirst();
         var observation = change.setObserver(node.getId().toDigeste())
                                 .setCurrent(view.currentView().toDigeste())
-                                .setAttempt(1000)
+                                .setAttempt(0)
                                 .build();
         return SignedViewChange.newBuilder()
                                .setChange(observation)
