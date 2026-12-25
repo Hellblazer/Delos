@@ -58,14 +58,14 @@ public class UniKERLDirect extends UniKERL {
                   .sorted()
                   .forEach(prefix -> lock(context, prefix));
             events.forEach(event -> states.add(append(context, event)));
-            attachments.forEach(attach -> append(context, attach));
+            attachments.forEach(attach -> append(context, this, attach));
         });
         return states;
     }
 
     @Override
     public Void appendValidations(EventCoordinates coordinates, Map<EventCoordinates, JohnHancock> validations) {
-        dsl.transaction(ctx -> appendValidations(DSL.using(ctx), coordinates, validations));
+        dsl.transaction(ctx -> appendValidations(DSL.using(ctx), this, coordinates, validations));
         return null;
     }
 

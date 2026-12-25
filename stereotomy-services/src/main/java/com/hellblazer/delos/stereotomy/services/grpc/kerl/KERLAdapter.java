@@ -50,7 +50,7 @@ public class KERLAdapter implements KERL.AppendKERL {
     @Override
     public KeyState append(KeyEvent event) {
         List<KeyState_> appended = kerl.append(Collections.singletonList(event.toKeyEvent_()));
-        if (appended.isEmpty()) {
+        if (appended == null || appended.isEmpty()) {
             return null;
         }
         return stateOf(appended.getFirst());
@@ -62,12 +62,15 @@ public class KERLAdapter implements KERL.AppendKERL {
         return null;
     }
 
+    /**
+     * @return the state after each event, where null stands for one that was not appended
+     */
     @Override
     public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
         var l = kerl.append(events.stream().map(d -> d.toKeyEvent_()).toList(),
                             attachments.stream().map(ae -> ae.toEvent_()).toList());
         return l == null ? Collections.emptyList()
-                         : l.stream().map(ks -> new KeyStateImpl(ks)).map(ks -> (KeyState) ks).toList();
+                         : l.stream().map(KERLAdapter::stateOf).toList();
     }
 
     @Override

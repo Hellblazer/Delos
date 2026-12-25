@@ -211,7 +211,7 @@ public class ProtobufEventFactory implements EventFactory {
     }
 
     @Override
-    public AttachmentEvent attachment(EstablishmentEvent event, Attachment attachment) {
+    public AttachmentEvent attachment(KeyEvent event, Attachment attachment) {
         var builder = com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent.newBuilder();
         builder.setAttachment(attachment.toAttachemente()).setCoordinates(event.getCoordinates().toEventCoords());
         return new AttachmentEventImpl(builder.build());

@@ -452,9 +452,6 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             log.debug("Operation rejected - DHT stopped: {} on: {}", "append(List<KeyEvent_>, List<AttachmentEvent>)", member.getId());
             return Collections.emptyList();
         }
-        if (events.isEmpty()) {
-            return Collections.emptyList();
-        }
         List<KeyState_> states = new ArrayList<>();
         events.stream().map(this::append).forEach(states::add);
 
@@ -1346,16 +1343,16 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
     }
 
-    private void updateLocationHash(Identifier identifier) {
-        try (var connection = connectionPool.getConnection()) {
-            var dsl = DSL.using(connection, SQLDialect.H2);
-            updateLocationHash(identifier, kerl.getDigestAlgorithm(), dsl);
-        } catch (SQLException e) {
-            log.error("Cannot update location hash for: {} on: {}", identifier, member.getId());
-            throw new IllegalStateException(
-            "Cannot update location hash S for: %s on: %s".formatted(identifier, member.getId()));
+    /**
+     * On the connection that the event was written with: waiting for another one while holding that would let as many
+     * appends as the pool has connections stop each other
+     */
+    private void updateLocationHash(Identifier identifier, ClosableKERL k) {
+        try {
+            updateLocationHash(identifier, k.getDigestAlgorithm(), DSL.using(k.connection(), SQLDialect.H2));
         } catch (DataAccessException e) {
-            log.trace("Duplicate location hash for: {} on: {}", identifier, member.getId());
+            // the event is stored, and its next append tries again
+            log.error("Cannot update location hash for: {} on: {}", identifier, member.getId(), e);
         }
     }
 
@@ -1366,7 +1363,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             public KeyState append(KeyEvent event) {
                 KeyState ks = super.append(event);
                 if (ks != null) {
-                    updateLocationHash(ks.getCoordinates().getIdentifier());
+                    updateLocationHash(ks.getCoordinates().getIdentifier(), k);
                 }
                 return ks;
             }
@@ -1375,7 +1372,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             public List<KeyState> append(KeyEvent... events) {
                 List<KeyState> lks = super.append(events);
                 if (!lks.isEmpty()) {
-                    updateLocationHash(lks.getFirst().getCoordinates().getIdentifier());
+                    updateLocationHash(lks.getFirst().getCoordinates().getIdentifier(), k);
                 }
                 return lks;
             }
@@ -1385,7 +1382,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                          List<com.hellblazer.delos.stereotomy.event.AttachmentEvent> attachments) {
                 List<KeyState> lks = super.append(events, attachments);
                 if (!lks.isEmpty()) {
-                    updateLocationHash(lks.getFirst().getCoordinates().getIdentifier());
+                    updateLocationHash(lks.getFirst().getCoordinates().getIdentifier(), k);
                 }
                 return lks;
             }

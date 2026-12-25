@@ -83,6 +83,9 @@ public class StereotomyImpl implements Stereotomy {
     public ControlledIdentifier<SelfAddressingIdentifier> commit(DelegatedInceptionEvent delegation,
                                                                  AttachmentEvent commitment) {
         List<KeyState> ks = kerl.append(Collections.singletonList(delegation), Collections.singletonList(commitment));
+        if (ks == null || ks.isEmpty() || ks.getFirst() == null) {
+            throw new IllegalStateException("Unable to append event: " + delegation.getCoordinates());
+        }
         var cid = new ControlledIdentifierImpl<SelfAddressingIdentifier>(ks.getFirst());
         log.info("New delegated identifier: {} coordinates: {}", cid.getIdentifier(), cid.getCoordinates());
         return cid;
@@ -315,7 +318,7 @@ public class StereotomyImpl implements Stereotomy {
         EventSeal.construct(interaction.getIdentifier(), interaction.hash(kerl.getDigestAlgorithm()),
                             interaction.getSequenceNumber().longValue())));
         var sealed = kerl.append(Collections.singletonList(interaction), Collections.singletonList(attachment));
-        if (sealed != null && !sealed.isEmpty()) {
+        if (sealed != null && !sealed.isEmpty() && sealed.getFirst() != null) {
             delegator.setState(sealed.getFirst());
         }
         var delegatedState = kerl.append(event);

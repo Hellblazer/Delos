@@ -48,7 +48,7 @@ public class Publisher implements ProtoEventObserver {
 
     @Override
     public void publish(KERL_ kerl_, List<Validations> validations) {
-        var valids = validations.stream().map(v -> kerl.appendValidations(v)).toList();
+        validations.forEach(v -> kerl.appendValidations(v));
         kerl.append(kerl_);
     }
 
@@ -60,6 +60,7 @@ public class Publisher implements ProtoEventObserver {
     @Override
     public void publishEvents(List<KeyEvent_> events, List<Validations> validations) {
         validations.forEach(v -> kerl.appendValidations(v));
+        kerl.append(events);
     }
 
     public void start() {

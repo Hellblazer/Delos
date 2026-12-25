@@ -15,10 +15,11 @@ import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
-import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
+import com.hellblazer.delos.stereotomy.processing.ReceivedSignatures;
 import org.joou.ULong;
 
 import java.util.*;
@@ -139,7 +140,19 @@ public class MemKERL implements KERL.AppendKERL {
 
     @Override
     public Void appendValidations(EventCoordinates coordinates, Map<EventCoordinates, JohnHancock> v) {
-        validations.put(coordinates, v);
+        var lock = lockFor(coordinates.getIdentifier());
+        lock.lock();
+        try {
+            var combined = new HashMap<>(getValidations(coordinates));
+            v.forEach((validator, signature) -> combined.put(validator, ReceivedSignatures.validation(this, coordinates,
+                                                                                                      validator,
+                                                                                                      combined.get(
+                                                                                                      validator),
+                                                                                                      signature)));
+            validations.put(coordinates, Collections.unmodifiableMap(combined));
+        } finally {
+            lock.unlock();
+        }
         return null;
     }
 
@@ -188,7 +201,7 @@ public class MemKERL implements KERL.AppendKERL {
 
     @Override
     public Map<EventCoordinates, JohnHancock> getValidations(EventCoordinates coordinates) {
-        return validations.computeIfAbsent(coordinates, k -> Collections.emptyMap());
+        return validations.getOrDefault(coordinates, Collections.emptyMap());
     }
 
     private void append(KeyEvent event, KeyState newState) {
@@ -206,31 +219,27 @@ public class MemKERL implements KERL.AppendKERL {
     }
 
     private void appendAttachments(EventCoordinates coordinates, Attachment attachment) {
-        var key = coordinateOrdering(coordinates);
-        var previous = receipts.get(key);
-        receipts.put(key, combine(attachment, previous));
+        var lock = lockFor(coordinates.getIdentifier());
+        lock.lock();
+        try {
+            var key = coordinateOrdering(coordinates);
+            receipts.put(key, combine(coordinates, attachment, receipts.getOrDefault(key, Attachment.EMPTY)));
+        } finally {
+            lock.unlock();
+        }
     }
 
-    private Attachment combine(Attachment attachment, Attachment previous) {
-        if (previous == null) {
-            return attachment;
-        }
-        List<Seal> seals = new ArrayList<>(previous.seals());
+    private Attachment combine(EventCoordinates coordinates, Attachment attachment, Attachment previous) {
+        var seals = new LinkedHashSet<>(previous.seals());
         seals.addAll(attachment.seals());
-        Map<Integer, JohnHancock> endorsements = new HashMap<>(previous.endorsements());
-        endorsements.putAll(attachment.endorsements());
-
-        return new Attachment() {
-
-            @Override
-            public Map<Integer, JohnHancock> endorsements() {
-                return endorsements;
-            }
-
-            @Override
-            public List<Seal> seals() {
-                return seals;
-            }
-        };
+        var endorsements = new HashMap<>(previous.endorsements());
+        attachment.endorsements()
+                  .forEach((witness, signature) -> endorsements.put(witness,
+                                                                    ReceivedSignatures.endorsement(this, coordinates,
+                                                                                                   witness,
+                                                                                                   endorsements.get(
+                                                                                                   witness),
+                                                                                                   signature)));
+        return new AttachmentImpl(List.copyOf(seals), endorsements);
     }
 }
