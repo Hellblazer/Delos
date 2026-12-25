@@ -37,6 +37,8 @@ import com.hellblazer.delos.choam.support.*;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.HexBloom;
+import com.hellblazer.delos.choam.support.CheckpointAssemblerTest;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
@@ -409,6 +411,37 @@ public class JoinFromCheckpointTest {
         anchor.getBlockBuilder().getHeaderBuilder().setPrevious(MALFORMED);
         joinWith(List.of(new HashedCertifiedBlock(ALGO, anchor.build()), block(LAST)));
         assertReplayedFrom(LATEST);
+    }
+
+    /** One member sends each segment under the index of another */
+    @Test
+    public void joinsWhenAMemberSwapsTheSegments() {
+        voters.get(committee.getFirst()).sent = s -> {
+            var swapped = CheckpointSegments.newBuilder();
+            for (int i = 0; i < s.getSegmentsCount(); i++) {
+                swapped.addSegments(s.getSegments(i)
+                                     .toBuilder()
+                                     .setIndex(s.getSegments((i + 1) % s.getSegmentsCount()).getIndex()));
+            }
+            return swapped.build();
+        };
+        joinAt(LATEST);
+        assertReplayedFrom(LATEST);
+    }
+
+    /** One member sends segments of its own making, that the crown of the checkpoint does not tell from the genuine ones */
+    @Test
+    public void joinsWhenAMemberMakesUpSegments() {
+        var crown = HexBloom.from(block(LATEST).block.getCheckpoint().getCrown());
+        var made = CheckpointSegments.newBuilder().addSegments(CheckpointAssemblerTest.madeUp(0, crown)).build();
+        var sent = new AtomicInteger();
+        voters.get(committee.getFirst()).sent = _ -> {
+            sent.incrementAndGet();
+            return made;
+        };
+        joinAt(LATEST);
+        assertReplayedFrom(LATEST);
+        assertTrue(sent.get() > 0);
     }
 
     /** The joiner samples some of the members, so the forger is the first it asks */
@@ -1677,6 +1710,7 @@ public class JoinFromCheckpointTest {
         private       UnaryOperator<Initial> forgery     = i -> i;
         private       UnaryOperator<Blocks>  anchorChain = b -> b;
         private       UnaryOperator<Blocks>  viewChain   = b -> b;
+        private       UnaryOperator<CheckpointSegments> sent = s -> s;
         private       CheckpointManagerImpl  segments    = checkpoints;
         private       CountDownLatch         withhold    = new CountDownLatch(0);
         private volatile boolean             asked;
@@ -1748,10 +1782,10 @@ public class JoinFromCheckpointTest {
             if (state == null) {
                 return CheckpointSegments.getDefaultInstance();
             }
-            return CheckpointSegments.newBuilder()
-                                     .addAllSegments(state.fetchSegments(
-                                     BloomFilter.from(request.getCheckpointSegments()), 10))
-                                     .build();
+            return sent.apply(CheckpointSegments.newBuilder()
+                                                .addAllSegments(state.fetchSegments(
+                                                BloomFilter.from(request.getCheckpointSegments()), 10))
+                                                .build());
         }
 
         @Override

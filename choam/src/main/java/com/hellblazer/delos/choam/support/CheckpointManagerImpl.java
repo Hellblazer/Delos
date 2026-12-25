@@ -288,7 +288,7 @@ public class CheckpointManagerImpl implements CheckpointManager {
         // the state file is this method's to remove, whether or not the checkpoint is stored
         try {
             var cp = checkpoint.get();
-            Checkpoint chkpt = buildCheckpoint(params.digestAlgorithm(), state, params.checkpointSegmentSize(), cp.hash,
+            Checkpoint chkpt = BlockBuilders.checkpoint(params.digestAlgorithm(), state, params.checkpointSegmentSize(), cp.hash,
                                                params.crowns(), params.member().getId());
             if (chkpt == null) {
                 return null;
@@ -309,58 +309,5 @@ public class CheckpointManagerImpl implements CheckpointManager {
             log.warn("Failed to delete checkpoint state file: {} on: {}", state.getAbsolutePath(),
                      params.member().getId());
         }
-    }
-
-    /**
-     * Creates a checkpoint protobuf from a state file.
-     * <p>
-     * This method segments the state file, computes a HexBloom crown for validation,
-     * and returns the checkpoint metadata.
-     *
-     * @param algo        the digest algorithm
-     * @param state       the state file to checkpoint
-     * @param segmentSize the size of each checkpoint segment
-     * @param initial     the initial digest for the HexBloom
-     * @param crowns      the number of crowns in the HexBloom
-     * @param id          the member ID (for logging)
-     * @return the checkpoint protobuf, or null if creation fails
-     */
-    private static Checkpoint buildCheckpoint(DigestAlgorithm algo, File state, int segmentSize, Digest initial,
-                                              int crowns, Digest id) {
-        assert segmentSize > 0 : "segment size must be > 0 : " + segmentSize;
-        long length = 0;
-        if (state != null) {
-            length = state.length();
-        }
-        int count = (int) (length / segmentSize);
-        if (length != 0 && (long) count * segmentSize < length) {
-            count++;
-        }
-        var accumulator = new HexBloom.HexAccumulator(count, crowns, initial);
-        Checkpoint.Builder builder = Checkpoint.newBuilder()
-                                                .setCount(count)
-                                                .setByteSize(length)
-                                                .setSegmentSize(segmentSize);
-
-        if (state != null) {
-            byte[] buff = new byte[segmentSize];
-            try (FileInputStream fis = new FileInputStream(state)) {
-                for (int read = fis.read(buff); read > 0; read = fis.read(buff)) {
-                    ByteString segment = ByteString.copyFrom(buff, 0, read);
-                    accumulator.add(algo.digest(segment));
-                }
-            } catch (IOException e) {
-                log.error("Invalid checkpoint!", e);
-                return null;
-            }
-        }
-        var crown = accumulator.build();
-        log.info("Checkpoint length: {} segment size: {} count: {} crown: {} initial: {} on: {}", length, segmentSize,
-                 builder.getCount(), crown.compactWrapped(), initial, id);
-        var cp = builder.setCrown(crown.toHexBloome()).build();
-
-        var deserialized = HexBloom.from(cp.getCrown());
-        log.info("Deserialized checkpoint crown: {} initial: {} on: {}", deserialized.compactWrapped(), initial, id);
-        return cp;
     }
 }

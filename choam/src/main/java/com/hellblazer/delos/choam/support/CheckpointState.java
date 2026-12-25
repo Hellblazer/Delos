@@ -7,16 +7,19 @@
 package com.hellblazer.delos.choam.support;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.UnsafeByteOperations;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.choam.proto.Checkpoint;
 import com.hellblazer.delos.choam.proto.Slice;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.utils.Utils;
 import org.h2.mvstore.MVMap;
 import org.slf4j.LoggerFactory;
 
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
@@ -33,6 +36,14 @@ public class CheckpointState {
     public CheckpointState(Checkpoint checkpoint, MVMap<Integer, byte[]> stored) {
         this.checkpoint = checkpoint;
         this.state = stored;
+    }
+
+    /**
+     * The hash of a segment in the crown of its checkpoint. It covers the index: the crown does not depend on the order in
+     * which hashes are added, and so would not tell segments that were put in the place of one another.
+     */
+    public static Digest hashOf(DigestAlgorithm algorithm, int index, ByteString segment) {
+        return algorithm.digest(ByteString.copyFrom(ByteBuffer.allocate(Integer.BYTES).putInt(index).flip()), segment);
     }
 
     public void assemble(File file) throws IOException {
@@ -86,8 +97,7 @@ public class CheckpointState {
         var algorithm = crowns.get(0).getAlgorithm();
         var accumulator = new HexBloom.Accumulator(diadem.getCardinality(), crowns.size(), initial);
         state.keyIterator(0).forEachRemaining(i -> {
-            byte[] buf = state.get(i);
-            accumulator.add(algorithm.digest(buf));
+            accumulator.add(hashOf(algorithm, i, UnsafeByteOperations.unsafeWrap(state.get(i))));
         });
         var candidates = accumulator.wrappedCrowns();
         for (int i = 0; i < crowns.size(); i++) {

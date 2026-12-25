@@ -277,7 +277,8 @@ public class Bootstrapper {
             }
             CheckpointAssembler assembler = new CheckpointAssembler(committee, params.gossipDuration(),
                                                                     checkpoint.height(),
-                                                                    checkpoint.block.getCheckpoint(), params.member(),
+                                                                    checkpoint.block.getCheckpoint(), Digest.from(
+            checkpoint.block.getHeader().getLastCheckpointHash()), params.member(),
                                                                     store, comms, params.context(),
                                                                     params.combine().falsePositiveRate(),
                                                                     params.digestAlgorithm());
