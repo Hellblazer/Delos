@@ -423,36 +423,68 @@ abstract public class AbstractOracle implements Oracle {
             return; // Does not exist
         }
 
-        // The ids of subjects, relations and objects overlap, so everything here is limited to the edges of the type
-        context.update(EDGE)
-               .set(EDGE.MARK, true)
-               .where(EDGE.ID.in(context.select(EDGE.ID)
-                                        .from(EDGE)
-                                        .join(context.select(EDGE.PARENT, DSL.val(child).as(EDGE.CHILD))
-                                                     .from(EDGE)
-                                                     .where(EDGE.CHILD.eq(parent))
-                                                     .and(EDGE.TYPE.eq(type))
-                                                     .union(
-                                                     context.select(DSL.val(parent), EDGE.CHILD.as(EDGE.CHILD))
-                                                            .from(EDGE)
-                                                            .where(EDGE.PARENT.eq(child))
-                                                            .and(EDGE.TYPE.eq(type)))
+        // The pairs that may have been joined by way of the removed mapping
+        var suspects = context.select(EDGE.PARENT, DSL.val(child).as(EDGE.CHILD))
+                              .from(EDGE)
+                              .where(EDGE.CHILD.eq(parent))
+                              .and(EDGE.TYPE.eq(type))
+                              .union(context.select(DSL.val(parent), EDGE.CHILD.as(EDGE.CHILD))
+                                            .from(EDGE)
+                                            .where(EDGE.PARENT.eq(child))
+                                            .and(EDGE.TYPE.eq(type)))
+                              .union(context.select(A.PARENT, B.CHILD)
+                                            .from(A)
+                                            .crossJoin(B)
+                                            .where(A.CHILD.eq(parent))
+                                            .and(B.PARENT.eq(child))
+                                            .and(A.TYPE.eq(type))
+                                            .and(B.TYPE.eq(type)))
+                              .asTable(suspect);
+        if (mark(context, type, suspects) > 0) {
+            rederive(context, type);
+        }
+    }
 
-                                                     .union(context.select(A.PARENT, B.CHILD)
-                                                                   .from(A)
-                                                                   .crossJoin(B)
-                                                                   .where(A.CHILD.eq(parent))
-                                                                   .and(B.PARENT.eq(child))
-                                                                   .and(A.TYPE.eq(type))
-                                                                   .and(B.TYPE.eq(type)))
-                                                     .asTable(suspect))
-                                        .on(sParent.eq(EDGE.PARENT))
-                                        .and(sChild.eq(EDGE.CHILD)))
-                             .and(EDGE.TYPE.eq(type))
-                             .and(EDGE.TRANSITIVE.isTrue()))
+    /**
+     * Remove every mapping of a node, and what was derived through it
+     */
+    static void deleteNode(DSLContext context, String type, Long node) {
+        // There are no cycles, so only the pairs with one end above the node and the other below can go through it
+        var through = context.select(A.PARENT, B.CHILD)
+                             .from(A)
+                             .crossJoin(B)
+                             .where(A.CHILD.eq(node))
+                             .and(B.PARENT.eq(node))
+                             .and(A.TYPE.eq(type))
+                             .and(B.TYPE.eq(type))
+                             .asTable(suspect);
+        var marked = mark(context, type, through);
+        context.deleteFrom(EDGE)
+               .where(EDGE.TYPE.eq(type))
+               .and(EDGE.PARENT.eq(node).or(EDGE.CHILD.eq(node)))
                .execute();
+        if (marked > 0) {
+            rederive(context, type);
+        }
+    }
 
-        // Keep what the unmarked edges still give by two or three steps
+    // Mark the derived edges that join the pairs of the suspects. The ids of subjects, relations and objects overlap, so
+    // this and rederive are limited to the edges of the type
+    private static int mark(DSLContext context, String type, Table<?> suspects) {
+        return context.update(EDGE)
+                      .set(EDGE.MARK, true)
+                      .where(EDGE.ID.in(context.select(EDGE.ID)
+                                               .from(EDGE)
+                                               .join(suspects)
+                                               .on(sParent.eq(EDGE.PARENT))
+                                               .and(sChild.eq(EDGE.CHILD)))
+                                    .and(EDGE.TYPE.eq(type))
+                                    .and(EDGE.TRANSITIVE.isTrue()))
+                      .execute();
+    }
+
+    // Keep the marked edges that the unmarked ones still give by two or three steps, and delete the rest
+    private static void rederive(DSLContext context, String type) {
         var rows = context.select(EDGE.PARENT, EDGE.CHILD)
                           .from(EDGE)
                           .where(EDGE.MARK.isFalse())

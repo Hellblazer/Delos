@@ -14,9 +14,9 @@ import org.jooq.impl.DSL;
 import java.sql.Connection;
 import java.sql.SQLException;
 
-import static com.hellblazer.delos.delphinius.schema.tables.Edge.EDGE;
-
 /**
+ * Removes the mappings of a deleted subject, relation or object, however its row is deleted, also by a cascade
+ *
  * @author hal.hildebrand
  */
 public class DomainMaintenance implements Trigger {
@@ -25,11 +25,8 @@ public class DomainMaintenance implements Trigger {
 
     @Override
     public void fire(Connection conn, Object[] oldRow, Object[] newRow) throws SQLException {
-        var dsl = DSL.using(conn, SQLDialect.H2);
-        dsl.deleteFrom(EDGE)
-           .where(EDGE.TYPE.eq(type))
-           .and(EDGE.PARENT.eq((Long) oldRow[0]).or(EDGE.CHILD.eq((Long) oldRow[0])))
-           .execute();
+        // The row is gone already, but its edges are not: EDGE has no foreign key to it
+        AbstractOracle.deleteNode(DSL.using(conn, SQLDialect.H2), type, (Long) oldRow[0]);
     }
 
     @Override
