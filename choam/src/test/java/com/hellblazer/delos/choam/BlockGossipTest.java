@@ -136,7 +136,7 @@ public class BlockGossipTest {
     }
 
     private static MessageBuffer buffer(List<ByteString> delivered) {
-        return new MessageBuffer(100, 0.0000125, 100, 1024 * 1024, 10, CHOAM.gossipAdapter(ALGO), null,
+        return new MessageBuffer(100, 0.0000125, 100, 1024 * 1024, () -> 10, CHOAM.gossipAdapter(ALGO), null,
                                  ALGO.getOrigin(), ALGO.getOrigin(),
                                  msgs -> msgs.forEach(m -> delivered.add(m.content())));
     }

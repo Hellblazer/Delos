@@ -797,7 +797,7 @@ public class JoinFromCheckpointTest {
     private int roundsHeld(HashedCertifiedBlock block) {
         var member = members.getFirst();
         var gossip = params.build(runtime(member).build()).combine();
-        var buffer = new MessageBuffer(10, 0.125, 10, 1024 * 1024, gossip.getMaxAge(context),
+        var buffer = new MessageBuffer(10, 0.125, 10, 1024 * 1024, () -> gossip.getMaxAge(context),
                                        BoundedEpidemicGossip.defaultMessageAdapter(context, ALGO), null,
                                        member.getId(), context.getId(), _ -> {
         });

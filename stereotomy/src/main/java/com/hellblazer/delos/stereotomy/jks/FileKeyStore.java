@@ -10,9 +10,12 @@ import com.hellblazer.delos.stereotomy.KeyCoordinates;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.KeyPair;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
@@ -61,8 +64,23 @@ public class FileKeyStore extends JksKeyStore {
     }
 
     private void save() {
-        try (var fos = new FileOutputStream(file)) {
-            keyStore.store(fos, passwordProvider.get());
+        // written beside the file and put in its place, so that there is a whole one whenever this stops
+        final var target = file.getAbsoluteFile().toPath();
+        try {
+            // only the owner can read what this makes
+            final var written = Files.createTempFile(target.getParent(), target.getFileName().toString(), ".tmp");
+            try {
+                // a key store can close what it is stored to, which must be on the disk before that
+                final var keys = new ByteArrayOutputStream();
+                keyStore.store(keys, passwordProvider.get());
+                try (var fos = new FileOutputStream(written.toFile())) {
+                    keys.writeTo(fos);
+                    fos.getFD().sync();
+                }
+                Files.move(written, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(written);
+            }
         } catch (IOException | KeyStoreException | NoSuchAlgorithmException | CertificateException e) {
             log.error("Cannot store to: {}", file.getAbsolutePath(), e);
             throw new IllegalStateException(e);

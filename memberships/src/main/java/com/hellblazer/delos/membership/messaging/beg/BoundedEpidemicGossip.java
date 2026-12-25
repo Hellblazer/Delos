@@ -109,7 +109,7 @@ public class BoundedEpidemicGossip {
             params.falsePositiveRate,
             params.maxMessages,
             params.maxMessageSize,
-            params.getMaxAge(context),
+            () -> params.getMaxAge(context),
             adapter,
             metrics,
             member.getId(),

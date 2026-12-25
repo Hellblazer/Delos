@@ -133,7 +133,7 @@ public class FormerHashTest {
     }
 
     private static MessageBuffer buffer(MessageAdapter adapter, int size, double falsePositiveRate) {
-        return new MessageBuffer(size, falsePositiveRate, 100, 1024, 10, adapter, null, ID, ID, _ -> {
+        return new MessageBuffer(size, falsePositiveRate, 100, 1024, () -> 10, adapter, null, ID, ID, _ -> {
         });
     }
 

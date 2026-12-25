@@ -26,6 +26,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -57,7 +58,7 @@ public class MessageBuffer {
     private final double           falsePositiveRate;
     private final int              maxMessages;
     private final int              maxMessageSize;
-    private final int              maxAge;
+    private final IntSupplier      maxAge;
     private final int              highWaterMark;
     private final MessageAdapter   adapter;
     private final BegMetrics       metrics;
@@ -101,7 +102,7 @@ public class MessageBuffer {
      * @param falsePositiveRate bloom filter false positive rate
      * @param maxMessages      max messages per receive batch
      * @param maxMessageSize   max message size in bytes
-     * @param maxAge           max age before expiry (rounds)
+     * @param maxAge           max age before expiry (rounds), which grows with the members
      * @param adapter          message adapter for verification/hashing
      * @param metrics          metrics recorder (may be null)
      * @param memberId         local member ID for logging
@@ -109,7 +110,7 @@ public class MessageBuffer {
      * @param deliveryCallback callback to deliver verified messages
      */
     public MessageBuffer(int bufferSize, double falsePositiveRate, int maxMessages, int maxMessageSize,
-                         int maxAge, MessageAdapter adapter, BegMetrics metrics,
+                         IntSupplier maxAge, MessageAdapter adapter, BegMetrics metrics,
                          Digest memberId, Digest contextId, Consumer<List<Msg>> deliveryCallback) {
         this.bufferSize = bufferSize;
         this.falsePositiveRate = falsePositiveRate;
@@ -164,6 +165,7 @@ public class MessageBuffer {
             return;
         }
         log.trace("receiving: {} msgs on: {}", messages.size(), memberId);
+        final var maxAge = this.maxAge.getAsInt();
         // Log DoS protection filtering if active
         int inputSize = messages.size();
         if (inputSize > maxMessages) {
@@ -341,6 +343,7 @@ public class MessageBuffer {
     }
 
     public Iterable<? extends AgedMessage> reconcile(BloomFilter<Digest> biff, Digest from) {
+        final var maxAge = this.maxAge.getAsInt();
         // PriorityQueue sorts by age - no need to shuffle first (Delos-2ft7)
         var lacked = lackedBy(biff);
         PriorityQueue<State> mailBox = new PriorityQueue<>(
@@ -384,6 +387,7 @@ public class MessageBuffer {
             return;
         }
         try {
+            final var maxAge = this.maxAge.getAsInt();
             var trav = state.entrySet().iterator();
             int gcd = 0;
             while (trav.hasNext()) {
@@ -457,6 +461,7 @@ public class MessageBuffer {
     }
 
     private void purgeTheAged() {
+        final var maxAge = this.maxAge.getAsInt();
         // Direct iteration is O(n), vs O(n log n) for PriorityQueue (Delos-2ft7)
         var iterator = state.values().iterator();
         while (iterator.hasNext()) {
