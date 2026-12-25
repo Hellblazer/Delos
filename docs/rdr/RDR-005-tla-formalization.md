@@ -19,7 +19,7 @@ related_issues: [Delos-auj0, Delos-dw6r, Delos-d44, Delos-m0um, Delos-xl0d]
 
 #### Gap 1: A successful restart test covers only one schedule
 
-Suppose Alice restarts and fetches one block from Bob. Carol holds the next block but is still offline. If Alice stops asking, Carol can return to a healthy network and Alice can remain behind forever. Commit `307bdaf6` describes this failure. A test that waits longer cannot distinguish a very slow recovery from a state in which nobody will ask again.
+Suppose Alice restarts and fetches one block from Bob. Carol holds the next block but is still offline. Alice asks again and gets an empty response. If she stops asking then, Carol can return to a healthy network and Alice can remain behind forever. Commit `307bdaf6` describes this failure. A test that waits longer cannot distinguish a very slow recovery from a state in which nobody will ask again.
 
 #### Gap 2: Recovery must preserve promises across a crash
 
@@ -27,7 +27,7 @@ A validator can forget its in-memory state while peers retain its messages. A te
 
 ## Relationship to Prior RDRs
 
-This draft proposes a verification method. It changes no protocol or prior RDR. [ADR-0019](../adr/0019-restart-of-a-stopped-cluster.md) supplies candidate requirements. Its owner acceptance is still pending. The broader Fireflies work in Delos-d44 remains separate.
+This draft proposes a verification method. It changes no protocol or prior RDR. [ADR-0019](../adr/0019-restart-of-a-stopped-cluster.md) supplies candidate requirements. At the survey revision, ADR-0019 lists owner acceptance as pending. The broader Fireflies work in Delos-d44 remains separate.
 
 ## Context
 
@@ -44,6 +44,12 @@ TLA+ describes permitted state transitions. Its model checker, TLC, explores fin
 **Documented limits.** ADR-0019 records a sparsely replicated genesis (Delos-wwke), closed epochs beyond retention (Delos-3x6h), loss of too many logs and repeated SQL handler effects. Keep these outside unconditional progress claims.
 
 **Hypothesis.** For a recoverable log, external observations of a restarted member should be compatible with those of a slow member. First check agreement and progress separately. Full trace refinement remains open.
+
+### Key Discoveries
+
+- **✅ Verified** (source search, 005-research-1) — The historical rule stops on an empty round after advancement. The consumer does ask again after draining a batch. The repair keeps asking when the applied head matches the block it offered. *Source: [307bdaf6 and its parent 06834cf1](https://github.com/Hellblazer/Delos/commit/307bdaf6), MissedBlocks.next and nothingFound.*
+- **✅ Verified** (spike, 005-research-2) — TLC found a fair execution that fetches block 1, receives an empty response, then sees the holder of block 2 return. The old rule stays at 1 forever. Changing only Resume eliminates this violation in the bounded model. *Source: [pilot results and replay commands](../../formal/recovery/README.md).*
+- **✅ Verified** (spike, 005-research-3) — The repaired model reaches the empty-round path. Removing weak fairness of successful fetches permits indefinite starvation even after the holder returns. *Source: [state dump](../../formal/recovery/evidence/Repaired.states.txt) and [control trace](../../formal/recovery/evidence/Unfair.log.txt).*
 
 ## Proposed Solution
 
@@ -108,7 +114,7 @@ Reassess admission, binding convergence, authorization revocation, subdomain shu
 
 | Run | Conditions | Expected evidence |
 |---|---|---|
-| Historical control | Start at height zero, fetch height one, then let the only holder of height two return. Disable fetching after first success as described by `307bdaf6` | A fair infinite execution stuck at one, represented by a finite prefix and repeating cycle |
+| Historical control | Start at height zero, fetch height one, then let the only holder of height two return. Disable fetching on the next empty round after advancement as described by `307bdaf6` | A fair infinite execution stuck at one, represented by a finite prefix and repeating cycle |
 | Current rule | Same inputs, keep requesting until local consensus takes over. Prevent local certification in this fetch-only case | Every intact laggard reaches two |
 | Crash control | Allow send before sync, lose the tail and offer a different candidate on restart | A short DurableBeforeSend counterexample |
 | Committee restart | Delayed holder with (5, store), (4, store), (4, records). Also (5, no loss) with delay and (5, store), (4, records) without delay | Reach the Java test's stop state and check intact members and chain agreement |
@@ -116,7 +122,7 @@ Reassess admission, binding convergence, authorization revocation, subdomain shu
 
 ## Validation
 
-Require the old and repaired runs to differ only in the rule under test. Check that full stop, first fetch, late return, replay and exclusion are reachable in their respective configurations. Inspect deadlocks separately from intentional terminal states. Preserve the smallest counterexample and map its steps to Java actions. Report incomplete exploration, timeouts and unreachable antecedents as inconclusive. No model has run at draft time.
+Require the old and repaired runs to differ only in the rule under test. Check that full stop, first fetch, late return, replay and exclusion are reachable in their respective configurations. Inspect deadlocks separately from intentional terminal states. Preserve the smallest counterexample and map its steps to Java actions. Report incomplete exploration, timeouts and unreachable antecedents as inconclusive. The [minimal fetch model](../../formal/recovery/CrashRecovery.tla) starts immediately after restart. The crash, durability, full committee and handoff cases remain untested. The three roles abstract a storage distribution whose reachability in a real cluster remains open.
 
 ### Evidence retention
 
@@ -135,3 +141,5 @@ Before accepting the design, review the correspondence table, the fairness assum
 ## Revision History
 
 2026-12-25 — Initial draft based on the Delos survey at `0149f59e`. No acceptance or verification results recorded.
+
+2026-12-25 — Reproduced the historical fetch stall and checked the repaired rule and fairness control. Draft remains open.

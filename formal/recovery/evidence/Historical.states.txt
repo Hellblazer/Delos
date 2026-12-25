@@ -1,0 +1,56 @@
+State 1:
+/\ missing = 0
+/\ head = 0
+/\ lateUp = FALSE
+State 2:
+/\ missing = 0
+/\ head = 0
+/\ lateUp = TRUE
+State 3:
+/\ missing = 0
+/\ head = 1
+/\ lateUp = FALSE
+State 4:
+/\ missing = 0
+/\ head = 0
+/\ lateUp = FALSE
+State 5:
+/\ missing = 0
+/\ head = 1
+/\ lateUp = TRUE
+State 6:
+/\ missing = 0
+/\ head = 0
+/\ lateUp = TRUE
+State 7:
+/\ missing = 3
+/\ head = 1
+/\ lateUp = FALSE
+State 8:
+/\ missing = 0
+/\ head = 1
+/\ lateUp = FALSE
+State 9:
+/\ missing = 0
+/\ head = 2
+/\ lateUp = TRUE
+State 10:
+/\ missing = 0
+/\ head = 1
+/\ lateUp = TRUE
+State 11:
+/\ missing = 3
+/\ head = 1
+/\ lateUp = TRUE
+State 12:
+/\ missing = 3
+/\ head = 1
+/\ lateUp = FALSE
+State 13:
+/\ missing = 0
+/\ head = 2
+/\ lateUp = TRUE
+State 14:
+/\ missing = 3
+/\ head = 1
+/\ lateUp = TRUE

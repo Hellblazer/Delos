@@ -1,0 +1,47 @@
+# When does a restarted member stop fetching?
+
+[CrashRecovery.tla](CrashRecovery.tla) isolates one step of [RDR-005](../../docs/rdr/RDR-005-tla-formalization.md). A has just restarted at height 0. B can serve block 1. C has block 2 and starts later. The numbers are relative heights on one valid chain. No new consensus block, peer notification or independent request restarts the fetch loop.
+
+**Result.** A can remain behind even after C returns. The old code runs another round after applying block 1. If that round is empty, it notices that the head advanced and cancels retries. The repair keeps retrying when the head came from its own fetch.
+
+| Step | A's head | Old request marker | Repaired marker | C online |
+|---|---:|---|---|---|
+| Init | 0 | 0 | 0 | No |
+| Fetch | 1 | 0 | 0 | No |
+| Empty | 1 | Off | 1 | No |
+| Return | 1 | Off | 1 | Yes |
+| Thereafter | 1 forever or 2 respectively | Off | 1 after Fetch | Yes |
+
+The three changes before the stalled state are necessary in this model. Only Fetch advances the head, only Empty switches off requests, and Return must eventually occur. Empty requires C to be offline. If C returns earlier, both rules can succeed.
+
+## Java correspondence
+
+Compare [the parent](https://github.com/Hellblazer/Delos/blob/06834cf1/choam/src/main/java/com/hellblazer/delos/choam/support/MissedBlocks.java#L219-L234) with [the repair](https://github.com/Hellblazer/Delos/blob/307bdaf6/choam/src/main/java/com/hellblazer/delos/choam/support/MissedBlocks.java#L259-L287). The later survey baseline already includes the repair.
+
+* Init combines restart and the initial request. CHOAM changed from ask to [resume](https://github.com/Hellblazer/Delos/blob/307bdaf6/choam/src/main/java/com/hellblazer/delos/choam/CHOAM.java#L1174). The configuration flag represents that choice.
+* Fetch combines a successful round, MissedBlocks.next, application and the consumer draining a one-block batch. The next call starts another round. The marker tracks the height to get past. It can lag the applied head.
+* Empty represents nothingFound after advancement. Off (3, outside the height range) represents Java null. All advances in this slice are fetched, so the offered hash matches. Repeated empty rounds without progress leave the abstract state unchanged.
+* Return combines C's restart, discovery and ability to serve. Network delays and timer ticks can leave all variables unchanged. See [the regression test](https://github.com/Hellblazer/Delos/blob/307bdaf6/choam/src/test/java/com/hellblazer/delos/choam/support/MissedBlocksTest.java) named aResumedNodeAsksUntilABlockComesAnotherWay.
+
+CatchUp requires eventually reaching 2. Weak fairness of Return excludes permanent absence. Weak fairness of Fetch combines scheduling and successful service when a request stays enabled and a block is available. It imposes no obligation after cancellation. This assumes progress of the underlying transport. The model explores both early and late returns. It omits empty responses from an available holder, multiple-block batches, competing chains, consensus handoff and further crashes. Explicit unchanged steps allow waiting forever, so the result concerns temporal progress and says nothing about Java deadlock freedom.
+
+## Replay
+
+Use a JDK and set TLA_JAR to the absolute path of tla2tools.jar. From this directory run each command separately. The historical violation is expected.
+
+```sh
+java -Xmx256m -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC -workers 1 -seed 5 -fp 0 -dump Historical.states -config Historical.cfg CrashRecovery
+java -Xmx256m -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC -workers 1 -seed 5 -fp 0 -dump Repaired.states -config Repaired.cfg CrashRecovery
+```
+
+For the fairness control, copy the module and Repaired.cfg to a temporary directory. Remove only the final conjunct `/\ WF_vars(Fetch)` from Spec in that copy. Repeat the repaired command without the dump option.
+
+| 2026-12-25 run | Exit | Generated / distinct | CatchUp |
+|---|---:|---:|---|
+| [Historical](evidence/Historical.log.txt) | 13 | 15 / 7 | Violated after Return |
+| [Repaired](evidence/Repaired.log.txt) | 0 | 17 / 8 | Passed |
+| [Repaired without fetch fairness](evidence/Unfair.log.txt) | 13 | 17 / 8 | Violated by starvation |
+
+All three finished in under one second each as reported by TLC (00s), with empty queues. [Repaired states](evidence/Repaired.states.txt) 7, 11 and 14 show the retry path through the empty round to height 2. [Historical states](evidence/Historical.states.txt) include both success and the stall. Dumps include duplicates. The first [sandbox attempt](evidence/Sandbox.log.txt) exited 255 before exploration because Java RMI could not listen. The successful invocations used the same checker with listener access.
+
+TLC 2.16 cdddf55, JDK 25.0.3, jar SHA-256 `d532ba31aafe17afba1130f92410d9257454ff7393d1eb2fe032f0c07f352da5`. Logs omit process IDs, local paths and trailing whitespace. State dumps omit blank lines. Verify the archived inputs and outputs with `shasum -a 256 -c evidence/SHA256`. This experiment checks a bounded abstraction. It does not establish that a full cluster reaches the initial storage distribution.
