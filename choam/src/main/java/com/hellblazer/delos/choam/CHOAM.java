@@ -478,8 +478,25 @@ public class CHOAM implements ConsensusEngine {
         viewStateHolder.addPendingView(diadem, context);
     }
 
-    public void transitionsNextView() {
-        transitions.nextView();
+    /**
+     * Form the genesis with the founders of the present context instead. Nothing if none is being formed: a member that
+     * joins has a formation too, to check the genesis of the others with
+     */
+    public void formAnew(GenesisFormation formation) {
+        if (getCurrentState() != Mercantile.REGENERATING) {
+            return;
+        }
+        final GenesisFormation next;
+        try {
+            next = new GenesisFormation(this, log);
+        } catch (IllegalStateException e) {
+            log.warn("No genesis can be formed in this view, waiting for another on: {}", params.member().getId(), e);
+            return;
+        }
+        if (committeeState.compareAndSetCommittee(formation, next)) {
+            formation.complete();
+            next.regenerate();
+        }
     }
 
     public void acceptGenesis(HashedCertifiedBlock hb) {
@@ -699,8 +716,9 @@ public class CHOAM implements ConsensusEngine {
 
     @Override
     public void accept(HashedCertifiedBlock next) {
-        blockChainState.setHead(next);
-        store.put(next);
+        if (!extend(next)) {
+            return;
+        }
         final Committee c = committeeState.getCommittee();
         if (c == null) {
             log.error("No committee to accept block: {} hash: {} height: {} on: {}", next.block.getBodyCase(),
@@ -711,6 +729,23 @@ public class CHOAM implements ConsensusEngine {
         c.accept(next);
         log.info("Accepted block: {} hash: {} height: {} body: {} on: {}", next.block.getBodyCase(), next.hash,
                  next.height(), next.block.getBodyCase(), params.member().getId());
+    }
+
+    /**
+     * Store the block and make it the head, in that order. With a head that was not stored, its transactions would be
+     * skipped and those of the next block executed. A member that cannot store a block fails instead.
+     */
+    private boolean extend(HashedCertifiedBlock next) {
+        try {
+            store.put(next);
+        } catch (RuntimeException | Error e) {
+            log.error("Cannot store block: {} hash: {} height: {} on: {}", next.block.getBodyCase(), next.hash,
+                      next.height(), params.member().getId(), e);
+            transitions.fail();
+            return false;
+        }
+        blockChainState.setHead(next);
+        return true;
     }
 
     private void cancelBootstrap() {
@@ -812,8 +847,9 @@ public class CHOAM implements ConsensusEngine {
                 }
                 if (c.validate(next)) {
                     // Update blockchain state under lock
-                    blockChainState.setHead(next);
-                    store.put(next);
+                    if (!extend(next)) {
+                        return null;
+                    }
                     log.trace("Validated and accepted: {} hash: {} height: {} on: {}", next.block.getBodyCase(),
                               next.hash, next.height(), params.member().getId());
                     return next;

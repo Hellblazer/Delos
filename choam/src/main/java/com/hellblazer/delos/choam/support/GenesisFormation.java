@@ -26,6 +26,8 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 
 import java.util.OptionalInt;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Genesis formation committee for bootstrapping the CHOAM consensus
@@ -78,6 +80,10 @@ public class GenesisFormation implements Committee {
         }
     }
 
+    private static Set<Digest> idsOf(Context<Member> context) {
+        return context.getAllMembers().stream().map(Member::getId).collect(Collectors.toSet());
+    }
+
     @Override
     public void accept(HashedCertifiedBlock hb) {
         assert hb.height().equals(ULong.valueOf(0));
@@ -108,12 +114,18 @@ public class GenesisFormation implements Committee {
 
     @Override
     public void nextView(Digest diadem, Context<Member> pendingView) {
-        log.info("Cancelling formation, acquiring new view, size: {} on: {}", pendingView.size(),
-                 choam.params().member().getId());
         choam.params().context().setContext(pendingView);
         choam.addPendingView(diadem, pendingView);
-
-        choam.transitionsNextView();
+        var founders = idsOf(Committee.viewFor(choam.params().genesisViewId(), choam.params().context()));
+        if (founders.equals(idsOf(formation))) {
+            log.info("Going on with the formation in the new view, size: {} on: {}", pendingView.size(),
+                     choam.params().member().getId());
+            return;
+        }
+        // The other founders see the same new view, and form the genesis with the same others
+        log.info("The founders are now: {} forming anew in the new view, size: {} on: {}", founders,
+                 pendingView.size(), choam.params().member().getId());
+        choam.formAnew(this);
     }
 
     @Override

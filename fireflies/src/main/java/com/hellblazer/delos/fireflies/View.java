@@ -1472,6 +1472,9 @@ public class View {
             Collections.shuffle(validSuccessors);
             var underWay = new HashMap<Digest, List<CompletableFuture<Void>>>();
             for (var successor : validSuccessors) {
+                if (!started.get()) {
+                    return; // stopped during the pause
+                }
                 tick();
                 underWay.computeIfAbsent(successor.m().getId(), _ -> new ArrayList<>())
                         .add(exchange(successor.m(), successor.ring()));

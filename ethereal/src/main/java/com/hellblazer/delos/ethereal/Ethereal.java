@@ -78,6 +78,8 @@ public class Ethereal {
     };
     private volatile     IntConsumer                     beginsAction = epoch -> {
     };
+    private volatile     Consumer<List<ByteString>>      lostAction   = null;
+    private final        Map<Digest, Unit>               unordered    = new ConcurrentHashMap<>(); // own, with data
     private              boolean                         closed       = false; // guarded by epochs
     private volatile     List<Unit>                      restored; // while restoring, the units output so far
     private volatile     boolean                         restoring;
@@ -146,7 +148,10 @@ public class Ethereal {
         this.journal = journal;
         this.restoring = !journal.entries().isEmpty();
         this.order = new EpochOrder(conf.lastLevel(), conf.logLabel(),
-                                    round -> this.toPreblock.accept(round.getLast().epoch() >= completedAt, round),
+                                    round -> {
+                                        round.forEach(u -> unordered.remove(u.hash()));
+                                        this.toPreblock.accept(round.getLast().epoch() >= completedAt, round);
+                                    },
                                     this::halted, this::begins);
         this.consumer = consumer(label, conf.consumerThreadCount());
 
@@ -246,6 +251,15 @@ public class Ethereal {
     }
 
     /**
+     * Set what is given the data of this member's units that an epoch ended without: no member outputs those, ever. Told
+     * before the next epoch begins, in the sequence of the preblocks. Of units made after that, before the one after the
+     * next begins. Not told of units from before a restart. Set before {@link #start}.
+     */
+    public void whenLost(Consumer<List<ByteString>> action) {
+        lostAction = Objects.requireNonNull(action);
+    }
+
+    /**
      * Set what is told that this member cannot go on producing preblocks, because an epoch was closed before all of it
      * was ordered here, or because f+1 members are three or more epochs on and so no longer hold the epoch after this
      * member's (another, only two on, may still). It is
@@ -269,6 +283,22 @@ public class Ethereal {
     }
 
     private void begins(int epoch) {
+        final var action = lostAction;
+        if (action != null) {
+            final var lost = unordered.values()
+                                      .stream()
+                                      .filter(u -> u.epoch() < epoch)
+                                      .sorted(Comparator.comparing(Unit::epoch).thenComparing(Unit::height))
+                                      .toList();
+            lost.forEach(u -> unordered.remove(u.hash()));
+            if (!lost.isEmpty()) {
+                try {
+                    action.accept(lost.stream().map(Unit::data).toList());
+                } catch (RuntimeException e) {
+                    log.error("Error telling what was lost before epoch: {} on: {}", epoch, config.logLabel(), e);
+                }
+            }
+        }
         try {
             beginsAction.accept(epoch);
         } catch (RuntimeException e) {
@@ -501,6 +531,7 @@ public class Ethereal {
         journal.close();
         failed.clear();
         lastTiming.clear();
+        unordered.clear();
         log.trace("Ethereal stopped on: {}", config.logLabel());
     }
 
@@ -520,19 +551,23 @@ public class Ethereal {
                 return;
             }
 
-            // Synchronize timing round selection to prevent duplicate outputs
-            synchronized (timingLock) {
-                final var current = lastTU.get();
-                final var next = ext.chooseNextTimingUnits(current, handleTimingRounds);
-                lastTU.set(next);  // Simple set is safe within synchronized block
-            }
-
-            // Keep consumer execution outside synchronized block to maintain async behavior
-            final var before = restored;
-            if (before != null) {
-                before.add(u);
-            } else {
-                consume(u);
+            try {
+                // Synchronize timing round selection to prevent duplicate outputs
+                synchronized (timingLock) {
+                    final var current = lastTU.get();
+                    final var next = ext.chooseNextTimingUnits(current, handleTimingRounds);
+                    lastTU.set(next);  // Simple set is safe within synchronized block
+                }
+            } finally {
+                // Also when the consumer of the preblocks failed: the unit has been taken. A member that restores itself
+                // and does not know it for its own would make a second one in its place.
+                // Keep consumer execution outside synchronized block to maintain async behavior
+                final var before = restored;
+                if (before != null) {
+                    before.add(u);
+                } else {
+                    consume(u);
+                }
             }
         });
         final var adder = new Adder(epoch, dg, maxSerializedSize, config, failed, verifiers, blacklistStore, metrics,
@@ -580,6 +615,11 @@ public class Ethereal {
         }
         var ep = retrieveEpoch(unit);
         if (ep != null) {
+            // Before others can have it, and so before it can be output. From the last level on the data is this member's
+            // share of the end of the epoch
+            if (lostAction != null && !unit.dealing() && unit.level() < config.lastLevel() && !unit.data().isEmpty()) {
+                unordered.put(unit.hash(), unit);
+            }
             ep.adder().produce(unit);
             log.debug("Produced: {} {}", unit, config.logLabel());
             // A dealing says this member has left the epoch before. Until then it goes on making units of it, also after

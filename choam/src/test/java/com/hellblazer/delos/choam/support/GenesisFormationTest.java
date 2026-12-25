@@ -411,15 +411,25 @@ public class GenesisFormationTest {
         var formation = new GenesisFormation(choam, log);
 
         var newDiadem = digestAlgorithm.getOrigin().prefix(123);
-        var newPendingView = mock(Context.class);
-        when(newPendingView.size()).thenReturn(4);
+        var newPendingView = new StaticContext<Member>(digestAlgorithm.getOrigin(), 0.1,
+                                                       List.of(member, member2, member3, member4), 3);
 
         // Act
         formation.nextView(newDiadem, newPendingView);
 
         // Assert
         verify(choam).addPendingView(newDiadem, newPendingView);
-        verify(choam).transitionsNextView();
+        verify(choam, never()).formAnew(any()); // the founders are the same
+    }
+
+    @Test
+    public void aNewViewWithOtherFoundersFormsAnew() {
+        var formation = new GenesisFormation(choam, log);
+
+        formation.nextView(digestAlgorithm.getOrigin().prefix(123),
+                           new StaticContext<>(digestAlgorithm.getOrigin(), 0.1, List.of(member, member2, member3), 3));
+
+        verify(choam).formAnew(formation);
     }
 
     /**

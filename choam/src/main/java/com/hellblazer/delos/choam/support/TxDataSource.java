@@ -19,7 +19,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Collection;
+import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -55,6 +58,7 @@ public class TxDataSource implements DataSource {
     private final BatchingQueue<Transaction> processing;
     private final BlockingQueue<Assemblies>  assemblies  = new LinkedBlockingQueue<>();
     private final BlockingQueue<Validate>    validations = new LinkedBlockingQueue<>();
+    private final Queue<Transaction>         again       = new ConcurrentLinkedQueue<>();
 
     public TxDataSource(Member member, int maxElements, ChoamMetrics metrics, int maxBatchByteSize,
                         Duration batchInterval, int maxBatchCount) {
@@ -109,7 +113,7 @@ public class TxDataSource implements DataSource {
     @Override
     public ByteString getData() {
         var builder = UnitData.newBuilder();
-        if (!draining.get()) {
+        if (!draining.get() && !takeAgain(builder)) {
             try {
                 var batch = processing.take(batchInterval);
                 if (batch != null) {
@@ -157,7 +161,7 @@ public class TxDataSource implements DataSource {
     }
 
     public int getRemainingTransactions() {
-        return processing.size();
+        return processing.size() + again.size();
     }
 
     public int getRemainingValidations() {
@@ -189,6 +193,27 @@ public class TxDataSource implements DataSource {
         log.debug("Resetting with remaining txns: {}({}:{}) validations: {} assemblies: {} on: {}", processing.size(),
                   processing.added(), processing.taken(), validations.size(), assemblies.size(), member.getId());
         processing.renew();
+    }
+
+    /**
+     * These were in units which consensus has ended without. Their submitters were told they were published, so they are
+     * taken before any other, however many there are already.
+     */
+    public void offerAgain(Collection<Transaction> transactions) {
+        again.addAll(transactions);
+    }
+
+    /** @return whether there were any. As many as there is room for, and one at least, as each was in a unit before */
+    private boolean takeAgain(UnitData.Builder unit) {
+        var room = maxBatchByteSize;
+        for (var next = again.peek(); next != null; next = again.peek()) {
+            room -= sizeOf(next);
+            if (room < 0 && unit.getTransactionsCount() > 0) {
+                break;
+            }
+            unit.addTransactions(again.poll());
+        }
+        return unit.getTransactionsCount() > 0;
     }
 
     private void fill(UnitData.Builder unit) {

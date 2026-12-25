@@ -129,6 +129,21 @@ public class TxDataSourceTest {
     }
 
     /** No unit can take it, so it would hold up all that is offered after it */
+    /** These are not refused for want of room, as they had been taken before */
+    @Test
+    public void whatIsOfferedAgainComesFirst() throws Exception {
+        var ds = dataSource(1, 1, 1024);
+        assertTrue(ds.offer(tx("new")));
+        var before = List.of(tx("a"), tx("b".repeat(600)), tx("c".repeat(600)));
+
+        ds.offerAgain(before);
+
+        assertEquals(List.of("a", "b".repeat(600)), take(ds));
+        assertEquals(List.of("c".repeat(600)), take(ds));
+        assertEquals(List.of("new"), take(ds));
+        assertEquals(0, ds.getRemainingTransactions());
+    }
+
     @Test
     public void refusesATransactionThatFitsIntoNoUnit() throws Exception {
         var ds = dataSource(10, 10, 1024);

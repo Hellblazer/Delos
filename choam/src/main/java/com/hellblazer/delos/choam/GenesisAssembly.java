@@ -85,7 +85,10 @@ public class GenesisAssembly implements Genesis {
         this.genesisMember = genesisMember;
 
         // Create a new context for reconfiguration
-        final Digest reconPrefixed = view.context().getId().prefix("Genesis Assembly");
+        // Of these founders only: one that left this one for another with others would seem to contradict itself
+        final Digest reconPrefixed = nextAssembly.keySet()
+                                                 .stream()
+                                                 .reduce(view.context().getId().prefix("Genesis Assembly"), Digest::xor);
         var reContext = new StaticContext<>(reconPrefixed, view.context().getProbabilityByzantine(), 3,
                                             view.context().getAllMembers(), view.context().getEpsilon(),
                                             view.context().size());

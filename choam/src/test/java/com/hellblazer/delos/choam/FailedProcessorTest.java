@@ -14,6 +14,7 @@ import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.choam.support.MVBlockStore;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -25,6 +26,7 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
+import org.h2.mvstore.MVMap;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -41,7 +43,8 @@ import java.util.stream.IntStream;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * A member whose processor has lost its state gets no other block, and stops. The others go on without it.
+ * A member whose processor has lost its state gets no other block, and stops. So does one that cannot store its blocks.
+ * The others go on without it.
  *
  * @author hal.hildebrand
  */
@@ -56,6 +59,7 @@ public class FailedProcessorTest {
     private final CompletableFuture<Void> failed     = new CompletableFuture<>();
     private final CompletableFuture<Void> broken     = new CompletableFuture<>();
     private final AtomicInteger           begunAfter = new AtomicInteger();
+    private       boolean                 loses      = true;
 
     @AfterEach
     public void after() {
@@ -73,6 +77,26 @@ public class FailedProcessorTest {
         assertTrue(Utils.waitForCondition(120_000, 100, () -> height(choams.subList(0, CARDINALITY - 1)) >= target),
                    "the others stopped at: " + height(choams.subList(0, CARDINALITY - 1)) + " wanted: " + target);
         assertEquals(0, begunAfter.get(), "blocks given to a processor that has lost its state");
+    }
+
+    /** The block it cannot store is not its head, or the next would be executed without that one */
+    @Test
+    public void aMemberThatCannotStoreABlockStops() throws Exception {
+        loses = false;
+        initialize();
+        var last = choams.getLast();
+        assertTrue(Utils.waitForCondition(120_000, 100, () -> height(choams) >= 3), "no blocks");
+        var blocks = MVBlockStore.class.getDeclaredField("blocks");
+        blocks.setAccessible(true);
+        ((MVMap<?, ?>) blocks.get(last.getBlockStore())).getStore().closeImmediately();
+
+        assertTrue(Utils.waitForCondition(30_000, 100, failed::isDone), "the member has not failed");
+
+        var head = height(List.of(last));
+        var others = choams.subList(0, CARDINALITY - 1);
+        var target = height(others) + 6;
+        assertTrue(Utils.waitForCondition(120_000, 100, () -> height(others) >= target), "the others stopped");
+        assertEquals(head, height(List.of(last)));
     }
 
     private long height(List<CHOAM> group) {
@@ -152,7 +176,7 @@ public class FailedProcessorTest {
             return new CHOAM(params.build(RuntimeParameters.newBuilder()
                                                            .setMember((SigningMember) m)
                                                            .setCommunications(router)
-                                                           .setProcessor(last ? losing : processor)
+                                                           .setProcessor(last && loses ? losing : processor)
                                                            .setOnFailure(last ? failed : new CompletableFuture<>())
                                                            .setRestorer(RuntimeParameters.NOOP_RESTORER)
                                                            .setContext(context)

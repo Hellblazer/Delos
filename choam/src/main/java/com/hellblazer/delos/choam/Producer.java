@@ -182,6 +182,7 @@ public class Producer {
                                     this::epochOpened, label, view.verifiersByPid(),
                                     data -> vouches(data, t -> valid.test(t) || notes.vouches(t)), journal);
         ethereal.whenEpochBegins(this::newEpoch);
+        ethereal.whenLost(this::submitAgain);
         this.finalBlock = FinalBlock.of(ethereal);
         this.haltWatch = HaltWatch.of(ethereal, label);
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
@@ -392,6 +393,28 @@ public class Producer {
                 Producer.this.transitions.viewComplete();
             }
             transitions.newEpoch(e, last);
+        }, log));
+    }
+
+    /**
+     * The transactions in units that the epoch ended without. No block will have them, and those who submitted them were
+     * told they are published. The rest of what is in the units, {@link #offerAgain} sees to.
+     */
+    private void submitAgain(List<ByteString> lost) {
+        serialize.execute(Utils.wrapped(() -> {
+            var transactions = lost.stream().map(data -> {
+                try {
+                    return UnitData.parseFrom(data).getTransactionsList();
+                } catch (InvalidProtocolBufferException e) {
+                    log.error("Error parsing own unit data on: {}", params().member().getId(), e);
+                    return List.<Transaction>of();
+                }
+            }).flatMap(List::stream).toList();
+            if (!transactions.isEmpty()) {
+                log.info("Submitting: {} transactions again, which epoch: {} ended without on: {}", transactions.size(),
+                         epoch, params().member().getId());
+                ds.offerAgain(transactions);
+            }
         }, log));
     }
 

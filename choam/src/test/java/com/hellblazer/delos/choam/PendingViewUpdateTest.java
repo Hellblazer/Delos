@@ -91,7 +91,6 @@ public class PendingViewUpdateTest {
         doAnswer(invocation -> thenLand((ImmutablePendingViews) invocation.callRealMethod())).when(observed)
                                                                                             .getPendingViews();
         doReturn(holder).when(observed).viewStateHolder();
-        doNothing().when(observed).transitionsNextView();
     }
 
     @AfterEach

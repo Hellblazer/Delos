@@ -117,6 +117,13 @@ public interface Combine {
                 fsm().pop().combine();
                 return null;
             }
+
+            /** A view can begin while the checkpoint is made. A key that has been used must not be offered again */
+            @Override
+            public Transitions rotateViewKeys() {
+                context().rotateViewKeys();
+                return null;
+            }
         },
         /**
          * Entry point for CHOAM lifecycle.

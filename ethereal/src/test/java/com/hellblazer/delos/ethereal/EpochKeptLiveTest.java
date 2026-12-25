@@ -208,6 +208,33 @@ public class EpochKeptLiveTest {
         assertTrue(late.saidLast.contains(lastOfTheEpoch), "the last preblock of epoch 0 does not say so: " + late.saidLast);
     }
 
+    /** What a member had to say in an epoch is either output, by every member the same, or it is told that it is lost */
+    @Test
+    public void tellsWhatAnEpochEndedWithout() throws Exception {
+        var all = new ArrayList<Member>();
+        for (var pid = 0; pid < 4; pid++) {
+            all.add(new Member(pid));
+        }
+        for (var i = 0; i < 200 && all.stream().anyMatch(m -> !m.out.contains("begins|3")); i++) {
+            // every exchange of member 3 is with member 0, now and then, so that much of what it says comes too late
+            rounds(i % 4 == 0 ? all : all.subList(0, 3), null, 1, new AtomicInteger());
+        }
+
+        for (var m : all) {
+            assertTrue(m.out.contains("begins|3"), "setup: too slow: " + m.out);
+            var ended = m.handedOut.stream().filter(d -> Integer.parseInt(d.substring(0, 1)) < 2).toList();
+            for (var other : all) {
+                var said = other.out.toString();
+                for (var data : ended) {
+                    assertNotEquals(m.lost.contains(data), said.contains(data + ",") || said.contains(data + "]"),
+                                    data + " lost: " + m.lost + " at " + other.config.logLabel());
+                }
+            }
+            assertEquals(new HashSet<>(m.lost).size(), m.lost.size(), "told twice");
+        }
+        assertTrue(all.stream().anyMatch(m -> !m.lost.isEmpty()), "setup: nothing was lost");
+    }
+
     /** Full mesh exchanges, the one given getting nothing of epoch 0 */
     private void rounds(List<Member> all, Member late, int count, AtomicInteger publishedAndStillThere) throws Exception {
         for (var i = 0; i < count; i++) {
@@ -235,6 +262,8 @@ public class EpochKeptLiveTest {
         final Ethereal      ethereal;
         final List<Integer> opened = new CopyOnWriteArrayList<>();
         final List<String>  out    = new CopyOnWriteArrayList<>();
+        final List<String>  handedOut = new CopyOnWriteArrayList<>();
+        final List<String>  lost      = new CopyOnWriteArrayList<>();
         final List<Integer> saidLast = new CopyOnWriteArrayList<>(); // indexes of preblocks which said they are the last
 
         Member(int pid) {
@@ -249,7 +278,9 @@ public class EpochKeptLiveTest {
             var made = new AtomicInteger();
             ethereal = new Ethereal(config, MAX_SIZE, () -> {
                 try {
-                    return ByteString.copyFromUtf8(creatorEpoch() + ":" + pid + ":" + made.incrementAndGet());
+                    var data = creatorEpoch() + ":" + pid + ":" + made.incrementAndGet();
+                    handedOut.add(data);
+                    return ByteString.copyFromUtf8(data);
                 } catch (ReflectiveOperationException e) {
                     throw new IllegalStateException(e);
                 }
@@ -262,6 +293,7 @@ public class EpochKeptLiveTest {
                 }
             }, opened::add, "m" + pid, members.toArray(Verifier[]::new));
             ethereal.whenEpochBegins(epoch -> out.add("begins|" + epoch));
+            ethereal.whenLost(data -> data.forEach(d -> lost.add(d.toStringUtf8())));
             started.add(this);
             ethereal.start();
         }
