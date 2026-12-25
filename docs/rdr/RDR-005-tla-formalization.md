@@ -13,7 +13,7 @@ related_issues: [Delos-auj0, Delos-dw6r, Delos-d44, Delos-m0um, Delos-xl0d]
 
 # RDR-005: Formalizing Delos in TLA+ with restart and recovery as the pilot
 
-**Decision requested.** Adopt small, executable TLA+ specifications for Delos protocols. Start with a stopped committee whose members restart with different durable histories. Decide whether to extend the effort after the pilot reproduces a known stall and checks the repaired rule under the same conditions.
+**Decision requested.** Adopt small, executable TLA+ specifications for Delos protocols, checked by an optional step of the build. TLA+ is a language for describing how a system may move from state to state, and TLC is the program that tries all such moves within set bounds. The pilot modelled the restart of a stopped committee, the group of members that certifies blocks. It reproduced a known stall and showed that the repaired rule does not have it. This record asks to continue with the other protocols, in the order given under Implementation Plan.
 
 ## Problem Statement
 
@@ -31,11 +31,19 @@ This draft proposes a verification method. It changes no protocol or prior RDR. 
 
 ## Context
 
+### Background
+
 A **view** assigns a committee to certify the next blocks. A **seat** authorizes a member to participate using that view's key. Ethereal orders inputs. CHOAM assembles blocks and chooses the next committee. Fireflies supplies local membership observations that can differ between machines.
 
-TLA+ describes permitted state transitions. Its model checker, TLC, explores finite instances. Safety asks whether any step can break a promise. Liveness asks whether a permitted execution can postpone progress forever. Neither a passing bounded check nor a Java test proves that the implementation refines the specification.
+### Technical Environment
+
+The models are in `formal`, by subsystem. `./mvnw -Ptla -pl formal verify` checks them, and a build without `-Ptla` leaves them out. The checker is TLA+ tools 1.7.4, fetched once and verified by its checksum. All 25 configurations take about 15 seconds on a laptop with 16 cores.
+
+Safety asks whether any step can break a promise. Liveness asks whether a permitted execution can postpone progress forever. Neither a passing bounded check nor a Java test proves that the implementation refines the specification.
 
 ## Research Findings
+
+### Investigation
 
 **Verified by source inspection at `0149f59e`.** The [existing excerpt](../../choam/docs/PROTOCOL.md#formal-verification) starts with no signatures and has no action that adds them. Its only block action requires a quorum. One shared head cannot express disagreement between replicas. No tracked TLA+ module was found.
 
@@ -43,7 +51,7 @@ TLA+ describes permitted state transitions. Its model checker, TLC, explores fin
 
 **Documented limits.** ADR-0019 records a sparsely replicated genesis (Delos-wwke), closed epochs beyond retention (Delos-3x6h), loss of too many logs and repeated SQL handler effects. Keep these outside unconditional progress claims.
 
-**Hypothesis.** For a recoverable log, external observations of a restarted member should be compatible with those of a slow member. First check agreement and progress separately. Full trace refinement remains open.
+**Hypothesis, not tested.** For a recoverable log, external observations of a restarted member should be compatible with those of a slow member. First check agreement and progress separately. Full trace refinement remains open.
 
 ### Key Discoveries
 
@@ -51,12 +59,27 @@ TLA+ describes permitted state transitions. Its model checker, TLC, explores fin
 - **✅ Verified** (spike, 005-research-2) — TLC found a fair execution that fetches block 1, receives an empty response, then sees the holder of block 2 return. The old rule stays at 1 forever. Changing only Resume eliminates this violation in the bounded model. *Source: [pilot results and replay commands](../../formal/recovery/README.md).*
 - **✅ Verified** (spike, 005-research-3) — The repaired model reaches the empty-round path. Removing weak fairness of successful fetches permits indefinite starvation even after the holder returns. *Source: [state dump](../../formal/recovery/evidence/Repaired.states.txt) and [control trace](../../formal/recovery/evidence/Unfair.log.txt).*
 - **✅ Verified** (source search, 005-research-4) — The survey baseline already uses a later rule. Fetching continues until a new view begins beyond the fetched blocks. With only fetched blocks, the pilot cannot distinguish this rule from the first repair. Delos-p11h tracks the handoff and full-stop cases. *Source: [MissedBlocks at 0149f59e](https://github.com/Hellblazer/Delos/blob/0149f59e/choam/src/main/java/com/hellblazer/delos/choam/support/MissedBlocks.java), viewOf and foundTo.*
+- **✅ Verified** (spike, 005-research-7) — One member that crashes between any two steps never signs two blocks for one height, within 3 heights, 2 blocks, 2 crashes and 1 loss of synced entries. Leaving out any one of three safeguards breaks this. *Source: [SignedNotes](../../formal/recovery/README.md).*
+- **✅ Verified** (spike, 005-research-8) — A committee of four that stops once during a change of view goes on after a start in any order, with four or five members and at most one without its data. With two such members it can stop but does not fork. *Source: [CommitteeRestart](../../formal/recovery/README.md).*
+- **✅ Verified** (spike, 005-research-9) — Two members that read the same ordered input choose the same next committee and keys, also when one knows fewer members. That they always reach a choice was not checked. *Source: [NextCommittee](../../formal/recovery/README.md).*
+
+"Verified" here means that TLC explored every state of the bounded model. It is not a statement about the Java.
 
 ## Proposed Solution
 
-### Model boundary
+### Approach
 
-Put the pilot in `formal/recovery/CrashRecovery.tla` with separate TLC configurations, a reproducible run guide and a table mapping each action to code and a test. Keep it independent of Maven. Begin with crash faults, authenticated statements, a fixed predecessor and one successor view. Treat ordering as a common sequence of inputs. Allow different replay positions, membership observations and arrival orders. Do not assume equal successor choices or successful recovery.
+Write one small model for one question. State what it assumes of its neighbours, and replace one assumption at a time. Each model comes with controls: the same model without the rule under test, which has to fail.
+
+### Technical Design
+
+#### Model boundary
+
+Keep the models in `formal`, with one TLC configuration for each case and a guide that maps each action to code. `formal/models.txt` lists every configuration with its expected result. The build fails if a result differs, if a control stops failing, or if a configuration is not listed. The step is optional so that a normal build needs neither the checker nor the time.
+
+The pilot begins with crash faults, authenticated statements, a fixed predecessor and one successor view. It treats ordering as a common sequence of inputs, which is why Ethereal comes next. Allow different replay positions, membership observations and arrival orders. Do not assume equal successor choices or successful recovery.
+
+The table is the full state a model of recovery may need. Each pilot model holds the part its question needs.
 
 | State | Contents and purpose |
 |---|---|
@@ -67,7 +90,7 @@ Put the pilot in `formal/recovery/CrashRecovery.tla` with separate TLC configura
 
 Separate append, sync, send, certify, persist block and apply. Permit a crash between any two actions, including during replay. Drop volatile state on crash. Explore loss of an unsynced tail separately from damaged records and a missing store. A full stop leaves every process down before any restarts. On restart, verify the store, replay records, discover peers, request missing blocks and evaluate eligibility to rejoin. Model a refused seat separately from the ability to fetch as a client.
 
-### Obligations and implementation correspondence
+#### Obligations and implementation correspondence
 
 | Candidate property | Observation that would refute it | Implementation and regression anchor |
 |---|---|---|
@@ -80,7 +103,15 @@ Separate append, sync, send, certify, persist block and apply. Permit a crash be
 
 Record evidence **at send time**. Later disk loss cannot retroactively invalidate a legal send. Keep published history through every crash. For assembly, compare two executions at the same input position. If the pilot abstracts away a decision rule, mark the corresponding property unchecked.
 
-### Progress contract
+| Property | State after the pilot |
+|---|---|
+| DurableBeforeSend, NoContradiction | Checked for one member, with a crash between any two steps |
+| SafeSeat | Partly. A seat is refused after a loss. Replay is one step, so a crash or a message during replay is not checked |
+| ChainContinuity | Partly. No second block for one height. A new genesis is not modelled |
+| DeterministicAssembly | Checked for the choice of the view and the keys. Whether a choice is always reached is not checked |
+| CatchUp | Checked for the fetch loop alone, and for a committee whose members keep asking until all are level. The rule for when a member may stop asking is an assumption there |
+
+#### Progress contract
 
 Freeze a target certified height before restart. For each intact laggard check the temporal obligation `RecoveryStarted(p, h) ~> AppliedThrough(p, h)` in runs with a stable recovery suffix. The suffix requires a final restart, an online holder of the target and its predecessors, eventual peer discovery and a working path to that holder. Require fair scheduling of continuously enabled local steps and eventual delivery and service of repeatedly attempted exchanges per peer. Permit arbitrary delays before stabilization. Never require that a disabled retry fires or that a target is eventually applied as a premise.
 
@@ -88,52 +119,90 @@ Test renewed certification separately. It requires enough recoverable seats, ava
 
 ## Alternatives Considered
 
-Additional integration tests exercise real storage and scheduling but cannot systematically enumerate crash points. Keep them as correspondence checks. A single model combining gossip, ordering, SQL and key management would make counterexamples harder to isolate. Start with explicit assumptions at those interfaces and replace one abstraction at a time. Consider proof of selected unbounded invariants only after the transition rules stabilize.
+**More integration tests only.** Pros: they run the real code, storage and scheduling. Cons: they cannot go through all crash points, and a long wait cannot be told from a stall. Rejected as the only means. They stay, as the check that a model and the Java agree.
+
+**One model of the whole system.** Pros: no assumptions between the parts. Cons: gossip, ordering, SQL and keys together have too many states to explore, and a counterexample is hard to place. Rejected.
+
+**Proofs without bounds.** Pros: they hold for any number of members and crashes. Cons: they take much more work, and are lost when a rule changes. Deferred until the rules are stable, and then for selected invariants.
 
 ## Trade-offs
 
-A bounded model can omit the schedule that matters. A fairness condition can silently exclude a stalled process. A model can also drift from Java. Require a failing control, reachable recovery states, explicit bounds and a source revision for every report. Classify each counterexample as a model error, an assumption mismatch, an implementation candidate or an unresolved question.
+### Consequences
 
+- Every published model is checked again, with its controls, whenever someone runs the step. A change to a model that breaks its result is seen.
+- The step costs seconds now. A model that would take the whole step beyond two minutes gets smaller bounds, or a run of its own outside the build.
+- Someone has to update a model when the Java rule it stands for changes. Nothing detects that by itself.
+
+### Risks
+
+- The bounds may leave out the schedule that matters. Every guide states its bounds.
+- A fairness condition, which says that a step that stays possible is taken in the end, can hide a stalled process. Use a control without it.
+- A model that passes may do nothing. Require a failing control and a run that shows that the interesting states are reached.
+- A model can drift from the Java. Name the source revision in every guide. Classify each counterexample as a model error, an assumption that does not match, a candidate defect or an open question.
+- A published model could show a weakness before it is fixed. See Evidence retention.
 
 ## Implementation Plan
 
-**Pilot.** First isolate the fetch loop with three processes, two missing heights and a single crash cycle. Then expand to four seats, four or five members, two candidate block values per height and up to two crash cycles. Bound the network by distinct messages, permit redelivery and record any pruning. Distinguish the production committee size from the smaller fetch-only abstraction.
+### Phase 1: Pilot (done)
 
-**Expansion after review.** Use the following order to replace the most consequential assumptions first. Each model must specify its input promises and observable guarantees before composition.
+The fetch loop has three processes and two missing heights. The models of a signer, a committee and the choice of the next committee followed. The pilot was judged good enough to continue, with these gaps recorded as open:
 
-| Area | Question to check |
-|---|---|
-| Ethereal, [ADR-0015](../adr/0015-ethereal-separately-signed-votes.md) and [ADR-0014](../adr/0014-ethereal-three-unit-window.md) | Do distinct votes, deferred units and epoch handover preserve compatible output and progress? |
-| CHOAM, [ADR-0017](../adr/0017-member-selection.md) and [ADR-0016](../adr/0016-choam-joining-and-catching-up.md) | Do succession, checkpoint bootstrap and live catch-up preserve a certified prefix? |
-| Fireflies and composition | After stabilization do accusations resolve and views converge? Can differing observations affect replay? |
-| Stereotomy, [ADR-0018](../adr/0018-key-history-rules.md), Thoth and witnesses | Do recovery rotations, replica transfer and receipt replay preserve authoritative history? |
-| SQL state and sessions | Does replay match uninterrupted replicated state? What may a timeout leave committed? |
+- Whether every member that is behind catches up after a full stop, with the rule for when it may stop asking. Delos-p11h tracks the handoff and full-stop cases.
+- A crash while a member replays its log.
+- Whether a next committee is always chosen.
+- Whether the Java does what the models do. The actions were matched to code by reading.
 
-Reassess admission, binding convergence, authorization revocation, subdomain shutdown and connection ownership after these results. No implementation beyond the pilot is authorized by this draft.
+### Phase 2: The other protocols
+
+Take them in this order, which replaces the assumption that most depends on first. The pilot's models take it from Ethereal that all members see one order. Each model must state what it assumes and what it guarantees before it is combined with another.
+
+| Step | Area | Question to check |
+|---|---|---|
+| 1 | Ethereal, [ADR-0015](../adr/0015-ethereal-separately-signed-votes.md) and [ADR-0014](../adr/0014-ethereal-three-unit-window.md) | Do distinct votes, deferred units and epoch handover preserve compatible output and progress? |
+| 2 | CHOAM, [ADR-0017](../adr/0017-member-selection.md) and [ADR-0016](../adr/0016-choam-joining-and-catching-up.md) | Do succession, checkpoint bootstrap and live catch-up preserve a certified prefix? Then close the pilot's gaps |
+| 3 | Fireflies and composition | After stabilization do accusations resolve and views converge? Can differing observations affect replay? |
+| 4 | Key management: Stereotomy, [ADR-0018](../adr/0018-key-history-rules.md), Thoth and witnesses | Do recovery rotations, replica transfer and receipt replay preserve authoritative history? |
+| 5 | SQL state and sessions | Does replay match uninterrupted replicated state? What may a timeout leave committed? |
+
+A step is done when its questions have a model that holds with its controls, or a recorded reason why not.
+
+Reassess admission, binding convergence, authorization revocation, subdomain shutdown and connection ownership after these results. This record covers models and their checks. A change to the Java that a model suggests is decided on its own.
 
 ## Test Plan
 
-| Run | Conditions | Expected evidence |
-|---|---|---|
-| Historical control | Start at height zero, fetch height one, then let the only holder of height two return. Disable fetching on the next empty round after advancement as described by `307bdaf6` | A fair infinite execution stuck at one, represented by a finite prefix and repeating cycle |
-| Current rule | Same inputs, keep requesting until local consensus takes over. Prevent local certification in this fetch-only case | Every intact laggard reaches two |
-| Crash control | Allow send before sync, lose the tail and offer a different candidate on restart | A short DurableBeforeSend counterexample |
-| Committee restart | Delayed holder with (5, store), (4, store), (4, records). Also (5, no loss) with delay and (5, store), (4, records) without delay | Reach the Java test's stop state and check intact members and chain agreement |
-| Outside progress assumptions | Permanent isolation, lost quorum, broken synced log | Reach nonparticipation or a waiting state without violating safety |
+These are the runs of the pilot. The last column says what was seen.
+
+| Run | Conditions | Expected evidence | Result |
+|---|---|---|---|
+| Historical control | Start at height zero, fetch height one, then let the only holder of height two return. Disable fetching on the next empty round after advancement as described by `307bdaf6` | A fair infinite execution stuck at one, represented by a finite prefix and repeating cycle | As expected |
+| Current rule | Same inputs, keep requesting until local consensus takes over. Prevent local certification in this fetch-only case | Every intact laggard reaches two | As expected |
+| Crash control | Allow send before sync, lose the tail and offer a different candidate on restart | A short DurableBeforeSend counterexample | A second signature for one height, NoContradiction, in place of DurableBeforeSend |
+| Committee restart | Delayed holder with (5, store), (4, store), (4, records). Also (5, no loss) with delay and (5, store), (4, records) without delay | Reach the Java test's stop state and check intact members and chain agreement | The model goes on with at most one member without its store or records. Not replayed step by step against the Java test |
+| Outside progress assumptions | Permanent isolation, lost quorum, broken synced log | Reach nonparticipation or a waiting state without violating safety | Lost quorum and lost records only. Permanent isolation was not run |
 
 ## Validation
 
-Require the old and repaired runs to differ only in the rule under test. Check that full stop, first fetch, late return, replay and exclusion are reachable in their respective configurations. Inspect deadlocks separately from intentional terminal states. Preserve the smallest counterexample and map its steps to Java actions. Report incomplete exploration, timeouts and unreachable antecedents as inconclusive. The [minimal fetch model](../../formal/recovery/CrashRecovery.tla) starts immediately after restart. The crash, durability, full committee and handoff cases remain untested. The three roles abstract a storage distribution whose reachability in a real cluster remains open.
+Require the old and repaired runs to differ only in the rule under test. Check that full stop, first fetch, late return, replay and exclusion are reachable in their respective configurations. Inspect deadlocks separately from intentional terminal states. Preserve the smallest counterexample and map its steps to Java actions. Report incomplete exploration, timeouts and unreachable antecedents as inconclusive. The first model, [CrashRecovery](../../formal/recovery/CrashRecovery.tla), starts immediately after restart. Whether a real cluster can reach its starting state remains open.
 
 ### Evidence retention
 
-At each material finding, changed hypothesis, experiment or handoff, preserve a dated, versioned T2 note under `Delos` with source revision, assumptions, observations, rejected explanations and open questions. Keep lifecycle metadata at `Delos_rdr/005`. Publish the corresponding research snapshot in T3 subject `delos`, labeled with evidence status and predecessor. Read back both records and record their identifiers in the handoff. Keep the prior version when a conclusion changes.
+Git holds the models, their configurations and the expected results. The build reproduces the runs, so logs of runs that pass are not kept. The archived logs of the first model stay as they are.
 
-Version the model, configurations, minimized traces and run manifest in Git. Record the tool version, command, bounds, fairness, state counts, duration, outcome and checksums or durable locations for raw data. Preserve failed attempts too. If a write fails, keep the artifact locally and record the outstanding destination before resuming. T1 scratch alone is temporary. The baseline survey is T2 `Delos/research-tla-survey-0149f59e` and T3 `research-delos-tla-survey-0149f59e`.
+Each model has one dated note in T2, the project's working memory: source revision, assumptions, bounds, results, and what failed on the way if it matters. T3, the permanent knowledge store, gets final conclusions only. The cost is a thinner record of failed attempts.
+
+**The repository is public.** A model, a trace or a text that shows a weakness which is not fixed stays in T2. It is published after the fix, with the weakness as its control. Until then the build does not check it.
 
 ## Finalization Gate
 
-Before accepting the design, review the correspondence table, the fairness assumptions and whether a second missing block is reachable under the historical rules. Before extending the program, reproduce both failing controls, complete the repaired bounded checks, reconcile any disagreement with Java tests and document what remains assumed. Track pilot validation in Delos-dw6r.
+**Contradictions.** The first draft kept the models out of Maven, and asked for more copies of evidence than was useful. Both are changed here. No accepted record is contradicted: ADR-0019 gives the same limit for lost records as the committee model.
+
+**Assumptions.** Checked by running: the results of the pilot, within their bounds. Checked by reading only: that each action does what the Java does. Not checked: the hypothesis about slow and restarted members, and the gaps listed under Phase 1.
+
+**Scope.** Models and an optional step of the build. No protocol changes.
+
+**Cross-cutting concerns.** The normal build and its dependencies do not change. The checker is a fixed version with a checksum. Weaknesses that are not fixed are kept out of the public repository. Nothing runs in CI yet, and whether it should is a separate choice.
+
+**Proportionality.** The pilot has four small models. Each later step has to answer its question or give a recorded reason to stop, and the order can change on such a result.
 
 ## References
 
@@ -144,3 +213,5 @@ Before accepting the design, review the correspondence table, the fairness assum
 2026-12-25 — Initial draft based on the Delos survey at `0149f59e`. No acceptance or verification results recorded.
 
 2026-12-25 — Reproduced the historical fetch stall and checked the repaired rule and fairness control. Draft remains open.
+
+2026-12-25 — Added the results of the signer, committee and next-committee models. Recorded the owner's decisions: continue past the pilot with its gaps open, keep the order, check the models in the build, keep less evidence, and keep models of unfixed weaknesses private. Status is still draft.
