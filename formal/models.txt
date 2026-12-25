@@ -146,3 +146,12 @@ recovery/LogReplay  ReplayRewrites     NoContradiction
 recovery/LogReplay  ReplayReachTwice   NeverTwice
 recovery/LogReplay  ReplayReachFinish  NeverFinishes
 recovery/LogReplay  ReplayReachOther   NeverVotesForOther
+state/Retry  RetryKeyed         holds
+state/Retry  RetryTooShort      AtMostOnce
+state/Retry  RetryNoKey         AtMostOnce
+state/Retry  RetryOnce          holds
+state/Retry  RetryCopied        AtMostOnce
+state/Retry  RetryCopiedKept    holds
+state/Retry  RetryReachApplied  UnknownIsNever
+state/Retry  RetryReachNot      UnknownIsNot
+state/Retry  RetryReachRefused  NeverRefused
