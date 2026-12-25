@@ -8,20 +8,30 @@
 package com.hellblazer.delos.thoth;
 
 import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Signer;
+import com.hellblazer.delos.cryptography.SigningThreshold;
+import com.hellblazer.delos.membership.MockMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
+import java.security.KeyPair;
 import java.security.SecureRandom;
 import java.util.HashMap;
+import java.util.List;
+import java.util.stream.Stream;
 
 import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
 import static org.junit.jupiter.api.Assertions.*;
@@ -125,5 +135,56 @@ public class MaatTest {
                         another.getSigner().sign(inception.getSignedBytes()));
         kerl.appendValidations(inception.getCoordinates(), validations);
         assertNotNull(maat.append(inception), "a majority validated the event");
+    }
+
+    /** A validator with several keys signs with all of them, and counts when as many as its threshold says are good */
+    @Test
+    public void aValidatorCanHaveSeveralKeys() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var signers = new HashMap<Digest, List<KeyPair>>();
+        var coordinates = new HashMap<Digest, EventCoordinates>();
+        var b = DynamicContext.newBuilder();
+        b.setCardinality(4);
+        var context = b.build();
+        for (int i = 0; i < 4; i++) {
+            var keys = Stream.generate(() -> SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)).limit(2).toList();
+            var publics = keys.stream().map(KeyPair::getPublic).toList();
+            var state = kerl.append(ProtobufEventFactory.INSTANCE.inception(Identifier.NONE,
+                                                                            IdentifierSpecification.newBuilder()
+                                                                                                   .setKeys(publics)
+                                                                                                   .setNextKeys(publics)
+                                                                                                   .setSigningThreshold(
+                                                                                                   SigningThreshold.unweighted(2))
+                                                                                                   .setSigner(
+                                                                                                   signer(keys))
+                                                                                                   .build()));
+            var id = ((SelfAddressingIdentifier) state.getIdentifier()).getDigest();
+            signers.put(id, keys);
+            coordinates.put(id, state.getCoordinates());
+            context.activate(new MockMember(id));
+        }
+        var maat = new Maat(context, kerl, kerl);
+        var specification = IdentifierSpecification.newBuilder();
+        var inception = AbstractDhtTest.inception(specification,
+                                                  specification.getSignatureAlgorithm().generateKeyPair(entropy),
+                                                  ProtobufEventFactory.INSTANCE,
+                                                  specification.getSignatureAlgorithm().generateKeyPair(entropy));
+
+        var first = new HashMap<EventCoordinates, JohnHancock>();
+        var all = new HashMap<EventCoordinates, JohnHancock>();
+        signers.forEach((id, keys) -> {
+            first.put(coordinates.get(id), signer(keys.subList(0, 1)).sign(inception.getSignedBytes()));
+            all.put(coordinates.get(id), signer(keys).sign(inception.getSignedBytes()));
+        });
+        kerl.appendValidations(inception.getCoordinates(), first);
+        assertNull(maat.append(inception), "one of two keys is enough");
+        kerl.appendValidations(inception.getCoordinates(), all);
+        assertNotNull(maat.append(inception), "validators with two keys do not count");
+    }
+
+    private static Signer signer(List<KeyPair> keys) {
+        return new Signer.SignerImpl(keys.stream().map(KeyPair::getPrivate).toList(), ULong.MIN);
     }
 }

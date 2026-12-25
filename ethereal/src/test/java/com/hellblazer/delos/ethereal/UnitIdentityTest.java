@@ -80,6 +80,32 @@ public class UnitIdentityTest {
                        .setSalt(one.getSalt().substring(1))
                        .build();
         assertNotEquals(hash, PreUnit.from(moved, ALGO).hash());
+
+        // the same bytes in all, divided in another way
+        var crown = Crown.from(one.getCrown());
+        var id = one.getId();
+        var end = "salt".getBytes();
+        var between = ByteString.EMPTY;
+        for (var buffer : PreUnit.forSigning(id, crown, ByteString.EMPTY, new byte[0])) {
+            between = between.concat(ByteString.copyFrom(buffer));
+        }
+        between = between.substring(Long.BYTES);
+        var longSalt = PreUnit.hashOf(id, crown, data, between.concat(ByteString.copyFrom(end)).toByteArray(), ALGO);
+        var longData = PreUnit.hashOf(id, crown, data.concat(between), end, ALGO);
+        assertNotEquals(longSalt, longData);
+    }
+
+    /** Who passes a vote on can change its signature, and that is not another vote */
+    @Test
+    public void aVoteIsKnownByWhatItSays() {
+        var unit = PreUnit.from(dealing(1, "one").toPreUnit_s(), ALGO);
+        var prevote = Adder.prevote(unit.id(), unit.hash(), (short) 2, signers[2], ALGO);
+        var commit = Adder.commit(unit.id(), unit.hash(), (short) 2, signers[2], ALGO);
+        assertEquals(prevote.hash(), Adder.prevote(unit.id(), unit.hash(), (short) 2, signers[3], ALGO).hash());
+        assertEquals(commit.hash(), Adder.commit(unit.id(), unit.hash(), (short) 2, signers[3], ALGO).hash());
+        assertNotEquals(prevote.hash(), Adder.prevote(unit.id(), unit.hash(), (short) 3, signers[3], ALGO).hash());
+        assertNotEquals(commit.hash(), Adder.commit(unit.id(), unit.hash(), (short) 3, signers[3], ALGO).hash());
+        assertNotEquals(prevote.hash(), commit.hash());
     }
 
     private Unit dealing(int creator, String data) {

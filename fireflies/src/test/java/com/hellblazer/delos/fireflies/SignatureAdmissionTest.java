@@ -293,10 +293,30 @@ public class SignatureAdmissionTest {
         view.initiate(observed(ViewChange.newBuilder().addJoins(unknown)));
         assertTrue(view.hasOngoingViewChange());
 
+        view.removeTimer("Scheduled View Change"); // the one from the start
         view.finalizeViewChange();
 
         assertFalse(view.hasOngoingViewChange());
         assertTrue(view.isViewChangeScheduledOrOngoing(), "no further change of view is scheduled");
+    }
+
+    /** Who passes a note or an accusation on can change its signature, and that is not another one */
+    @Test
+    public void notesAndAccusationsAreKnownByWhatTheySay() {
+        var one = members.get(1);
+        var two = members.get(2);
+        var note = new NoteWrapper(note(one, one, 1, initialMask()), DigestAlgorithm.DEFAULT);
+        var signature = two.sign(ByteString.copyFromUtf8("other")).toSig();
+        assertEquals(note.getHash(),
+                     new NoteWrapper(note.getWrapped().toBuilder().setSignature(signature).build(),
+                                     DigestAlgorithm.DEFAULT).getHash());
+        assertNotEquals(note.getHash(),
+                        new NoteWrapper(note(one, one, 2, note.getMask()), DigestAlgorithm.DEFAULT).getHash());
+
+        var accuser = view.new Participant(new NoteWrapper(note(two, two), DigestAlgorithm.DEFAULT));
+        var accused = view.new Participant(note);
+        assertEquals(accusation(accuser, accused, 1, two).getHash(), accusation(accuser, accused, 1, one).getHash());
+        assertNotEquals(accusation(accuser, accused, 1, two).getHash(), accusation(accuser, accused, 2, two).getHash());
     }
 
     private SignedViewChange observed(ViewChange.Builder change) {

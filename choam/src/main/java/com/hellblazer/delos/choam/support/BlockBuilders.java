@@ -230,9 +230,8 @@ public class BlockBuilders {
      * the same, so they depend on the messages and their order only.
      * <p>
      * A genesis transaction has no submitter, and no one can verify it: it is genuine because the founders certify the
-     * genesis block. Its signature serves only to tell it from others, see
-     * {@link #hashOf(Transaction, DigestAlgorithm)}. It is made of digests of the content, and of the length that the
-     * signature algorithm has.
+     * genesis block. Its signature proves nothing and is not part of its hash. It is made of digests of the content, and
+     * of the length that the signature algorithm has.
      *
      * @param initializationData messages to convert
      * @param digestAlgo         digest algorithm for transaction IDs
