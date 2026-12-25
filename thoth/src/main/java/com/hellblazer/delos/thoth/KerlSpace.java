@@ -237,16 +237,19 @@ public class KerlSpace {
      * @return the bloom filter of Digests bounded by the identifier location hash intervals
      */
     public Biff populate(long seed, CombinedIntervals intervals, double fpr) {
-        DigestBloomFilter bff = new DigestBloomFilter(seed, Math.max(cardinality(), 100), fpr);
+        List<Digest> digests = Collections.emptyList();
         try (var connection = connectionPool.getConnection()) {
             var dsl = DSL.using(connection, SQLDialect.H2);
-            eventDigestsIn(intervals, dsl).forEach(d -> {
-                log.trace("Adding reconcile digest: {} on: {}", d, member);
-                bff.add(d);
-            });
+            digests = eventDigestsIn(intervals, dsl).toList();
         } catch (SQLException e) {
             log.error("Unable populate bloom filter, cannot acquire JDBC connection on: {}", member, e);
         }
+        // sized by what goes into it: an identifier's log has any number of events
+        DigestBloomFilter bff = new DigestBloomFilter(seed, Math.max(digests.size(), 100), fpr);
+        digests.forEach(d -> {
+            log.trace("Adding reconcile digest: {} on: {}", d, member);
+            bff.add(d);
+        });
         return bff.toBff();
     }
 
@@ -333,17 +336,6 @@ public class KerlSpace {
             }
         }
         return identifiers;
-    }
-
-    // the estimated cardinality of the number of key events
-    private int cardinality() {
-        try (var connection = connectionPool.getConnection()) {
-            var dsl = DSL.using(connection, SQLDialect.H2);
-            return dsl.fetchCount(dsl.selectFrom(IDENTIFIER));
-        } catch (SQLException e) {
-            log.error("Unable to provide estimated cardinality, cannot acquire JDBC connection on: {}", member, e);
-            return 0;
-        }
     }
 
     private void commitPending(DSLContext context, KERL.AppendKERL kerl) {
