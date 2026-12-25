@@ -101,3 +101,14 @@ choam/CertifiedChain  ChainWithoutMake     AllGetIt
 choam/CertifiedChain  ChainWithoutTake     AllGetIt
 choam/CertifiedChain  ChainWithoutJoin     AllGetIt
 choam/CertifiedChain  ChainReachSigns      NewcomerNeverSigns
+# How a member without state picks the block to join from
+choam/Joining  JoinSafe         holds
+choam/Joining  JoinSafeOften    holds
+choam/Joining  JoinLive         holds
+choam/Joining  JoinOneVote      OfTheChain
+choam/Joining  JoinKeepsNone    CanBeFetched
+choam/Joining  JoinNoRevote     CanBeFetched
+choam/Joining  JoinWithoutMine  Joins
+choam/Joining  JoinWithoutGrow  LevelOrBehind
+choam/Joining  JoinReachBehind  NeverBehind
+choam/Joining  JoinReachAgain   NeverAgain

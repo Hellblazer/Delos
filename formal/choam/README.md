@@ -20,7 +20,7 @@ This rests on two results shown elsewhere or assumed. Seats of a view order the 
 | ChainWithoutMake, Take, Join | one fairness condition | AllGetIt is violated |
 | ChainReachSigns | | shows that the newcomer gets a seat and signs |
 
-Run by hand, as they take one to two minutes each: ChainSafe with a crash as well, AllGetIt for five blocks, and AllGetIt for four blocks with a crash. All hold. In the runs for progress the next committee always seats the newcomer, except in ChainCutOff.
+Run by hand, as they take one to seven minutes each: ChainSafe with a crash as well, and AllGetIt for five blocks, once with either next committee and once with a crash. All hold. In ChainLive and in the run with a crash the next committee always seats the newcomer, in ChainCutOff never.
 
 ## What stands for what
 
@@ -41,4 +41,27 @@ Java at `0149f59e`, in `choam`.
 
 ## Not in this model
 
-A newcomer takes a block with everything below it in one step. How it elects a checkpoint, and gets blocks while others drop them, is not in it. Neither are checkpoint blocks made by the seats, a member that lost its records or its store, the forming of the genesis block, a next committee that too few members join, and the last block of a view that only some members get. [CommitteeRestart](../recovery/CommitteeRestart.tla) and [NextCommittee](../recovery/NextCommittee.tla) cover parts of the last two. In a view the seats have one faulty member of four, and members of the committee change by one seat.
+A newcomer takes a block with everything below it in one step. How it elects a checkpoint, and gets blocks while others drop them, is in the model below. Neither are checkpoint blocks made by the seats, a member that lost its records or its store, the forming of the genesis block, a next committee that too few members join, and the last block of a view that only some members get. [CommitteeRestart](../recovery/CommitteeRestart.tla) and [NextCommittee](../recovery/NextCommittee.tla) cover parts of the last two. In a view the seats have one faulty member of four, and members of the committee change by one seat.
+
+# Does a newcomer pick a block that it can join from, while the chain grows?
+
+[Joining.tla](Joining.tla) has a member without state, three correct members that go on making blocks, each at its own pace, and a faulty one that claims what it likes. Members drop the blocks below the checkpoint before their latest one. The newcomer elects a checkpoint, climbs to the highest block that enough members hold, elects the checkpoint below that block, fetches what lies between, and then follows the chain.
+
+**Result.** What it elects is always of the chain (OfTheChain), and what it applies has no gap (NoGap). What it is about to fetch had not been dropped by all members when they were asked (CanBeFetched). Once the chain stops growing for a while it joins (Joins), and it ends level with the others or too far behind to follow (LevelOrBehind). JoinReachBehind shows that the second does happen: members can move on by two checkpoints between the join and the next block. [ADR-0016](../../docs/adr/0016-choam-joining-and-catching-up.md) gives this as a limit for a running member.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| JoinSafe | six blocks, a checkpoint at every second one | OfTheChain, NoGap and CanBeFetched hold |
+| JoinSafeOften | five blocks, a checkpoint at each | the same hold |
+| JoinLive | three blocks | Joins and LevelOrBehind hold |
+| JoinOneVote | the word of one member is enough | OfTheChain is violated |
+| JoinKeepsNone | members keep only what is above their latest checkpoint | CanBeFetched is violated |
+| JoinNoRevote | no new vote when the members have moved on | CanBeFetched is violated |
+| JoinWithoutMine, Grow | one fairness condition | Joins, LevelOrBehind are violated |
+| JoinReachBehind, JoinReachAgain | | show a newcomer left behind, and one that starts again |
+
+Run by hand: JoinSafe with seven blocks, JoinSafeOften with six, JoinLive with four and with five (165 s). All hold. JoinKeepsNone and JoinNoRevote have six blocks and a checkpoint at each. With a checkpoint at every second one, neither shows a violation up to seven blocks.
+
+Java at `0149f59e`: Vote is `RecoveryCoordinator.buildSyncState`, Elected is `Votes.electCheckpoint`, Claim and Climb are `AnchorElection.climb`, Base is `Bootstrapper.resolve`, Again is `CHOAM.resynchronize`, Follow is `MissedBlocks`, and Lowest is `BlockDispatcher.collectBelow`.
+
+Assumed: the three correct members can be reached, and the newcomer tries as often as it needs. The Java stops after `maxSyncAttempts`, 10 by default. The state of a checkpoint is taken to be there as long as its block is, and certifications are left to CertifiedChain. Block 0 stands for the checkpoint that members begin with, and is dropped like any other, which the genesis block is not.
