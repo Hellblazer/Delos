@@ -375,6 +375,9 @@ public class View {
                 return; // An exchange can fail after its member is gone
             }
             synchronized (accused) {
+                if (accused.getNote() == null) {
+                    return; // Nothing says where to reach it, and an accusation names the epoch of the note
+                }
                 if (accused.isAccusedOn(ring) || accused.isDisabled(ring)) {
                     return; // Don't issue multiple accusations
                 }
@@ -446,6 +449,19 @@ public class View {
         return pendingRebuttals.containsKey(member.getId());
     }
 
+    /**
+     * Take the member into the view, by its id. Its note may come later, by gossip. Until then this member cannot reach it,
+     * and does not accuse it for that. Those that have the note do
+     */
+    void admit(Digest id) {
+        var member = context.getMember(id);
+        if (member == null) {
+            member = new Participant(id);
+            context.add(member);
+        }
+        recover(member);
+    }
+
     boolean addToView(NoteWrapper note) {
         var newMember = false;
         NoteWrapper current = null;
@@ -482,7 +498,7 @@ public class View {
 
         var member = m;
         return stable(() -> {
-            if (!member.verify(note.getSignature(), note.getWrapped().getNote().toByteString())) {
+            if (!verify(note)) {
                 log.trace("Note signature invalid: {} on: {}", note.getId(), node.getId());
                 if (metrics != null) {
                     metrics.recordFilteredNote();
@@ -2222,11 +2238,12 @@ public class View {
 
         @Override
         public List<PublicKey> getKeys() {
-            return note == null ? List.of() : verifiers.verifierFor(getIdentifier()).map(Verifier::getKeys).orElse(List.of());
+            return verifiers.verifierFor(getIdentifier()).map(Verifier::getKeys).orElse(List.of());
         }
 
+        /** The id of a member is the digest of its identifier, so this is known without a note */
         public SelfAddressingIdentifier getIdentifier() {
-            return note.getIdentifier();
+            return new SelfAddressingIdentifier(id);
         }
 
         public SignedNote getSignedNote() {
@@ -2253,13 +2270,12 @@ public class View {
 
         @Override
         public boolean verify(JohnHancock signature, InputStream message) {
-            // without a note nothing says which identifier signs for the member
-            return note != null && View.this.verify(getIdentifier(), signature, message);
+            return View.this.verify(getIdentifier(), signature, message);
         }
 
         @Override
         public boolean verify(SigningThreshold threshold, JohnHancock signature, InputStream message) {
-            return note != null && View.this.verify(getIdentifier(), threshold, signature, message);
+            return View.this.verify(getIdentifier(), threshold, signature, message);
         }
 
         /**
@@ -2449,7 +2465,12 @@ public class View {
                 var builder = Gossip.newBuilder();
                 final var digests = request.getGossip();
                 if (!successor.equals(node)) {
-                    builder.setRedirect(successor.getNote().getWrapped());
+                    var redirect = successor.getNote();
+                    if (redirect == null) {
+                        throw new StatusRuntimeException(
+                        Status.FAILED_PRECONDITION.withDescription("No note of the successor"));
+                    }
+                    builder.setRedirect(redirect.getWrapped());
                     log.debug("Redirected: {} to: {} on: {}", member.getId(), successor.id, node.getId());
                     return builder.build();
                 }

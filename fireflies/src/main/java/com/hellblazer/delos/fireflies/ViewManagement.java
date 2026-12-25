@@ -428,23 +428,27 @@ public class ViewManagement {
 
         context.rebalance(context.size() + ballot.joining.size());
         var joining = new ArrayList<SelfAddressingIdentifier>();
-        var pending = ballot.joining()
-                            .stream()
-                            .map(joins::remove)
-                            .filter(java.util.Objects::nonNull)
-                            .peek(nw -> joining.add(nw.getIdentifier()))
-                            // or one of them that is never heard of again would keep the others from knowing the view
-                            .peek(nw -> seedSet.add(nw.getWrapped()))
-                            .peek(view::addToView)
-                            .peek(nw -> {
-                                // recentJoins now populated from ballot at method start for determinism
-                                if (metrics != null) {
-                                    metrics.recordJoin();
-                                }
-                            })
-                            .map(nw -> pendingJoins.remove(nw.getId()))
-                            .filter(java.util.Objects::nonNull)
-                            .toList();
+        var pending = new ArrayList<PendingJoin>();
+        for (var id : ballot.joining()) {
+            // All that install the ballot install the same view, whether the note of the joiner has come here or not
+            view.admit(id);
+            joining.add(new SelfAddressingIdentifier(id));
+            var note = joins.remove(id);
+            if (note == null) {
+                log.info("Joining without a note here yet: {} on: {}", id, node.getId());
+            } else {
+                view.addToView(note);
+                // or one of them that is never heard of again would keep the others from knowing the view
+                seedSet.add(note.getWrapped());
+            }
+            if (metrics != null) {
+                metrics.recordJoin();
+            }
+            var waiting = pendingJoins.remove(id);
+            if (waiting != null) {
+                pending.add(waiting);
+            }
+        }
         // Those that are left came too late for the ballot. Their notes are of the view before: nobody takes them from
         // this member now, and a vote for them would not be that of the others. They ask again, with a note for this view
         joins.clear();
@@ -623,7 +627,7 @@ public class ViewManagement {
                         try {
                             callback.joined(diadem.get(), context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
                                                   .stream()
-                                                  .filter(Objects::nonNull)
+                                                  .filter(p -> p != null && p.note != null)
                                                   .map(p -> p.note.getWrapped())
                                                   .toList());
                         } catch (Throwable t) {
@@ -634,7 +638,7 @@ public class ViewManagement {
                         try {
                             joined(diadem.get(), context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
                                           .stream()
-                                          .filter(Objects::nonNull)  // Filter out null participants
+                                          .filter(p -> p != null && p.note != null)
                                           .map(p -> p.note.getWrapped())
                                           .toList(), from, responseObserver, startNanos);
                         } catch (Throwable t) {
@@ -1097,7 +1101,7 @@ public class ViewManagement {
             return Redirect.newBuilder()
                            .setView(currentView().toDigeste())
                            .addAllIntroductions(introductions.stream()
-                                                             .filter(java.util.Objects::nonNull)
+                                                             .filter(p -> p != null && p.note != null)
                                                              .map(Participant::getSignedNote)
                                                              .toList())
                            .setCardinality(cardinality())
@@ -1147,7 +1151,7 @@ public class ViewManagement {
 
         context.successors(from, context::isActive)
                .stream()
-               .filter(java.util.Objects::nonNull)
+               .filter(p -> p != null && p.note != null)
                .forEach(p -> {
                    var sn = p.getNote().getWrapped();
                    if (unique.add(sn)) {

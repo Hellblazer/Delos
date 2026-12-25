@@ -111,6 +111,43 @@ public class ViewAgreementTest {
         assertEquals(Status.Code.OUT_OF_RANGE, Status.fromThrowable(asked.failure).getCode());
     }
 
+    /** The votes can come before the note of the joiner, which then follows by gossip */
+    @Test
+    public void aMemberWithoutTheNoteOfAJoinerInstallsTheSameView() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var late = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var joiner = member();
+        var join = joinOf(joiner, views.getFirst());
+        views.stream().filter(v -> v != late).forEach(v -> assertTrue(v.addJoin(join.getNote())));
+        views.stream().filter(v -> v != late).forEach(this::vote);
+        deliver(observers, views);
+        views.forEach(View::finalizeViewChange);
+
+        assertEquals(9, onlyView(views));
+        var observing = views.getFirst().viewManagement.observers();
+        views.forEach(v -> assertEquals(observing, v.viewManagement.observers()));
+        var member = late.getContext().getMember(joiner.getId());
+        assertNull(member.getNote());
+        assertTrue(late.getContext().isActive(member));
+        assertEquals(joiner.getIdentifier().getIdentifier(), member.getIdentifier());
+        var signed = ByteString.copyFromUtf8("signed by the joiner");
+        assertTrue(member.verify(joiner.sign(signed), signed));
+
+        // It cannot be reached from here, which says nothing of it
+        for (int ring = 0; ring < late.getContext().getRingCount(); ring++) {
+            late.accuse(member, ring, new IllegalStateException("no endpoint"));
+        }
+        assertFalse(member.isAccused());
+        assertFalse(late.awaitsRebuttal(member));
+
+        var note = new NoteWrapper(note(joiner, late.currentView(), late), ALGO);
+        assertTrue(late.addToView(note));
+        assertSame(note, member.getNote());
+        assertEquals("0", member.endpoint());
+        assertEquals(9, onlyView(views));
+    }
+
     /** One member has three equal votes and installs. The others have two of them and another, and wait for the third */
     @Test
     public void aMemberWaitsForAVoteThatMayDecide() {
