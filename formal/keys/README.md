@@ -39,4 +39,20 @@ An honest witness has to give one receipt for a place, for what it saw first, an
 
 This is the rule that a collection of receipts has to keep. Delos has no complete one yet. In Stereotomy at `0149f59e`, Witnessed is `KerlValidator.validateWitnessEndorsements` and `KeyEventVerifier.verifyEndorsements`, which count each place in the list of witnesses once, for a signature over the event itself.
 
-Left out: changes of the witnesses, and how receipts travel.
+Left out: how receipts travel. For changes of the witnesses see below.
+
+# What if a rotation changes the witnesses?
+
+[WitnessChange.tla](WitnessChange.tla) has two rotations for the same place in the log, each naming its own witnesses. One is by the controller, and one by a thief that has the next keys.
+
+**Result.** If only the witnesses that a rotation names are counted, both can be witnessed, and the thief can name witnesses of its own. That is the rule of KERI, and its [specification](https://trustoverip.github.io/kswg-keri-specification/) says so, in the part on live attacks: witnesses do not protect against a stolen next key. Stereotomy follows it. If the witnesses so far were counted as well, only one of two rotations could be witnessed.
+
+| Configuration | Counted | Result |
+|---|---|---|
+| ChangeNewOnly | the witnesses named, all of the thief's its own | OnlyOne is violated |
+| ChangeNewPartly | the same, and each rotation replaces only some | OnlyOne is violated |
+| ChangeBoth, ChangeBothPartly | those named and those so far | OnlyOne holds |
+| ChangeOldOnly | those so far | OnlyOne holds |
+| ChangeReachFirst, ChangeReachThief | those named and those so far | show each of the two rotations witnessed |
+
+There are four witnesses so far, one of which lies, and three receipts are needed.

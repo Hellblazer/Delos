@@ -165,3 +165,10 @@ keys/Witnesses  WitnessAnySeen     OnlyOne
 keys/Witnesses  WitnessForgets     OnlyOne
 keys/Witnesses  WitnessBothSplit   Comes
 keys/Witnesses  WitnessReach       NeverWitnessed
+keys/WitnessChange  ChangeNewOnly     OnlyOne
+keys/WitnessChange  ChangeNewPartly   OnlyOne
+keys/WitnessChange  ChangeBoth        holds
+keys/WitnessChange  ChangeBothPartly  holds
+keys/WitnessChange  ChangeOldOnly     holds
+keys/WitnessChange  ChangeReachFirst  NeverFirst
+keys/WitnessChange  ChangeReachThief  NeverSecond
