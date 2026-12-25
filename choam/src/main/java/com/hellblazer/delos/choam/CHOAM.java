@@ -1408,11 +1408,14 @@ public class CHOAM implements ConsensusEngine {
         };
     }
 
-    /** How gossip handles blocks */
+    /**
+     * How gossip handles blocks. None has a former hash, since no build that knew blocks by another one takes part. The
+     * function that says so has to stay: gossip looks up the present hash in another way where there is none.
+     */
     static MessageAdapter gossipAdapter(DigestAlgorithm digestAlgorithm) {
         return new MessageAdapter(any -> hasOwnBody(any, digestAlgorithm), any -> gossipHash(any, digestAlgorithm),
                                   _ -> Collections.emptyList(), (_, any) -> any, AgedMessageOrBuilder::getContent,
-                                  any -> formerGossipHash(any, digestAlgorithm));
+                                  _ -> null);
     }
 
     /** Whether the content is a block with the body that its header names. Gossip drops it if not. */
@@ -1447,26 +1450,6 @@ public class CHOAM implements ConsensusEngine {
           .map(Digest::toByteBuffer)
           .forEach(digests::add);
         return digestAlgorithm.digest(digests);
-    }
-
-    /**
-     * What gossip knew a block by in earlier builds: the hash of the body and the signatures, and nothing else of the
-     * block. It tells a member of such a build which blocks this node has. When there are none left it is to return
-     * null always, and not go: gossip looks up the present hash in another way when there is a former one.
-     *
-     * @return null if there is no such hash
-     */
-    private static Digest formerGossipHash(ByteString any, DigestAlgorithm digestAlgorithm) {
-        try {
-            var cb = CertifiedBlock.parseFrom(any);
-            return cb.getCertificationsList()
-                     .stream()
-                     .map(cert -> JohnHancock.from(cert.getSignature()).toDigest(digestAlgorithm))
-                     .reduce(Digest.from(cb.getBlock().getHeader().getBodyHash()), Digest::xor);
-        } catch (InvalidProtocolBufferException | RuntimeException e) {
-            log.trace("No former hash of block", e);
-            return null;
-        }
     }
 
     /**
