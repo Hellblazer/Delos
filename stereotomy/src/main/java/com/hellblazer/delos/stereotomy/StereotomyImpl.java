@@ -176,7 +176,11 @@ public class StereotomyImpl implements Stereotomy {
         IdentifierSpecification.Builder<D> specification = spec.clone();
 
         var initialKeyPair = specification.getSignatureAlgorithm().generateKeyPair(entropy);
-        KeyPair nextKeyPair = specification.getSignatureAlgorithm().generateKeyPair(entropy);
+        // a key that is its own identifier can't be rotated
+        KeyPair nextKeyPair = BasicIdentifier.class.equals(specification.getDerivation()) ? null
+                                                                                          : specification.getSignatureAlgorithm()
+                                                                                                         .generateKeyPair(
+                                                                                                         entropy);
 
         specification.addKey(initialKeyPair.getPublic())
                      .setSigningThreshold(unweighted(1))
@@ -381,8 +385,9 @@ public class StereotomyImpl implements Stereotomy {
                      .setSigner(new SignerImpl(nextKeyPair.getPrivate(), state.getCoordinates().getSequenceNumber()));
 
         if (specification.getWitnessThreshold() == 0) {
-            // not specified: the witnesses stay, and so does the number of them that must witness an event
-            specification.setWitnessThreshold(state.getWitnessThreshold());
+            // not specified: the number of witnesses that must witness an event stays, if that many are left
+            specification.setWitnessThreshold(
+            Math.min(state.getWitnessThreshold(), specification.remainingWitnesses(state.getWitnesses())));
         }
 
         RotationEvent event = eventFactory.rotation(specification.build(), delegated);

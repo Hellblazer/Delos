@@ -6,7 +6,9 @@
  */
 package com.hellblazer.delos.stereotomy;
 
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.stereotomy.jks.JksKeyStore;
+import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.security.KeyStore;
@@ -14,6 +16,8 @@ import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateException;
 import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * @author hal.hildebrand
@@ -32,4 +36,15 @@ public class JksKeyStoreTest extends StereotomyTests {
         }
     }
 
+    /** A key read before it is replaced must not be answered after */
+    @Test
+    public void aReplacedKeyIsNotRemembered() {
+        var store = initializeKeyStore();
+        var first = SignatureAlgorithm.DEFAULT.generateKeyPair();
+        var second = SignatureAlgorithm.DEFAULT.generateKeyPair();
+        store.storeKey("alias", first);
+        assertEquals(first.getPublic(), store.getKey("alias").orElseThrow().getPublic());
+        store.storeKey("alias", second);
+        assertEquals(second.getPublic(), store.getKey("alias").orElseThrow().getPublic());
+    }
 }

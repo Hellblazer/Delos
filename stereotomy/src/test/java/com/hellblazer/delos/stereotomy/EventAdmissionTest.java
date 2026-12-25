@@ -13,6 +13,10 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.cryptography.SigningThreshold;
+import com.hellblazer.delos.stereotomy.event.Seal;
+import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
+import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
@@ -42,6 +46,8 @@ import java.security.SecureRandom;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
 import static org.junit.jupiter.api.Assertions.*;
@@ -107,6 +113,59 @@ public class EventAdmissionTest {
             assertThrows(InvalidKeyEventException.class, () -> kerl.append(rotation(inception, key)));
         }
         assertEquals(List.of(owned.getPublic()), kerl.getKeyState(identifier).getKeys());
+    }
+
+    /** A rotation names what follows, so one of an identifier's witnesses can leave with it */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void aRotationCanRemoveAWitness(String kind) throws Exception {
+        var witnesses = Stream.generate(() -> SignatureAlgorithm.DEFAULT.generateKeyPair(entropy))
+                              .limit(3)
+                              .map(k -> new BasicIdentifier(k.getPublic()))
+                              .toList();
+        var specification = IdentifierSpecification.newBuilder();
+        specification.setWitnesses(witnesses.subList(0, 2)).setWitnessThreshold(2);
+        var owner = new StereotomyImpl(new MemKeyStore(), kerl(kind), entropy).newIdentifier(specification);
+
+        owner.rotate(RotationSpecification.newBuilder().removeWitness(witnesses.get(0)));
+        assertEquals(witnesses.subList(1, 2), owner.getWitnesses());
+        assertEquals(1, owner.getWitnessThreshold());
+
+        owner.rotate(RotationSpecification.newBuilder()
+                                          .addWitnesses(witnesses.get(0), witnesses.get(2))
+                                          .removeWitness(witnesses.get(0)));
+        assertEquals(witnesses.subList(1, 3), owner.getWitnesses());
+
+        assertThrows(InvalidKeyEventException.class,
+                     () -> owner.rotate(RotationSpecification.newBuilder().removeWitness(witnesses.get(0))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void anEventCanHaveManySeals(String kind) throws Exception {
+        var owner = new StereotomyImpl(new MemKeyStore(), kerl(kind), entropy).newIdentifier();
+        var seals = IntStream.range(0, 1000)
+                             .mapToObj(i -> (Seal) Seal.EventSeal.construct(owner.getIdentifier(),
+                                                                            ALGORITHM.digest("seal " + i), i))
+                             .toList();
+        assertNotNull(owner.seal(InteractionSpecification.newBuilder().addAllSeals(seals)));
+        assertEquals(1, owner.getSequenceNumber().intValue());
+    }
+
+    /** The database has a row that stands for no event, which has no state */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void nothingFollowsNoEvent(String kind) throws Exception {
+        var kerl = kerl(kind);
+        assertNull(kerl.getKeyState(EventCoordinates.NONE));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void anIdentifierCanBeItsKey(String kind) throws Exception {
+        var owner = new StereotomyImpl(new MemKeyStore(), kerl(kind), entropy).newIdentifier(
+        IdentifierSpecification.newBuilder().setBasic());
+        assertEquals(new BasicIdentifier(owner.getKeys().getFirst()), owner.getIdentifier());
     }
 
     @Test

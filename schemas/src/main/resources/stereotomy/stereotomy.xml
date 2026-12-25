@@ -69,10 +69,10 @@
             <column name="digest" type="VARCHAR(1024)">
                 <constraints nullable="false"/>
             </column>
-            <column name="content" type="VARCHAR(8192)">
+            <column name="content" type="VARCHAR(1048576)">
                 <constraints nullable="false"/>
             </column>
-            <column name="current_state" type="VARCHAR(8192)"/>
+            <column name="current_state" type="VARCHAR(1048576)"/>
         </createTable>
 
         <addUniqueConstraint

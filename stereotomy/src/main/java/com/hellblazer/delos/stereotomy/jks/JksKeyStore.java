@@ -127,6 +127,7 @@ public class JksKeyStore implements StereotomyKeyStore {
         try {
             keyStore.setKeyEntry(alias, keyPair.getPrivate(), password,
                                  new Certificate[] { selfSignedCert });
+            cached.invalidate(alias);
         } catch (KeyStoreException e) {
             throw new IllegalStateException(e);
         } finally {

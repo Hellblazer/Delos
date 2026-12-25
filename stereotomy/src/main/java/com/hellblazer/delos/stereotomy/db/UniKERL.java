@@ -553,6 +553,8 @@ abstract public class UniKERL implements DigestKERL {
                         .and(COORDINATES.DIGEST.eq(b64(coordinates.getDigest().getBytes())))
                         .and(COORDINATES.SEQUENCE_NUMBER.eq(coordinates.getSequenceNumber().toBigInteger()))
                         .and(COORDINATES.ILK.eq(coordinates.getIlk()))
+                        // the event that stands for none has no state
+                        .and(EVENT.CURRENT_STATE.isNotNull())
                         .fetchOptional()
                         .map(r -> {
                             try {

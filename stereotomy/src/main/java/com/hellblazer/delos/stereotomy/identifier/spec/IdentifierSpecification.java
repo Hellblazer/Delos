@@ -218,13 +218,15 @@ public class IdentifierSpecification<D extends Identifier> {
 
             Digest nextKeyConfigurationDigest = null;
 
-            if (nextKeys.isEmpty()) {
+            if (BasicIdentifier.class.equals(derivation)) {
+                // a key that is its own identifier has no next one
+                if (!nextKeys.isEmpty()) {
+                    throw new IllegalArgumentException("A basic identifier has no next keys");
+                }
+            } else if (nextKeys.isEmpty()) {
                 throw new IllegalArgumentException("Next keys not provided");
-            }
-
-            // if we don't have it defined already, we use default of majority
-            // nextSigningThreshold
-            if (nextSigningThreshold == null) {
+            } else if (nextSigningThreshold == null) {
+                // if we don't have it defined already, we use default of majority nextSigningThreshold
                 nextSigningThreshold = SigningThreshold.unweighted((nextKeys.size() / 2) + 1);
             } else if (nextSigningThreshold instanceof SigningThreshold.Unweighted) {
                 var unw = (SigningThreshold.Unweighted) nextSigningThreshold;
@@ -245,8 +247,10 @@ public class IdentifierSpecification<D extends Identifier> {
                 throw new IllegalArgumentException("Unknown SigningThreshold type: " + nextSigningThreshold.getClass());
             }
 
-            nextKeyConfigurationDigest = KeyConfigurationDigester.digest(nextSigningThreshold, nextKeys,
-                                                                         nextKeysAlgorithm);
+            if (!nextKeys.isEmpty()) {
+                nextKeyConfigurationDigest = KeyConfigurationDigester.digest(nextSigningThreshold, nextKeys,
+                                                                             nextKeysAlgorithm);
+            }
 
             // Witnesses
 

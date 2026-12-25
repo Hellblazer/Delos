@@ -77,7 +77,7 @@
             <column name="digest" type="VARCHAR(1024)">
                 <constraints nullable="false"/>
             </column>
-            <column name="event" type="VARCHAR(8192)">
+            <column name="event" type="VARCHAR(1048576)">
                 <constraints nullable="false"/>
             </column>
         </createTable>
@@ -93,7 +93,7 @@
             <column name="coordinates" type="INT8">
                 <constraints nullable="false"/>
             </column>
-            <column name="attachment" type="VARCHAR(4096)">
+            <column name="attachment" type="VARCHAR(1048576)">
                 <constraints nullable="false"/>
             </column>
         </createTable>
@@ -109,7 +109,7 @@
             <column name="coordinates" type="INT8">
                 <constraints nullable="false"/>
             </column>
-            <column name="validations" type="VARCHAR(4096)">
+            <column name="validations" type="VARCHAR(1048576)">
                 <constraints nullable="false"/>
             </column>
         </createTable>
