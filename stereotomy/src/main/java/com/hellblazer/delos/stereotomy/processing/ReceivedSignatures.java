@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KEL;
+import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,7 +53,8 @@ public final class ReceivedSignatures {
      * @param stored  the validation in the log, or null
      * @param offered the validation that was received
      * @return the validation of the event by the validator to keep. When the validator is not in this log nothing can
-     * tell them apart, and it is the last one: with the first, one that is wrong could never be put right
+     * tell them apart, and it is the last one: with the first, one that is wrong could never be put right. Who can read
+     * the validator's key state from elsewhere has to do that first, and offer only what {@link #verifies}
      */
     public static JohnHancock validation(KEL log, EventCoordinates coordinates, EventCoordinates validator,
                                          JohnHancock stored, JohnHancock offered) {
@@ -61,9 +63,21 @@ public final class ReceivedSignatures {
         }
         return choose(log, coordinates, stored, offered, (event, signature) -> {
             var state = log.getKeyState(validator);
-            return state != null && !state.getKeys().isEmpty() && new DefaultVerifier(state.getKeys()).verify(
-            state.getSigningThreshold(), signature, event.getSignedBytes());
+            return state != null && validates(state, event, signature);
         });
+    }
+
+    /**
+     * @param validator the key state of the validator at the coordinates that the validation names
+     * @return whether the signature is a validation of the event by the validator
+     */
+    public static boolean verifies(KeyState validator, KeyEvent event, JohnHancock signature) {
+        return verifies((e, s) -> validates(validator, e, s), event, signature);
+    }
+
+    private static boolean validates(KeyState validator, KeyEvent event, JohnHancock signature) {
+        return !validator.getKeys().isEmpty() && new DefaultVerifier(validator.getKeys()).verify(
+        validator.getSigningThreshold(), signature, event.getSignedBytes());
     }
 
     private static JohnHancock choose(KEL kel, EventCoordinates coordinates, JohnHancock stored, JohnHancock offered,

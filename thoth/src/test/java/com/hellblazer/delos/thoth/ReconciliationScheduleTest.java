@@ -86,7 +86,7 @@ public class ReconciliationScheduleTest {
         var reconciliation = new DhtReconciliationService(started::get, members.getFirst(),
                                                           new DelegatedContext<Member>(
                                                           (Context<Member>) new StaticContext<Member>(context)),
-                                                          space, null, 0.01, null, KerlDhtMetrics.noOp(),
+                                                          space, null, 0.01, null, null, KerlDhtMetrics.noOp(),
                                                           DigestAlgorithm.DEFAULT, scheduler);
         reconciliation.bind(comms);
         try {
@@ -324,7 +324,7 @@ public class ReconciliationScheduleTest {
                                                         ScheduledExecutorService scheduler) {
             return new DhtReconciliationService(started, members.getFirst(),
                                                 new DelegatedContext<Member>((Context<Member>) context), space, null,
-                                                0.01, null, KerlDhtMetrics.noOp(), DigestAlgorithm.DEFAULT, scheduler);
+                                                0.01, null, null, KerlDhtMetrics.noOp(), DigestAlgorithm.DEFAULT, scheduler);
         }
     }
 

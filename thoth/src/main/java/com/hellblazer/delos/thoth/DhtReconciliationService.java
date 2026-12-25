@@ -81,6 +81,7 @@ class DhtReconciliationService implements Reconciliation {
     private final CachingKERL                                                  kerl;
     private final double                                                       fpr;
     private final DhtValidationPipeline                                        validationPipeline;
+    private final ValidationConflicts                                          conflicts;
     private final KerlDhtMetrics                                               dhtMetrics;
     private final DigestAlgorithm                                              digestAlgorithm;
     private final ScheduledExecutorService                                     scheduler;
@@ -98,7 +99,7 @@ class DhtReconciliationService implements Reconciliation {
 
     DhtReconciliationService(Supplier<Boolean> isStarted, SigningMember member,
                              DelegatedContext<Member> context, KerlSpace kerlSpace, CachingKERL kerl, double fpr,
-                             DhtValidationPipeline validationPipeline,
+                             DhtValidationPipeline validationPipeline, ValidationConflicts conflicts,
                              KerlDhtMetrics dhtMetrics, DigestAlgorithm digestAlgorithm,
                              ScheduledExecutorService scheduler) {
         this.isStarted = isStarted;
@@ -110,6 +111,7 @@ class DhtReconciliationService implements Reconciliation {
         this.kerl = kerl;
         this.fpr = fpr;
         this.validationPipeline = validationPipeline;
+        this.conflicts = conflicts;
         this.dhtMetrics = dhtMetrics;
         this.digestAlgorithm = digestAlgorithm;
         this.scheduler = scheduler;
@@ -292,7 +294,7 @@ class DhtReconciliationService implements Reconciliation {
         }).toList();
         var validated = validationPipeline.validateReconciliationBatch(wanted, from);
         if (!validated.isEmpty()) {
-            kerlSpace.update(validated, kerl);
+            kerlSpace.update(conflicts.settle(validated), kerl);
         }
     }
 }

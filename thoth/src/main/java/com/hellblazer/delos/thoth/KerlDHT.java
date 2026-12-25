@@ -97,6 +97,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private final ThothByzantineStateProvider                                 byzantineProvider;
     private final ByzantineIntelligenceCoordinator                            byzantineCoordinator;
     private final DhtValidationPipeline                                       validationPipeline;
+    private final ValidationConflicts                                         conflicts;
     private final CachingKERL                                                 cache;
     private final JdbcConnectionPool                                          connectionPool;
     private final DelegatedContext<Member>                                    context;
@@ -172,6 +173,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 throw new DhtResourceException("KERL operation failed", e);
             }
         });
+        this.conflicts = new ValidationConflicts(kerl, asKERL(), validationExecutor);
         this.ani = new Ani(member.getId(), asKERL());
         this.validationPipeline = new DhtValidationPipeline(ani, asKERL(), operationTimeout, byzantineProvider,
                                                              this.dhtMetrics, scheduler);
@@ -179,7 +181,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                          r -> new DhtServer(r, metrics, member), DhtClient.getCreate(operationTimeout, metrics),
                                          DhtClient.getLocalLoopback(service, member));
         this.reconciliation = new DhtReconciliationService(started::get, member, this.context, kerlSpace,
-                                                            kerl, fpr, validationPipeline,
+                                                            kerl, fpr, validationPipeline, conflicts,
                                                             this.dhtMetrics, kerlPool.getDigestAlgorithm(), scheduler);
         reconcileComms = communications.create(member, context.getId(), reconciliation,
                                                reconciliation.getClass().getCanonicalName(),
@@ -1395,7 +1397,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         @Override
         public Empty appendValidations(Validations validations) {
             log.debug("append validations on: {}", member.getId());
-            return complete(k -> k.appendValidations(validations));
+            return complete(k -> k.appendValidations(conflicts.settle(validations)));
         }
 
         @Override
