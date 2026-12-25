@@ -10,7 +10,6 @@ package com.hellblazer.delos.ethereal;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.ethereal.Dag.DagImpl;
 import com.hellblazer.delos.ethereal.proto.PreUnit_s;
 import com.hellblazer.delos.membership.SigningMember;
@@ -222,7 +221,7 @@ public class WaitingPerCreatorTest {
         for (var genuine : chain) {
             for (var fork = 0; fork < 10; fork++) {
                 var other = node.twin(genuine, fork);
-                var hash = JohnHancock.from(other.getSignature()).toDigest(DigestAlgorithm.DEFAULT);
+                var hash = PreUnit.hashOf(other, DigestAlgorithm.DEFAULT);
                 assertThrows(IllegalStateException.class, () -> node.adder.propose(hash, other));
                 assertFalse(node.adder.getWaiting().containsKey(hash));
             }
@@ -332,8 +331,10 @@ public class WaitingPerCreatorTest {
 
         /** A second unit with the creator, epoch and height of the one given, under another signature */
         private PreUnit_s twin(Unit u, int fork) {
-            var signature = members.get(u.creator()).sign(ByteString.copyFromUtf8(u.shortString() + " fork " + fork));
-            return u.toPreUnit_s().toBuilder().setSignature(signature.toSig()).build();
+            var data = ByteString.copyFromUtf8("fork " + fork);
+            var signed = u.toPreUnit_s();
+            var signature = PreUnit.sign(members.get(u.creator()), u.id(), u.view(), data, signed.getSalt().toByteArray());
+            return signed.toBuilder().setData(data).setSignature(signature.toSig()).build();
         }
 
         private Unit unit(int creator, Unit[] parents, int level) {

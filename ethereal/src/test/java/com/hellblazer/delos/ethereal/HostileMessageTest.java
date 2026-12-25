@@ -132,7 +132,8 @@ public class HostileMessageTest {
             var salt = new byte[ALGO.digestLength()];
             var data = ByteString.copyFromUtf8("wide");
             var signature = PreUnit.sign(members.get(1), id, crown, data, salt);
-            var wide = new PreUnit.preUnit((short) 1, 0, 0, signature.toDigest(ALGO), crown, data, signature, salt);
+            var wide = new PreUnit.preUnit((short) 1, 0, 0, PreUnit.hashOf(id, crown, data, salt, ALGO), crown, data,
+                                           signature, salt);
 
             adder.updateFrom(votes(wide, 1, 2, 3).addUnits(wide.toPreUnit_s()).build());
 
@@ -149,8 +150,8 @@ public class HostileMessageTest {
         var salt = new byte[ALGO.digestLength()];
         var crown = new Crown(heights, ALGO.getOrigin());
         var signature = PreUnit.sign(members.get(1), id, crown, ByteString.EMPTY, salt);
-        var skips = new PreUnit.preUnit((short) 1, 0, 2, signature.toDigest(ALGO), crown, ByteString.EMPTY, signature,
-                                        salt);
+        var skips = new PreUnit.preUnit((short) 1, 0, 2, PreUnit.hashOf(id, crown, ByteString.EMPTY, salt, ALGO), crown,
+                                        ByteString.EMPTY, signature, salt);
 
         send(skips.toPreUnit_s());
 
@@ -411,8 +412,8 @@ public class HostileMessageTest {
         var crown = new Crown(good.view().heights(), ALGO.getLast());
         var salt = new byte[ALGO.digestLength()];
         var signature = PreUnit.sign(members.get(1), good.id(), crown, ByteString.EMPTY, salt);
-        var bad = new PreUnit.preUnit((short) 1, 0, 1, signature.toDigest(ALGO), crown, ByteString.EMPTY, signature,
-                                      salt);
+        var bad = new PreUnit.preUnit((short) 1, 0, 1, PreUnit.hashOf(good.id(), crown, ByteString.EMPTY, salt, ALGO),
+                                      crown, ByteString.EMPTY, signature, salt);
         agree(bad, 1, 2, 3);
         assertEquals(Set.of(bad.hash()), failed, "setup: a unit with the wrong control hash did not fail");
 
