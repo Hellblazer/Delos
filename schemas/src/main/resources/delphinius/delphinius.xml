@@ -192,6 +192,23 @@
             <column name="deleted_at"/>
         </createIndex>
 
+        <!-- One row: the latest time at which how things were was last overwritten, by a mapping made or removed, or by
+             the grants of a deleted subject or object. No history of mappings is kept, so a check for an earlier time
+             answers only from grants made to exactly its subject and object. unstamped is set by a deletion whose time
+             the call that made it has yet to give. A write that changes mappings locks the row first, so that there is
+             one such write at a time -->
+        <createTable tableName="history_change"
+            schemaName="delphinius">
+            <column name="changed_at" type="BIGINT">
+                <constraints nullable="false" />
+            </column>
+            <column name="unstamped" type="BOOLEAN">
+                <constraints nullable="false" />
+            </column>
+        </createTable>
+
+        <sql>insert into delphinius.history_change (changed_at, unstamped) values (0, false)</sql>
+
         <createTable tableName="edge"
             schemaName="delphinius">
             <column generationType="ALWAYS" name="id"

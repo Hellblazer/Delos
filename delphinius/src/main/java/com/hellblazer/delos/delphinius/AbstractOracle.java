@@ -23,6 +23,7 @@ import java.util.stream.Stream;
 
 import static com.hellblazer.delos.delphinius.schema.tables.Assertion.ASSERTION;
 import static com.hellblazer.delos.delphinius.schema.tables.Edge.EDGE;
+import static com.hellblazer.delos.delphinius.schema.tables.HistoryChange.HISTORY_CHANGE;
 import static com.hellblazer.delos.delphinius.schema.tables.Namespace.NAMESPACE;
 import static com.hellblazer.delos.delphinius.schema.tables.Object.OBJECT;
 import static com.hellblazer.delos.delphinius.schema.tables.Relation.RELATION;
@@ -128,113 +129,127 @@ abstract public class AbstractOracle implements Oracle {
         delete(DSL.using(connection, SQLDialect.H2), assertion, timestamp);
     }
 
-    public static void deleteNamespace(Connection connection, String name) throws SQLException {
+    public static void deleteNamespace(Connection connection, String name, long timestamp) throws SQLException {
         var namespace = new Namespace(name);
 
-        delete(DSL.using(connection, SQLDialect.H2), namespace);
+        whole(connection, context -> {
+            delete(context, namespace, timestamp);
+            return null;
+        });
     }
 
     public static void deleteObject(Connection connection, String objectNamespace, String objectName,
-                                    String objectRelationNamespace, String objectRelationName) throws SQLException {
+                                    String objectRelationNamespace, String objectRelationName,
+                                    long timestamp) throws SQLException {
         var object = new Object(new Namespace(objectNamespace), objectName,
                                 new Relation(new Namespace(objectRelationNamespace), objectRelationName));
 
-        delete(DSL.using(connection, SQLDialect.H2), object);
+        whole(connection, context -> {
+            delete(context, object, timestamp);
+            return null;
+        });
     }
 
-    public static void deleteRelation(Connection connection, String relationNamespace, String relationName)
-    throws SQLException {
+    public static void deleteRelation(Connection connection, String relationNamespace, String relationName,
+                                      long timestamp) throws SQLException {
         var relation = new Relation(new Namespace(relationNamespace), relationName);
 
-        delete(DSL.using(connection, SQLDialect.H2), relation);
+        whole(connection, context -> {
+            delete(context, relation, timestamp);
+            return null;
+        });
     }
 
     public static void deleteSubject(Connection connection, String subjectNamespace, String subjectName,
-                                     String subjectRelationNamespace, String subjectRelationName) throws SQLException {
+                                     String subjectRelationNamespace, String subjectRelationName,
+                                     long timestamp) throws SQLException {
         var subject = new Subject(new Namespace(subjectNamespace), subjectName,
                                   new Relation(new Namespace(subjectRelationNamespace), subjectRelationName));
 
-        delete(DSL.using(connection, SQLDialect.H2), subject);
+        whole(connection, context -> {
+            delete(context, subject, timestamp);
+            return null;
+        });
     }
 
     public static void mapObject(Connection connection, String parentNamespace, String parentName,
                                  String parentRelationNamespace, String parentRelationName, String childNamespace,
-                                 String childName, String childRelationNamespace, String childRelationName)
-    throws SQLException {
+                                 String childName, String childRelationNamespace, String childRelationName,
+                                 long timestamp) throws SQLException {
         var parent = new Object(new Namespace(parentNamespace), parentName,
                                 new Relation(new Namespace(parentRelationNamespace), parentRelationName));
         var child = new Object(new Namespace(childNamespace), childName,
                                new Relation(new Namespace(childRelationNamespace), childRelationName));
 
         whole(connection, context -> {
-            map(parent, context, child);
+            map(parent, context, child, timestamp);
             return null;
         });
     }
 
     public static void mapRelation(Connection connection, String parentNamespace, String parentName,
-                                   String childNamespace, String childName) throws SQLException {
+                                   String childNamespace, String childName, long timestamp) throws SQLException {
         var parent = new Relation(new Namespace(parentNamespace), parentName);
         var child = new Relation(new Namespace(childNamespace), childName);
 
         whole(connection, context -> {
-            map(parent, context, child);
+            map(parent, context, child, timestamp);
             return null;
         });
     }
 
     public static void mapSubject(Connection connection, String parentNamespace, String parentName,
                                   String parentRelationNamespace, String parentRelationName, String childNamespace,
-                                  String childName, String childRelationNamespace, String childRelationName)
-    throws SQLException {
+                                  String childName, String childRelationNamespace, String childRelationName,
+                                  long timestamp) throws SQLException {
         var parent = new Subject(new Namespace(parentNamespace), parentName,
                                  new Relation(new Namespace(parentRelationNamespace), parentRelationName));
         var child = new Subject(new Namespace(childNamespace), childName,
                                 new Relation(new Namespace(childRelationNamespace), childRelationName));
 
         whole(connection, context -> {
-            map(parent, context, child);
+            map(parent, context, child, timestamp);
             return null;
         });
     }
 
     public static void removeObject(Connection connection, String parentNamespace, String parentName,
                                     String parentRelationNamespace, String parentRelationName, String childNamespace,
-                                    String childName, String childRelationNamespace, String childRelationName)
-    throws SQLException {
+                                    String childName, String childRelationNamespace, String childRelationName,
+                                    long timestamp) throws SQLException {
         var parent = new Object(new Namespace(parentNamespace), parentName,
                                 new Relation(new Namespace(parentRelationNamespace), parentRelationName));
         var child = new Object(new Namespace(childNamespace), childName,
                                new Relation(new Namespace(childRelationNamespace), childRelationName));
 
         whole(connection, context -> {
-            remove(parent, context, child);
+            remove(parent, context, child, timestamp);
             return null;
         });
     }
 
     public static void removeRelation(Connection connection, String parentNamespace, String parentName,
-                                      String childNamespace, String childName) throws SQLException {
+                                      String childNamespace, String childName, long timestamp) throws SQLException {
         var parent = new Relation(new Namespace(parentNamespace), parentName);
         var child = new Relation(new Namespace(childNamespace), childName);
 
         whole(connection, context -> {
-            remove(parent, context, child);
+            remove(parent, context, child, timestamp);
             return null;
         });
     }
 
     public static void removeSubject(Connection connection, String parentNamespace, String parentName,
                                      String parentRelationNamespace, String parentRelationName, String childNamespace,
-                                     String childName, String childRelationNamespace, String childRelationName)
-    throws SQLException {
+                                     String childName, String childRelationNamespace, String childRelationName,
+                                     long timestamp) throws SQLException {
         var parent = new Subject(new Namespace(parentNamespace), parentName,
                                  new Relation(new Namespace(parentRelationNamespace), parentRelationName));
         var child = new Subject(new Namespace(childNamespace), childName,
                                 new Relation(new Namespace(childRelationNamespace), childRelationName));
 
         whole(connection, context -> {
-            remove(parent, context, child);
+            remove(parent, context, child, timestamp);
             return null;
         });
     }
@@ -321,7 +336,8 @@ abstract public class AbstractOracle implements Oracle {
                .execute();
     }
 
-    public static void addEdge(DSLContext context, Long parent, String type, Long child) throws SQLException {
+    public static void addEdge(DSLContext context, Long parent, String type, Long child, long timestamp)
+    throws SQLException {
         if (context.fetchExists(context.select(EDGE.ID)
                                        .from(EDGE)
                                        .where(EDGE.TYPE.eq(type))
@@ -375,6 +391,7 @@ abstract public class AbstractOracle implements Oracle {
                .columns(EDGE.TYPE, EDGE.PARENT, EDGE.CHILD, EDGE.TRANSITIVE)
                .values(DSL.value(type), DSL.value(parent), DSL.value(child), DSL.value(false))
                .execute();
+        changed(context, timestamp);
     }
 
     // A stored procedure call applies whole or not at all, and never commits its caller's transaction. H2 does not undo
@@ -420,39 +437,44 @@ abstract public class AbstractOracle implements Oracle {
                .execute();
     }
 
-    static void delete(DSLContext context, Namespace namespace) throws SQLException {
+    static void delete(DSLContext context, Namespace namespace, long timestamp) throws SQLException {
         var resolved = resolve(context, namespace);
         if (resolved == null) {
             return;
         }
         context.deleteFrom(NAMESPACE).where(NAMESPACE.ID.eq(resolved)).execute();
+        stamp(context, timestamp);
     }
 
-    static void delete(DSLContext context, Object object) throws SQLException {
+    static void delete(DSLContext context, Object object, long timestamp) throws SQLException {
         var resolved = resolve(context, object);
         if (resolved == null) {
             return;
         }
         context.deleteFrom(OBJECT).where(OBJECT.ID.eq(resolved.id())).execute();
+        stamp(context, timestamp);
     }
 
-    static void delete(DSLContext context, Relation relation) throws SQLException {
+    static void delete(DSLContext context, Relation relation, long timestamp) throws SQLException {
         var resolved = resolve(context, relation);
         if (resolved == null) {
             return;
         }
         context.deleteFrom(RELATION).where(RELATION.ID.eq(resolved.id())).execute();
+        stamp(context, timestamp);
     }
 
-    static void delete(DSLContext context, Subject subject) throws SQLException {
+    static void delete(DSLContext context, Subject subject, long timestamp) throws SQLException {
         var resolved = resolve(context, subject);
         if (resolved == null) {
             return;
         }
         context.deleteFrom(SUBJECT).where(SUBJECT.ID.eq(resolved.id())).execute();
+        stamp(context, timestamp);
     }
 
-    static void deleteEdge(DSLContext context, Long parent, String type, Long child) throws SQLException {
+    static void deleteEdge(DSLContext context, Long parent, String type, Long child, long timestamp)
+    throws SQLException {
         if (context.deleteFrom(EDGE)
                    .where(EDGE.TRANSITIVE.isFalse())
                    .and(EDGE.TYPE.eq(type).and(EDGE.PARENT.eq(parent)))
@@ -460,6 +482,7 @@ abstract public class AbstractOracle implements Oracle {
                    .execute() == 0) {
             return; // Does not exist
         }
+        changed(context, timestamp);
 
         // The pairs that may have been joined by way of the removed mapping
         var suspects = context.select(EDGE.PARENT, DSL.val(child).as(EDGE.CHILD))
@@ -497,13 +520,39 @@ abstract public class AbstractOracle implements Oracle {
                              .and(B.TYPE.eq(type))
                              .asTable(suspect);
         var marked = mark(context, type, through);
-        context.deleteFrom(EDGE)
-               .where(EDGE.TYPE.eq(type))
-               .and(EDGE.PARENT.eq(node).or(EDGE.CHILD.eq(node)))
-               .execute();
+        var removed = context.deleteFrom(EDGE)
+                             .where(EDGE.TYPE.eq(type))
+                             .and(EDGE.PARENT.eq(node).or(EDGE.CHILD.eq(node)))
+                             .execute();
+        if (removed > 0) {
+            unstamped(context);
+        }
         if (marked > 0) {
             rederive(context, type);
         }
+    }
+
+    // How things were was overwritten at this time. Only the latest is kept, so the time never goes back
+    private static void changed(DSLContext context, long timestamp) {
+        context.update(HISTORY_CHANGE)
+               .set(HISTORY_CHANGE.CHANGED_AT, DSL.greatest(HISTORY_CHANGE.CHANGED_AT, DSL.val(timestamp)))
+               .set(HISTORY_CHANGE.UNSTAMPED, false)
+               .execute();
+    }
+
+    // A deletion took mappings or grants with it, and a trigger, which is given no time, saw it. Until a write gives
+    // one, every past check that needs history is refused
+    static void unstamped(DSLContext context) {
+        context.update(HISTORY_CHANGE).set(HISTORY_CHANGE.UNSTAMPED, true).execute();
+    }
+
+    // Give the deletion just made its time, if it took anything
+    private static void stamp(DSLContext context, long timestamp) {
+        context.update(HISTORY_CHANGE)
+               .set(HISTORY_CHANGE.CHANGED_AT, DSL.greatest(HISTORY_CHANGE.CHANGED_AT, DSL.val(timestamp)))
+               .set(HISTORY_CHANGE.UNSTAMPED, false)
+               .where(HISTORY_CHANGE.UNSTAMPED.isTrue())
+               .execute();
     }
 
     // Mark the derived edges that join the pairs of the suspects. The ids of subjects, relations and objects overlap, so
@@ -562,6 +611,12 @@ abstract public class AbstractOracle implements Oracle {
         context.deleteFrom(EDGE).where(EDGE.MARK.isTrue()).execute();
     }
 
+    // The grant row was made by then, and not yet revoked
+    private static Condition openAt(long timestamp) {
+        return ASSERTION.CREATED_AT.le(timestamp)
+                                   .and(ASSERTION.DELETED_AT.isNull().or(ASSERTION.DELETED_AT.gt(timestamp)));
+    }
+
     static SelectJoinStep<Record2<Long, Long>> grants(Long s, DSLContext ctx, Long o) throws SQLException {
         return grants(s, ctx, o, null);
     }
@@ -587,9 +642,7 @@ abstract public class AbstractOracle implements Oracle {
         // Build temporal condition: assertion was created <= timestamp and (not deleted or deleted > timestamp)
         var assertionCondition = subjectId.eq(ASSERTION.SUBJECT).and(objectId.eq(ASSERTION.OBJECT));
         if (atTimestamp != null) {
-            assertionCondition = assertionCondition
-                .and(ASSERTION.CREATED_AT.le(atTimestamp))
-                .and(ASSERTION.DELETED_AT.isNull().or(ASSERTION.DELETED_AT.gt(atTimestamp)));
+            assertionCondition = assertionCondition.and(openAt(atTimestamp));
         } else {
             // Current state: only non-deleted assertions
             assertionCondition = assertionCondition.and(ASSERTION.DELETED_AT.isNull());
@@ -601,19 +654,19 @@ abstract public class AbstractOracle implements Oracle {
                                .on(assertionCondition));
     }
 
-    static void map(Object parent, DSLContext context, Object child) throws SQLException {
-        addEdge(context, resolveAdd(context, parent).id(), OBJECT_TYPE, resolveAdd(context, child).id());
+    static void map(Object parent, DSLContext context, Object child, long timestamp) throws SQLException {
+        addEdge(context, resolveAdd(context, parent).id(), OBJECT_TYPE, resolveAdd(context, child).id(), timestamp);
     }
 
-    static void map(Relation parent, DSLContext context, Relation child) throws SQLException {
-        addEdge(context, resolveAdd(context, parent).id(), RELATION_TYPE, resolveAdd(context, child).id());
+    static void map(Relation parent, DSLContext context, Relation child, long timestamp) throws SQLException {
+        addEdge(context, resolveAdd(context, parent).id(), RELATION_TYPE, resolveAdd(context, child).id(), timestamp);
     }
 
-    static void map(Subject parent, DSLContext context, Subject child) throws SQLException {
-        addEdge(context, resolveAdd(context, parent).id(), SUBJECT_TYPE, resolveAdd(context, child).id());
+    static void map(Subject parent, DSLContext context, Subject child, long timestamp) throws SQLException {
+        addEdge(context, resolveAdd(context, parent).id(), SUBJECT_TYPE, resolveAdd(context, child).id(), timestamp);
     }
 
-    static void remove(Object parent, DSLContext context, Object child) throws SQLException {
+    static void remove(Object parent, DSLContext context, Object child, long timestamp) throws SQLException {
         var a = resolve(context, parent);
         if (a == null) {
             return;
@@ -622,10 +675,10 @@ abstract public class AbstractOracle implements Oracle {
         if (b == null) {
             return;
         }
-        deleteEdge(context, a.id(), OBJECT_TYPE, b.id());
+        deleteEdge(context, a.id(), OBJECT_TYPE, b.id(), timestamp);
     }
 
-    static void remove(Relation parent, DSLContext context, Relation child) throws SQLException {
+    static void remove(Relation parent, DSLContext context, Relation child, long timestamp) throws SQLException {
         var a = resolve(context, parent);
         if (a == null) {
             return;
@@ -634,10 +687,10 @@ abstract public class AbstractOracle implements Oracle {
         if (b == null) {
             return;
         }
-        deleteEdge(context, a.id(), RELATION_TYPE, b.id());
+        deleteEdge(context, a.id(), RELATION_TYPE, b.id(), timestamp);
     }
 
-    static void remove(Subject parent, DSLContext context, Subject child) throws SQLException {
+    static void remove(Subject parent, DSLContext context, Subject child, long timestamp) throws SQLException {
         var a = resolve(context, parent);
         if (a == null) {
             return;
@@ -646,7 +699,7 @@ abstract public class AbstractOracle implements Oracle {
         if (b == null) {
             return;
         }
-        deleteEdge(context, a.id(), SUBJECT_TYPE, b.id());
+        deleteEdge(context, a.id(), SUBJECT_TYPE, b.id(), timestamp);
     }
 
     public static Long resolve(DSLContext context, Namespace namespace) throws SQLException {
@@ -821,19 +874,36 @@ abstract public class AbstractOracle implements Oracle {
     }
 
     /**
-     * Check the assertion at a specific timestamp.
+     * Check the assertion as of a time. A grant made to exactly this subject on exactly this object, open at the time,
+     * answers yes. Any other answer rests on how things were, of which only today's mappings and the grants of subjects
+     * and objects that still exist are kept: it is given only if none of that was overwritten after the time.
      *
      * @param assertion the assertion to check
      * @param atTimestamp the timestamp to check at
      * @return true if the assertion was active at that timestamp, false if not
+     * @throws PastCheckRefusedException if a mapping was made or removed, or a subject or object was deleted with its
+     *                                   grants, after the timestamp
      */
     protected boolean checkAt(Assertion assertion, long atTimestamp) throws SQLException {
         var s = resolve(dslCtx, assertion.subject());
         var o = resolve(dslCtx, assertion.object());
-        if (s == null || o == null) {
-            return false;
+        var known = s != null && o != null;
+        if (known && dslCtx.fetchExists(dslCtx.selectOne()
+                                              .from(ASSERTION)
+                                              .where(ASSERTION.SUBJECT.eq(s.id()))
+                                              .and(ASSERTION.OBJECT.eq(o.id()))
+                                              .and(openAt(atTimestamp)))) {
+            return true;
         }
-        return dslCtx.fetchExists(dslCtx.selectOne().from(grants(s.id(), dslCtx, o.id(), atTimestamp)));
+        var granted = known && dslCtx.fetchExists(dslCtx.selectOne().from(grants(s.id(), dslCtx, o.id(), atTimestamp)));
+        // Read after the grants: a change and its time commit together, so a change the query above saw is seen here
+        if (dslCtx.fetchExists(dslCtx.selectOne()
+                                     .from(HISTORY_CHANGE)
+                                     .where(HISTORY_CHANGE.UNSTAMPED.isTrue()
+                                                                    .or(HISTORY_CHANGE.CHANGED_AT.gt(atTimestamp))))) {
+            throw new PastCheckRefusedException(atTimestamp);
+        }
+        return granted;
     }
 
     /**

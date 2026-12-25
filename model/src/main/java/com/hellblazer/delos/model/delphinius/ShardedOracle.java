@@ -43,6 +43,10 @@ import static com.hellblazer.delos.choam.Session.retryNesting;
  * was, and a different write under the key fails with
  * {@link com.hellblazer.delos.state.IdempotencyKeyConflictException}. A write returns the height of the block that
  * applied it, and adding or deleting an assertion the time it wrote, so the clock has to count block heights.
+ * <p>
+ * A write that maps, removes or deletes records the time at which it was submitted, after which a check for an earlier
+ * time may be refused. It is applied later than that: a check for a time between the two can still be answered, by the
+ * mappings as they are after it.
  *
  * @author hal.hildebrand
  */
@@ -185,7 +189,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> delete(Namespace namespace, IdempotencyKey key) {
-        return write(deleteCall(namespace), key);
+        return write(time -> deleteCall(namespace, time), key);
     }
 
     public CompletableFuture<ULong> delete(Namespace namespace, int retries) {
@@ -202,7 +206,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> delete(Object object, IdempotencyKey key) {
-        return write(deleteCall(object), key);
+        return write(time -> deleteCall(object, time), key);
     }
 
     public CompletableFuture<ULong> delete(Object object, int retries) {
@@ -219,7 +223,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> delete(Relation relation, IdempotencyKey key) {
-        return write(deleteCall(relation), key);
+        return write(time -> deleteCall(relation, time), key);
     }
 
     public CompletableFuture<ULong> delete(Relation relation, int retries) {
@@ -236,7 +240,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> delete(Subject subject, IdempotencyKey key) {
-        return write(deleteCall(subject), key);
+        return write(time -> deleteCall(subject, time), key);
     }
 
     public CompletableFuture<ULong> delete(Subject subject, int retries) {
@@ -253,7 +257,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> map(Object parent, Object child, IdempotencyKey key) {
-        return write(mapCall(parent, child), key);
+        return write(time -> mapCall(parent, child, time), key);
     }
 
     public CompletableFuture<ULong> map(Object parent, Object child, int retries) {
@@ -270,7 +274,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> map(Relation parent, Relation child, IdempotencyKey key) {
-        return write(mapCall(parent, child), key);
+        return write(time -> mapCall(parent, child, time), key);
     }
 
     public CompletableFuture<ULong> map(Relation parent, Relation child, int retries) {
@@ -287,7 +291,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> map(Subject parent, Subject child, IdempotencyKey key) {
-        return write(mapCall(parent, child), key);
+        return write(time -> mapCall(parent, child, time), key);
     }
 
     public CompletableFuture<ULong> map(Subject parent, Subject child, int retries) {
@@ -304,7 +308,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> remove(Object parent, Object child, IdempotencyKey key) {
-        return write(removeCall(parent, child), key);
+        return write(time -> removeCall(parent, child, time), key);
     }
 
     public CompletableFuture<ULong> remove(Object parent, Object child, int retries) {
@@ -321,7 +325,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> remove(Relation parent, Relation child, IdempotencyKey key) {
-        return write(removeCall(parent, child), key);
+        return write(time -> removeCall(parent, child, time), key);
     }
 
     public CompletableFuture<ULong> remove(Relation parent, Relation child, int retries) {
@@ -338,7 +342,7 @@ public class ShardedOracle extends AbstractOracle {
     }
 
     public CompletableFuture<ULong> remove(Subject parent, Subject child, IdempotencyKey key) {
-        return write(removeCall(parent, child), key);
+        return write(time -> removeCall(parent, child, time), key);
     }
 
     public CompletableFuture<ULong> remove(Subject parent, Subject child, int retries) {
@@ -373,6 +377,17 @@ public class ShardedOracle extends AbstractOracle {
     private CompletableFuture<ULong> write(Call call, IdempotencyKey key) {
         try {
             return mutator.execute(call, timeout, key).thenApply(this::appliedAt);
+        } catch (InvalidTransaction e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    // As write, for a write that records when it is done. The time is that of the submission, and is not part of which
+    // write it is, so that a repeat under the key is the same write
+    private CompletableFuture<ULong> write(Function<ULong, Call> call, IdempotencyKey key) {
+        try {
+            return mutator.execute(call.apply(clock.get()), call.apply(NO_TIME), ByteString.EMPTY, timeout, key)
+                          .thenApply(this::appliedAt);
         } catch (InvalidTransaction e) {
             return CompletableFuture.failedFuture(e);
         }
@@ -443,59 +458,61 @@ public class ShardedOracle extends AbstractOracle {
                             subject.relation().namespace().name(), subject.relation().name());
     }
 
-    private Call deleteCall(Namespace namespace) {
-        return mutator.call("call delphinius.deleteNamespace(?) ", namespace.name());
+    private Call deleteCall(Namespace namespace, ULong time) {
+        return mutator.call("call delphinius.deleteNamespace(?, ?) ", namespace.name(), time.longValue());
     }
 
-    private Call deleteCall(Object object) {
-        return mutator.call("call delphinius.deleteObject(?, ?, ?, ?) ", object.namespace().name(), object.name(),
-                            object.relation().namespace().name(), object.relation().name());
+    private Call deleteCall(Object object, ULong time) {
+        return mutator.call("call delphinius.deleteObject(?, ?, ?, ?, ?) ", object.namespace().name(), object.name(),
+                            object.relation().namespace().name(), object.relation().name(), time.longValue());
     }
 
-    private Call deleteCall(Relation relation) {
-        return mutator.call("call delphinius.deleteRelation(?, ?) ", relation.namespace().name(), relation.name());
+    private Call deleteCall(Relation relation, ULong time) {
+        return mutator.call("call delphinius.deleteRelation(?, ?, ?) ", relation.namespace().name(), relation.name(),
+                            time.longValue());
     }
 
-    private Call deleteCall(Subject subject) {
-        return mutator.call("call delphinius.deleteSubject(?, ?, ?, ?) ", subject.namespace().name(),
-                            subject.name(), subject.relation().namespace().name(), subject.relation().name());
+    private Call deleteCall(Subject subject, ULong time) {
+        return mutator.call("call delphinius.deleteSubject(?, ?, ?, ?, ?) ", subject.namespace().name(),
+                            subject.name(), subject.relation().namespace().name(), subject.relation().name(),
+                            time.longValue());
     }
 
-    private Call mapCall(Object parent, Object child) {
-        return mutator.call("call delphinius.mapObject(?, ?, ?, ?, ?, ?, ?, ?) ", parent.namespace().name(),
+    private Call mapCall(Object parent, Object child, ULong time) {
+        return mutator.call("call delphinius.mapObject(?, ?, ?, ?, ?, ?, ?, ?, ?) ", parent.namespace().name(),
                             parent.name(), parent.relation().namespace().name(), parent.relation().name(),
                             child.namespace().name(), child.name(), child.relation().namespace().name(),
-                            child.relation().name());
+                            child.relation().name(), time.longValue());
     }
 
-    private Call mapCall(Relation parent, Relation child) {
-        return mutator.call("call delphinius.mapRelation(?, ?, ?, ?)", parent.namespace().name(), parent.name(),
-                            child.namespace().name(), child.name());
+    private Call mapCall(Relation parent, Relation child, ULong time) {
+        return mutator.call("call delphinius.mapRelation(?, ?, ?, ?, ?)", parent.namespace().name(), parent.name(),
+                            child.namespace().name(), child.name(), time.longValue());
     }
 
-    private Call mapCall(Subject parent, Subject child) {
-        return mutator.call("call delphinius.mapSubject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
+    private Call mapCall(Subject parent, Subject child, ULong time) {
+        return mutator.call("call delphinius.mapSubject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ",
                             parent.namespace().name(), parent.name(), parent.relation().namespace().name(),
                             parent.relation().name(), child.namespace().name(), child.name(),
-                            child.relation().namespace().name(), child.relation().name());
+                            child.relation().namespace().name(), child.relation().name(), time.longValue());
     }
 
-    private Call removeCall(Object parent, Object child) {
-        return mutator.call("call delphinius.removeObject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
+    private Call removeCall(Object parent, Object child, ULong time) {
+        return mutator.call("call delphinius.removeObject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ",
                             parent.namespace().name(), parent.name(), parent.relation().namespace().name(),
                             parent.relation().name(), child.namespace().name(), child.name(),
-                            child.relation().namespace().name(), child.relation().name());
+                            child.relation().namespace().name(), child.relation().name(), time.longValue());
     }
 
-    private Call removeCall(Relation parent, Relation child) {
-        return mutator.call("call delphinius.removeRelation(?, ?, ?, ?) ", parent.namespace().name(), parent.name(),
-                            child.namespace().name(), child.name());
+    private Call removeCall(Relation parent, Relation child, ULong time) {
+        return mutator.call("call delphinius.removeRelation(?, ?, ?, ?, ?) ", parent.namespace().name(), parent.name(),
+                            child.namespace().name(), child.name(), time.longValue());
     }
 
-    private Call removeCall(Subject parent, Subject child) {
-        return mutator.call("call delphinius.removeSubject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
+    private Call removeCall(Subject parent, Subject child, ULong time) {
+        return mutator.call("call delphinius.removeSubject(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ",
                             parent.namespace().name(), parent.name(), parent.relation().namespace().name(),
                             parent.relation().name(), child.namespace().name(), child.name(),
-                            child.relation().namespace().name(), child.relation().name());
+                            child.relation().namespace().name(), child.relation().name(), time.longValue());
     }
 }

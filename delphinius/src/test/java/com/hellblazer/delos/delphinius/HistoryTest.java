@@ -141,7 +141,8 @@ public class HistoryTest {
         grantAt(5);
 
         oracle.delete(view.subject()).get();
-        assertFalse(checkAt(3));
+        // the grants went with the subject, so what they were can no longer be told
+        assertThrows(PastCheckRefusedException.class, () -> checkAt(3));
         assertTrue(grantAt(6));
         assertTrue(oracle.check(view));
         oracle.delete(ns).get();

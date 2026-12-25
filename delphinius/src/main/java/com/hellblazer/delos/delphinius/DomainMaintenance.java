@@ -15,7 +15,8 @@ import java.sql.Connection;
 import java.sql.SQLException;
 
 /**
- * Removes the mappings of a deleted subject, relation or object, however its row is deleted, also by a cascade
+ * Removes the mappings of a deleted subject, relation or object, however its row is deleted, also by a cascade, and
+ * notes that a deletion took mappings or grants with it
  *
  * @author hal.hildebrand
  */
@@ -25,8 +26,13 @@ public class DomainMaintenance implements Trigger {
 
     @Override
     public void fire(Connection conn, Object[] oldRow, Object[] newRow) throws SQLException {
-        // The row is gone already, but its edges are not: EDGE has no foreign key to it
-        AbstractOracle.deleteNode(DSL.using(conn, SQLDialect.H2), type, (Long) oldRow[0]);
+        var context = DSL.using(conn, SQLDialect.H2);
+        if (type == null) {
+            AbstractOracle.unstamped(context); // a grant row
+        } else {
+            // The row is gone already, but its edges are not: EDGE has no foreign key to it
+            AbstractOracle.deleteNode(context, type, (Long) oldRow[0]);
+        }
     }
 
     @Override
@@ -37,6 +43,7 @@ public class DomainMaintenance implements Trigger {
             case "object" -> Oracle.OBJECT_TYPE;
             case "relation" -> Oracle.RELATION_TYPE;
             case "subject" -> Oracle.SUBJECT_TYPE;
+            case "assertion" -> null;
             default -> throw new IllegalArgumentException("Unexpected value: " + tableName.toLowerCase());
         };
     }

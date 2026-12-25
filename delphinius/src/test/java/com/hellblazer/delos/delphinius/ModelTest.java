@@ -25,12 +25,14 @@ import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Random mappings, grants, revocations and deletions, compared with a model that keeps only the direct mappings and the
- * grants, and walks them
+ * grants, and walks them. The model also keeps what was allowed at each time, which the oracle does not: a check for a
+ * past time has to give that or refuse
  *
  * @author hal.hildebrand
  */
@@ -39,11 +41,17 @@ public class ModelTest {
     private static final int SEEDS = 12;
     private static final int STEPS = 80;
 
+    // How the past checks were answered, so that a run cannot pass by refusing them all, or by never being asked one
+    private int refused;
+    private int past;
+
     @Test
     public void theOracleAgreesWithTheModel() throws Exception {
         for (int seed = 1; seed <= SEEDS; seed++) {
             run(seed);
         }
+        assertTrue(refused > 1_000, "refused: " + refused);
+        assertTrue(past > 1_000, "answered from the past through a mapping: " + past);
     }
 
     private void run(int seed) throws Exception {
@@ -79,16 +87,16 @@ public class ModelTest {
             if (kind < 22) {
                 var parent = pick(r, subjects);
                 log.add("map " + s + " -> " + parent);
-                model.map(s, parent, () -> oracle.map(s, parent));
+                model.map(s, parent, now.get(), () -> oracle.map(s, parent));
             } else if (kind < 38) {
                 var parent = pick(r, objects);
                 log.add("map " + o + " -> " + parent);
-                model.map(o, parent, () -> oracle.map(o, parent));
+                model.map(o, parent, now.get(), () -> oracle.map(o, parent));
             } else if (kind < 44) {
                 var a = pick(r, relations);
                 var b = pick(r, relations);
                 log.add("map " + a + " -> " + b);
-                model.map(a, b, () -> oracle.map(a, b));
+                model.map(a, b, now.get(), () -> oracle.map(a, b));
             } else if (kind < 62) {
                 var assertion = s.assertion(o);
                 log.add("add " + assertion);
@@ -114,26 +122,28 @@ public class ModelTest {
                     oracle.remove((Relation) edge.from, (Relation) edge.to).get();
                 }
                 model.edges.remove(edge);
+                model.overwrite(now.get());
             } else if (kind < 90) {
                 log.add("delete " + s);
                 oracle.delete(s).get();
-                model.drop(s::equals);
+                model.drop(s::equals, now.get());
             } else if (kind < 95) {
                 log.add("delete " + o);
                 oracle.delete(o).get();
-                model.drop(o::equals);
+                model.drop(o::equals, now.get());
             } else if (kind < 98) {
                 var relation = relations.get(1 + r.nextInt(2));
                 log.add("delete " + relation);
                 oracle.delete(relation).get();
                 model.drop(n -> n.equals(relation) || n instanceof Subject x && x.relation().equals(relation)
-                || n instanceof Object y && y.relation().equals(relation));
+                || n instanceof Object y && y.relation().equals(relation), now.get());
             } else {
                 var namespace = pick(r, namespaces);
                 log.add("delete namespace " + namespace.name());
                 oracle.delete(namespace).get();
-                model.drop(n -> in(n, namespace));
+                model.drop(n -> in(n, namespace), now.get());
             }
+            model.remember(now.get(), subjects, objects);
             compare(oracle, connection, model, subjects, relations, objects, now.get(), r, log);
         }
         oracle.close();
@@ -158,7 +168,10 @@ public class ModelTest {
     private void compare(DirectOracle oracle, Connection connection, Model model, List<Subject> subjects,
                          List<Relation> relations, List<Object> objects, long now, Random r, List<String> log)
     throws Exception {
-        var then = 100 + r.nextInt((int) (now - 99));
+        past(oracle, model, subjects, objects, 100 + r.nextInt((int) (now - 99)), log);
+        // the last time that is refused, and the first that is answered
+        past(oracle, model, subjects, objects, Math.max(100, model.overwritten - 1), log);
+        past(oracle, model, subjects, objects, Math.max(100, model.overwritten), log);
         for (var s : subjects) {
             var allowed = new HashSet<Object>();
             for (var o : objects) {
@@ -167,11 +180,6 @@ public class ModelTest {
                 assertEquals(expected, oracle.check(assertion), () -> assertion + " after " + log);
                 if (expected && model.objects.contains(o)) {
                     allowed.add(o);
-                }
-                // A past check goes by today's mappings, so only one that no mapping reaches tells what was granted
-                if (!model.mapped(s) && !model.mapped(o)) {
-                    assertEquals(model.granted(assertion, then), oracle.check(assertion, ULong.valueOf(then)),
-                                 () -> assertion + " at " + then + " after " + log);
                 }
             }
             if (model.subjects.contains(s)) {
@@ -195,6 +203,45 @@ public class ModelTest {
             assertEquals(holders, new HashSet<>(expanded), () -> "expand " + o + " after " + log);
         }
         closed(connection, model.edges.size(), log);
+    }
+
+    /**
+     * A check for a past time gives what was allowed then, or is refused: it is refused exactly when there is no grant
+     * of its own to answer it, and something was overwritten since
+     */
+    private void past(DirectOracle oracle, Model model, List<Subject> subjects, List<Object> objects, long then,
+                      List<String> log) throws Exception {
+        var assertions = new ArrayList<Assertion>();
+        var answers = new ArrayList<Boolean>();
+        var whole = true;
+        for (var s : subjects) {
+            for (var o : objects) {
+                var assertion = s.assertion(o);
+                Supplier<String> where = () -> assertion + " at " + then + " after " + log;
+                var granted = model.granted(assertion, then);
+                if (!granted && model.overwritten > then) {
+                    assertThrows(PastCheckRefusedException.class,
+                                 () -> oracle.check(assertion, ULong.valueOf(then)), where);
+                    refused++;
+                    whole = false;
+                } else {
+                    var expected = model.allowed(assertion, then);
+                    assertEquals(expected, oracle.check(assertion, ULong.valueOf(then)), where);
+                    if (expected && !granted) {
+                        past++;
+                    }
+                    answers.add(expected);
+                }
+                assertions.add(assertion);
+            }
+        }
+        if (whole) {
+            assertEquals(answers, oracle.batchCheck(assertions, ULong.valueOf(then)),
+                         () -> "batch at " + then + " after " + log);
+        } else {
+            assertThrows(PastCheckRefusedException.class, () -> oracle.batchCheck(assertions, ULong.valueOf(then)),
+                         () -> "batch at " + then + " after " + log);
+        }
     }
 
     /**
@@ -257,6 +304,31 @@ public class ModelTest {
         private final Map<Assertion, List<Grant>>  grants   = new LinkedHashMap<>();
         private final Set<Subject>                 subjects = new HashSet<>();
         private final Set<Object>                  objects  = new HashSet<>();
+        // what was allowed, from each time on
+        private final TreeMap<Long, Set<Assertion>> history = new TreeMap<>();
+        // the last time at which a mapping was made or removed, or a grant was deleted with its subject or object
+        private       long                          overwritten;
+
+        private boolean allowed(Assertion assertion, long time) {
+            var at = history.floorEntry(time);
+            return at != null && at.getValue().contains(assertion);
+        }
+
+        private void overwrite(long time) {
+            overwritten = Math.max(overwritten, time);
+        }
+
+        private void remember(long time, List<Subject> subjects, List<Object> objects) {
+            var allowed = new HashSet<Assertion>();
+            for (var s : subjects) {
+                for (var o : objects) {
+                    if (check(s, o)) {
+                        allowed.add(s.assertion(o));
+                    }
+                }
+            }
+            history.put(time, allowed);
+        }
 
         private boolean check(Subject s, Object o) {
             for (var subject : reach(s)) {
@@ -269,9 +341,12 @@ public class ModelTest {
             return false;
         }
 
-        private void drop(Predicate<java.lang.Object> gone) {
-            edges.removeIf(e -> gone.test(e.from) || gone.test(e.to));
-            grants.keySet().removeIf(a -> gone.test(a.subject()) || gone.test(a.object()));
+        private void drop(Predicate<java.lang.Object> gone, long time) {
+            var mappings = edges.removeIf(e -> gone.test(e.from) || gone.test(e.to));
+            var granted = grants.keySet().removeIf(a -> gone.test(a.subject()) || gone.test(a.object()));
+            if (mappings || granted) {
+                overwrite(time);
+            }
             subjects.removeIf(gone::test);
             objects.removeIf(gone::test);
         }
@@ -296,14 +371,16 @@ public class ModelTest {
             return grants.getOrDefault(assertion, List.of()).stream().anyMatch(g -> g.until == null);
         }
 
-        private void map(java.lang.Object from, java.lang.Object to, Runnable mapping) {
+        private void map(java.lang.Object from, java.lang.Object to, long time, Runnable mapping) {
             // a cycle is refused, and nothing of the refused mapping stays
             if (!edges.contains(new Edge(from, to)) && reach(to).contains(from)) {
                 assertThrows(DataAccessException.class, mapping::run);
                 return;
             }
             mapping.run();
-            edges.add(new Edge(from, to));
+            if (edges.add(new Edge(from, to))) {
+                overwrite(time);
+            }
             add(from);
             add(to);
         }
@@ -314,10 +391,6 @@ public class ModelTest {
             } else if (node instanceof Object o) {
                 objects.add(o);
             }
-        }
-
-        private boolean mapped(java.lang.Object node) {
-            return reach(node).size() > 1;
         }
 
         // the assertions that are open, or the fallback alone when none is

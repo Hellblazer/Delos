@@ -167,11 +167,12 @@ public class DeleteNodeTest {
         chain();
 
         connection.setAutoCommit(false);
-        try (var call = connection.prepareCall("call delphinius.deleteSubject(?, ?, ?, ?)")) {
+        try (var call = connection.prepareCall("call delphinius.deleteSubject(?, ?, ?, ?, ?)")) {
             call.setString(1, ns.name());
             call.setString(2, "team");
             call.setString(3, ns.name());
             call.setString(4, member.name());
+            call.setLong(5, 1);
             call.execute();
         }
         connection.rollback();

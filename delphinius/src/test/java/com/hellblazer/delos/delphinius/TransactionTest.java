@@ -171,7 +171,8 @@ public class TransactionTest {
                 + RefuseDerived.class.getName() + "\"");
 
         assertThrows(Exception.class,
-                     () -> AbstractOracle.mapSubject(connection, ns.name(), "team", "", "", ns.name(), "org", "", ""));
+                     () -> AbstractOracle.mapSubject(connection, ns.name(), "team", "", "", ns.name(), "org", "", "",
+                                                     1));
 
         assertEquals(1, count("delphinius.edge"));
         assertEquals(0, count("delphinius.subject where name = 'org'"));
@@ -196,11 +197,11 @@ public class TransactionTest {
     }
 
     private void map(String parent, String child) throws SQLException {
-        call("call delphinius.mapSubject(?, ?, ?, ?, ?, ?, ?, ?)", parent, child);
+        call("call delphinius.mapSubject(?, ?, ?, ?, ?, ?, ?, ?, ?)", parent, child);
     }
 
     private void remove(String parent, String child) throws SQLException {
-        call("call delphinius.removeSubject(?, ?, ?, ?, ?, ?, ?, ?)", parent, child);
+        call("call delphinius.removeSubject(?, ?, ?, ?, ?, ?, ?, ?, ?)", parent, child);
     }
 
     private void call(String sql, String parent, String child) throws SQLException {
@@ -209,6 +210,7 @@ public class TransactionTest {
             for (var argument : new String[] { ns.name(), parent, "", "", ns.name(), child, "", "" }) {
                 call.setString(i++, argument);
             }
+            call.setLong(i, 1);
             call.execute();
         }
     }
