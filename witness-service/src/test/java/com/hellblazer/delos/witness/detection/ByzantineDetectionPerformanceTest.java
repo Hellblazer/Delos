@@ -25,6 +25,7 @@ import org.joou.ULong;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -59,6 +60,7 @@ class ByzantineDetectionPerformanceTest {
 
     private static final int WARMUP_ITERATIONS = 100;
     private static final int MEASUREMENT_ITERATIONS = 1000;
+    private static final int COMPARISON_ROUNDS = 21;
     private static final double MAX_OVERHEAD_PERCENT = 1.0; // <1% requirement
 
     // CI environment detection for performance threshold adjustment
@@ -117,8 +119,9 @@ class ByzantineDetectionPerformanceTest {
         @Test
         @DisplayName("1.2: Throughput with Byzantine detection enabled")
         void testThroughputWithDetectionEnabled() {
-            var baselineThroughput = measureBaselineThroughput(MEASUREMENT_ITERATIONS);
-            var detectionThroughput = measureWithDetection(MEASUREMENT_ITERATIONS);
+            var throughput = compareThroughput();
+            var baselineThroughput = throughput.baseline();
+            var detectionThroughput = throughput.detection();
 
             System.out.printf("Detection Throughput: %.0f ops/sec%n", detectionThroughput);
             System.out.printf("Baseline Throughput: %.0f ops/sec%n", baselineThroughput);
@@ -133,8 +136,9 @@ class ByzantineDetectionPerformanceTest {
         @Test
         @DisplayName("1.3: Overhead percentage validation (<1% requirement)")
         void testOverheadPercentage() {
-            var baselineThroughput = measureBaselineThroughput(MEASUREMENT_ITERATIONS);
-            var detectionThroughput = measureWithDetection(MEASUREMENT_ITERATIONS);
+            var throughput = compareThroughput();
+            var baselineThroughput = throughput.baseline();
+            var detectionThroughput = throughput.detection();
 
             double overheadPercent = ((baselineThroughput - detectionThroughput) / baselineThroughput) * 100.0;
             double threshold = IS_CI ? MAX_OVERHEAD_PERCENT_CI : MAX_OVERHEAD_PERCENT;
@@ -426,6 +430,25 @@ class ByzantineDetectionPerformanceTest {
     // ========================================
     // Measurement Helpers
     // ========================================
+
+    /**
+     * The median throughput of each, measured in turns. One measurement of each differs by more than the limits on a
+     * machine that does something else as well.
+     */
+    private Throughput compareThroughput() {
+        var baseline = new double[COMPARISON_ROUNDS];
+        var detection = new double[COMPARISON_ROUNDS];
+        for (int i = 0; i < COMPARISON_ROUNDS; i++) {
+            baseline[i] = measureBaselineThroughput(MEASUREMENT_ITERATIONS / 5);
+            detection[i] = measureWithDetection(MEASUREMENT_ITERATIONS / 5);
+        }
+        Arrays.sort(baseline);
+        Arrays.sort(detection);
+        return new Throughput(baseline[COMPARISON_ROUNDS / 2], detection[COMPARISON_ROUNDS / 2]);
+    }
+
+    private record Throughput(double baseline, double detection) {
+    }
 
     /**
      * Measure baseline throughput without any Byzantine detection.
