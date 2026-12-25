@@ -360,6 +360,32 @@ public class JoinerResynchronizationTest {
                    "members: " + head.height() + " joiner: " + joiner.currentHeight());
     }
 
+    /** The members do not answer at first, and make no more blocks */
+    @Test
+    public void triesAgainWithoutHearingOfAnotherBlock() {
+        checkpoint();
+        var heard = produce(3);
+        var refused = new AtomicBoolean();
+        serveSync = initial -> {
+            if (joiner.asyncOperationState().getBootstrapRestarts() == 0) {
+                refused.set(true);
+                throw new IllegalStateException("not now");
+            }
+            return initial;
+        };
+        assertReachesTheHead(heard);
+        assertTrue(refused.get());
+    }
+
+    @Test
+    public void aCheckpointWithAMalformedHashDoesNotStopTheJoiner() throws Exception {
+        assertJoinsDespite(cb -> {
+            var changed = cb.toBuilder();
+            changed.getBlockBuilder().getHeaderBuilder().setLastCheckpointHash(Digeste.newBuilder().setType(1));
+            return changed.build();
+        });
+    }
+
     /** Silence does not say that there is nothing above the checkpoint */
     @Test
     public void joinsAtTheHeadWhenNoMemberAnswersAtFirst() {

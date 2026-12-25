@@ -142,9 +142,7 @@ public class StaticContext<T extends Member> implements Context<T> {
 
     @Override
     public T getMember(int i, int r) {
-        i = i % size();
-        var ring = new StaticRing(r);
-        return ring.get(i);
+        return size() == 0 ? null : new StaticRing(r).get(i % size());
     }
 
     @Override

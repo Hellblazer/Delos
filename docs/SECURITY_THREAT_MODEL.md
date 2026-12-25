@@ -365,8 +365,8 @@ come. A full queue gives up its highest block for a lower one, so those do not d
 
 The blocks from the checkpoint up to the block joined from are linked by hash and then certified, each by the committee
 of its view, before the checkpoint is restored. A certification a member left out is asked of the others. A block nobody
-can certify ends that attempt, and the joiner makes the next one when it hears of a later block. After `maxSyncAttempts`
-it completes `onFailure` and stops.
+can certify ends that attempt. The joiner makes the next one when it hears of a later block, or after
+`synchronizationCycles` rounds without one. After `maxSyncAttempts` it completes `onFailure` and stops.
 
 A proposal for the next committee is a vote for a view diadem only. The members and majority of the committee are those
 of the view a node holds under that diadem, and a node which does not hold it takes no part.
