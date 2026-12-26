@@ -65,7 +65,9 @@ public class ProcessDomainLifecycleTest {
         "jdbc:h2:file:" + directory.resolve("sql").toAbsolutePath(), Duration.ofSeconds(5),
         "jdbc:h2:mem:%s-state".formatted(UUID.randomUUID()),
         Path.of("target", "lifecycle-chkpoints-" + Entropy.nextBitsStreamLong()), Duration.ofMillis(10), 0.00125,
-        Duration.ofSeconds(5), 3, Duration.ofMillis(100), 10, 0.1);
+        Duration.ofSeconds(5), 3, Duration.ofMillis(100), 10, 0.1,
+                                                                     "jdbc:h2:mem:keys-%s;DB_CLOSE_DELAY=-1".formatted(
+                                                                     UUID.randomUUID()));
         var choam = Parameters.newBuilder();
         var runtime = RuntimeParameters.newBuilder()
                                        .setFoundation(FoundationSeal.getDefaultInstance())

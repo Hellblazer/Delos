@@ -43,7 +43,6 @@ import com.hellblazer.delos.stereotomy.services.grpc.kerl.KERLAdapter;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.KeyStates;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLService;
-import com.hellblazer.delos.thoth.LoggingOutputStream.LogLevel;
 import com.hellblazer.delos.thoth.grpc.dht.DhtClient;
 import com.hellblazer.delos.thoth.grpc.dht.DhtServer;
 import com.hellblazer.delos.thoth.grpc.dht.DhtService;
@@ -57,14 +56,6 @@ import com.hellblazer.delos.thoth.exception.DhtResourceException;
 import com.hellblazer.delos.thoth.exception.DhtTimeoutException;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
 import com.hellblazer.delos.thoth.proto.Update;
-import liquibase.Liquibase;
-import liquibase.Scope;
-import liquibase.Scope.Attr;
-import liquibase.database.core.H2Database;
-import liquibase.exception.LiquibaseException;
-import liquibase.resource.ClassLoaderResourceAccessor;
-import liquibase.ui.ConsoleUIService;
-import liquibase.ui.UIService;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.h2.jdbcx.JdbcConnectionPool;
@@ -72,8 +63,6 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.PrintStream;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -1348,23 +1337,11 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     }
 
     private void initializeSchema() {
-        ConsoleUIService service = (ConsoleUIService) Scope.getCurrentScope().get(Attr.ui, UIService.class);
-        service.setOutputStream(
-        new PrintStream(new LoggingOutputStream(LoggerFactory.getLogger("liquibase"), LogLevel.INFO)));
-        try (var connection = connectionPool.getConnection()) {
-            var database = new H2Database();
-            database.setConnection(new liquibase.database.jvm.JdbcConnection(connection));
-            try (Liquibase liquibase = new Liquibase("/initialize-thoth.xml", new ClassLoaderResourceAccessor(),
-                                                     database)) {
-                liquibase.update((String) null);
-            } catch (LiquibaseException e) {
-                log.error("Unable to initialize schema on: {}", member.getId(), e);
-                throw new IllegalStateException(e);
-            }
-            // Note: Don't close database object - try-with-resources handles connection cleanup
-        } catch (SQLException e) {
+        try {
+            PooledLogs.initialize(connectionPool, "/initialize-thoth.xml");
+        } catch (IllegalStateException e) {
             log.error("Unable to initialize schema on: {}", member.getId(), e);
-            throw new IllegalStateException(e);
+            throw e;
         }
     }
 
