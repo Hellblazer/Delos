@@ -1810,6 +1810,7 @@ public class View {
         if (!started.get()) {
             return;
         }
+        node.followKeys();
         try {
             var successors = context.successors(getNodeId(), context::isActive, getNode());
             // Filter out successors with null members to prevent gossip topology breaks
@@ -2326,6 +2327,7 @@ public class View {
     public class Node extends Participant implements SigningMember {
         private final    String                     endpoint;
         private final    ControlledIdentifierMember wrapped;
+        private final    AtomicBoolean              following = new AtomicBoolean();
         private volatile Keys                       keys;
 
         public Node(ControlledIdentifierMember wrapped, String endpoint) {
@@ -2486,6 +2488,26 @@ public class View {
             clearAccusations();
             recover(this);
             return true;
+        }
+
+        /**
+         * Once this member has rotated its keys it needs a note that is signed with the new ones. The others would hear
+         * of them only when it has something to say. Not in the round, as the log may be read from afar.
+         */
+        void followKeys() {
+            var known = keys;
+            if (known.event.equals(wrapped.getIdentifier().getLastEstablishmentEvent())
+            || !following.compareAndSet(false, true)) {
+                return;
+            }
+            Thread.ofVirtual().start(Utils.wrapped(() -> {
+                try {
+                    keys();
+                    renew();
+                } finally {
+                    following.set(false);
+                }
+            }, log));
         }
 
         /** The others have heard of new keys before there was a note with them. The one before is not passed on any more */

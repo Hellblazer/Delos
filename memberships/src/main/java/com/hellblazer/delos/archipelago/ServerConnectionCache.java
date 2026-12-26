@@ -115,6 +115,7 @@ public class ServerConnectionCache {
         // Lock scope: HashMap.get() + ConcurrentHashMap.computeIfAbsent()
         // Duration: ~1 microsecond (no I/O, no blocking)
         var endpoint = endpointOf(to);
+        var identity = identity();
         Attempt attempt;
         lock.lock();
         try {
@@ -122,6 +123,11 @@ public class ServerConnectionCache {
             var cached = cache.get(to);
             if (cached != null && endpoint != null && cached.endpoint != null && !endpoint.equals(cached.endpoint)) {
                 log.info("Moved: {} from: {} to: {} on: {}", to.getId(), cached.endpoint, endpoint, member);
+                retire(cached);
+                cached = null;
+            }
+            if (cached != null && identity != null && !identity.equals(cached.identity)) {
+                log.info("Other keys, so a new connection to: {} on: {}", to.getId(), member);
                 retire(cached);
                 cached = null;
             }
@@ -149,7 +155,7 @@ public class ServerConnectionCache {
             // The lambda is non-blocking: it only schedules work on the virtual
             // thread executor. The actual factory.connectTo() runs asynchronously
             // AFTER the lock is released.
-            attempt = connecting.computeIfAbsent(to, _ -> new Attempt(endpoint, connect(to)));
+            attempt = connecting.computeIfAbsent(to, _ -> new Attempt(endpoint, identity, connect(to)));
         } finally {
             lock.unlock();
         }
@@ -237,7 +243,7 @@ public class ServerConnectionCache {
             // We are the first thread to register this connection, unless another waiter on this attempt cached the
             // channel and it has since been closed. Such a channel is not cached again.
             if (!channel.isShutdown()) {
-                var conn = new ReleasableManagedChannel(to, channel, member, attempt.endpoint);
+                var conn = new ReleasableManagedChannel(to, channel, member, attempt.endpoint, attempt.identity);
                 cache.put(to, conn);
                 conn.incrementBorrow();
                 connecting.remove(to, attempt); // Cleanup pending entry
@@ -264,6 +270,15 @@ public class ServerConnectionCache {
             return factory.endpointFor(to);
         } catch (Throwable t) {
             log.debug("No endpoint for: {} on: {}", to.getId(), member, t);
+            return null;
+        }
+    }
+
+    private Object identity() {
+        try {
+            return factory.identity();
+        } catch (Throwable t) {
+            log.debug("Cannot tell the identity on: {}", member, t);
             return null;
         }
     }
@@ -459,6 +474,15 @@ public class ServerConnectionCache {
             return null;
         }
 
+        /**
+         * What this member shows of itself when it connects. A connection made with another one is not used again
+         *
+         * @return null if that does not change
+         */
+        default Object identity() {
+            return null;
+        }
+
         /** @return whether the member has not said yet where it is. That does not count as a failure to connect */
         default boolean isNowhere(Member to) {
             return false;
@@ -468,7 +492,7 @@ public class ServerConnectionCache {
     /**
      * @param endpoint where the member was when the attempt began, or null
      */
-    private record Attempt(String endpoint, CompletableFuture<ManagedChannel> channel) {
+    private record Attempt(String endpoint, Object identity, CompletableFuture<ManagedChannel> channel) {
     }
 
     public static class Builder implements Cloneable {
@@ -586,15 +610,18 @@ public class ServerConnectionCache {
         private final    Member         member;
         private final    Digest         from;
         private final    String         endpoint;
+        private final    Object         identity;
         private volatile Instant        lastUsed;
 
-        public ReleasableManagedChannel(Member member, ManagedChannel channel, Digest from, String endpoint) {
+        public ReleasableManagedChannel(Member member, ManagedChannel channel, Digest from, String endpoint,
+                                        Object identity) {
             this.member = member;
             this.channel = channel;
             created = Instant.now(clock);
             lastUsed = Instant.now(clock);
             this.from = from;
             this.endpoint = endpoint;
+            this.identity = identity;
         }
 
         @Override

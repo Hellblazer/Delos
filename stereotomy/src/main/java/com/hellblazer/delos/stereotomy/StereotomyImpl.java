@@ -811,7 +811,17 @@ public class StereotomyImpl implements Stereotomy {
 
         @Override
         public Signer getSigner() {
-            return StereotomyImpl.this.getSigner(getState());
+            var signer = StereotomyImpl.this.getSigner(getState());
+            if (signer != null || stateLock.isHeldByCurrentThread()) {
+                return signer;
+            }
+            // a rotation forgets the replaced keys before it sets its state
+            stateLock.lock();
+            try {
+                return StereotomyImpl.this.getSigner(getState());
+            } finally {
+                stateLock.unlock();
+            }
         }
 
         @Override
@@ -842,6 +852,16 @@ public class StereotomyImpl implements Stereotomy {
         @Override
         public CertificateWithPrivateKey provision(Instant validFrom, Duration valid, List<CertExtension> extensions,
                                                    SignatureAlgorithm algo) {
+            stateLock.lock(); // the events shown have to end with the keys that sign
+            try {
+                return certificate(validFrom, valid, extensions, algo);
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        private CertificateWithPrivateKey certificate(Instant validFrom, Duration valid, List<CertExtension> extensions,
+                                                      SignatureAlgorithm algo) {
             Signer signer = getSigner();
             KeyPair keyPair = algo.generateKeyPair(entropy);
 

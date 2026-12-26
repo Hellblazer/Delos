@@ -11,6 +11,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.UnknownFieldSet;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
@@ -23,6 +24,7 @@ import com.hellblazer.delos.stereotomy.event.proto.EventCommon;
 import com.hellblazer.delos.stereotomy.event.protobuf.InteractionEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
@@ -52,11 +54,13 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -219,6 +223,30 @@ public class KerlForkTest {
         kerl.append(inception);
         assertEquals(1, kerl.kerl(owner.getIdentifier()).size());
         assertEquals(source.getKeyState(owner.getIdentifier()), kerl.getKeyState(owner.getIdentifier()));
+    }
+
+    /** A member signs all the time. There is a key for it while a rotation forgets the one before */
+    @Test
+    public void thereIsASignerWhileTheKeysAreReplaced() throws Exception {
+        var asked = new CompletableFuture<Signer>();
+        var id = new AtomicReference<ControlledIdentifier<SelfAddressingIdentifier>>();
+        var keys = new MemKeyStore() {
+            @Override
+            public void removeKey(KeyCoordinates coordinates) {
+                super.removeKey(coordinates);
+                var asking = Thread.ofPlatform().daemon().start(() -> asked.complete(id.get().getSigner()));
+                while (asking.isAlive() && asking.getState() != Thread.State.WAITING) {
+                    Thread.onSpinWait();
+                }
+            }
+        };
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        id.set(new StereotomyImpl(keys, new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
+        id.get().rotate();
+        var signer = asked.get(10, TimeUnit.SECONDS);
+        assertNotNull(signer);
+        assertTrue(id.get().getVerifier().orElseThrow().verify(signer.sign("this"), "this"));
     }
 
     /**

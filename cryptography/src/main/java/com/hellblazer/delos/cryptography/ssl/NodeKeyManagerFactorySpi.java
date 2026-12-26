@@ -14,29 +14,29 @@ import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.UnrecoverableKeyException;
 import java.security.cert.X509Certificate;
+import java.util.function.Supplier;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactorySpi;
 import javax.net.ssl.ManagerFactoryParameters;
 
+import com.hellblazer.delos.cryptography.cert.CertificateWithPrivateKey;
+
 public class NodeKeyManagerFactorySpi extends KeyManagerFactorySpi {
 
-    private final String          alias;
-    private final X509Certificate certificate;
-    private final PrivateKey      privateKey;
+    private final Keys keys;
 
     public NodeKeyManagerFactorySpi(String alias, X509Certificate certificate, PrivateKey privateKey) {
-        assert alias != null;
-        assert certificate != null;
-        assert privateKey != null;
-        this.alias = alias;
-        this.certificate = certificate;
-        this.privateKey = privateKey;
+        keys = new Keys(alias, certificate, privateKey);
+    }
+
+    public NodeKeyManagerFactorySpi(String alias, Supplier<CertificateWithPrivateKey> certificate) {
+        keys = new Keys(alias, certificate);
     }
 
     @Override
     protected KeyManager[] engineGetKeyManagers() {
-        return new KeyManager[] { new Keys(alias, certificate, privateKey) };
+        return new KeyManager[] { keys };
     }
 
     @Override

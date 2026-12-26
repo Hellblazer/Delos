@@ -17,11 +17,16 @@ import com.hellblazer.delos.archipelago.server.FernetServerInterceptor;
 import com.hellblazer.delos.comm.grpc.ClientContextSupplier;
 import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.cert.CertificateWithPrivateKey;
 import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
 import com.hellblazer.delos.cryptography.ssl.NodeKeyManagerFactory;
 import com.hellblazer.delos.cryptography.ssl.NodeTrustManagerFactory;
 import com.hellblazer.delos.cryptography.ssl.TlsInterceptor;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.membership.stereotomy.MemberCertificate;
+import com.hellblazer.delos.stereotomy.Stereotomy;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.protocols.ClientIdentity;
 import io.grpc.*;
 import io.grpc.netty.GrpcSslContexts;
@@ -61,6 +66,7 @@ public class MtlsServer implements RouterSupplier {
     private static final Logger   log           = LoggerFactory.getLogger(MtlsServer.class);
 
     private final LoadingCache<X509Certificate, Digest>   cachedMembership;
+    private final Supplier<CertificateWithPrivateKey>     certificate;
     private final Function<Member, ClientContextSupplier> contextSupplier;
     private final EndpointProvider                        epProvider;
     private final Member                                  from;
@@ -69,6 +75,12 @@ public class MtlsServer implements RouterSupplier {
 
     public MtlsServer(Member from, EndpointProvider epProvider, Function<Member, ClientContextSupplier> contextSupplier,
                       ServerContextSupplier supplier) {
+        this(from, epProvider, contextSupplier, supplier, () -> null);
+    }
+
+    private MtlsServer(Member from, EndpointProvider epProvider, Function<Member, ClientContextSupplier> contextSupplier,
+                       ServerContextSupplier supplier, Supplier<CertificateWithPrivateKey> certificate) {
+        this.certificate = certificate;
         this.from = from;
         this.epProvider = epProvider;
         this.contextSupplier = contextSupplier;
@@ -85,13 +97,45 @@ public class MtlsServer implements RouterSupplier {
         });
     }
 
+    /**
+     * The server of a member that can rotate its keys while this is running. New connections, in both directions, have
+     * the certificate of the current keys, and those that this member opened with another one are not used again.
+     */
+    public MtlsServer(ControlledIdentifierMember from, EndpointProvider epProvider, MemberCertificate certificate) {
+        this(from, epProvider, _ -> (clientAuth, alias, validator, _) -> forClient(clientAuth, alias, certificate,
+                                                                                    validator),
+             new ServerContextSupplier() {
+                 @Override
+                 public SslContext forServer(ClientAuth clientAuth, String alias, CertificateValidator validator,
+                                             Provider provider) {
+                     return MtlsServer.forServer(clientAuth, alias, certificate, validator);
+                 }
+
+                 @Override
+                 public Digest getMemberId(X509Certificate key) {
+                     return Stereotomy.decode(key)
+                                      .map(Stereotomy.Decoded::identifier)
+                                      .filter(SelfAddressingIdentifier.class::isInstance)
+                                      .map(id -> ((SelfAddressingIdentifier) id).getDigest())
+                                      .orElseThrow(() -> new IllegalArgumentException("Not the certificate of a member"));
+                 }
+             }, certificate);
+    }
+
     public static SslContext forClient(ClientAuth clientAuth, String alias, X509Certificate certificate,
                                        PrivateKey privateKey, CertificateValidator validator) {
+        var constant = new CertificateWithPrivateKey(certificate, privateKey);
+        return forClient(clientAuth, alias, () -> constant, validator);
+    }
+
+    /** @param certificate - asked at each handshake */
+    public static SslContext forClient(ClientAuth clientAuth, String alias,
+                                       Supplier<CertificateWithPrivateKey> certificate,
+                                       CertificateValidator validator) {
         SslContextBuilder builder = SslContextBuilder.forClient()
                                                      .sslContextProvider(PROVIDER_JSSE)
                                                      .keyManager(
-                                                     new NodeKeyManagerFactory(alias, certificate, privateKey,
-                                                                               PROVIDER_JSSE));
+                                                     new NodeKeyManagerFactory(alias, certificate, PROVIDER_JSSE));
         GrpcSslContexts.configure(builder, SslProvider.JDK);
         builder.protocols(TL_SV1_3)
                .sslContextProvider(PROVIDER_JSSE)
@@ -118,8 +162,16 @@ public class MtlsServer implements RouterSupplier {
 
     public static SslContext forServer(ClientAuth clientAuth, String alias, X509Certificate certificate,
                                        PrivateKey privateKey, CertificateValidator validator) {
+        var constant = new CertificateWithPrivateKey(certificate, privateKey);
+        return forServer(clientAuth, alias, () -> constant, validator);
+    }
+
+    /** @param certificate - asked at each handshake */
+    public static SslContext forServer(ClientAuth clientAuth, String alias,
+                                       Supplier<CertificateWithPrivateKey> certificate,
+                                       CertificateValidator validator) {
         SslContextBuilder builder = SslContextBuilder.forServer(
-        new NodeKeyManagerFactory(alias, certificate, privateKey, PROVIDER_JSSE));
+        new NodeKeyManagerFactory(alias, certificate, PROVIDER_JSSE));
         GrpcSslContexts.configure(builder, SslProvider.JDK);
         builder.protocols(TL_SV1_3)
                .sslContextProvider(PROVIDER_JSSE)
@@ -186,6 +238,11 @@ public class MtlsServer implements RouterSupplier {
             @Override
             public ManagedChannel connectTo(Member to) {
                 return MtlsServer.this.connectTo(to);
+            }
+
+            @Override
+            public Object identity() {
+                return certificate.get();
             }
 
             @Override

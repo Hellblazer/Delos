@@ -133,6 +133,30 @@ public class ServerConnectionCacheTest {
         verify(mockMetrics, times(1)).recordCloseConnection();
     }
 
+    /** The members know this one by what it showed when it connected */
+    @Test
+    public void aMemberWithAnotherIdentityConnectsAgain() {
+        var to = testMembers.getFirst();
+        when(mockFactory.identity()).thenReturn("first");
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(fixedClock)
+                                     .build();
+        cache.borrow(contextDigest, to).release();
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(1)).connectTo(to);
+
+        when(mockFactory.identity()).thenReturn("second");
+        cache.borrow(contextDigest, to).release();
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+
+        when(mockFactory.identity()).thenThrow(new IllegalStateException("not known"));
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+    }
+
     // ========== Eviction Behavior Tests ==========
 
     @Test
