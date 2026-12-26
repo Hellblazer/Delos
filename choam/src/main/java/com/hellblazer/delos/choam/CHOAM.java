@@ -1591,10 +1591,10 @@ public class CHOAM implements ConsensusEngine {
                 return SubmitResult.newBuilder().setResult(Result.NO_COMMITTEE).build();
             }
             try {
-                return c.submitTxn(stx.transaction());
+                return c.submitTxn(stx.transaction(), stx.refusedBy());
             } catch (StatusRuntimeException e) {
                 return SubmitResult.newBuilder()
-                                   .setResult(Result.ERROR_SUBMITTING)
+                                   .setResult(Result.UNAVAILABLE)
                                    .setErrorMsg(e.getStatus().toString())
                                    .build();
             }

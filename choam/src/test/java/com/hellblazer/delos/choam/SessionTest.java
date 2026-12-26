@@ -21,6 +21,7 @@ import com.hellblazer.delos.choam.proto.SubmitResult.Result;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.choam.support.SubmittedTransaction;
+import com.hellblazer.delos.choam.support.TransactionFailed;
 import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -114,8 +115,40 @@ public class SessionTest {
 
     @Test
     public void invalidSubmissionIsNotKept() throws Exception {
-        var session = session(_ -> SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build());
+        var refusals = new AtomicInteger();
+        var session = session(stx -> refusedBy("member " + refusals.incrementAndGet(), stx));
         assertNotKept(session, session.submit(TXN, null));
+    }
+
+    /** One member can be faulty, and it can be asked any number of times */
+    @Test
+    public void aRefusalByOneMemberDoesNotEndTheSubmission() throws Exception {
+        var refusals = new AtomicInteger();
+        var session = session(stx -> {
+            refusals.incrementAndGet();
+            return refusedBy("the same", stx);
+        });
+        var result = session.submit(TXN, Duration.ofMinutes(1));
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> refusals.get() > 3));
+        assertFalse(result.isDone());
+        session.cancelAll();
+    }
+
+    /** The answer of a member that took the transaction can be lost. Only if none may have it, the submission has failed */
+    @Test
+    public void theTimeoutSaysWhetherAMemberMayHaveTheTransaction() throws Exception {
+        for (var expected : Map.of(Result.UNAVAILABLE, TimeoutException.class, Result.NO_COMMITTEE, TransactionFailed.class,
+                                   Result.BUFFER_FULL, TransactionFailed.class).entrySet()) {
+            var session = session(_ -> SubmitResult.newBuilder().setResult(expected.getKey()).build());
+            var result = session.submit(TXN, Duration.ofMillis(50));
+            var failure = assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
+            assertInstanceOf(expected.getValue(), failure.getCause(), expected.getKey().toString());
+        }
+    }
+
+    private static SubmitResult refusedBy(String member, SubmittedTransaction stx) {
+        stx.refusedBy().add(DigestAlgorithm.DEFAULT.digest(member));
+        return SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build();
     }
 
     @Test
@@ -317,15 +350,51 @@ public class SessionTest {
         assertFalse(Utils.waitForCondition(500, 5, () -> accepted.size() > 3), "offered while it is executed");
     }
 
+    /** Members refuse while the view changes. The one that takes the transaction then may stop as any other */
+    @Test
+    public void refusalsDoNotPutOffTheNextOffer() throws Exception {
+        var offers = new AtomicInteger();
+        var clock = new Clockless();
+        var session = session(_ -> SubmitResult.newBuilder()
+                                               .setResult(offers.incrementAndGet() < 7 ? Result.NO_COMMITTEE
+                                                                                       : Result.PUBLISHED)
+                                               .build(), clock);
+        session.submit(message("once"), Duration.ofMinutes(1));
+        for (int i = 2; i <= 7; i++) {
+            clock.fireBackoff();
+            int expected = i;
+            assertTrue(Utils.waitForCondition(60_000, 5, () -> offers.get() == expected));
+        }
+        for (int i = 0; i < 6; i++) {
+            clock.drop(Session.OFFER_AGAIN); // was cancelled when the member refused
+        }
+        clock.fire(Session.OFFER_AGAIN);
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> offers.get() == 8));
+    }
+
+    /** However long the submission has */
+    @Test
+    public void theTimeBetweenOffersIsLimited() throws Exception {
+        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
+        var clock = new Clockless();
+        acceptingSession(accepted, clock).submit(message("once"), Duration.ofDays(1));
+        for (int i = 1; i <= 80; i++) {
+            var pause = Session.OFFER_AGAIN.multipliedBy(1L << Math.min(i - 1, 3));
+            clock.fire(pause);
+            int expected = i + 1;
+            assertTrue(Utils.waitForCondition(60_000, 1, () -> accepted.size() == expected));
+        }
+        assertEquals(Session.OFFER_AGAIN_MAX, Session.OFFER_AGAIN.multipliedBy(8));
+    }
+
     /** One member took the transaction, so it may be executed. That another refuses it does not make the submission fail */
     @Test
     public void aRefusalDoesNotEndWhatAnotherMemberTook() throws Exception {
         for (var first : List.of(Result.PUBLISHED, Result.UNAVAILABLE)) {
             var offers = new AtomicInteger();
-            var session = session(stx -> SubmitResult.newBuilder()
-                                                     .setResult(
-                                                     offers.incrementAndGet() == 1 ? first : Result.INVALID_SUBMIT)
-                                                     .build(),
+            var session = session(stx -> offers.incrementAndGet() == 1
+                                         ? SubmitResult.newBuilder().setResult(first).build()
+                                         : refusedBy("member " + offers.get(), stx),
                                   Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
             var result = session.submit(message("once"), Duration.ofMinutes(1));
             assertTrue(Utils.waitForCondition(60_000, 5, () -> offers.get() > 2));
@@ -343,7 +412,7 @@ public class SessionTest {
         var session = session(stx -> {
             offers.add(stx);
             if (offers.size() > 1) {
-                return SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build();
+                return refusedBy("member " + offers.size(), stx);
             }
             try {
                 answer.await();
@@ -385,7 +454,8 @@ public class SessionTest {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            return SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build();
+            refusedBy("one", stx);
+            return refusedBy("another", stx);
         }, Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
         var submitted = new AtomicReference<CompletableFuture<Object>>();
         var submitter = Thread.ofVirtual().start(() -> {
@@ -481,6 +551,23 @@ public class SessionTest {
             var action = queue(delay).poll(60, TimeUnit.SECONDS);
             assertNotNull(action, "nothing is scheduled after: " + delay);
             action.call();
+        }
+
+        private void drop(Duration delay) {
+            assertNotNull(queue(delay).poll());
+        }
+
+        /** Runs the next offer after a refusal. Those have odd delays, which are not known here */
+        private void fireBackoff() throws Exception {
+            var action = new AtomicReference<Callable<?>>();
+            assertTrue(Utils.waitForCondition(60_000, 5, () -> {
+                scheduled.entrySet()
+                         .stream()
+                         .filter(e -> !e.getKey().equals(Session.OFFER_AGAIN) && !e.getKey().equals(Duration.ofMinutes(1)))
+                         .forEach(e -> action.compareAndSet(null, action.get() == null ? e.getValue().poll() : null));
+                return action.get() != null;
+            }), "nothing is scheduled after a refusal");
+            action.get().call();
         }
 
         private BlockingQueue<Callable<?>> queue(Duration delay) {

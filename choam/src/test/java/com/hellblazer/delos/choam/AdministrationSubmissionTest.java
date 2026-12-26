@@ -22,6 +22,7 @@ import com.hellblazer.delos.membership.SigningMember;
 import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -97,7 +98,7 @@ public class AdministrationSubmissionTest {
                                                   .collect(Collectors.toMap(m -> m, _ -> mock(Verifier.class)));
         var committee = new Client(choam, validators, validators.size(), DigestAlgorithm.DEFAULT.getOrigin());
         for (int i = 0; i < 100; i++) {
-            committee.submitTxn(Transaction.getDefaultInstance());
+            committee.submitTxn(Transaction.getDefaultInstance(), new HashSet<>());
         }
         return (int) mockingDetails(links.get(failing)).getInvocations()
                                                        .stream()

@@ -50,6 +50,8 @@ public class Session {
 
     /** How long to wait for the result of a transaction that a member took, before another is given it. Doubles each time */
     static final Duration OFFER_AGAIN = Duration.ofSeconds(3);
+    /** Up to this */
+    static final Duration OFFER_AGAIN_MAX = Duration.ofSeconds(24);
 
     private final static Logger log = LoggerFactory.getLogger(Session.class);
 
@@ -373,7 +375,6 @@ public class Session {
         private          Duration                 again      = OFFER_AGAIN;
         private          Entered                  in;
         private          boolean                  mayBeTaken; // the transaction as it is signed now
-        private          int                      refusals; // of the same
         private          int                      unanswered; // offers of the same
         private          ScheduledFuture<?>       next;
         private          int                      turn; // of the last offer begun. What an earlier one comes to is of no interest
@@ -428,11 +429,11 @@ public class Session {
         }
 
         private void timedOut() {
-            boolean asking;
+            boolean unknown;
             synchronized (this) {
-                asking = unanswered > 0;
+                unknown = mayBeTaken || unanswered > 0;
             }
-            if (taken || asking) {
+            if (taken || unknown) {
                 log.debug("Timeout of txn: {} on: {}", signed.hash(), params.member().getId());
                 result.completeExceptionally(new TimeoutException("Transaction timeout"));
             } else {
@@ -441,6 +442,15 @@ public class Session {
                 }
                 result.completeExceptionally(new TransactionFailed("Submission retries exhausted"));
             }
+        }
+
+        /** Neither a result nor another answer has come for as long as was waited: wait longer the next time */
+        private void offerAgain() {
+            synchronized (this) {
+                var longer = again.multipliedBy(2);
+                again = longer.compareTo(OFFER_AGAIN_MAX) < 0 ? longer : OFFER_AGAIN_MAX;
+            }
+            offerNow();
         }
 
         /** Offer the transaction to a member, whatever else is scheduled or under way */
@@ -483,8 +493,7 @@ public class Session {
                 unanswered++;
             }
             if (asking == turn && !result.isDone()) {
-                next = schedule(this::offerNow, again);
-                again = again.multipliedBy(2);
+                next = schedule(this::offerAgain, again);
             }
         }
 
@@ -510,7 +519,6 @@ public class Session {
             in = now;
             again = OFFER_AGAIN;
             mayBeTaken = false;
-            refusals = 0;
             unanswered = 0;
             signed = sign();
             submitted.put(signed.hash(), this);
@@ -531,7 +539,7 @@ public class Session {
          */
         private synchronized boolean isRefused(SubmittedTransaction transaction) {
             return transaction == signed && !mayBeTaken && unanswered == 0
-            && ++refusals > params.context().toleranceLevel();
+            && transaction.refusedBy().size() > params.context().toleranceLevel();
         }
 
         /** @return how long to wait before it is offered again, null if that is settled */

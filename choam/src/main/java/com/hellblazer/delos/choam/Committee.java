@@ -149,7 +149,12 @@ public interface Committee {
         return SubmitResult.newBuilder().setResult(Result.INACTIVE).build();
     }
 
-    default SubmitResult submitTxn(Transaction transaction) {
+    /**
+     * Pass a transaction of this member on to a member of the committee
+     *
+     * @param refusedBy is added the member, if that answers that the transaction is not valid
+     */
+    default SubmitResult submitTxn(Transaction transaction, Set<Digest> refusedBy) {
         log().debug("Cannot process txn, inactive committee: {} on: {}", getClass().getSimpleName(),
                     params().member().getId());
         return SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build();
