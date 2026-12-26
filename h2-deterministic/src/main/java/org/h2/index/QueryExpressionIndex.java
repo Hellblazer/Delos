@@ -118,7 +118,7 @@ public class QueryExpressionIndex extends Index implements SpatialIndex {
 
     public boolean isExpired() {
         assert evaluatedAt != Long.MIN_VALUE : "must not be called for main index of TableView";
-        // Delos: the plan of a transaction may not depend on how long the transaction takes. It starts with none of these
+        // Delos: the plan of a statement may not depend on how long it takes to find. A statement starts with none of these
         return !recursive && table.getTopQuery() == null && SenderSql.CURRENT.get() == null
                 && System.nanoTime() - evaluatedAt > MAX_AGE_NANOS;
     }
