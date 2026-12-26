@@ -232,9 +232,10 @@ public class KerlDHTReadSignatureVerificationTest extends AbstractDhtTest {
         var dht = dhts.firstEntry().getValue();
 
         // Pre-populate with test events
-        var specification = IdentifierSpecification.newBuilder();
         var inceptions = new java.util.ArrayList<com.hellblazer.delos.stereotomy.event.InceptionEvent>(iterations);
         for (var i = 0; i < iterations; i++) {
+            // a new one each time, as the keys add up in it
+            var specification = IdentifierSpecification.newBuilder();
             var initialKeyPair = specification.getSignatureAlgorithm().generateKeyPair(entropy);
             var nextKeyPair = specification.getSignatureAlgorithm().generateKeyPair(entropy);
             var inception = inception(specification, initialKeyPair, factory, nextKeyPair);

@@ -131,11 +131,12 @@ public class KerlDHTMutateSignatureVerificationTest extends AbstractDhtTest {
         var iterations = LARGE_TESTS ? 100 : 20;
 
         // Act: Measure latency of multiple append operations
-        var specification = IdentifierSpecification.newBuilder();
         var dht = dhts.firstEntry().getValue();
 
         var latencies = new long[iterations];
         for (var i = 0; i < iterations; i++) {
+            // a new one each time, as the keys add up in it
+            var specification = IdentifierSpecification.newBuilder();
             var initialKeyPair = specification.getSignatureAlgorithm().generateKeyPair(entropy);
             var nextKeyPair = specification.getSignatureAlgorithm().generateKeyPair(entropy);
             var inception = inception(specification, initialKeyPair, factory, nextKeyPair);
