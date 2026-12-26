@@ -86,6 +86,11 @@ public interface Verifiers {
         return new FixedVerifiers(FixedVerifiers.fromKeyState_(states));
     }
 
+    /** @return true if nobody else is asked, so that every answer comes at once */
+    default boolean isLocal() {
+        return false;
+    }
+
     /** @see KnownKeys#establishment(Identifier) */
     default Optional<EstablishmentSeal> establishment(Identifier identifier) {
         return Optional.empty();
@@ -169,6 +174,11 @@ public interface Verifiers {
 
         public void setDelegate(Verifiers delegate) {
             this.delegate = delegate;
+        }
+
+        @Override
+        public boolean isLocal() {
+            return delegate().isLocal();
         }
 
         @Override

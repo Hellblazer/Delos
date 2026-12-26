@@ -68,7 +68,10 @@ public class StereotomyValidator implements CertificateValidator {
         throw new CertificateException(message);
     }
 
-    /** The last event shown signed the certificate, and a later one is known */
+    /**
+     * The last event shown signed the certificate, and a later one is known. Whether that event was ever in the log is
+     * not known, so this is no reason to trust it
+     */
     private boolean isReplaced(Decoded decoded, List<EstablishmentEvent> shown, String signed) {
         if (shown.isEmpty()) {
             return false;
@@ -94,10 +97,9 @@ public class StereotomyValidator implements CertificateValidator {
         var current = verifiers.establishment(identifier).orElse(null);
         if (current == null) {
             if (last == null) {
-                // Nothing says that the keys were replaced. But a server lets one connect that is not proven
-                last = verifiers.unproven(identifier, ShownKeys.in(cert)).isPresent() ? check(cert, identifier, null)
-                                                                                      : new Checked(identifier, null,
-                                                                                                    null);
+                // Nothing says that the keys were replaced. But a server lets some connect whose certificate was
+                // refused, and what was known of the identifier then can be gone
+                last = verifiers.isLocal() ? check(cert, identifier, null) : new Checked(identifier, null, null);
                 checked.put(cert, last);
             }
         } else if (last == null || !current.equals(last.keys)) {

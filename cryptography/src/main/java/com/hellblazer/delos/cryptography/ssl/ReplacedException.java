@@ -10,8 +10,8 @@ package com.hellblazer.delos.cryptography.ssl;
 import java.security.cert.CertificateException;
 
 /**
- * The certificate was signed with keys that have been replaced since. Its owner makes another one after a rotation, and
- * others can hear of the rotation before that is done.
+ * By what the certificate shows, it was signed with keys that have been replaced since. Its owner makes another one after a rotation, and
+ * others can hear of the rotation before that is done. Anyone can make a certificate that shows this.
  *
  * @author hal.hildebrand
  */

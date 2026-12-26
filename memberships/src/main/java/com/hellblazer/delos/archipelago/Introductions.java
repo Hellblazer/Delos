@@ -71,6 +71,7 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
     static final Context.Key<SocketAddress>   ADDRESS = Context.key("introduction.address");
 
     private final Map<Object, Integer>       underWay = new HashMap<>(); // by address, guarded by itself
+    private final Duration                   excuse;
     private final ControlledIdentifierMember member;
     private final Map<Digest, Attempt>       servers  = new ConcurrentHashMap<>();
     private final CertificateValidator       validator;
@@ -80,6 +81,13 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
     private volatile Own                     own;
 
     Introductions(ControlledIdentifierMember member, Verifiers verifiers, CertificateValidator validator) {
+        this(member, verifiers, validator, ALL);
+    }
+
+    /** @param excuse - how long a server is waited for that has not shown a good certificate */
+    Introductions(ControlledIdentifierMember member, Verifiers verifiers, CertificateValidator validator,
+                  Duration excuse) {
+        this.excuse = excuse;
         this.member = member;
         this.verifiers = verifiers;
         this.validator = validator;
@@ -197,12 +205,12 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
                 }
             });
         }
-        return attempt.isExcused();
+        return attempt.isExcused(excuse);
     }
 
     /** The server may show another certificate soon. It is not waited for without an end */
     boolean isExcused(Digest server) {
-        return servers.computeIfAbsent(server, _ -> new Attempt()).isExcused();
+        return servers.computeIfAbsent(server, _ -> new Attempt()).isExcused(excuse);
     }
 
     /** What was tried before says nothing about the next time */
@@ -385,8 +393,8 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
             underWay = false;
         }
 
-        private synchronized boolean isExcused() {
-            return !failed && System.nanoTime() - since < ALL.toNanos();
+        private synchronized boolean isExcused(Duration atMost) {
+            return !failed && System.nanoTime() - since < atMost.toNanos();
         }
     }
 

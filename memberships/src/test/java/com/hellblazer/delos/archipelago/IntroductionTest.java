@@ -31,10 +31,12 @@ import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.test.proto.TestItGrpc;
 import com.hellblazer.delos.utils.Utils;
-import io.grpc.ManagedChannel;
-import io.grpc.Status;
-import io.grpc.StatusRuntimeException;
+import io.grpc.*;
+import io.grpc.inprocess.InProcessChannelBuilder;
+import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import io.netty.handler.ssl.ClientAuth;
 import org.junit.jupiter.api.AfterEach;
@@ -246,6 +248,87 @@ public class IntroductionTest {
         b.renewals.forEach(Runnable::run);
         a.callUntilServed(b);
         b.callUntilServed(a);
+    }
+
+    @Test
+    public void aServerIsNotExcusedWithoutAnEnd() throws Exception {
+        var server = b.member.getId();
+        var introductions = new Introductions(a.member, a.known, CertificateValidator.NONE, Duration.ofMillis(300));
+        assertTrue(introductions.isExcused(server));
+        Thread.sleep(400);
+        assertFalse(introductions.isExcused(server));
+        introductions.proven(server);
+        assertTrue(introductions.isExcused(server), "it was good meanwhile");
+    }
+
+    /** It could fill the memory of the caller */
+    @Test
+    public void aServerThatDoesNotReadGetsNoMoreAnswers() throws Exception {
+        var asked = new AtomicInteger();
+        var service = new IntroductionGrpc.IntroductionImplBase() {
+            @Override
+            public StreamObserver<KERL_> introduce(StreamObserver<EventsAfter> asks) {
+                ((ServerCallStreamObserver<EventsAfter>) asks).disableAutoRequest();
+                for (int i = 0; i < 500; i++) {
+                    asks.onNext(EventsAfter.getDefaultInstance());
+                }
+                return new StreamObserver<>() {
+                    @Override
+                    public void onNext(KERL_ value) {
+                    }
+
+                    @Override
+                    public void onError(Throwable t) {
+                    }
+
+                    @Override
+                    public void onCompleted() {
+                    }
+                };
+            }
+        };
+        var name = "introduction-" + System.nanoTime();
+        var server = InProcessServerBuilder.forName(name).addService(service).intercept(new ServerInterceptor() {
+            @Override
+            public <Q, R> ServerCall.Listener<Q> interceptCall(ServerCall<Q, R> call, Metadata headers,
+                                                               ServerCallHandler<Q, R> next) {
+                if (Introductions.isIntroduction(call.getMethodDescriptor())) {
+                    return next.startCall(call, headers);
+                }
+                var trailers = new Metadata();
+                trailers.put(Introductions.UNPROVEN, "");
+                call.close(Status.UNAUTHENTICATED, trailers);
+                return new ServerCall.Listener<>() {
+                };
+            }
+        }).addService(TestItGrpc.bindService(new TestItGrpc.TestItImplBase() {
+        })).build().start();
+        var channel = InProcessChannelBuilder.forName(name).intercept(new ClientInterceptor() {
+            @Override
+            public <Q, R> ClientCall<Q, R> interceptCall(MethodDescriptor<Q, R> method, CallOptions options,
+                                                         Channel next) {
+                return new ForwardingClientCall.SimpleForwardingClientCall<>(next.newCall(method, options)) {
+                    @Override
+                    public void sendMessage(Q message) {
+                        if (Introductions.isIntroduction(method)) {
+                            asked.incrementAndGet();
+                        }
+                        super.sendMessage(message);
+                    }
+                };
+            }
+        }).build();
+        channels.add(channel);
+        try {
+            var introductions = new Introductions(a.member, a.known, CertificateValidator.NONE);
+            var ping = TestItGrpc.newBlockingStub(ClientInterceptors.intercept(channel, introductions.introducing()));
+            assertThrows(StatusRuntimeException.class, () -> ping.ping(Any.getDefaultInstance()));
+            assertTrue(Utils.waitForCondition(5_000, () -> asked.get() > 0));
+            Thread.sleep(500);
+            assertTrue(asked.get() < 10, "answers: " + asked.get());
+        } finally {
+            server.shutdownNow();
+        }
     }
 
     @Test

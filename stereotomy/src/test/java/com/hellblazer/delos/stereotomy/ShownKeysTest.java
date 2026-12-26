@@ -9,11 +9,16 @@ package com.hellblazer.delos.stereotomy;
 
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.cert.BcX500NameDnImpl;
+import com.hellblazer.delos.cryptography.cert.Certificates;
+import com.hellblazer.delos.cryptography.ssl.ReplacedException;
 import com.hellblazer.delos.cryptography.ssl.UnprovenException;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
@@ -27,9 +32,11 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 
+import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifier.qb64;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** A certificate shows the rotations that led to the keys that signed it, so a peer that has not heard of them takes it */
@@ -214,6 +221,42 @@ public class ShownKeysTest {
         assertThrows(CertificateException.class, () -> validator.validateAgain(certificate));
         assertThrows(CertificateException.class, () -> validator.validateAgain(certificate));
         validator.validateAgain(owner.certificate());
+    }
+
+    /** A server lets a client connect whose keys were replaced. What it knew then can be gone before the first call */
+    @Test
+    public void aForgedCertificateDoesNotCountOnceTheIdentifierIsForgotten() throws Exception {
+        var identifier = owner.id.getIdentifier();
+        owner.id.rotate();
+        var knowing = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT), (_, _) -> FirstSight.Verdict.TAKE);
+        assertEquals(FirstSight.Verdict.TAKE, knowing.meet(identifier, owner.log(), _ -> true));
+
+        // an inception with the keys of another, which names the identifier
+        var other = new Owner(2);
+        var inception = ShownKeys.in(other.certificate()).getFirst().toKeyEvent_().toBuilder();
+        inception.getInceptionBuilder().setIdentifier(identifier.toIdent());
+        var renamed = event(inception);
+        var shown = ShownKeys.of(other.id, new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyEvent getKeyEvent(EventCoordinates coordinates) {
+                return renamed;
+            }
+        });
+        var pair = SignatureAlgorithm.DEFAULT.generateKeyPair(other.entropy);
+        var signature = other.id.getSigner().sign(qb64(new BasicIdentifier(pair.getPublic())));
+        var encoder = Base64.getUrlEncoder().withoutPadding();
+        var name = new BcX500NameDnImpl("UID=%s, DC=%s".formatted(
+        encoder.encodeToString(identifier.toIdent().toByteArray()),
+        encoder.encodeToString(signature.toSig().toByteArray())));
+        var forged = Certificates.selfSign(false, name, pair, Instant.now(), Instant.now().plusSeconds(600),
+                                           List.of(shown));
+
+        var server = new StereotomyValidator(new Verifiers.DelegatedVerifiers(knowing));
+        assertThrows(ReplacedException.class, () -> server.validate(forged));
+        // a view has not taken it in, and the logs of others have come in its place
+        var forgotten = new StereotomyValidator(new Verifiers.DelegatedVerifiers(known));
+        assertThrows(CertificateException.class, () -> forgotten.validateAgain(forged));
+        forgotten.validateAgain(owner.certificate());
     }
 
     private static EstablishmentEvent event(KeyEvent_.Builder event) {

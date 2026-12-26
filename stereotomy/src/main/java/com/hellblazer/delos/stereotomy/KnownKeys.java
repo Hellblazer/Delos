@@ -124,6 +124,11 @@ public class KnownKeys implements Verifiers {
     public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source,
                                    Predicate<Verifiers> statement) {
         if (establishment(identifier).isPresent()) {
+            var held = stranger(identifier);
+            if (held != null) {
+                learn(held, source, statement);
+                return FirstSight.Verdict.TAKE;
+            }
             // Each time up to the next answer with other keys, and there may be more than one answer holds
             for (int i = 0; i < MAX_ANSWERS && learn(identifier, source) && !statement.test(this); i++) {
             }
@@ -270,6 +275,11 @@ public class KnownKeys implements Verifiers {
                     .build();
     }
 
+    @Override
+    public boolean isLocal() {
+        return true;
+    }
+
     /** The establishment event of the current keys, or empty if the identifier is unknown */
     @Override
     public Optional<EstablishmentSeal> establishment(Identifier identifier) {
@@ -294,20 +304,25 @@ public class KnownKeys implements Verifiers {
         var stranger = stranger(identifier);
         if (stranger != null) {
             var sent = new AtomicBoolean();
-            return learn(stranger, _ -> sent.getAndSet(true) ? KERL_.getDefaultInstance() : events);
+            return learn(stranger, _ -> sent.getAndSet(true) ? KERL_.getDefaultInstance() : events, _ -> true);
         }
         var before = establishment(identifier);
         learn(identifier, events, storeOf(identifier));
         return !before.equals(Optional.ofNullable(last.compute(identifier, (i, _) -> read(i))));
     }
 
-    /** The events go into another copy, which replaces the one held if it has later keys. So its size stays known */
-    private boolean learn(Stranger held, Function<Digest, KERL_> source) {
+    /**
+     * The events go into another copy, which replaces the one held if it has later keys. So its size stays known
+     *
+     * @param enough - whether to stop at the keys reached
+     */
+    private boolean learn(Stranger held, Function<Digest, KERL_> source, Predicate<Verifiers> enough) {
         var stranger = held.upToTheKeys();
-        for (int i = 0; i < MAX_ANSWERS && stranger.keys <= held.keys; i++) {
+        for (int i = 0;
+             i < MAX_ANSWERS && (stranger.keys <= held.keys || !enough.test(new KnownKeys(stranger.kerl))); i++) {
             var answer = source.apply(stranger.end);
             if (answer.getEventsCount() == 0 || !stranger.add(answer)) {
-                return false;
+                break;
             }
         }
         if (stranger.keys <= held.keys) {
@@ -383,7 +398,7 @@ public class KnownKeys implements Verifiers {
     public boolean learn(Identifier identifier, Function<Digest, KERL_> source) {
         var stranger = stranger(identifier);
         if (stranger != null) {
-            return learn(stranger, source);
+            return learn(stranger, source, _ -> true);
         }
         var after = establishment(identifier).map(EstablishmentSeal::digest).orElse(null);
         var reached = -1L;
