@@ -1262,10 +1262,19 @@ public class ViewAgreementTest {
         var late = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
         var joiner = member();
         var join = joinOf(joiner, views.getFirst()).getNote();
+        var before = late.currentView();
         views.stream().filter(v -> v != late).forEach(v -> assertTrue(v.addJoin(join)));
         views.stream().filter(v -> v != late).forEach(this::vote);
         deliver(observers, views);
         views.forEach(View::finalizeViewChange);
+        assertNull(late.getContext().getMember(joiner.getId()).getNote());
+
+        // one for the view before could have a later epoch than those that follow
+        late.new Service().rumors(SayWhat.newBuilder()
+                                   .setView(late.currentView().toDigeste())
+                                   .setNote(note(joiner, before, late))
+                                   .setRing(0)
+                                   .build(), joiner.getId());
         assertNull(late.getContext().getMember(joiner.getId()).getNote());
 
         late.new Service().rumors(SayWhat.newBuilder()

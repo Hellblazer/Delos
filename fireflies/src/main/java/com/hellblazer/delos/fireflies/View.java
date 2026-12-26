@@ -2031,11 +2031,10 @@ public class View {
                 tick();
                 underWay.computeIfAbsent(successor.m().getId(), _ -> new ArrayList<>())
                         .add(exchange(successor.m(), successor.ring()));
-                try {
-                    Thread.sleep(duration.toMillis());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+                pause(duration);
+            }
+            if (validSuccessors.isEmpty()) {
+                pause(duration); // or one that is alone would do nothing but rounds
             }
             awaitHalf(underWay.values());
         } finally {
@@ -2045,6 +2044,14 @@ public class View {
             } finally {
                 schedule(duration);
             }
+        }
+    }
+
+    private static void pause(Duration duration) {
+        try {
+            Thread.sleep(duration.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -3112,7 +3119,7 @@ public class View {
 
                 Participant member = context.getActiveMember(from);
                 if (member == null || member.getNote() == null) {
-                    add(new NoteWrapper(request.getNote(), digestAlgo), from);
+                    addToCurrentView(new NoteWrapper(request.getNote(), digestAlgo), from);
                     member = context.getActiveMember(from);
                     if (member == null) {
                         log.debug("Not active member: {} on: {}", from, node.getId());
