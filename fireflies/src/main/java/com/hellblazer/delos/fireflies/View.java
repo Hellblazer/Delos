@@ -985,6 +985,10 @@ public class View {
             while (won == null && confirm()) {
                 won = votes.won();
             }
+            if (won != null && won.ballot().leaving().contains(node.getId())) {
+                viewManagement.leave();
+                return;
+            }
             if (won != null) {
                 log.info("View consensus successful: {} confirmed by: {} cardinality: {} for: {} on: {}", won.ballot(),
                          won.said().size(), viewManagement.cardinality(), currentView(), node.getId());

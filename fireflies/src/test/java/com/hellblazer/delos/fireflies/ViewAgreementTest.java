@@ -1684,6 +1684,87 @@ public class ViewAgreementTest {
         return change.toBuilder().setObserver(observer.getNode().getId().toDigeste()).setRun(observer.run()).build();
     }
 
+    /** Those that have removed it may still pass the votes on to it. A view with itself in it would not be that of the others */
+    @Test
+    public void aMemberThatIsVotedOutDoesNotInstallTheView() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var out = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var view = out.currentView();
+        var announced = out.getCurrentViewId();
+        var others = votedOut(out, observers, views);
+
+        assertEquals(7, onlyView(others));
+        assertEquals(view, out.currentView());
+        assertEquals(announced, out.getCurrentViewId());
+        assertEquals(8, out.getContext().size());
+        for (int i = 0; i < 1_000; i++) {
+            out.tick();
+        }
+        assertEquals(view, out.currentView());
+    }
+
+    /** What it said would count for nothing, and nobody joins through it */
+    @Test
+    public void anObserverThatIsVotedOutTakesNoMorePart() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var out = observers.getFirst();
+        var waits = member();
+        var asked = new Joining();
+        out.viewManagement.join(joinOf(waits, out), waits.getId(), asked, 0);
+        assertNull(asked.failure);
+        var others = votedOut(out, observers.subList(1, observers.size()), views);
+
+        assertEquals(7, onlyView(others));
+        assertEquals(8, out.getContext().size());
+        assertEquals(Status.Code.OUT_OF_RANGE, Status.fromThrowable(asked.failure).getCode());
+        var late = member();
+        var refused = new Joining();
+        out.viewManagement.join(joinOf(late, out), late.getId(), refused, 0);
+        assertEquals(Status.Code.OUT_OF_RANGE, Status.fromThrowable(refused.failure).getCode());
+        var join = joinOf(late, out);
+        var by = observers.getLast().getNode().getId();
+        assertEquals(Status.Code.OUT_OF_RANGE,
+                     assertThrows(StatusRuntimeException.class, () -> out.viewManagement.enjoin(join, by)).getStatus().getCode());
+
+        out.addJoin(join.getNote());
+        for (int i = 0; i < 1_000; i++) {
+            out.tick();
+        }
+        assertNull(voteOf(out), "a vote on a view that it is not in");
+    }
+
+    /** It can still have to vote for this ballot, and then for the same as the others */
+    @Test
+    public void allListTheSameObserversOfAViewWithoutOneOfThem() {
+        var views = formed(8, 0.1);
+        for (var out : views) {
+            var leaving = List.of(out.getNode().getId());
+            assertEquals(1, views.stream().map(v -> v.viewManagement.ballot(leaving, List.of())).distinct().count());
+        }
+    }
+
+    /** The observers vote for the view without the member, and all get the votes. @return the other members */
+    private List<View> votedOut(View out, List<View> observers, List<View> views) {
+        var id = out.getNode().getId();
+        var ballot = observers.getFirst().viewManagement.ballot(List.of(id), List.of());
+        var votes = observers.stream()
+                             .map(v -> signed(v, ViewChange.newBuilder()
+                                                           .setObserver(v.getNode().getId().toDigeste())
+                                                           .setCurrent(v.currentView().toDigeste())
+                                                           .setRun(v.run())
+                                                           .addLeaves(id.toDigeste())
+                                                           .addAllObservers(ballot.observers().stream().map(Observing::toProto).toList())
+                                                           .build()))
+                             .toList();
+        views.forEach(v -> votes.forEach(v::add));
+        observers.forEach(View::finalizeViewChange);
+        pass(observers, views);
+        views.forEach(View::finalizeViewChange);
+        return views.stream().filter(v -> v != out).toList();
+    }
+
     /** All vote for one that joins, but the fourth observer for one more */
     private void split(List<View> views, List<View> observers) {
         var one = joinOf(member(), views.getFirst()).getNote();

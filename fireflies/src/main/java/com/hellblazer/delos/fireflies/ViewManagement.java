@@ -160,6 +160,8 @@ public class ViewManagement {
     private final    ScheduledExecutorService                      scheduler;
     private volatile boolean                                       bootstrap;
     private volatile CompletableFuture<Void>                       onJoined;
+    /** Whether this member has been voted out of the view. There is no way back from this */
+    private volatile boolean                                       out;
 
     ViewManagement(View view, DynamicContext<Participant> context, Parameters params, FireflyMetrics metrics, Node node,
                    DigestAlgorithm digestAlgo, ScheduledExecutorService scheduler) {
@@ -367,7 +369,7 @@ public class ViewManagement {
         var note = new NoteWrapper(join.getNote(), digestAlgo);
         final var from = note.getId();
         final var joinView = Digest.from(join.getView());
-        if (!joined()) {
+        if (!takesPart()) {
             log.trace("Not joined, ignored enjoin of view: {} from: {} on: {}", joinView, from, node.getId());
             throw new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
             "Not joined, reseed to get joined observers: %s from: %s on: %s".formatted(joinView, from, node.getId())));
@@ -632,7 +634,7 @@ public class ViewManagement {
         log.debug("View change: {}, pending: {} joining: {} leaving: {} local joins: {} leaving: {} on: {}",
                   previousView, pendingJoins.size(), ballot.joining.size(), ballot.leaving.size(), joins.size(),
                   context.offlineCount(), node.getId());
-        ballot.leaving.stream().filter(d -> !node.getId().equals(d)).forEach(view::remove);
+        ballot.leaving.forEach(view::remove);
 
         final var seedSet = context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
                                    .stream()
@@ -805,7 +807,7 @@ public class ViewManagement {
         log.info("ViewManagement.join() called from: {} joinView: {} joined: {} on: {}",
                  from, joinView, joined(), node.getId());
 
-        if (!joined()) {
+        if (!takesPart()) {
             log.warn("ViewManagement.join() NOT JOINED - rejecting from: {} on: {}", from, node.getId());
             responseObserver.onError(new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
             "Not joined, reseed to get joined observers: %s from: %s on: %s".formatted(joinView, from, node.getId()))));
@@ -893,7 +895,7 @@ public class ViewManagement {
                     return;
                 }
 
-                if (!observers.contains(node.getId())) {
+                if (out || !observers.contains(node.getId())) {
                     log.warn("ViewManagement.join() NOT OBSERVER (re-check) - rejecting from: {} on: {}", from, node.getId());
                     responseObserver.onError(new StatusRuntimeException(
                         Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
@@ -1212,7 +1214,7 @@ public class ViewManagement {
     /** @return the observers of the view that these changes make, as {@link #resetObservers()} finds them */
     private Collection<Digest> observersOf(List<Digest> leaving, List<Digest> joining) {
         final var next = context.allMembers().map(Participant::getId).collect(Collectors.toCollection(HashSet::new));
-        leaving.stream().filter(id -> !id.equals(node.getId())).forEach(next::remove); // as installCore() does
+        leaving.forEach(next::remove);
         next.addAll(joining);
         final var hex = HexBloom.construct(next.size(), next.stream(), view.bootstrapView(), params.crowns());
         final var of = context.bftSubsetOf(next, hex.compact());
@@ -1222,6 +1224,33 @@ public class ViewManagement {
     /** @return whether the vote is on the current view, and not on another one that has the same members */
     boolean isOnCurrentView(ViewChange change) {
         return currentView().toDigeste().equals(change.getCurrent());
+    }
+
+    /**
+     * The next view is without this member. It does not install that, as the view would have this member in it here and not
+     * at the others. It stays in the view it is in and says nothing more, as if it had not heard of the votes. To come
+     * back it has to join with a new {@link View}.
+     */
+    void leave() {
+        if (out) {
+            return;
+        }
+        out = true;
+        log.warn("Voted out of: {} on: {}", currentView(), node.getId());
+        vote.set(null);
+        nextBallot.set(null);
+        joins.clear();
+        pendingJoins.keySet().forEach(id -> {
+            var waiting = pendingJoins.remove(id);
+            if (waiting != null) {
+                refuse(waiting, new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription("No member any more")));
+            }
+        });
+    }
+
+    /** @return whether this member has joined, and has not been voted out since */
+    private boolean takesPart() {
+        return joined() && !out;
     }
 
     boolean joined() {
@@ -1238,7 +1267,7 @@ public class ViewManagement {
         view.removeTimer("Scheduled View Change");
         log.trace("maybeViewChange() called: joined={} bootstrap={} contextSize={} joinsSize={} offlineCount={} isObserver={} on: {}",
                   joined(), bootstrap, context.size(), joins.size(), context.offlineCount(), isObserver(), node.getId());
-        if (!joined()) {
+        if (!takesPart()) {
             return;
         }
         if (bootstrap && context.size() == 1 && joins.size() < context.getRingCount() - 1) {
@@ -1343,7 +1372,7 @@ public class ViewManagement {
         log.info("ViewManagement.seed() called from: {} requestView: {} joined: {} on: {}",
                  from, requestView, joined(), node.getId());
 
-        if (!joined()) {
+        if (!takesPart()) {
             log.info("Seed request from: {} rejected — not yet joined on: {}", from, node.getId());
             throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription("Not yet joined"));
         }
