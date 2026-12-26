@@ -12,7 +12,7 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.fireflies.proto.Note;
 import com.hellblazer.delos.fireflies.proto.Note.Builder;
 import com.hellblazer.delos.fireflies.proto.SignedNote;
-import com.hellblazer.delos.stereotomy.Establishment;
+import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 
@@ -62,9 +62,9 @@ public class NoteWrapper {
     }
 
     /** The event that established the keys which the note is signed with, as the note names it */
-    public Establishment getEstablishment() {
+    public EstablishmentSeal getEstablishment() {
         var named = note.getNote().getEstablishment();
-        return new Establishment(named.getSequenceNumber(), Digest.from(named.getDigest()));
+        return new EstablishmentSeal(named.getSequenceNumber(), Digest.from(named.getDigest()));
     }
 
     public BitSet getMask() {

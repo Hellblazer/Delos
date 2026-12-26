@@ -35,7 +35,7 @@ import com.hellblazer.delos.membership.ReservoirSampler;
 import com.hellblazer.delos.membership.RoundScheduler;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
-import com.hellblazer.delos.stereotomy.Establishment;
+import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.Verifiers;
@@ -2406,7 +2406,7 @@ public class View {
             var known = keys;
             var last = wrapped.getIdentifier().getLastEstablishmentEvent();
             if (known == null || !known.event.equals(last)) {
-                known = new Keys(last, Establishment.of(wrapped.getEvent(), digestAlgo));
+                known = new Keys(last, EstablishmentSeal.of(wrapped.getEvent(), digestAlgo));
                 verifiers.learn(getIdentifier(), wrapped.kerl());
                 keys = known;
             }
@@ -2424,7 +2424,7 @@ public class View {
         }
 
         /** @param event - its coordinates, to see without a read that the keys are the same still */
-        private record Keys(EventCoordinates event, Establishment establishment) {
+        private record Keys(EventCoordinates event, EstablishmentSeal establishment) {
         }
     }
 

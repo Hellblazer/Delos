@@ -20,7 +20,7 @@ import com.hellblazer.delos.fireflies.proto.KeyEventsAfter;
 import com.hellblazer.delos.fireflies.proto.Note;
 import com.hellblazer.delos.fireflies.proto.SignedNote;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
-import com.hellblazer.delos.stereotomy.Establishment;
+import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.KnownKeys;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -158,6 +158,12 @@ public class RotatedMemberTest {
         assertEquals("0", noteOf(view, member).getEndpoint());
         assertFalse(view.addToView(stolen));
         assertEquals("0", noteOf(view, member).getEndpoint());
+
+        var current = member.getIdentifier().getSigner();
+        for (var number : new long[] { 0, 1, 99 }) {
+            assertFalse(view.addToView(note(first, current, 7, "0", new EstablishmentSeal(number, stolen.getHash()))),
+                        "it names keys that did not sign it: " + number);
+        }
     }
 
     @Test
@@ -183,7 +189,7 @@ public class RotatedMemberTest {
 
         views.getFirst().getContext().activate(views.getFirst().new Participant(views.getLast().getNode().getNote()));
         assertEquals(asked.kerl(), service.keyEvents(all, asker.getId()));
-        var known = Establishment.of(asked.getEvent(), DigestAlgorithm.DEFAULT).digest();
+        var known = EstablishmentSeal.of(asked.getEvent(), DigestAlgorithm.DEFAULT).digest();
         assertEquals(0, service.keyEvents(all.toBuilder().setAfter(known.toDigeste()).build(), asker.getId())
                                .getEventsCount());
     }
@@ -200,7 +206,7 @@ public class RotatedMemberTest {
         assertFalse(view.addToView(note(first, other, 7, "elsewhere", first.getEstablishment())));
         assertEquals(first, node.getNote());
         assertFalse(view.addToView(note(first, own, 7, "elsewhere",
-                                        new Establishment(1, first.getEstablishment().digest()))));
+                                        new EstablishmentSeal(1, first.getEstablishment().digest()))));
         assertEquals(first, node.getNote());
 
         assertTrue(view.addToView(note(first, own, 7, "elsewhere", first.getEstablishment())));
@@ -242,7 +248,7 @@ public class RotatedMemberTest {
         return view;
     }
 
-    private NoteWrapper note(NoteWrapper like, Signer signer, long epoch, String endpoint, Establishment keys) {
+    private NoteWrapper note(NoteWrapper like, Signer signer, long epoch, String endpoint, EstablishmentSeal keys) {
         var note = Note.newBuilder(like.getWrapped().getNote())
                        .setEpoch(epoch)
                        .setEndpoint(endpoint)

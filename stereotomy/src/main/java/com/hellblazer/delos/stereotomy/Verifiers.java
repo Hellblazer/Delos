@@ -103,7 +103,7 @@ public interface Verifiers {
      * @param named - the event that a statement of the identifier names as the one of its keys
      * @return where that event stands in the log of the identifier. Those that keep no log take every one for current
      */
-    default Standing standing(Identifier identifier, Establishment named) {
+    default Standing standing(Identifier identifier, EstablishmentSeal named) {
         return Standing.CURRENT;
     }
 
@@ -147,7 +147,7 @@ public interface Verifiers {
         }
 
         @Override
-        public Standing standing(Identifier identifier, Establishment named) {
+        public Standing standing(Identifier identifier, EstablishmentSeal named) {
             return delegate().standing(identifier, named);
         }
 

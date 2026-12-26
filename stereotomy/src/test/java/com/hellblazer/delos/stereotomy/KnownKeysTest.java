@@ -79,8 +79,8 @@ public class KnownKeysTest {
         assertEquals(Standing.CURRENT, known.standing(owner.identifier(), second));
         assertEquals(Standing.REPLACED, known.standing(owner.identifier(), first));
 
-        assertEquals(Standing.LATER, known.standing(owner.identifier(), new Establishment(7, second.digest())));
-        assertEquals(Standing.REPLACED, known.standing(owner.identifier(), new Establishment(1, second.digest())));
+        assertEquals(Standing.LATER, known.standing(owner.identifier(), new EstablishmentSeal(7, second.digest())));
+        assertEquals(Standing.REPLACED, known.standing(owner.identifier(), new EstablishmentSeal(1, second.digest())));
     }
 
     /** The other one has the next key too and commits to another one after it */
@@ -182,7 +182,7 @@ public class KnownKeysTest {
             id = new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier();
         }
 
-        private Establishment establishment() {
+        private EstablishmentSeal establishment() {
             return new KnownKeys(kerl).establishment(identifier()).orElseThrow();
         }
 

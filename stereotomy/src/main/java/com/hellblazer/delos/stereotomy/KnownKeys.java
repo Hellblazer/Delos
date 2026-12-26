@@ -70,10 +70,10 @@ public class KnownKeys implements Verifiers {
     }
 
     /** The establishment event of the current keys, or empty if the identifier is unknown */
-    public Optional<Establishment> establishment(Identifier identifier) {
+    public Optional<EstablishmentSeal> establishment(Identifier identifier) {
         var state = kerl.getKeyState(identifier);
         return state == null ? Optional.empty() : Optional.of(
-        Establishment.of(kerl.getKeyEvent(state.getLastEstablishmentEvent()), kerl.getDigestAlgorithm()));
+        EstablishmentSeal.of(kerl.getKeyEvent(state.getLastEstablishmentEvent()), kerl.getDigestAlgorithm()));
     }
 
     /**
@@ -108,7 +108,7 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public boolean learn(Identifier identifier, Function<Digest, KERL_> source) {
-        var after = establishment(identifier).map(Establishment::digest).orElse(null);
+        var after = establishment(identifier).map(EstablishmentSeal::digest).orElse(null);
         var reached = -1L;
         while (true) {
             var answer = source.apply(after);
@@ -128,7 +128,7 @@ public class KnownKeys implements Verifiers {
     }
 
     @Override
-    public Standing standing(Identifier identifier, Establishment named) {
+    public Standing standing(Identifier identifier, EstablishmentSeal named) {
         var current = establishment(identifier);
         if (current.isEmpty() || Long.compareUnsigned(named.sequenceNumber(),
                                                           current.get().sequenceNumber()) > 0) {

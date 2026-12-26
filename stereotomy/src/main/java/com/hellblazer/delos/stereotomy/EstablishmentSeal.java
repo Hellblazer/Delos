@@ -18,9 +18,9 @@ import com.hellblazer.delos.stereotomy.event.KeyEvent;
  * @param sequenceNumber - of the event
  * @param digest         - of the event
  */
-public record Establishment(long sequenceNumber, Digest digest) {
+public record EstablishmentSeal(long sequenceNumber, Digest digest) {
 
-    public static Establishment of(KeyEvent event, DigestAlgorithm algorithm) {
-        return new Establishment(event.getSequenceNumber().longValue(), event.hash(algorithm));
+    public static EstablishmentSeal of(KeyEvent event, DigestAlgorithm algorithm) {
+        return new EstablishmentSeal(event.getSequenceNumber().longValue(), event.hash(algorithm));
     }
 }
