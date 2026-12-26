@@ -43,6 +43,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1698,10 +1699,9 @@ public class ViewAgreementTest {
         assertEquals(view, out.currentView());
         assertEquals(announced, out.getCurrentViewId());
         assertEquals(8, out.getContext().size());
-        for (int i = 0; i < 1_000; i++) {
-            out.tick();
-        }
+        out.finalizeViewChange(); // the votes are still there
         assertEquals(view, out.currentView());
+        assertEquals(8, out.getContext().size());
     }
 
     /** What it said would count for nothing, and nobody joins through it */
@@ -1728,7 +1728,13 @@ public class ViewAgreementTest {
         assertEquals(Status.Code.OUT_OF_RANGE,
                      assertThrows(StatusRuntimeException.class, () -> out.viewManagement.enjoin(join, by)).getStatus().getCode());
 
+        assertThrows(StatusRuntimeException.class,
+                     () -> out.viewManagement.seed(Registration.newBuilder().setView(out.bootstrapView().toDigeste()).build(),
+                                                   late.getId()));
+
         out.addJoin(join.getNote());
+        out.viewManagement.maybeViewChange();
+        out.viewManagement.initiateViewChange();
         for (int i = 0; i < 1_000; i++) {
             out.tick();
         }
@@ -1743,6 +1749,27 @@ public class ViewAgreementTest {
             var leaving = List.of(out.getNode().getId());
             assertEquals(1, views.stream().map(v -> v.viewManagement.ballot(leaving, List.of())).distinct().count());
         }
+    }
+
+    /** It is voted out after the first check of the call, which then waits for the view */
+    @Test
+    public void aMemberThatAsksWhileItsObserverIsVotedOutIsRefused() throws Exception {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var out = observers.getFirst();
+        var member = observers.getLast().getNode();
+        var asked = new Joining();
+        var join = Join.newBuilder().setView(out.currentView().toDigeste()).setNote(member.getNote().getWrapped()).build();
+        var held = new AtomicReference<Thread>();
+        out.viewChange(() -> {
+            held.set(Thread.ofVirtual().start(() -> out.viewManagement.join(join, member.getId(), asked, 0)));
+            assertTrue(Utils.waitForCondition(10_000, () -> held.get().getState() == Thread.State.WAITING
+            || held.get().getState() == Thread.State.TIMED_WAITING));
+            out.viewManagement.leave();
+        });
+        held.get().join();
+        assertNotNull(asked.failure, "it was given the view that it is in no more");
+        assertEquals(Status.Code.OUT_OF_RANGE, Status.fromThrowable(asked.failure).getCode());
     }
 
     /** The observers vote for the view without the member, and all get the votes. @return the other members */

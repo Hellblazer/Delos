@@ -460,6 +460,9 @@ public class ViewManagement {
      */
     void initiateViewChange() {
         view.viewChange(() -> {
+            if (out) {
+                return;
+            }
             if (vote.get() != null) {
                 log.trace("Vote already cast for: {} on: {}", currentView(), node.getId());
                 if (!view.hasOngoingViewChange()) {
@@ -855,6 +858,11 @@ public class ViewManagement {
         log.info("ViewManagement.join() passed pre-checks, entering stable() from: {} on: {}", from, node.getId());
         try {
             view.stable(() -> {
+                if (out) { // since the check above
+                    responseObserver.onError(new StatusRuntimeException(
+                    Status.OUT_OF_RANGE.withDescription("No member any more, reseed to get current observers")));
+                    return;
+                }
                 var thisView = currentView();
                 log.info("ViewManagement.join() inside stable() from: {} thisView: {} joinView: {} contains: {} isObserver: {} on: {}",
                          from, thisView, joinView, contains(from), observers.contains(node.getId()), node.getId());
@@ -895,7 +903,7 @@ public class ViewManagement {
                     return;
                 }
 
-                if (out || !observers.contains(node.getId())) {
+                if (!observers.contains(node.getId())) {
                     log.warn("ViewManagement.join() NOT OBSERVER (re-check) - rejecting from: {} on: {}", from, node.getId());
                     responseObserver.onError(new StatusRuntimeException(
                         Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
@@ -1374,7 +1382,7 @@ public class ViewManagement {
 
         if (!takesPart()) {
             log.info("Seed request from: {} rejected — not yet joined on: {}", from, node.getId());
-            throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription("Not yet joined"));
+            throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription(out ? "No member any more" : "Not yet joined"));
         }
         if (!bootstrapView.equals(requestView)) {
             log.warn("ViewManagement.seed() INVALID BOOTSTRAP VIEW - expected: {} got: {} from: {} on: {}",
