@@ -483,8 +483,7 @@ public class StereotomyImpl implements Stereotomy {
         delegator.setState(append(delegator.getState(), interaction, Collections.singletonList(attachment)));
         var delegatedState = kerl.append(event);
         if (delegatedState == null) {
-            log.warn("Unable to append inception event for identifier: {}", event.getIdentifier());
-            return null;
+            throw new IllegalStateException("Unable to append event: " + event.getCoordinates());
         }
 
         // Finally, the new delegated identifier
