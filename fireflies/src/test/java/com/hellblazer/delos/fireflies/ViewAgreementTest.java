@@ -245,6 +245,45 @@ public class ViewAgreementTest {
         assertEquals(9, onlyView(o));
     }
 
+    /**
+     * The first two observers vote for one joiner and the third for another. The last shows the first observer a vote
+     * like its own, which makes three, and the other two a vote like that of the third.
+     */
+    @Test
+    public void anObserverThatVotesTwiceDoesNotSplitTheView() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        assertEquals(4, o.size());
+        var one = joinOf(member(), views.getFirst()).getNote();
+        var two = joinOf(member(), views.getFirst()).getNote();
+        assertTrue(o.get(0).addJoin(one));
+        assertTrue(o.get(1).addJoin(one));
+        assertTrue(o.get(2).addJoin(two));
+        var liar = o.get(3);
+        var before = liar.currentView();
+        var votes = o.subList(0, 3).stream().map(this::vote).toList();
+        var asFirst = signed(liar, as(liar, votes.get(0).getChange()));
+        var asThird = signed(liar, as(liar, votes.get(2).getChange()));
+
+        votes.forEach(o.get(0)::add);
+        o.get(0).add(asFirst);
+        o.get(0).finalizeViewChange();
+        var rest = List.of(o.get(1), o.get(2));
+        rest.forEach(v -> votes.forEach(v::add));
+        rest.forEach(v -> v.add(asThird));
+        rest.forEach(v -> List.of(one, two).forEach(v::addJoin));
+        var again = rest.stream().map(this::voteAgain).toList();
+        var liars = signed(liar, as(liar, again.getFirst().getChange()));
+        rest.forEach(v -> {
+            again.forEach(v::add);
+            v.add(liars);
+            v.finalizeViewChange();
+        });
+
+        var installed = o.subList(0, 3).stream().map(View::currentView).filter(v -> !v.equals(before)).distinct().toList();
+        assertTrue(installed.size() <= 1, "the members have different views: " + installed);
+    }
+
     /** One installs with the vote of an observer that then dies. The others shun that one before its vote has reached them */
     @Test
     public void theVoteOfAnObserverThatIsShunnedSinceStillCounts() {
@@ -267,6 +306,83 @@ public class ViewAgreementTest {
         assertTrue(two.add(last));
         two.finalizeViewChange();
         assertEquals(o.get(0).currentView(), two.currentView());
+    }
+
+    /**
+     * Two groups lose sight of each other's observers, each of two others, and nobody lies. If each drew observers in
+     * place of those it has lost, both could install a view of their own
+     */
+    @Test
+    public void observersThatAreLostToSomeDoNotSplitTheView() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var before = views.getFirst().currentView();
+        var others = views.stream().filter(v -> !o.contains(v)).toList();
+        var left = List.of(o.get(0), o.get(1), others.get(0), others.get(1));
+        var right = List.of(o.get(2), o.get(3), others.get(2), others.get(3));
+        for (var side : List.of(List.of(left, right), List.of(right, left))) {
+            for (var view : side.getFirst()) {
+                side.getLast().forEach(lost -> assertTrue(view.shun(lost.getNode().getId()).join()));
+            }
+        }
+        for (var side : List.of(left, right)) {
+            for (int i = 0; i < 2_000; i++) {
+                side.forEach(View::tick);
+                var votes = side.stream().map(ViewAgreementTest::voteOf).filter(Objects::nonNull).toList();
+                side.forEach(v -> votes.forEach(v::add));
+            }
+        }
+        var installed = views.stream().map(View::currentView).filter(v -> !v.equals(before)).distinct().toList();
+        assertTrue(installed.size() <= 1, "the members have different views: " + installed);
+    }
+
+    /**
+     * Two of four observers were out of reach for a while and are shunned. They are back, with new notes, and have not
+     * missed a view. The change of the view waits for them
+     */
+    @Test
+    public void observersThatComeBackLetTheViewChange() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var back = o.subList(0, 2);
+        var rest = views.stream().filter(v -> !back.contains(v)).toList();
+        rest.forEach(v -> back.forEach(b -> assertTrue(v.shun(b.getNode().getId()).join())));
+        assertEquals(o, observers(rest, views), "other observers in their place");
+        var join = joinOf(member(), views.getFirst()).getNote();
+        views.forEach(v -> assertTrue(v.addJoin(join)));
+
+        back.forEach(b -> b.getNode().nextNote());
+        var refused = new ArrayList<String>();
+        for (int i = 0; i < 3_000; i++) {
+            views.forEach(View::tick);
+            if (i % 50 != 0) {
+                continue;
+            }
+            for (var from : views) {
+                for (var to : views) {
+                    if (from == to) {
+                        continue;
+                    }
+                    try {
+                        var ring = to.getContext().getRingCount() - 1;
+                        var said = SayWhat.newBuilder()
+                                          .setView(from.currentView().toDigeste())
+                                          .setNote(from.getNode().getNote().getWrapped())
+                                          .setRing(ring)
+                                          .setGossip(from.commonDigests())
+                                          .build();
+                        to.new Service().rumors(said, from.getNode().getId());
+                        var vote = voteOf(from);
+                        if (vote != null) {
+                            to.add(vote);
+                        }
+                    } catch (StatusRuntimeException e) {
+                        refused.add(e.getStatus().getDescription());
+                    }
+                }
+            }
+        }
+        assertEquals(9, onlyView(views), "refused: " + refused.stream().distinct().toList());
     }
 
     /** With two of four gone the others could not vote for any view */
@@ -1284,6 +1400,11 @@ public class ViewAgreementTest {
                                    .setRing(0)
                                    .build(), joiner.getId());
         assertNotNull(late.getContext().getMember(joiner.getId()).getNote());
+    }
+
+    /** The change with another observer that votes for it */
+    private static ViewChange as(View observer, ViewChange change) {
+        return change.toBuilder().setObserver(observer.getNode().getId().toDigeste()).build();
     }
 
     /** All vote for one that joins, but the fourth observer for one more */

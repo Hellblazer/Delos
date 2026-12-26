@@ -1901,7 +1901,7 @@ public class View {
     /**
      * @return the digests common for gossip with all neighbors
      */
-    private Digests commonDigests() {
+    Digests commonDigests() {
         return Digests.newBuilder()
                       .setAccusationBff(getAccusationsBff(Entropy.nextSecureLong(), params.fpr()).toBff())
                       .setNoteBff(getNotesBff(Entropy.nextSecureLong(), params.fpr()).toBff())
