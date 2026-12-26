@@ -23,6 +23,7 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import org.h2.mvstore.MVMap;
 import org.joou.ULong;
@@ -164,7 +165,7 @@ public class CheckpointAssembler {
         }, (result, _, _, from) -> gossip(result, from), () -> {
             if (!assembled.isDone() && progressing()) {
                 scheduler.schedule(
-                () -> Thread.ofVirtual().start(Utils.wrapped(() -> gossip(scheduler, duration), log)),
+                () -> Threads.start(scheduler, Utils.wrapped(() -> gossip(scheduler, duration), log)),
                 duration.toMillis(), TimeUnit.MILLISECONDS);
             }
         }, duration);

@@ -91,6 +91,25 @@ public class KnownKeysTest {
         assertEquals(Standing.REPLACED, known.standing(owner.identifier(), new EstablishmentSeal(1, second.digest())));
     }
 
+    @Test
+    public void aSignatureTellsWhetherItsKeysAreKnown() {
+        var id = owner.identifier();
+        var first = owner.sign();
+        assertFalse(known.isMadeWithKnownKeys(id, first), "nothing is known yet");
+        learn(owner);
+        assertTrue(known.isMadeWithKnownKeys(id, first));
+        owner.id.rotate();
+        var second = owner.sign();
+        assertFalse(known.isMadeWithKnownKeys(id, second), "the rotation is not known yet");
+        learn(owner);
+        assertTrue(known.isMadeWithKnownKeys(id, second));
+        assertFalse(known.isMadeWithKnownKeys(id, first), "its keys are replaced");
+        owner.interact();
+        learn(owner);
+        assertTrue(known.isMadeWithKnownKeys(id, second), "an interaction leaves the keys as they are");
+        assertTrue(known.isMadeWithKnownKeys(id, owner.sign()));
+    }
+
     /** The other one has the next key too and commits to another one after it */
     @Test
     public void theFirstRotationIsKept() throws Exception {

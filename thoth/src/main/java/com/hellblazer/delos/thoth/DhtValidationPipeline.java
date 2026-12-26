@@ -444,8 +444,8 @@ public class DhtValidationPipeline {
         } catch (Exception e) {
             var reason = "Unexpected error during reconciliation validation: " + e.getClass().getSimpleName() + ": "
                          + e.getMessage();
-            log.error("Rejecting reconciliation event due to unexpected validation error: {}", reason, e);
-            recordReconciliationRejection(peerId, reason, startTime);
+            log.error("Rejecting reconciliation event from: {} due to unexpected validation error: {}", peerId, reason, e);
+            recordReconciliationRejection(null, reason, startTime); // no proof against the peer
             return false;
         }
     }
@@ -570,9 +570,7 @@ public class DhtValidationPipeline {
             log.warn("Stale response detected: operation={}, identifier={}, age={}ms, timeout={}ms, member={}",
                      context.operation, context.identifier, responseAge, timeoutMillis, respondingMember.getId());
 
-            byzantineProvider.recordValidationFailure(respondingMember.getId(),
-                                                      "Stale response: age=%dms > timeout=%dms".formatted(
-                                                      responseAge, timeoutMillis));
+            byzantineProvider.recordTimeout(respondingMember.getId());
 
             metrics.incrementValidationFailure(context.operation, "stale_response");
             return false;
@@ -607,6 +605,11 @@ public class DhtValidationPipeline {
             return dhtClient.wasLastVerificationValid();
         }
         return true;
+    }
+
+    /** @return true if a signature that {@link #verifyResponseSignature} refused is proof against the member */
+    public boolean isSignatureFailureProven(DhtService destination) {
+        return !(destination instanceof DhtClient dhtClient) || dhtClient.wasLastFailureProven();
     }
 
     /**

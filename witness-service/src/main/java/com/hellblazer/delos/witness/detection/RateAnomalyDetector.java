@@ -11,6 +11,7 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.witness.aggregation.ValidationResult;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,7 +32,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * - Extreme rate (> 200 receipts/sec): score 0.95+ (flooding attack)
  * </p>
  * <p>
- * Uses 5-second sliding window for rate calculation.
+ * Uses 5-second sliding window for rate calculation. The time between two receipts says nothing of a rate, as those of
+ * a healthy member may arrive together: a member can be over the healthy rate only with more receipts in the window
+ * than it may send in a second.
  * Window size capped at 100 entries for memory efficiency.
  * </p>
  *
@@ -67,12 +70,14 @@ public class RateAnomalyDetector implements ByzantineDetector {
      * @param averageReceiptRatePerSec EMA of receipt rate (receipts per second)
      * @param currentWindowSize    Number of receipts in current window
      * @param lastReceiptTime      Timestamp of most recent receipt for inter-arrival calculation
+     * @param windowRatePerSec     Rate over the whole window, which the score is of
      */
     public record RateStats(
         Deque<Instant> receiptTimestamps,
         double averageReceiptRatePerSec,
         int currentWindowSize,
-        Instant lastReceiptTime
+        Instant lastReceiptTime,
+        double windowRatePerSec
     ) {}
 
     public RateAnomalyDetector(ByzantineDetectorConfig config, ByzantineDetectionMetrics metrics) {
@@ -142,7 +147,7 @@ public class RateAnomalyDetector implements ByzantineDetector {
             var newEmaRate = ALPHA * instantaneousRate + (1 - ALPHA) * oldEmaRate;
 
             var windowSize = timestamps.size();
-            return new RateStats(timestamps, newEmaRate, windowSize, now);
+            return new RateStats(timestamps, newEmaRate, windowSize, now, windowRate(timestamps));
         });
     }
 
@@ -160,17 +165,7 @@ public class RateAnomalyDetector implements ByzantineDetector {
             return 0.0;
         }
 
-        // If window has too few recent receipts (< 2 in last 5 seconds), rate is effectively low
-        // This prevents using stale EMA rates when the sliding window has cleared most entries
-        // Requires at least 2 receipts to ensure valid inter-arrival rate calculation
-        if (stats.currentWindowSize() < 2) {
-            var latencyMicros = (System.nanoTime() - startTime) / 1000;
-            metrics.recordDetectionLatency(DetectorType.RATE, latencyMicros);
-            return 0.0;  // Too few recent receipts to indicate current rate (avoid stale EMA)
-        }
-
-        // Use the EMA rate from stats (updated in recordValidationResult)
-        var score = calculateScoreFromRate(stats.averageReceiptRatePerSec());
+        var score = calculateScoreFromRate(stats.windowRatePerSec());
 
         // Record detection latency and anomaly detection if score above threshold
         var latencyMicros = (System.nanoTime() - startTime) / 1000;
@@ -196,7 +191,7 @@ public class RateAnomalyDetector implements ByzantineDetector {
             if (score >= config.warningAnomalyScore()) {
                 var stats = entry.getValue();
                 var evidence = List.of(
-                    String.format("Average receipt rate: %.2f receipts/sec", stats.averageReceiptRatePerSec()),
+                    String.format("Average receipt rate: %.2f receipts/sec", stats.windowRatePerSec()),
                     String.format("Current window size: %d receipts", stats.currentWindowSize()),
                     String.format("Window duration: %dms", WINDOW_DURATION_MS)
                 );
@@ -206,7 +201,7 @@ public class RateAnomalyDetector implements ByzantineDetector {
                     getDetectorName(),
                     score,
                     String.format("Anomalous receipt rate detected (avg: %.2f receipts/sec)",
-                        stats.averageReceiptRatePerSec()),
+                        stats.windowRatePerSec()),
                     AnomalyType.RATE_ANOMALY,
                     Instant.now(),
                     evidence
@@ -236,6 +231,14 @@ public class RateAnomalyDetector implements ByzantineDetector {
     public RateStats getMemberStats(Identifier memberId) {
         Objects.requireNonNull(memberId, "memberId cannot be null");
         return memberStats.get(memberId);
+    }
+
+    private static double windowRate(Deque<Instant> timestamps) {
+        if (timestamps.size() <= NORMAL_THRESHOLD) {
+            return 0.0;
+        }
+        var micros = Duration.between(timestamps.getFirst(), timestamps.getLast()).toNanos() / 1000.0;
+        return (timestamps.size() - 1) * 1_000_000.0 / Math.max(1.0, micros);
     }
 
     /**

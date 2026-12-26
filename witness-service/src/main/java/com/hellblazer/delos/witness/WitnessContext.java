@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -211,12 +212,12 @@ public class WitnessContext {
                 .map(Member::getId)
                 .map(this::toIdentifier)
                 .limit(parameters.k() * 2)  // Get extra candidates for KERL filtering
-                .collect(Collectors.toSet());
+                .collect(Collectors.toCollection(LinkedHashSet::new));
 
             // Phase 1A-3-B: Filter by KERL verification if enabled
             if (kerlVerificationEnabled && kerlIntegration != null) {
                 try {
-                    return kerlIntegration.filterValidMembers(candidates, parameters.k());
+                    return firstK(kerlIntegration.filterValidMembers(candidates, parameters.k()));
                 } catch (WitnessKerlIntegration.InsufficientCommitteeException e) {
                     log.warn("KERL filtering failed, falling back to unfiltered committee: {}", e.getMessage());
                     // Fall back to unfiltered committee to maintain availability
@@ -224,12 +225,15 @@ public class WitnessContext {
             }
 
             // Return k members without KERL filtering
-            return candidates.stream()
-                .limit(parameters.k())
-                .collect(Collectors.toSet());
+            return firstK(candidates);
         } finally {
             lock.readLock().unlock();
         }
+    }
+
+    /** The first k in the order of the rings, which is the order of the seats in the committee */
+    private Set<Identifier> firstK(Set<Identifier> members) {
+        return members.stream().limit(parameters.k()).collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     /**

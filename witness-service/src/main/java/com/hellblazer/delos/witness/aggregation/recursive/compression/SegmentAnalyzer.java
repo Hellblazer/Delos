@@ -86,7 +86,7 @@ public final class SegmentAnalyzer {
     private static int countConsecutiveUnchanged(List<EpochLink> epochChain, int startIndex) {
         var count = 0;
         for (int i = startIndex; i < epochChain.size(); i++) {
-            if (epochChain.get(i) instanceof EpochLink.Unchanged) {
+            if (i == startIndex || continuesRun(epochChain.get(i - 1), epochChain.get(i))) {
                 count++;
             } else {
                 break;
@@ -105,12 +105,30 @@ public final class SegmentAnalyzer {
     private static int countConsecutiveChanged(List<EpochLink> epochChain, int startIndex) {
         var count = 0;
         for (int i = startIndex; i < epochChain.size(); i++) {
-            if (epochChain.get(i) instanceof EpochLink.Changed) {
+            if (epochChain.get(i) instanceof EpochLink.Changed changed && (i == startIndex || sameLength(
+            (EpochLink.Changed) epochChain.get(i - 1), changed))) {
                 count++;
             } else {
                 break;
             }
         }
         return count;
+    }
+
+    /**
+     * A run is kept as its first link and the timestamps of the others, so they may differ in nothing else
+     */
+    static boolean continuesRun(EpochLink previous, EpochLink link) {
+        return previous instanceof EpochLink.Unchanged && link instanceof EpochLink.Unchanged
+        && link.epochNumber() == previous.epochNumber() + 1
+        && link.previousRootHash().equals(previous.previousRootHash())
+        && link.totalSignerCount() == previous.totalSignerCount();
+    }
+
+    /**
+     * A bitmap is kept as its difference to the one before only if both have the same length
+     */
+    static boolean sameLength(EpochLink.Changed previous, EpochLink.Changed link) {
+        return previous.committeeContributionBitmap().length == link.committeeContributionBitmap().length;
     }
 }

@@ -9,15 +9,20 @@
 package com.hellblazer.delos.choam.support;
 
 import com.hellblazer.delos.choam.ViewCoordinator;
+import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.membership.Member;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.util.HashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -101,6 +106,41 @@ public class ViewStateHolderConcurrencyTest {
     /**
      * Test concurrent viewStateLock acquisition.
      */
+    @Test
+    public void whoeverReadsThePendingAndThenTheFormerViewsFindsTheViewsThatWereDropped() throws Exception {
+        @SuppressWarnings("unchecked")
+        Context<Member> context = Mockito.mock(Context.class);
+        var views = 200_000;
+        var indices = new HashMap<Digest, Integer>();
+        var diadems = new Digest[views + 1];
+        for (int i = 0; i <= views; i++) {
+            diadems[i] = DigestAlgorithm.DEFAULT.getOrigin().prefix(i);
+            indices.put(diadems[i], i);
+        }
+        var missed = new AtomicReference<String>();
+        var done = new AtomicBoolean();
+        holder.addPendingView(diadems[0], context);
+        holder.advancePendingViews();
+        var reader = Thread.ofPlatform().start(() -> {
+            while (!done.get()) {
+                var pending = holder.getPendingViews();
+                var former = indices.get(holder.getFormerViews().last().diadem());
+                // One view is pending after a reconfiguration only: the former views are then those it was the last of
+                var newest = indices.get(pending.last().diadem());
+                if (pending.size() == 1 && former < newest) {
+                    missed.compareAndSet(null, "pending: " + newest + " newest of the former: " + former);
+                }
+            }
+        });
+        for (int i = 1; i <= views; i++) {
+            holder.addPendingView(diadems[i], context);
+            holder.advancePendingViews();
+        }
+        done.set(true);
+        reader.join();
+        assertNull(missed.get());
+    }
+
     @Test
     public void testConcurrentLockAcquisition() throws InterruptedException {
         final int threadCount = 10;

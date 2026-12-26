@@ -47,6 +47,7 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.utils.BbBackedInputStream;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -110,8 +111,6 @@ public class View {
     /** How many logs of strangers are asked of one member at a time. Each may take megabytes */
     private static final int MAX_STRANGERS = 4;
 
-    private static final Executor DELIVERY = task -> Thread.ofVirtual().start(task);
-
     static final String         FINALIZE_VIEW_CHANGE  = "Finalize View Change";
     private static final Logger log                   = LoggerFactory.getLogger(View.class);
     static final String         SCHEDULED_VIEW_CHANGE = "Scheduled View Change";
@@ -153,6 +152,9 @@ public class View {
     final            ViewManagement                              viewManagement;
     private final    EventValidation                             validation;
     private final    Verifiers                                   verifiers;
+    private final    Threads                                     threads             = new Threads();
+    /** The requests to join that have no answer yet */
+    final            Set<Future<?>>                              unanswered          = ConcurrentHashMap.newKeySet();
     private final    ScheduledExecutorService                    scheduler;
     private volatile ScheduledFuture<?>                          futureGossip;
     private final Asides asides = new Asides();
@@ -174,12 +176,12 @@ public class View {
         // CRITICAL: Must use static timeToLive() for safety-critical timers (accusations, rebuttals, view changes)
         // dynamicTimeToLive() can cause timing violations during network growth - see Delos-8b7
         this(context, member, endpoint, validation, verifiers, communications, params, gateway, digestAlgo, metrics,
-             DELIVERY, new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive()));
+             null, new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive()));
     }
 
     /**
-     * As the public constructor, with the executor that view changes are delivered to listeners on and the scheduler of
-     * the view's round timers supplied
+     * As the public constructor, with the scheduler of the view's round timers supplied, and the executor that view
+     * changes are delivered to listeners on. If that is null, it is the threads of this View
      */
     View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
          EventValidation validation, Verifiers verifiers, Router communications, Parameters params, Router gateway,
@@ -188,8 +190,10 @@ public class View {
             throw new IllegalArgumentException(
             "The bias of the context of a View must be at least %s: %s".formatted(MINIMUM_BIAS, context.getBias()));
         }
-        this.delivery = delivery;
-        scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
+        this.delivery = delivery == null ? threads : delivery;
+        scheduler = threads.scheduler();
+        // What waits for its time is not to run once this has stopped, and nothing should have to wait for it
+        ((ScheduledThreadPoolExecutor) scheduler).setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
         this.metrics = metrics;
         this.params = params;
         this.digestAlgo = digestAlgo;
@@ -327,8 +331,7 @@ public class View {
         context.clear();
         node.reset();
 
-        Thread.ofVirtual()
-              .start(Utils.wrapped(
+        threads.start(Utils.wrapped(
               () -> new Binding(this, seeds, d, context, approaches, node, params, metrics, digestAlgo,
                                 scheduler).seeding(), log));
 
@@ -360,7 +363,7 @@ public class View {
      * <p>
      * Once stop has returned nothing further is announced, {@link #getCurrentViewId()} no longer changes, and queued
      * notifications are dropped. Listeners stay registered. A listener whose delivery had already begun may still be
-     * running, and stop does not wait for it.
+     * running, and stop does not wait for it, see {@link #awaitTermination(Duration)}.
      */
     public void stop() {
         // Under the announcement monitor: an announcement in progress finishes first, and none is made afterwards
@@ -375,6 +378,7 @@ public class View {
         pendingRebuttals.clear();
         context.active().forEach(context::offline);
         scheduler.shutdown();
+        unanswered.forEach(call -> call.cancel(true));
         final var current = futureGossip;
         futureGossip = null;
         if (current != null) {
@@ -384,6 +388,23 @@ public class View {
         cancelTimers();
         viewManagement.clear();
         viewManagement.stopped();
+    }
+
+    /** Whether this has been started, and not stopped since */
+    boolean isStarted() {
+        return started.get();
+    }
+
+    /**
+     * Wait, after {@link #stop()}, until nothing that this View has started is still at work, listeners of view changes
+     * included. The keys of this member and the stores that its verifiers read may be closed then. The calls of other
+     * members are answered by the threads of the router: close that first. Not to be called by what this runs, as a
+     * listener.
+     *
+     * @return false if something is still at work after this time, or this has not been stopped
+     */
+    public boolean awaitTermination(Duration timeout) throws InterruptedException {
+        return threads.awaitTermination(timeout);
     }
 
     @Override
@@ -616,7 +637,7 @@ public class View {
             context.add(m);
         } else {
             current = m.getNote();
-            if (current != null && !follows(note, current)) {
+            if (current != null && !replaces(note, current)) {
                 if (metrics != null) {
                     metrics.recordFilteredNote();
                 }
@@ -641,7 +662,7 @@ public class View {
             NoteWrapper held;
             synchronized (member) {
                 held = member.getNote();
-                if (held != note && held != null && !follows(note, held)) {
+                if (held != note && held != null && !replaces(note, held)) {
                     return false; // a later one came meanwhile
                 }
                 accused = member.isAccused();
@@ -921,9 +942,14 @@ public class View {
      * </p>
      *
      * @param memberId The Digest ID of the member to shun
-     * @return CompletableFuture completing with true if member was shunned, false if already shunned or not found
+     * @return CompletableFuture completing with true if member was shunned, false if already shunned, not found or this
+     * member itself
      */
     public CompletableFuture<Boolean> shun(Digest memberId) {
+        if (node.getId().equals(memberId)) {
+            log.warn("Not shunning itself on: {}", node.getId());
+            return CompletableFuture.completedFuture(false);
+        }
         return CompletableFuture.supplyAsync(() -> stable(() -> {
             if (shunned.contains(memberId)) {
                 log.debug("Member already shunned: {} on: {}", memberId, node.getId());
@@ -1120,7 +1146,7 @@ public class View {
     }
 
     void schedule(final Duration duration) {
-        Thread.ofVirtual().start(Utils.wrapped(() -> gossip(duration), log));
+        threads.start(Utils.wrapped(() -> gossip(duration), log));
     }
 
     /** Nothing calls this method, and CLEAR_OBSERVATIONS is used only here. */
@@ -1384,6 +1410,14 @@ public class View {
             return false;
         }
 
+        if (changesNothing(accusation, accuser, accused)) {
+            // Every partner sends it again, as it is not held. When many are accused at once, checking all these signatures
+            // can take so long that members in good health are late to answer, and are accused as well
+            log.trace("Accusation discarded, of: {} by: {} ring: {} changes nothing on: {}", accused.getId(),
+                      accuser.getId(), accusation.getRingNumber(), node.getId());
+            return false;
+        }
+
         if (!verify(accuser.getIdentifier(), accusation.getSignature(),
                     accusation.getWrapped().getAccusation().toByteString())) {
             log.debug("Accusation discarded, accusation by: {} accused: {} signature invalid on: {}", accuser.getId(),
@@ -1392,6 +1426,24 @@ public class View {
         }
 
         return add(accusation, accuser, accused);
+    }
+
+    /**
+     * @return whether {@link #add(AccusationWrapper, Participant, Participant)} would discard the accusation, whoever
+     * has signed it
+     */
+    private boolean changesNothing(AccusationWrapper accusation, Participant accuser, Participant accused) {
+        if (node.equals(accused)) {
+            return false; // to be rebutted
+        }
+        var ring = accusation.getRingNumber();
+        var held = accused.getAccusation(ring);
+        if (held != null) {
+            var current = context.getMember(held.getAccuser());
+            return current != null && (current.equals(accuser) || !context.isBetween(ring, current, accuser, accused));
+        }
+        return !shunned.contains(accused.getId()) && !accuser.equals(
+        context.predecessor(ring, accused, m -> !m.isAccused() || m.equals(accuser)));
     }
 
     /**
@@ -1482,7 +1534,7 @@ public class View {
             return false;
         }
 
-        if (!isValidMask(note.getMask(), context)) {
+        if (!viewManagement.isOfJoin(note) && !isValidMask(note.getMask(), context)) {
             log.debug("Invalid mask of: {} cardinality: {} on: {}", note.getId(), note.getMask().cardinality(),
                       node.getId());
             if (metrics != null) {
@@ -1513,6 +1565,16 @@ public class View {
         var keys = standing(note) == Verifiers.Standing.UNCHECKED ? 0 : Long.compareUnsigned(
         note.getEstablishment().sequenceNumber(), other.getEstablishment().sequenceNumber());
         return keys > 0 || keys == 0 && note.getEpoch() > other.getEpoch();
+    }
+
+    /**
+     * What a member says in the present view replaces what it said before that, also if it has begun to count its epochs
+     * again since.
+     */
+    private boolean replaces(NoteWrapper note, NoteWrapper held) {
+        var view = currentView();
+        return follows(note, held) || view.equals(note.currentView()) && !view.equals(held.currentView())
+        && note.getEstablishment().equals(held.getEstablishment());
     }
 
     private Verifiers.Standing standing(NoteWrapper note) {
@@ -1570,7 +1632,7 @@ public class View {
      */
     private void compareAgain(Identifier identifier, Digest id, Digest from) {
         if (from != null && asides.begin(node.getId(), id, params.maximumTxfr())) {
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            threads.start(Utils.wrapped(() -> {
                 try {
                     verifiers.compareAgain(identifier);
                 } finally {
@@ -1621,7 +1683,7 @@ public class View {
      */
     void installed(Collection<? extends Identifier> identifiers) {
         for (var identifier : identifiers) {
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            threads.start(Utils.wrapped(() -> {
                 var dropped = false;
                 try {
                     dropped = verifiers.compareAgain(identifier);
@@ -1652,7 +1714,7 @@ public class View {
         timers.remove(KEEP_KEYS);
         var again = List.copyOf(unkept);
         again.forEach(unkept::remove);
-        Thread.ofVirtual().start(Utils.wrapped(() -> keep(again), log)); // the store may be slow, and this is a round
+        threads.start(Utils.wrapped(() -> keep(again), log)); // the store may be slow, and this is a round
     }
 
     /**
@@ -1701,7 +1763,7 @@ public class View {
         if (!asides.begin(to, about, limit)) {
             return;
         }
-        Thread.ofVirtual().start(Utils.wrapped(() -> {
+        threads.start(Utils.wrapped(() -> {
             try (var link = comm.connect(member)) {
                 if (link != null) {
                     call.accept(link);
@@ -1834,13 +1896,19 @@ public class View {
         return viewManagement.addJoin(note);
     }
 
+    /** Whether the member has joined with the note, and this node has none of it */
+    private boolean isMissing(NoteWrapper note) {
+        var member = context.getMember(note.getId());
+        return (member == null || member.getNote() == null) && viewManagement.isOfJoin(note);
+    }
+
     /**
      * add an inbound note to the view
      *
      * @param note
      */
     private boolean addToCurrentView(NoteWrapper note, Digest from) {
-        if (!currentView().equals(note.currentView())) {
+        if (!currentView().equals(note.currentView()) && !isMissing(note)) {
             log.trace("Ignoring note in invalid view: {} current: {} from {} on: {}", note.currentView(), currentView(),
                       note.getId(), node.getId());
             if (standing(note) == Verifiers.Standing.REPLACED) {
@@ -1994,7 +2062,7 @@ public class View {
             return underWay;
         }
         var view = currentView();
-        Thread.ofVirtual().start(Utils.wrapped(() -> {
+        threads.start(Utils.wrapped(() -> {
             try (var link = comm.connect(member)) {
                 if (link != null) {
                     gossip(gossip(link, ring, view), member, link, ring, view);
@@ -2246,7 +2314,7 @@ public class View {
         final var current = currentView();
         context.active()
                .filter(m -> m.getNote() != null)
-               .filter(m -> current.equals(m.getNote().currentView()))
+               .filter(m -> current.equals(m.getNote().currentView()) || viewManagement.isOfJoin(m.getNote()))
                .filter(m -> !shunned.contains(m.getId()))
                .filter(m -> !bff.contains(m.getNote().getHash()))
                .filter(m -> standing(m.getNote()) != Verifiers.Standing.REPLACED)
@@ -2417,7 +2485,7 @@ public class View {
             context.activeMembers()
                    .stream()
                    .filter(m -> m.getNote() != null)
-                   .filter(m -> current.equals(m.getNote().currentView()))
+                   .filter(m -> current.equals(m.getNote().currentView()) || viewManagement.isOfJoin(m.getNote()))
                    .filter(m -> !notesBff.contains(m.getNote().getHash()))
                    .filter(m -> standing(m.getNote()) != Verifiers.Standing.REPLACED)
                    .map(m -> m.getNote().getWrapped())
@@ -2717,7 +2785,7 @@ public class View {
             if (last.equals(followed) || !following.compareAndSet(false, true)) {
                 return;
             }
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            threads.start(Utils.wrapped(() -> {
                 try {
                     if (!isKnown(keys())) {
                         keys = null; // so that it is learned in the next round
@@ -2915,6 +2983,11 @@ public class View {
         @Override
         public String toString() {
             return "Member[" + getId() + "]";
+        }
+
+        @Override
+        public boolean isMadeWithKnownKeys(JohnHancock signature) {
+            return verifiers.isMadeWithKnownKeys(getIdentifier(), signature);
         }
 
         @Override
@@ -3126,7 +3199,7 @@ public class View {
                 validate(from, request);
 
                 Participant member = context.getActiveMember(from);
-                if (member == null || member.getNote() == null) {
+                if (member == null || member.getNote() == null || !cv.equals(member.getNote().currentView())) {
                     addToCurrentView(new NoteWrapper(request.getNote(), digestAlgo), from);
                     member = context.getActiveMember(from);
                     if (member == null) {

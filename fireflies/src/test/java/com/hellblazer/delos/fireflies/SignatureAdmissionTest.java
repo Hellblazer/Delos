@@ -30,6 +30,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -42,6 +43,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -61,6 +63,7 @@ public class SignatureAdmissionTest {
     private       Router                           gateway;
     private       View                             view;
     private       StereotomyImpl                   stereotomy;
+    private final AtomicInteger                    checks  = new AtomicInteger();
 
     @AfterEach
     public void after() {
@@ -92,7 +95,7 @@ public class SignatureAdmissionTest {
                                 .setpByz(0.1)
                                 .setCardinality(CARDINALITY)
                                 .build();
-        view = new View(context, node, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
+        view = new View(context, node, "0", EventValidation.NONE, counting(Verifiers.from(kerl)), comms,
                         Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
     }
 
@@ -123,6 +126,43 @@ public class SignatureAdmissionTest {
             }
         }
         assertTrue(checked > 0, "no accusation was exercised");
+    }
+
+    /** These come again with each gossip, as they are not held */
+    @Test
+    public void anAccusationThatChangesNothingCostsNoSignatureCheck() {
+        for (var member : members.subList(1, CARDINALITY)) {
+            context.activate(view.new Participant(new NoteWrapper(note(member, member), DigestAlgorithm.DEFAULT)));
+        }
+        var held = 0;
+        var others = 0;
+        for (var member : members.subList(1, CARDINALITY)) {
+            var accused = context.getMember(member.getId());
+            for (int ring = 0; ring < context.getRingCount(); ring++) {
+                var accuser = context.predecessor(ring, accused, m -> !m.isAccused());
+                if (accused.isDisabled(ring) || accuser == null || accuser.equals(accused)) {
+                    continue;
+                }
+                for (var other : members.subList(1, CARDINALITY)) {
+                    if (other.equals(member) || other.getId().equals(accuser.getId())) {
+                        continue;
+                    }
+                    var before = checks.get();
+                    assertFalse(view.add(accusation(context.getMember(other.getId()), accused, ring, other)));
+                    assertEquals(before, checks.get(), "not by the predecessor");
+                    others++;
+                }
+                var signer = members.stream().filter(m -> m.getId().equals(accuser.getId())).findFirst().orElseThrow();
+                var accusation = accusation(accuser, accused, ring, signer);
+                assertTrue(view.add(accusation));
+                var before = checks.get();
+                assertFalse(view.add(accusation));
+                assertEquals(before, checks.get(), "held already");
+                accused.clearAccusations();
+                held++;
+            }
+        }
+        assertTrue(held > 0 && others > 0, "no accusation was exercised");
     }
 
     @Test
@@ -316,6 +356,17 @@ public class SignatureAdmissionTest {
         var accused = view.new Participant(note);
         assertEquals(accusation(accuser, accused, 1, two).getHash(), accusation(accuser, accused, 1, one).getHash());
         assertNotEquals(accusation(accuser, accused, 1, two).getHash(), accusation(accuser, accused, 2, two).getHash());
+    }
+
+    /** Counts how often the keys of a member are asked for to check a signature */
+    private Verifiers counting(Verifiers verifiers) {
+        return (Verifiers) Proxy.newProxyInstance(Verifiers.class.getClassLoader(), new Class<?>[] { Verifiers.class },
+                                                  (_, method, args) -> {
+                                                      if (method.getName().equals("verifierFor")) {
+                                                          checks.incrementAndGet();
+                                                      }
+                                                      return method.invoke(verifiers, args);
+                                                  });
     }
 
     private SignedViewChange observed(ViewChange.Builder change) {

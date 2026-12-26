@@ -29,6 +29,10 @@ import com.hellblazer.delos.witness.migration.MigrationStateTracker;
 import com.hellblazer.delos.witness.migration.ReceiptCompatibilityLayer;
 import com.hellblazer.delos.witness.proto.*;
 import com.hellblazer.delos.witness.validation.AggregateValidator;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.grpc.inprocess.InProcessChannelBuilder;
+import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
@@ -739,6 +743,32 @@ class WitnessServiceImplTest {
         assertEquals(ValidationStatus.INVALID, responseRef.get().getStatus());
     }
 
+    /** Whoever can connect could replace the witnesses, or have the receipts of one kind refused */
+    @Test
+    void testCallersCannotChangeTheService() throws Exception {
+        var name = InProcessServerBuilder.generateName();
+        var server = InProcessServerBuilder.forName(name).addService(witnessService).build().start();
+        var channel = InProcessChannelBuilder.forName(name).build();
+        try {
+            var client = WitnessServiceGrpc.newBlockingStub(channel);
+            var members = Set.copyOf(witnessContext.getCurrentMembers());
+            var stranger = new SelfAddressingIdentifier(ALGORITHM.digest("stranger"));
+
+            var refused = assertThrows(StatusRuntimeException.class, () -> client.notifyViewChange(
+            ViewChange.newBuilder().setNewEpoch(1).addAddedMembers(stranger.toIdent()).build()));
+            assertEquals(Status.Code.PERMISSION_DENIED, refused.getStatus().getCode());
+            assertEquals(members, Set.copyOf(witnessContext.getCurrentMembers()));
+
+            refused = assertThrows(StatusRuntimeException.class, () -> client.manualAdvancePhase(
+            PhaseTransitionRequest.newBuilder().setNewPhase("DUAL").build()));
+            assertEquals(Status.Code.PERMISSION_DENIED, refused.getStatus().getCode());
+            assertEquals(MigrationPhase.INIT, migrationStateTracker.getCurrentPhase());
+        } finally {
+            channel.shutdownNow();
+            server.shutdownNow();
+        }
+    }
+
     @Test
     void testNotifyViewChange_InitiatesDrainPeriod() {
         // Given: A view change notification
@@ -750,7 +780,7 @@ class WitnessServiceImplTest {
 
         // When: NotifyViewChange is called
         var responseRef = new AtomicReference<DrainStatus>();
-        witnessService.notifyViewChange(viewChange, new StreamObserver<DrainStatus>() {
+        witnessService.viewChanged(viewChange, new StreamObserver<DrainStatus>() {
             @Override
             public void onNext(DrainStatus value) {
                 responseRef.set(value);
@@ -1002,7 +1032,7 @@ class WitnessServiceImplTest {
             .setNewPhase("DUAL")
             .build();
         var responseRef = new AtomicReference<PhaseTransitionResponse>();
-        witnessService.manualAdvancePhase(request, new StreamObserver<>() {
+        witnessService.advancePhase(request, new StreamObserver<>() {
             @Override
             public void onNext(PhaseTransitionResponse value) {
                 responseRef.set(value);
@@ -1038,7 +1068,7 @@ class WitnessServiceImplTest {
         var request = PhaseTransitionRequest.newBuilder()
             .setNewPhase("DUAL")
             .build();
-        witnessService.manualAdvancePhase(request, new StreamObserver<>() {
+        witnessService.advancePhase(request, new StreamObserver<>() {
             @Override
             public void onNext(PhaseTransitionResponse value) {}
 
@@ -1616,6 +1646,7 @@ class WitnessServiceImplTest {
         // Recreate service with mock receipt manager
         witnessService = new WitnessServiceImpl(witnessCHOAM, witnessContext, mockReceiptManager, parameters, ALGORITHM,
                                                 migrationStateTracker, compatibilityLayer);
+        var listener = receiptListener(mockReceiptManager);
 
         // Subscribe again with mock service
         var latch2 = new CountDownLatch(1);
@@ -1636,25 +1667,8 @@ class WitnessServiceImplTest {
             public void onCompleted() {}
         });
 
-        // When: GetAggregateReceipt is called, which notifies subscribers
-        var request = ReceiptRequest.newBuilder()
-            .setEventCoordinates(event.toEventCoords())
-            .setTimeoutMs(5000)
-            .build();
-
-        var responseRef = new AtomicReference<ReceiptResponse>();
-        witnessService.getAggregateReceipt(request, new StreamObserver<ReceiptResponse>() {
-            @Override
-            public void onNext(ReceiptResponse value) {
-                responseRef.set(value);
-            }
-
-            @Override
-            public void onError(Throwable t) {}
-
-            @Override
-            public void onCompleted() {}
-        });
+        // When: the receipt reaches its threshold
+        listener.accept(aggregateReceipt);
 
         // Then: Subscriber receives aggregate receipt
         try {
@@ -1702,7 +1716,7 @@ class WitnessServiceImplTest {
             .build();
 
         // When: NotifyViewChange is called
-        witnessService.notifyViewChange(viewChange, new StreamObserver<DrainStatus>() {
+        witnessService.viewChanged(viewChange, new StreamObserver<DrainStatus>() {
             @Override public void onNext(DrainStatus value) {}
             @Override public void onError(Throwable t) { fail("Should not error: " + t); }
             @Override public void onCompleted() {}
@@ -1741,7 +1755,7 @@ class WitnessServiceImplTest {
             .build();
 
         // When: NotifyViewChange is called
-        witnessService.notifyViewChange(viewChange, new StreamObserver<DrainStatus>() {
+        witnessService.viewChanged(viewChange, new StreamObserver<DrainStatus>() {
             @Override public void onNext(DrainStatus value) {}
             @Override public void onError(Throwable t) { fail("Should not error: " + t); }
             @Override public void onCompleted() {}
@@ -1776,7 +1790,7 @@ class WitnessServiceImplTest {
             .build();
 
         // When
-        witnessService.notifyViewChange(viewChange, new StreamObserver<DrainStatus>() {
+        witnessService.viewChanged(viewChange, new StreamObserver<DrainStatus>() {
             @Override public void onNext(DrainStatus value) {}
             @Override public void onError(Throwable t) { fail("Should not error: " + t); }
             @Override public void onCompleted() {}
@@ -1804,7 +1818,7 @@ class WitnessServiceImplTest {
             .build();
 
         // When
-        witnessService.notifyViewChange(viewChange, new StreamObserver<DrainStatus>() {
+        witnessService.viewChanged(viewChange, new StreamObserver<DrainStatus>() {
             @Override public void onNext(DrainStatus value) {}
             @Override public void onError(Throwable t) { fail("Should not error: " + t); }
             @Override public void onCompleted() {}
@@ -2031,7 +2045,7 @@ class WitnessServiceImplTest {
                             .setNewEpoch(idx + 1)
                             .addAddedMembers(newMember.toIdent())
                             .build();
-                        witnessService.notifyViewChange(vc, new StreamObserver<DrainStatus>() {
+                        witnessService.viewChanged(vc, new StreamObserver<DrainStatus>() {
                             @Override public void onNext(DrainStatus value) {}
                             @Override public void onError(Throwable t) { errors.add(t); }
                             @Override public void onCompleted() {}
@@ -2096,6 +2110,7 @@ class WitnessServiceImplTest {
 
         witnessService = new WitnessServiceImpl(witnessCHOAM, witnessContext, mockReceiptManager, parameters, ALGORITHM,
                                                 migrationStateTracker, compatibilityLayer);
+        var listener = receiptListener(mockReceiptManager);
 
         // Subscribe with new service
         var subscriptionReceipts = Collections.synchronizedList(new ArrayList<WitnessReceipt>());
@@ -2135,24 +2150,7 @@ class WitnessServiceImplTest {
             0
         );
 
-        when(mockReceiptManager.getAggregateReceipt(eq(matchingEvent)))
-            .thenReturn(java.util.Optional.of(matchingReceipt));
-
-        var request1 = ReceiptRequest.newBuilder()
-            .setEventCoordinates(matchingEvent.toEventCoords())
-            .setTimeoutMs(5000)
-            .build();
-
-        witnessService.getAggregateReceipt(request1, new StreamObserver<ReceiptResponse>() {
-            @Override
-            public void onNext(ReceiptResponse value) {}
-
-            @Override
-            public void onError(Throwable t) {}
-
-            @Override
-            public void onCompleted() {}
-        });
+        listener.accept(matchingReceipt);
 
         // 2. Non-matching: other controller, sequence 150
         var wrongController = new EventCoordinates(otherController, ULong.valueOf(150),
@@ -2166,24 +2164,7 @@ class WitnessServiceImplTest {
             0
         );
 
-        when(mockReceiptManager.getAggregateReceipt(eq(wrongController)))
-            .thenReturn(java.util.Optional.of(wrongControllerReceipt));
-
-        var request2 = ReceiptRequest.newBuilder()
-            .setEventCoordinates(wrongController.toEventCoords())
-            .setTimeoutMs(5000)
-            .build();
-
-        witnessService.getAggregateReceipt(request2, new StreamObserver<ReceiptResponse>() {
-            @Override
-            public void onNext(ReceiptResponse value) {}
-
-            @Override
-            public void onError(Throwable t) {}
-
-            @Override
-            public void onCompleted() {}
-        });
+        listener.accept(wrongControllerReceipt);
 
         // 3. Non-matching: target controller, sequence 50 (out of range)
         var wrongSequence = new EventCoordinates(targetController, ULong.valueOf(50),
@@ -2197,24 +2178,7 @@ class WitnessServiceImplTest {
             0
         );
 
-        when(mockReceiptManager.getAggregateReceipt(eq(wrongSequence)))
-            .thenReturn(java.util.Optional.of(wrongSequenceReceipt));
-
-        var request3 = ReceiptRequest.newBuilder()
-            .setEventCoordinates(wrongSequence.toEventCoords())
-            .setTimeoutMs(5000)
-            .build();
-
-        witnessService.getAggregateReceipt(request3, new StreamObserver<ReceiptResponse>() {
-            @Override
-            public void onNext(ReceiptResponse value) {}
-
-            @Override
-            public void onError(Throwable t) {}
-
-            @Override
-            public void onCompleted() {}
-        });
+        listener.accept(wrongSequenceReceipt);
 
         // 4. Matching: target controller, sequence 200 (edge of range)
         var edgeCase = new EventCoordinates(targetController, ULong.valueOf(200),
@@ -2228,24 +2192,7 @@ class WitnessServiceImplTest {
             0
         );
 
-        when(mockReceiptManager.getAggregateReceipt(eq(edgeCase)))
-            .thenReturn(java.util.Optional.of(edgeCaseReceipt));
-
-        var request4 = ReceiptRequest.newBuilder()
-            .setEventCoordinates(edgeCase.toEventCoords())
-            .setTimeoutMs(5000)
-            .build();
-
-        witnessService.getAggregateReceipt(request4, new StreamObserver<ReceiptResponse>() {
-            @Override
-            public void onNext(ReceiptResponse value) {}
-
-            @Override
-            public void onError(Throwable t) {}
-
-            @Override
-            public void onCompleted() {}
-        });
+        listener.accept(edgeCaseReceipt);
 
         // Then: Only matching receipts received
         // Wait for receipts to arrive
@@ -2263,5 +2210,14 @@ class WitnessServiceImplTest {
 
         assertTrue(sequences.contains(150L));
         assertTrue(sequences.contains(200L));
+    }
+
+    /** The one the service gave to the manager, which tells it of each receipt that reaches its threshold */
+    @SuppressWarnings("unchecked")
+    private static java.util.function.Consumer<com.hellblazer.delos.witness.receipt.AggregateWitnessReceipt> receiptListener(
+    com.hellblazer.delos.witness.WitnessReceiptManager manager) {
+        var listener = org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
+        org.mockito.Mockito.verify(manager).addReceiptListener(listener.capture());
+        return listener.getValue();
     }
 }

@@ -25,6 +25,7 @@ import org.h2.result.SortOrder;
 import org.h2.schema.Schema;
 import org.h2.util.StringUtils;
 import org.h2.util.Utils;
+import org.h2.value.TypeInfo;
 
 /**
  * A view is a virtual table that is defined by a query.
@@ -149,6 +150,13 @@ public final class TableView extends QueryExpressionTable {
             cols = initColumns(session, columnTemplates, compiledQuery, false);
             createException = null;
             viewQuery = compiledQuery;
+            if (columnTemplates == null && getId() != 0 && !isTemporary()) {
+                // Delos: the names are written with the view, so they are the same when it is compiled again
+                columnTemplates = new Column[cols.length];
+                for (int i = 0; i < cols.length; i++) {
+                    columnTemplates[i] = new Column(cols[i].getName(), TypeInfo.TYPE_UNKNOWN);
+                }
+            }
         } catch (DbException e) {
             if (e.getErrorCode() == ErrorCode.COLUMN_ALIAS_IS_NOT_SPECIFIED_1) {
                 throw e;
@@ -177,6 +185,18 @@ public final class TableView extends QueryExpressionTable {
         setColumns(cols);
         if (getId() != 0) {
             addDependentViewToTables();
+        }
+    }
+
+    /**
+     * Delos: whether what the view reads is there, which it need not be after a statement that renames or drops it
+     */
+    public boolean compiles(SessionLocal session) {
+        try {
+            compileViewQuery(session, querySQL, false);
+            return true;
+        } catch (DbException e) {
+            return false;
         }
     }
 

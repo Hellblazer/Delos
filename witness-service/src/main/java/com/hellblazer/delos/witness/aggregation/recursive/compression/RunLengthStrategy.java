@@ -177,7 +177,7 @@ public class RunLengthStrategy implements CompressionStrategy {
     private int countUnchangedRun(java.util.List<EpochLink> chain, int startIndex) {
         var count = 0;
         for (int i = startIndex; i < chain.size(); i++) {
-            if (chain.get(i) instanceof EpochLink.Unchanged) {
+            if (i == startIndex || SegmentAnalyzer.continuesRun(chain.get(i - 1), chain.get(i))) {
                 count++;
             } else {
                 break;

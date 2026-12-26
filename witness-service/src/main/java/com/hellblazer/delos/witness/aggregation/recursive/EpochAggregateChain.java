@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.bls.BLSAggregate;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.witness.aggregation.HierarchicalAggregate;
+import com.hellblazer.delos.witness.aggregation.TreeNode;
 
 import java.time.Instant;
 import java.util.*;
@@ -122,7 +123,8 @@ public class EpochAggregateChain {
      * Validates sequential epoch numbering and maintains hash-based linking.
      *
      * @param aggregate  Hierarchical aggregate for new epoch
-     * @param changed    true if committee membership changed from previous epoch
+     * @param changed    true if committee membership changed from previous epoch. The aggregate is then of that one
+     *                   committee, which has signed {@link RecursiveProofValidator#epochMessage} for this epoch
      * @return this (for method chaining)
      * @throws NullPointerException if aggregate is null
      * @throws IllegalArgumentException if epoch sequence is invalid
@@ -140,10 +142,11 @@ public class EpochAggregateChain {
         // Create appropriate EpochLink
         EpochLink newLink;
         if (changed) {
-            // Extract signature and bitmap from aggregate
-            var rootSig = aggregate.getRootSignature();
-            var bitmap = new byte[8];  // Default bitmap size - may need adjustment
-            var blsAggregate = new BLSAggregate(rootSig, bitmap);
+            if (!(aggregate.root() instanceof TreeNode.LeafNode committee)) {
+                throw new IllegalArgumentException("The committee of an epoch is one, not a tree of them");
+            }
+            var bitmap = committee.signerBitmap();
+            var blsAggregate = new BLSAggregate(committee.aggregatedSignature(), bitmap);
             newLink = EpochLink.changed(nextEpochNumber, previousRootHash, blsAggregate, bitmap,
                 aggregate.totalSignerCount(), Instant.now());
         } else {

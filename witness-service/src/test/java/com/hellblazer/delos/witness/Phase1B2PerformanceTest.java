@@ -283,6 +283,10 @@ class Phase1B2PerformanceTest {
         var signersPerThread = 100;
         var totalLateSIgners = threadCount * signersPerThread;
 
+        // made before the clock starts: signing takes far longer than what is measured
+        var members = IntStream.range(0, threshold + totalLateSIgners).mapToObj(i -> createTestMemberId(i)).toList();
+        var signatures = IntStream.range(0, threshold + totalLateSIgners).mapToObj(i -> createTestBlsSignature(i)).toList();
+
         var latch = new CountDownLatch(threadCount);
         var rejectionCount = new AtomicInteger(0);
         var startTime = System.nanoTime();
@@ -291,9 +295,8 @@ class Phase1B2PerformanceTest {
             .mapToObj(threadId -> new Thread(() -> {
                 for (int i = 0; i < signersPerThread; i++) {
                     var signerIndex = threshold + threadId * signersPerThread + i;
-                    var member = createTestMemberId(signerIndex);
-                    var signature = createTestBlsSignature(signerIndex);
-                    var result = accumulator.accumulate(member, signerIndex, signature, epoch, viewRef);
+                    var result = accumulator.accumulate(members.get(signerIndex), signerIndex,
+                                                        signatures.get(signerIndex), epoch, viewRef);
                     if (result instanceof AccumulationResult.LateSigner) {
                         rejectionCount.incrementAndGet();
                     }
