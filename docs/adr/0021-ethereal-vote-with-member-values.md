@@ -36,8 +36,7 @@ With d the number of levels a unit is above the candidate:
 |---|---|
 | 1 | popular if it is above the candidate, else unpopular |
 | 2, 4 | the vote a quorum of its parents has, else none |
-| 3 | the vote some parent has, else unpopular |
-| 5 | the vote some parent has, else popular |
+| 3, 5 | the vote some parent has, else popular |
 | 6, 9, 12, ... | the vote a quorum of its parents has, else none |
 | 7, 10, 13, ... | the vote some parent has, else none |
 | 8, 11, 14, ... | the vote some parent has, else a bit of the least value among its parents |
@@ -50,11 +49,21 @@ The old rule could not take these values. It used the common vote both to fill i
 
 Two quorums have an honest member in common, and reliable broadcast gives all honest members the same unit for a member and height. So on a level where a vote needs a quorum, the units never have both votes among them. If a unit decides, a quorum on the level below has the vote, so every unit of its level has a parent with it, and so has every level above. This does not depend on what the values are. Bad values cost time.
 
-The TLA+ model `OwnCoins` checks this with any values, also different ones for each unit, for 4, 5 and 7 members.
+A TLA+ model of the vote was checked with any values, also different ones for each unit, for 4, 5 and 7 members.
+
+A member may choose without having a candidate at all. If it has a unit three levels above the candidate's level and not the candidate, then nothing below that unit is above the candidate, so quorums of unpopular votes have decided against it. Passing over the candidate is the decision that all others come to.
+
+## Why every level has a timing unit
+
+If all candidates of a level were decided unpopular, the level would have no timing unit, and nothing more would be ordered in the epoch. The popular vote at d = 3 prevents that.
+
+Let there be n members and a quorum of q. A unit at d = 1 is above at least q candidates, so it misses at most n - q. The at most n units there miss a candidate n - q times on average, so there is a candidate that at most n - q of them miss. That is less than a quorum, as two quorums have a member in common. No unit at d = 2 then has a quorum of parents against this candidate, so each votes for it or has no vote. With that all units at d = 3 are for it, and it is decided popular at d = 5 at the latest. This needs no values, and holds for a bias of 2 and of 3.
+
+The first draft of this rule had unpopular at d = 3. With 7 members, all of them honest, an order of delivery was found in which every candidate of a level lost. A TLA+ model of all candidates of a level together shows both: some candidate can always win with 7 members and quorums of 5 or 4, and with 9 and 5, and none needs to win with the first draft.
 
 ## What it does not cover
 
-**A faulty member that controls all delivery can still delay a decision.** If it decides which honest member hears which unit and when, on every level, it can look at the values that are out and pick who sees which. The owner has accepted this limit for now. The chance that a candidate is still not decided after 64 levels, at the worst choice at every step:
+**A faulty member that controls all delivery can still delay a decision.** If it decides which honest member hears which unit and when, on every level, it can look at the values that are out and pick who sees which. The owner has accepted this limit for now. The chance that a candidate is still not decided after 64 levels, at the worst choice at every step. This counts only the levels with a coin and not the fixed votes before them:
 
 | Members | Controls all delivery | Chooses only who sees its own values |
 |---|---|---|
@@ -72,8 +81,8 @@ A coin from a shared key does not have this limit.
 - Making a value takes about 0.2 ms and checking one about 0.6 ms (Apple M-series, one core). A member makes one for each of its units, and checks one for each parent on the levels with a coin, d = 8 and up. Checking a join takes one more BLS check.
 - Members with the old rule and with the new one can decide differently, and do not take each other's units. All members of a committee change together.
 - A `.consensus` directory from before this change has keys without a value key, and a member stops at start on one. Remove it together with the block store.
-- The vote needs more levels where units have only a quorum of parents, and as many as before where they have all: 3. In graphs with as few parents as allowed, the mean went from 3.5 to 4.7 levels with 4 members and from 3.8 to 5.3 with 13.
-- With a bias of 2 and few parents fewer timing units are found in the same number of levels. `CommitteeSizeTest` expects a fifth of the levels there, where it expected half.
+- The vote needs more levels where units have only a quorum of parents, and as many as before where they have all: 3. In graphs with as few parents as allowed, the mean went from 3.5 to 4.4 levels with 4 members and from 3.8 to 5.0 with 13.
+- The Extender logs an error if all candidates of a level have lost, which the argument above rules out.
 
 ## Alternatives
 
@@ -83,6 +92,6 @@ A coin from a shared key does not have this limit.
 
 ## Tests
 
-`VoteInRoundsTest` (graphs that stalled, random graphs, no values at all), `BlsLevelValuesTest`, `ValueKeysTest`, `UnitOrderedOnceTest.aTimingUnitIsNotChosenWhileAnotherCanStillBe`.
+`VoteInRoundsTest` (graphs that stalled, random graphs, graphs that reach the coins, no values at all, a popular candidate on every level), `CommitteeSizeTest`, `BlsLevelValuesTest`, `ValueKeysTest`, `UnitOrderedOnceTest.aTimingUnitIsNotChosenWhileAnotherCanStillBe`.
 
 Code: `UnanimousVoter`, `LevelValues`, `BlsLevelValues`, `Creator`, `Adder.wellFormed`, `choam/.../ValueKeys`, `Associate`, `ConsensusRecords`, `CHOAM.rotateViewKeys`.
