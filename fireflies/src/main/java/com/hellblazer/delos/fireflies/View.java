@@ -1182,11 +1182,7 @@ public class View {
 
     private void takeUp() {
         final var listed = viewManagement.listed(node.getId());
-        final var said = voteStore.load().filter(votes -> votes.getRun().equals(run)).orElse(null);
-        // The gateways can be behind this member, and the later view can list the keys that it has
-        final var ahead = said != null && said.hasLink() && said.getHeight() > viewManagement.height()
-        && said.getOrigin().equals(viewManagement.origin().toDigeste());
-        if (!ahead && listed != null && listed.run().equals(run) && !node.holds(listed.seal())) {
+        if (listed != null && listed.run().equals(run) && !node.holds(listed.seal())) {
             // Started again with other keys than the view lists. Nobody would know why this run is silent
             log.warn("Another run, as the keys of the one that is listed are gone: {} on: {}", currentView(), node.getId());
             run = newRun(voteStore, digestAlgo);

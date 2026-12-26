@@ -2134,20 +2134,19 @@ public class ViewAgreementTest {
         assertTrue(vote == null || vote.equals(a.first), "a second vote in the view before");
     }
 
-    /** The gateways are behind it. The view that it was in can list the keys that it has, so it keeps what it has said */
+    /** It has replaced its keys and starts again with gateways behind it. The view that it was in lists the keys before */
     @Test
-    public void anObserverWithOtherKeysInTheViewBeforeIsNoOtherRun() throws Exception {
+    public void anObserverWithOtherKeysInTheViewBeforeIsAnotherRunInTheNextToo() throws Exception {
         apart = true;
         var a = ahead();
-        assertNotNull(a.second);
         var id = a.before.getNode().getId();
-        var store = stores.get(id);
-        var said = store.load().orElseThrow();
         members.get(id).getIdentifier().rotate();
-        var again = restarted(a.before, store, a.in, a.observing);
-        assertFalse(again.getNode().holds(again.viewManagement.listed(id).seal()));
-        assertEquals(a.before.run(), again.run());
-        assertEquals(said, store.load().orElseThrow());
+        var again = restarted(a.before, stores.get(id), a.in, a.observing);
+        pass(a.observers.stream().filter(v -> v != a.before).toList(), List.of(again));
+        again.finalizeViewChange();
+        assertEquals(a.second.getChange().getCurrent(), again.viewManagement.currentView().toDigeste());
+        assertFalse(again.viewManagement.mayVote());
+        assertNotEquals(again.viewManagement.listed(id).run(), again.run(), "silent, and the others cannot see why");
     }
 
     @Test
