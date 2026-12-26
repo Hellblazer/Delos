@@ -288,7 +288,7 @@ public class MtlsServer implements RouterSupplier {
             epProvider.getValidator().validateAgain(certificate);
             return true;
         } catch (CertificateException e) {
-            log.info("Certificate of: {} is not valid any more on: {}", certificate.getSubjectX500Principal(),
+            log.debug("Certificate of: {} is not valid any more on: {}", certificate.getSubjectX500Principal(),
                      from.getId());
             return false;
         }

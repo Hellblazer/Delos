@@ -136,7 +136,9 @@ public class RotatedMtlsTest {
                                                                                 .getEstablishment()
                                                                                 .sequenceNumber() == expected)),
                        "the note with the new keys of: " + i + " is not everywhere");
-            var after = certificates.get(i).get();
+            var certificate = certificates.get(i);
+            assertTrue(Utils.waitForCondition(10_000, () -> certificate.get() != before));
+            var after = certificate.get();
             assertNotEquals(before.getX509Certificate(), after.getX509Certificate());
             assertEquals(after.getX509Certificate(), shownBy(endpoints.get(i), after));
 

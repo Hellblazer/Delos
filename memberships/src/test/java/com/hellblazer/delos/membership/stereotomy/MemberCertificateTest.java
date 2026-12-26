@@ -25,7 +25,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -33,6 +36,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author hal.hildebrand
  */
 public class MemberCertificateTest {
+    private volatile Consumer<Runnable> renewal = Runnable::run;
+
     private final AtomicBoolean              failing = new AtomicBoolean();
     /** A certificate is only made while it is valid by the clock of the system, so all of this test is in the past */
     private       Instant                    now     = Instant.now().minus(Duration.ofMinutes(150));
@@ -69,7 +74,8 @@ public class MemberCertificateTest {
                 return this;
             }
         };
-        certificate = new MemberCertificate(member, Duration.ofHours(3), SignatureAlgorithm.DEFAULT, clock);
+        certificate = new MemberCertificate(member, Duration.ofHours(3), SignatureAlgorithm.DEFAULT, clock,
+                                            task -> renewal.accept(task));
     }
 
     @Test
@@ -86,6 +92,30 @@ public class MemberCertificateTest {
         var rotated = certificate.get();
         assertNotSame(renewed, rotated);
         assertSame(rotated, certificate.get());
+    }
+
+    /** Handshakes ask, on the threads that serve all connections */
+    @Test
+    public void nobodyWaitsForTheNextOne() {
+        var tasks = new ArrayList<Runnable>();
+        renewal = tasks::add;
+        var first = certificate.get();
+        assertTrue(tasks.isEmpty());
+        member.getIdentifier().rotate();
+        assertSame(first, certificate.get());
+        assertSame(first, certificate.get());
+        assertEquals(1, tasks.size(), "made more than once");
+        tasks.getFirst().run();
+        var second = certificate.get();
+        assertNotSame(first, second);
+
+        member.getIdentifier().rotate();
+        renewal = _ -> {
+            throw new RejectedExecutionException();
+        };
+        assertSame(second, certificate.get());
+        renewal = Runnable::run;
+        assertNotSame(second, certificate.get());
     }
 
     @Test

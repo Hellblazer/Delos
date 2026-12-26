@@ -16,12 +16,13 @@ import org.slf4j.LoggerFactory;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
- * The certificate of a member, signed with its current keys. There is another one as soon as the member has rotated its
- * keys, or most of its time is over.
+ * The certificate of a member, signed with its current keys. Another one is made once the member has rotated its keys,
+ * or most of its time is over.
  *
  * @author hal.hildebrand
  */
@@ -32,59 +33,75 @@ public class MemberCertificate implements Supplier<CertificateWithPrivateKey> {
 
     private final    SignatureAlgorithm         algorithm;
     private final    Clock                      clock;
-    private final    ReentrantLock              lock = new ReentrantLock();
     private final    ControlledIdentifierMember member;
+    private final    Executor                   renewal;
+    private final    AtomicBoolean              renewing = new AtomicBoolean();
     private final    Duration                   valid;
     private volatile Provisioned                current;
     private volatile Instant                    retry = Instant.MIN;
 
     public MemberCertificate(ControlledIdentifierMember member, Duration valid) {
-        this(member, valid, SignatureAlgorithm.DEFAULT, Clock.systemUTC());
+        this(member, valid, SignatureAlgorithm.DEFAULT, Clock.systemUTC(), Thread::startVirtualThread);
     }
 
+    /** @param renewal - makes the certificates after the first one */
     public MemberCertificate(ControlledIdentifierMember member, Duration valid, SignatureAlgorithm algorithm,
-                             Clock clock) {
+                             Clock clock, Executor renewal) {
         this.member = member;
         this.valid = valid;
         this.algorithm = algorithm;
         this.clock = clock;
+        this.renewal = renewal;
     }
 
+    /**
+     * Only the first call makes a certificate itself. This is asked in handshakes, and to make one may take reads of the
+     * log and wait for a rotation. So the one before is given out until there is another.
+     */
     @Override
     public CertificateWithPrivateKey get() {
         var held = current;
-        if (held != null) {
-            // Many ask, and to make one may take reads of the log
-            if (held.isCurrent() || clock.instant().isBefore(retry) || !lock.tryLock()) {
-                return held.certificate;
-            }
-        } else {
-            lock.lock();
+        if (held == null) {
+            return first();
         }
-        try {
-            held = current;
-            if (held != null && held.isCurrent()) {
-                return held.certificate;
-            }
+        if (!held.isCurrent() && !clock.instant().isBefore(retry) && renewing.compareAndSet(false, true)) {
             try {
-                // read before, so that a rotation meanwhile leads to another one
-                var keys = member.getIdentifier().getLastEstablishmentEvent();
-                var now = clock.instant();
-                var next = new Provisioned(member.getCertificateWithPrivateKey(now, valid, algorithm), keys,
-                                           now.plus(valid.multipliedBy(2).dividedBy(3)));
-                current = next;
-                log.info("New certificate of: {} for the keys of: {}", member.getId(), keys);
-                return next.certificate;
+                renewal.execute(this::renew);
             } catch (RuntimeException e) {
-                if (held == null) {
-                    throw e;
-                }
-                log.warn("No new certificate of: {}, using the one before", member.getId(), e);
-                retry = clock.instant().plus(RETRY);
-                return held.certificate;
+                renewing.set(false);
+                log.warn("Cannot renew the certificate of: {}", member.getId(), e);
             }
+        }
+        return current.certificate;
+    }
+
+    private synchronized CertificateWithPrivateKey first() {
+        if (current == null) {
+            current = provision();
+        }
+        return current.certificate;
+    }
+
+    private Provisioned provision() {
+        // read before, so that a rotation meanwhile leads to another one
+        var keys = member.getIdentifier().getLastEstablishmentEvent();
+        var now = clock.instant();
+        var next = new Provisioned(member.getCertificateWithPrivateKey(now, valid, algorithm), keys,
+                                   now.plus(valid.multipliedBy(2).dividedBy(3)));
+        log.info("New certificate of: {} for the keys of: {}", member.getId(), keys);
+        return next;
+    }
+
+    private void renew() {
+        try {
+            if (!current.isCurrent()) {
+                current = provision();
+            }
+        } catch (RuntimeException e) {
+            log.warn("No new certificate of: {}, using the one before", member.getId(), e);
+            retry = clock.instant().plus(RETRY);
         } finally {
-            lock.unlock();
+            renewing.set(false);
         }
     }
 

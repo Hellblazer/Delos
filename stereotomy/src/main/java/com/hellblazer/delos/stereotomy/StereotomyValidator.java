@@ -12,6 +12,8 @@ import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
 import com.hellblazer.delos.stereotomy.Stereotomy.Decoded;
 import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -22,9 +24,11 @@ import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifi
  * @author hal.hildebrand
  */
 public class StereotomyValidator implements CertificateValidator {
+    private static final Logger log = LoggerFactory.getLogger(StereotomyValidator.class);
 
-    /** By the certificate itself, which a session returns each time. The keys it was signed with when last checked */
-    private final Cache<X509Certificate, Accepted> accepted = Caffeine.newBuilder().weakKeys().build();
+
+    /** By the certificate itself, which a session returns each time. With the keys that were known when it was last checked */
+    private final Cache<X509Certificate, Checked> checked = Caffeine.newBuilder().weakKeys().build();
     private final Verifiers                        verifiers;
 
     public StereotomyValidator(Verifiers verifiers) {
@@ -55,16 +59,34 @@ public class StereotomyValidator implements CertificateValidator {
      */
     @Override
     public void validateAgain(X509Certificate cert) throws CertificateException {
-        var last = accepted.getIfPresent(cert);
+        var last = checked.getIfPresent(cert);
         var identifier = last != null ? last.identifier : Stereotomy.decode(cert)
                                                                     .map(Decoded::identifier)
                                                                     .orElseThrow(CertificateException::new);
         var current = verifiers.establishment(identifier).orElse(null);
-        if (current == null || last != null && current.equals(last.keys)) {
+        if (current == null) {
+            if (last == null) {
+                checked.put(cert, new Checked(identifier, null, null));
+            }
             return; // nothing says that the keys were replaced
         }
-        validate(cert);
-        accepted.put(cert, new Accepted(identifier, current));
+        if (last == null || !current.equals(last.keys)) {
+            last = check(cert, identifier, current);
+            checked.put(cert, last);
+        }
+        if (last.refused != null) {
+            throw new CertificateException(last.refused);
+        }
+    }
+
+    private Checked check(X509Certificate cert, Identifier identifier, EstablishmentSeal keys) {
+        try {
+            validate(cert);
+            return new Checked(identifier, keys, null);
+        } catch (CertificateException e) {
+            log.info("The keys of: {} were replaced since it connected: {}", identifier, e.getMessage());
+            return new Checked(identifier, keys, String.valueOf(e.getMessage()));
+        }
     }
 
     @Override
@@ -77,6 +99,7 @@ public class StereotomyValidator implements CertificateValidator {
         validate(chain[0]);
     }
 
-    private record Accepted(Identifier identifier, EstablishmentSeal keys) {
+    /** @param refused - why, or null if the certificate counts with these keys */
+    private record Checked(Identifier identifier, EstablishmentSeal keys, String refused) {
     }
 }

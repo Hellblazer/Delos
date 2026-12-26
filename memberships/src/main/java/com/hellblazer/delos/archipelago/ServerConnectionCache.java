@@ -61,6 +61,11 @@ public class ServerConnectionCache {
     private final ConcurrentHashMap<Member, Attempt>             connecting = new ConcurrentHashMap<>();
     private final ExecutorService                                  connectionExecutor;
     private final Duration                                         connectionTimeout;
+    /** Not used again, but still lent. Closed when the last call on them is over. Guarded by the lock */
+    private final Set<ReleasableManagedChannel>                    retired = new HashSet<>();
+    /** What this member shows, and what it showed before. Guarded by the lock */
+    private       Object                                           shown;
+    private       Object                                           shownBefore;
 
     public ServerConnectionCache(Digest member, CallCredentials credentials, ServerConnectionFactory factory,
                                  int target, Duration minIdle, Clock clock, ServerConnectionCacheMetrics metrics,
@@ -115,11 +120,12 @@ public class ServerConnectionCache {
         // Lock scope: HashMap.get() + ConcurrentHashMap.computeIfAbsent()
         // Duration: ~1 microsecond (no I/O, no blocking)
         var endpoint = endpointOf(to);
-        var identity = identity();
+        var now = identity();
         var distrusted = distrusted(to);
         Attempt attempt;
         lock.lock();
         try {
+            var identity = latest(now);
             // Fast path: cache hit
             var cached = cache.get(to);
             if (cached != null && endpoint != null && cached.endpoint != null && !endpoint.equals(cached.endpoint)) {
@@ -291,6 +297,18 @@ public class ServerConnectionCache {
         }
     }
 
+    /** @return the identity, or the one that came after it if another thread has seen that already */
+    private Object latest(Object identity) {
+        if (identity == null || identity.equals(shownBefore)) {
+            return shown;
+        }
+        if (!identity.equals(shown)) {
+            shownBefore = shown;
+            shown = identity;
+        }
+        return identity;
+    }
+
     private Object identity() {
         try {
             return factory.identity();
@@ -309,11 +327,18 @@ public class ServerConnectionCache {
         }
     }
 
-    /** Those that have borrowed the channel end their calls on it */
+    /**
+     * The next one to borrow gets a new connection. Those that have borrowed this one go on with it until they release
+     * it: a call that fails between two of an exchange would tell them that the member is gone.
+     */
     private void retire(ReleasableManagedChannel connection) {
         cache.remove(connection.member);
         queue.remove(connection);
-        connection.channel.shutdown();
+        if (connection.isLent()) {
+            retired.add(connection);
+        } else {
+            connection.channel.shutdown();
+        }
         if (metrics != null) {
             metrics.decrementOpenConnections();
             metrics.recordCloseConnection();
@@ -389,6 +414,8 @@ public class ServerConnectionCache {
                     log.debug("Error closing connection to: {} on: {}", conn.member.getId(), member);
                 }
             }
+            retired.forEach(connection -> connection.channel.shutdown());
+            retired.clear();
             cache.clear();
             queue.clear();
             return null;
@@ -404,6 +431,8 @@ public class ServerConnectionCache {
                 log.debug("Releasing connection to: {} on: {}", connection.member.getId(), member);
                 if (cache.get(connection.member) == connection) { // and has not been retired
                     queue.add(connection);
+                } else if (retired.remove(connection)) {
+                    connection.channel.shutdown();
                 }
                 if (metrics != null) {
                     metrics.recordRelease();
@@ -691,6 +720,10 @@ public class ServerConnectionCache {
             log.warn("shutdownNow() called on pooled channel - delegating to release()");
             release();
             return channel;
+        }
+
+        private boolean isLent() {
+            return borrowed.get() > 0;
         }
 
         private boolean decrementBorrow() {

@@ -441,8 +441,9 @@ public class KnownKeys implements Verifiers {
     }
 
     /**
-     * The verifier for a certificate, with the keys of the last event that it shows. Only the owner has these, if the
-     * event goes on from the last establishment event known here. The events of one that is not known have to start with
+     * The verifier for a certificate, with the keys of the last event that it shows, if the events go on from the last
+     * establishment event known here. Whoever held the keys of an event that is not known here could have made another
+     * one in its place, and this cannot tell which is the first. The events of one that is not known have to start with
      * its inception: whether others know of a later one is asked when it wants to join.
      *
      * @param shown - the establishment events in the certificate, the first one first

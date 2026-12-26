@@ -157,6 +157,44 @@ public class ServerConnectionCacheTest {
         verify(mockFactory, times(2)).connectTo(to);
     }
 
+    /** A failure in the middle of an exchange would look like that of the peer */
+    @Test
+    public void aReplacedConnectionIsClosedWhenItIsReleased() {
+        var to = testMembers.getFirst();
+        var first = mock(ManagedChannel.class);
+        var second = mock(ManagedChannel.class);
+        var third = mock(ManagedChannel.class);
+        when(mockFactory.connectTo(to)).thenReturn(first, second, third);
+        when(mockFactory.identity()).thenReturn("first");
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(fixedClock)
+                                     .build();
+        var one = cache.borrow(contextDigest, to);
+        var other = cache.borrow(contextDigest, to);
+        when(mockFactory.identity()).thenReturn("second");
+        var next = cache.borrow(contextDigest, to);
+        one.release();
+        verify(first, never()).shutdown();
+        other.release();
+        verify(first).shutdown();
+
+        // a thread that has asked before the change, and comes late
+        when(mockFactory.identity()).thenReturn("first");
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+
+        // one that is still lent is closed with the cache
+        when(mockFactory.identity()).thenReturn("third");
+        cache.borrow(contextDigest, to).release();
+        verify(second, never()).shutdown();
+        cache.close();
+        verify(second).shutdown();
+        verify(third).shutdown();
+        next.release();
+    }
+
     /** The keys of the peer were replaced after it was connected to */
     @Test
     public void aConnectionThatIsNotTrustedAnyMoreIsMadeAgain() {
