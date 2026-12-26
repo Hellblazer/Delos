@@ -309,21 +309,21 @@ abstract public class UniKERL implements DigestKERL {
         log.info("Inserted key state: {}", event);
     }
 
-    public static void appendAttachments(Connection connection, List<byte[]> attachments) {
+    public static void appendAttachments(Connection connection, byte[][] attachments) {
         // in the transaction of whoever calls the alias: one of its own would commit that
         var context = DSL.using(connection, SQLDialect.H2);
         var kel = new UniKERLDirect(connection, DigestAlgorithm.DEFAULT);
-        attachments.forEach(bytes -> {
+        for (var bytes : attachments) {
             AttachmentEvent event;
             try {
                 event = new AttachmentEventImpl(
                 com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent.parseFrom(bytes));
             } catch (InvalidProtocolBufferException e) {
                 log.error("Error deserializing attachment event", e);
-                return;
+                continue;
             }
             append(context, kel, event);
-        });
+        }
     }
 
     /**

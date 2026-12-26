@@ -357,7 +357,7 @@ abstract public class Domain {
                                         .build();
             batch.execute(
             mutator.call("{ ? = call stereotomy.appendAttachments(?) }", Collections.singletonList(JDBCType.BINARY),
-                         List.of(attach.toByteArray())));
+                         (Object) new byte[][] { attach.toByteArray() }));
         }
         return Txn.newBuilder().setBatched(batch.build()).build();
     }
