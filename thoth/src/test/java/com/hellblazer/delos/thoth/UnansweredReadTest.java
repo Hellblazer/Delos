@@ -8,11 +8,17 @@
 package com.hellblazer.delos.thoth;
 
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.Unanswered;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -26,6 +32,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author hal.hildebrand
  */
 public class UnansweredReadTest extends AbstractDhtTest {
+    private volatile CountDownLatch held; // the replicas do not answer before this
+
+    @AfterEach
+    public void answerAgain() {
+        if (held != null) {
+            held.countDown();
+        }
+    }
 
     @Test
     public void unknownIsAnAnswer() {
@@ -44,6 +58,7 @@ public class UnansweredReadTest extends AbstractDhtTest {
     @Test
     public void anInterruptedReadDoesNotKnow() {
         start();
+        held = new CountDownLatch(1); // a read that has its answer returns it, interrupted or not
         var log = dhts.firstEntry().getValue().asKERL();
         for (Executable read : new Executable[] { () -> log.getKeyState(someone().getIdentifier().getIdentifier()),
                                                   () -> log.getKeyEvent(someone().getEvent().getCoordinates()) }) {
@@ -78,6 +93,22 @@ public class UnansweredReadTest extends AbstractDhtTest {
     private void start() {
         routers.values().forEach(r -> r.start());
         dhts.values().forEach(d -> d.start(Duration.ofSeconds(60)));
+    }
+
+    @Override
+    protected BiFunction<KerlDHT, KERL.AppendKERL, KERL.AppendKERL> wrap() {
+        return (_, log) -> (KERL.AppendKERL) Proxy.newProxyInstance(getClass().getClassLoader(),
+                                                                    new Class<?>[] { KERL.AppendKERL.class },
+                                                                    (_, method, args) -> {
+                                                                        if (held != null) {
+                                                                            held.await();
+                                                                        }
+                                                                        try {
+                                                                            return method.invoke(log, args);
+                                                                        } catch (InvocationTargetException e) {
+                                                                            throw e.getCause();
+                                                                        }
+                                                                    });
     }
 
     private void unanswered(Executable read) {
