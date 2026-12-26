@@ -138,3 +138,23 @@ Two crashes, with three heights in ReplaySafe and two in the others. Run by hand
 Java at `0149f59e`: Read and Finish are `Ethereal.restore` with `Adder.restore`, Talks is `Ethereal.isSilent`, Make and Output are `Adder.produce`, Send is a reply of `Ethereal.processor`, and the end of the log that was not synced is cut off in `FileConsensusLog`.
 
 Assumed: a loss of synced entries is noticed, as in SignedNotes. Left out: commits, epochs, the votes of the others, and the blocks the member signs, which SignedNotes has.
+
+# Can a restarted member stop asking for blocks too early?
+
+[ResumedFetch.tla](ResumedFetch.tla) goes on from CrashRecovery. The chain has four blocks, some of which begin a view, and an answer can bring several. After a restart A asks for the blocks after its head until it has passed a block that begins a view and that it did not ask for. Such a block can also come from the records of a member that replays its log, before enough members are there to make another.
+
+**Result.** A comes to the last block (CatchUp), as it also asks again by itself once it has made no progress for a time. The rule for the end of asking is not enough for this alone.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| FetchAsBuilt | | CatchUp holds |
+| FetchRecordViews | A does not ask again by itself | CatchUp is violated |
+| FetchOffered | nor this, and A stops at any block that it did not ask for (`307bdaf6`) | CatchUp is violated |
+| FetchOld | nor this, and A stops as soon as its head has advanced (`06834cf1`) | CatchUp is violated |
+| FetchReach | | shows a run in which A stops asking |
+
+In FetchOffered, FetchOld and FetchReach no block that begins a view comes from records.
+
+Java at `ba2af640`: Fetch and Apply are a round of `MissedBlocks` and `next`, Empty is `nothingFound`, and Ask is `ask` and `askWhileIdle`.
+
+Assumed: the member with the last blocks comes back in the end, and a member that asks again and again gets an answer.

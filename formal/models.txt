@@ -234,3 +234,22 @@ ethereal/EpochEnd  EndNoExtra     AllGoOn
 ethereal/EpochEnd  EndFromLast    AllGoOn
 ethereal/EpochEnd  EndNotPassed   AllGoOn
 ethereal/EpochEnd  EndReachAhead  NeverAhead
+# A transaction names a view, and is in its blocks once
+choam/OncePerView  OnceHolds          holds
+choam/OncePerView  OnceNotNamed       Once
+choam/OncePerView  OnceNotRemembered  Once
+choam/OncePerView  OnceForgets        SameBlocks
+# Shows that both views have blocks
+choam/OncePerView  OnceReach          NeverBoth
+# The current key state, from the logs that the replicas answer
+thoth/LogReads  LogsHold      holds
+thoth/LogReads  LogsThree     holds
+thoth/LogReads  LogsFew       NeverStale
+thoth/LogReads  LogsNotFixed  Ends
+# A restarted member and blocks that come from the records of others
+recovery/ResumedFetch  FetchAsBuilt      holds
+recovery/ResumedFetch  FetchRecordViews  CatchUp
+recovery/ResumedFetch  FetchOffered      CatchUp
+recovery/ResumedFetch  FetchOld          CatchUp
+# Shows that a member stops asking in some runs
+recovery/ResumedFetch  FetchReach        NeverStops

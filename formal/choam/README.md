@@ -157,3 +157,21 @@ A member makes a new consensus key for each view, and the block that ends a view
 Java at `63722c27`: Rotate is `CHOAM.rotateViewKeys` with its `store.sync()`, Take and Enter are `ConsensusRecords` as the member is seated, and Restart is `StoredChain.restore`.
 
 Assumed: what is synced is not lost, and the committee names only keys that were offered to it.
+
+# Does a transaction execute once?
+
+A transaction names the view it is submitted in ([ADR-0022](../../docs/adr/0022-a-transaction-executes-once.md)). The committee of a view puts only transactions of that view in its blocks, and each once. In [OncePerView.tla](OncePerView.tla) any transaction can be ordered in either of two views, at any time and any number of times, as a submitter offers it again and a faulty member orders what it likes. Two correct members go through what is ordered, each at its own pace, and can restart at any point.
+
+**Result.** A transaction is in one block at most over both views (Once). The members make the same blocks (SameBlocks), and one that restarts makes the same again (OwnAgain). What was ordered in the view it names before the last block is in a block (NotLost).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| OnceHolds | two transactions, up to three ordered in a view | all four hold |
+| OnceNotNamed | a transaction is taken in any view | Once is violated |
+| OnceNotRemembered | a view does not remember what it has taken | Once is violated |
+| OnceForgets | a member that restarts goes on where it was, without what it remembered | SameBlocks is violated |
+| OnceReach | | shows a member with blocks in both views |
+
+Java at `ba2af640`: Go is `Producer.processTransactions`, and Restart is the replay of the consensus log of the view.
+
+Assumed: all correct members get the same order, and the log of the view is whole after a restart. Two valid signatures of one transaction, the time limits of the submitter and members that join are not in the model.
