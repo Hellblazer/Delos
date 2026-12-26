@@ -20,6 +20,8 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.fireflies.View.Seed;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EstablishmentSeal;
+import com.hellblazer.delos.stereotomy.EventCoordinates;
+import com.hellblazer.delos.stereotomy.FirstSight.Verdict;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.Verifiers.Standing;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -41,6 +43,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -114,6 +117,34 @@ public class KeysOfMembersTest {
                                                                                .getContext()
                                                                                .activeCount() == CARDINALITY)),
                    "one was voted out");
+    }
+
+    /** What a node compares the log of one that it meets with */
+    @Test
+    public void theReplicasHaveTheLogOfEachMember() throws Exception {
+        form();
+        assertTrue(Utils.waitForCondition(30_000, () -> members.stream().allMatch(this::isPublished)),
+                   "the logs of some are not published");
+        var rotated = members.get(2);
+        var before = rotated.kerl();
+        rotated.getIdentifier().rotate();
+        assertTrue(Utils.waitForCondition(30_000, () -> isPublished(rotated)), "the new keys are not published");
+
+        // a node that has not met it is not taken in by the log from before
+        var compare = domains.getFirst().getDht().firstSight(Duration.ofSeconds(5));
+        assertEquals(Verdict.REFUSE, compare.compare(rotated.getIdentifier().getIdentifier(), before));
+        assertEquals(Verdict.TAKE, compare.compare(rotated.getIdentifier().getIdentifier(), rotated.kerl()));
+    }
+
+    private boolean isPublished(ControlledIdentifierMember member) {
+        var dht = domains.getFirst().getDht();
+        try {
+            var state = dht.getKeyState(member.getIdentifier().getIdentifier().toIdent());
+            return state != null && EventCoordinates.from(state.getLastEstablishmentEvent())
+                                                    .equals(member.getEvent().getCoordinates());
+        } catch (RuntimeException e) {
+            return false; // no majority yet
+        }
     }
 
     private boolean allKnowTheKeysOf(ControlledIdentifierMember member) {

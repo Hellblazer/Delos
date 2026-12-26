@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -50,6 +51,9 @@ import java.util.function.Consumer;
 public class ProcessDomain extends Domain {
     private final static Logger log = LoggerFactory.getLogger(ProcessDomain.class);
 
+    /** How often to see whether the keys of this member have changed */
+    private static final Duration PUBLISH = Duration.ofSeconds(1);
+
     protected final KerlDHT                             dht;
     protected final View                                foundation;
     private final   EventValidation.DelegatedValidation validations;
@@ -60,8 +64,14 @@ public class ProcessDomain extends Domain {
     private final   List<BiConsumer<Context, Digest>>   lifecycleListeners = new CopyOnWriteArrayList<>();
     private final   Consumer<ViewChange>                listener           = listener();
 
+    private final AtomicInteger views = new AtomicInteger();
+    private       Thread        publisher; // guarded by this
+
     private volatile boolean stopped;
 
+    /**
+     * @param runtime - the bias of its context has to be 3 or more, see {@link KerlDHT#firstSight}
+     */
     public ProcessDomain(Digest group, ControlledIdentifierMember member, ProcessDomainParameters pdParams,
                          Builder builder, Parameters.RuntimeParameters.Builder runtime, String endpoint,
                          com.hellblazer.delos.fireflies.Parameters.Builder ff, StereotomyMetrics stereotomyMetrics) {
@@ -70,6 +80,9 @@ public class ProcessDomain extends Domain {
         var b = DynamicContext.<Participant>newBuilder();
         b.setBias(parameters.dhtBias).setpByz(parameters.dhtPbyz).setId(group);
         var base = b.build();
+        if (params.context().getBias() < 3) {
+            throw new IllegalStateException("Logs cannot be compared with a bias of: " + params.context().getBias());
+        }
         this.connectionPool = JdbcConnectionPool.create(parameters.dhtDbUrl, "", "");
         this.connectionPool.setMaxConnections(parameters.jdbcMaxConnections());
         dht = new KerlDHT(parameters.dhtOpsFrequency, params.context(), member, this.connectionPool,
@@ -159,6 +172,7 @@ public class ProcessDomain extends Domain {
             // from the first view on, which may come before the domain is started
             startDht();
             dht.nextView(viewChange);
+            views.incrementAndGet();
 
             log.info("Finished view change: {} for: {} cardinality: {} on: {}", viewChange.diadem(),
                      params.context().getId(), viewChange.context().size(), params.member().getId());
@@ -172,10 +186,47 @@ public class ProcessDomain extends Domain {
     private synchronized void startDht() {
         if (!stopped) {
             dht.start(parameters.kerlSpaceDuration);
+            if (publisher == null) {
+                publisher = Thread.ofVirtual().name("Key log publisher: " + member.getId()).start(this::publish);
+            }
+        }
+    }
+
+    /**
+     * Give the log of this member to its replicas, after each change of its keys and each view. A node that meets this
+     * member for the first time compares the log it is shown with theirs.
+     */
+    private void publish() {
+        Digest published = null;
+        var publishedIn = 0;
+        while (!stopped) {
+            var view = views.get();
+            var current = member.getEvent().hash(params.digestAlgorithm());
+            if (!current.equals(published) || view != publishedIn) { // the replicas may be others in another view
+                try {
+                    if (!dht.append(member.kerl()).isEmpty()) {
+                        published = current;
+                        publishedIn = view;
+                        log.debug("Published the key event log of: {}", member.getId());
+                    }
+                } catch (RuntimeException e) {
+                    log.warn("Cannot publish the key event log of: {}, trying again", member.getId(), e);
+                }
+            }
+            try {
+                Thread.sleep(PUBLISH);
+            } catch (InterruptedException e) {
+                return;
+            }
         }
     }
 
     protected void stopServices() {
+        synchronized (this) {
+            if (publisher != null) {
+                publisher.interrupt();
+            }
+        }
         dht.stop();
         foundation.stop();
 
@@ -198,5 +249,10 @@ public class ProcessDomain extends Domain {
                                           Path checkpointBaseDir, Duration dhtOpsFrequency, double dhtFpr,
                                           Duration dhtEventValidTO, int dhtBias, Duration kerlSpaceDuration,
                                           int jdbcMaxConnections, double dhtPbyz, String keysDbUrl) {
+        public ProcessDomainParameters {
+            if (keysDbUrl.equals(dhtDbUrl)) {
+                throw new IllegalArgumentException("The logs of the members cannot be in the database of the DHT");
+            }
+        }
     }
 }
