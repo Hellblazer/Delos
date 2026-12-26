@@ -1,0 +1,281 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.state;
+
+import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.state.proto.BatchedTransaction;
+import com.hellblazer.delos.state.proto.Txn;
+import org.joou.ULong;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * No transaction of a sender ends the state of the members, and Java code comes with the genesis only, unless the group
+ * allows it afterwards.
+ *
+ * @author hal.hildebrand
+ */
+public class SenderSqlTest {
+    /** The genesis of a group that executes scripts, migrations and SQL with Java code after it too */
+    static final List<Transaction> CODE_ALLOWED = List.of(transaction(Mutator.senderRules(true)));
+
+    private static final DigestAlgorithm DIGEST = DigestAlgorithm.DEFAULT;
+    private static final String          CLASS  = SenderSqlTest.class.getName();
+    private static final String          SOURCE = """
+    package test;
+    public class Two {
+        public int two(java.sql.Connection connection) { return 2; }
+    }
+    """;
+
+    private final AtomicInteger height = new AtomicInteger();
+    @TempDir
+    private       File          directory;
+    private       SqlStateMachine state;
+
+    /** A procedure of the genesis, that runs what it is given */
+    public static int run(Connection connection, String sql) throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.execute(sql);
+        }
+        return 1;
+    }
+
+    @BeforeEach
+    public void before() {
+        state = open("a");
+    }
+
+    @AfterEach
+    public void after() {
+        if (state != null) {
+            state.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "shutdown", "shutdown compact", "shutdown immediately", "drop all objects",
+                             "drop all objects delete files", "drop table delos_internal.current",
+                             "drop schema delos_internal cascade", "alter schema delos_internal rename to x",
+                             "truncate table delos_internal.current", "delete from delos_internal.current",
+                             "update delos_internal.current set height = 7", "insert into delos_internal.sender_rules values (1, true)",
+                             "merge into delos_internal.sender_rules(_u, code_allowed) key(_u) values (1, true)",
+                             "alter table delos_internal.trampoline rename to y",
+                             "alter table delos_internal.current add column more int",
+                             "alter table delos_internal.trampoline alter column id restart with 1",
+                             "create index delos_internal.i on delos_internal.current(height)",
+                             "create table delos_internal.mine(id int)", "create domain delos_internal.d as int",
+                             "create table r(u bigint references delos_internal.processed(seq))",
+                             "drop alias delos_internal.publish", "comment on table delos_internal.current is 'x'",
+                             "create trigger delos_internal.t before insert on delos_internal.current for each row call 'x.Y'",
+                             "alter user \"\" admin false", "alter user \"\" rename to z", "alter user \"\" set password 'x'",
+                             "drop user \"\"", "set allow_literals 0", "set allow_literals 1", "set cluster 'a,b'" })
+    public void theStateIsNotEnded(String sql) throws Exception {
+        found();
+        for (var form : List.of(sql, "execute immediate '" + sql.replace("'", "''") + "'",
+                                "call run('" + sql.replace("'", "''") + "')")) {
+            var call = Txn.newBuilder().setCall(new Mutator(null, state.getSession()).call(form)).build();
+            for (var txn : List.of(batch(form), call)) {
+                refused(txn);
+            }
+        }
+        goesOn();
+    }
+
+    @Test
+    public void notThroughASynonymOrAView() throws Exception {
+        found();
+        assertDoesNotThrow(() -> execute(batch("create synonym s for delos_internal.current")));
+        refused(batch("delete from s"));
+        refused(batch("truncate table s"));
+        goesOn();
+    }
+
+    /** The genesis may bring code, and it does not end the state either */
+    @Test
+    public void notInTheGenesis() throws Exception {
+        found(batch("drop schema delos_internal cascade"), batch("shutdown"), batch("drop all objects"));
+        goesOn();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "create alias n for 'java.lang.System.lineSeparator'", "create alias n as 'int f() { return 1; }'",
+                             "create trigger n before insert on t for each row as 'org.h2.api.Trigger f() { return null; }'",
+                             "create force trigger n before insert on t for each row call 'x.Y'",
+                             "create force aggregate n for 'x.Y'", "create table n(id int) engine \"x.Y\"",
+                             "create force linked table n('', 'jdbc:h2:mem:x', '', '', 'x')" })
+    public void noCodeAfterTheGenesis(String sql) throws Exception {
+        found();
+        refused(batch(sql));
+        refused(batch("execute immediate '" + sql.replace("'", "''") + "'"));
+        goesOn();
+    }
+
+    @Test
+    public void noScriptOrMigrationAfterTheGenesis() throws Exception {
+        found();
+        refused(script());
+        refused(migration());
+        refused(Txn.newBuilder()
+                   .setBatched(BatchedTransaction.newBuilder()
+                                                 .addTransactions(batch("insert into t values (50)"))
+                                                 .addTransactions(script()))
+                   .build());
+        assertEquals(0, count("t where id = 50"));
+        goesOn();
+    }
+
+    @Test
+    public void theGroupCanAllowCode() throws Exception {
+        found(Mutator.senderRules(true));
+        codeIsAllowed();
+        refused(batch("drop schema delos_internal cascade"));
+        goesOn();
+        codeIsAllowed(); // it is open again
+    }
+
+    @Test
+    public void onlyTheGenesisAllowsCode() throws Exception {
+        found();
+        refused(Mutator.senderRules(true));
+        refused(script());
+        goesOn();
+    }
+
+    /** A member that starts from a checkpoint has the rules of the others */
+    @Test
+    public void theRulesAreInTheCheckpoint() throws Exception {
+        found(Mutator.senderRules(true));
+        var at = ULong.valueOf(height.get());
+        var checkpoint = Files.readAllBytes(state.getCheckpointer().apply(at).toPath());
+        state.close();
+        state = open("b");
+        state.getBootstrapper().accept(CheckpointRestoreTest.block(at.longValue()), CheckpointRestoreTest.checkpoint(checkpoint));
+        codeIsAllowed();
+    }
+
+    /** An event is published through the reserved schema */
+    @Test
+    public void eventsArePublished() throws Exception {
+        found();
+        var events = new ArrayList<SqlStateMachine.Event>();
+        state.register(events::addAll);
+        execute(batch("call delos_internal.publish('c', '{\"a\": 1}')"));
+        assertEquals(1, events.size());
+        // and the rules are in force again after it
+        refused(batch("call delos_internal.publish('c', '{\"a\": 1}')", "delete from delos_internal.current"));
+    }
+
+    @Test
+    public void whatIsNotReservedIsAllowed() throws Exception {
+        found();
+        execute(batch("create schema other", "create table other.t(id int primary key)", "insert into other.t values (1)",
+                      "alter schema other rename to another", "drop schema another cascade", "create role r",
+                      "set ignorecase true"));
+        try (var reader = state.newConnection(); var statement = reader.createStatement()) {
+            assertTrue(statement.executeQuery("select height from delos_internal.current").next());
+        }
+        goesOn();
+    }
+
+    private static Txn batch(String... sql) {
+        return Txn.newBuilder().setBatch(Mutator.batch(sql)).build();
+    }
+
+    private void codeIsAllowed() throws Exception {
+        assertEquals(2, execute(script()));
+        execute(batch("create alias n for 'java.lang.System.lineSeparator'", "drop alias n"));
+    }
+
+    private int count(String from) throws SQLException {
+        try (var reader = state.newConnection(); var statement = reader.createStatement();
+             var rows = statement.executeQuery("select count(*) from " + from)) {
+            rows.next();
+            return rows.getInt(1);
+        }
+    }
+
+    private Object execute(Txn txn) throws Exception {
+        var executor = state.getExecutor();
+        var block = ULong.valueOf(height.incrementAndGet());
+        var completion = new CompletableFuture<Object>();
+        executor.beginBlock(block, DIGEST.digest(block.toString()));
+        executor.execute(0, DIGEST.getOrigin(), transaction(txn), completion);
+        executor.endBlock(block, DIGEST.digest(block.toString()));
+        return completion.get();
+    }
+
+    private void found(Txn... more) {
+        var data = new ArrayList<Transaction>();
+        data.add(transaction(batch("create table t(id int primary key)", "create alias run for '" + CLASS + ".run'")));
+        for (var txn : more) {
+            data.add(transaction(txn));
+        }
+        state.getExecutor().genesis(DIGEST.getOrigin(), data);
+    }
+
+    /** It executes, makes a checkpoint, and opens again */
+    private void goesOn() throws Exception {
+        execute(batch("insert into t values (1)"));
+        assertNotNull(state.getCheckpointer().apply(ULong.valueOf(height.get())));
+        state.close();
+        state = open("a");
+        assertEquals(ULong.valueOf(height.get()), state.getExecutor().lastExecuted().height());
+        execute(batch("insert into t values (2)"));
+        assertEquals(2, count("t"));
+    }
+
+    private Txn migration() {
+        return Txn.newBuilder().setMigration(MigrationTest.bookSchemaMigration()).build();
+    }
+
+    private SqlStateMachine open(String name) {
+        return new SqlStateMachine(DIGEST.getOrigin(), "jdbc:h2:file:" + new File(directory, name).getAbsolutePath(),
+                                   new Properties(), new File(directory, "checkpoints"));
+    }
+
+    private void refused(Txn txn) {
+        var failure = (Throwable) assertThrows(ExecutionException.class, () -> execute(txn), txn::toString);
+        var reasons = new StringBuilder();
+        for (; failure != null; failure = failure.getCause()) {
+            reasons.append(failure.getMessage()).append('\n');
+        }
+        var reason = reasons.toString();
+        assertTrue(reason.contains("Not enough rights for object") || reason.contains("in a transaction")
+                   || reason.contains("after the genesis") || reason.contains("in the genesis only"),
+                   () -> txn + " failed for another reason: " + reason);
+    }
+
+    private Txn script() {
+        return Txn.newBuilder()
+                  .setScript(new Mutator(null, state.getSession()).callScript("test.Two", "two", SOURCE))
+                  .build();
+    }
+
+    private static Transaction transaction(Txn txn) {
+        return Transaction.newBuilder().setContent(txn.toByteString()).build();
+    }
+}

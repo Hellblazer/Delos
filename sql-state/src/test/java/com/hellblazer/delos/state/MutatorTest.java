@@ -49,7 +49,7 @@ public class MutatorTest {
         SqlStateMachine updater = new SqlStateMachine("jdbc:h2:mem:smokin", new Properties(),
                                                       new File("target/chkpoints"));
         final var executor = updater.getExecutor();
-        executor.genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        executor.genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
 
         Migration migration = Migration.newBuilder()
                                        .setUpdate(Mutator.changeLog(MigrationTest.BOOK_RESOURCE_PATH,

@@ -27,6 +27,11 @@ This module is a required dependency for the `sql-state` module and other replic
 
 See [RISKS.md](RISKS.md) for determinism guarantees, known limitations, and Byzantine safety considerations.
 
+`com.hellblazer.delos.h2.SenderSql` holds what the SQL of a transaction may not do. The commands `SHUTDOWN`,
+`DROP ALL OBJECTS`, `ALTER USER`, `DROP USER`, `SET`, `CREATE ALIAS`, `CREATE TRIGGER`, `CREATE AGGREGATE`,
+`CREATE LINKED TABLE` and `CREATE TABLE`, and `Database` for changes to a schema, are copies of H2 2.2.224 that ask it.
+See [What a Sender May Do](../sql-state/README.md#what-a-sender-may-do).
+
 ## Related Modules
 
 * **liquibase-modified** - Modified Liquibase with deterministic behavior paired with H2

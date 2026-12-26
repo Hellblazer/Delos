@@ -53,12 +53,12 @@ public class CheckpointRestoreTest {
     File                    checkpoints;
     private SqlStateMachine member;
 
-    private static HashedBlock block(long height) {
+    static HashedBlock block(long height) {
         return new HashedBlock(DigestAlgorithm.DEFAULT,
                                Block.newBuilder().setHeader(Header.newBuilder().setHeight(height)).build());
     }
 
-    private static CheckpointState checkpoint(byte[] content) {
+    static CheckpointState checkpoint(byte[] content) {
         MVMap<Integer, byte[]> segments = new MVStore.Builder().open().openMap("segments");
         segments.put(0, content);
         return new CheckpointState(Checkpoint.newBuilder().setCount(1).build(), segments);
@@ -97,7 +97,7 @@ public class CheckpointRestoreTest {
     public void aRestoredMemberExecutesTheNextBlocksAsTheOthers() throws Exception {
         var insert = "insert into t values (%d, random_uuid(), rand(), current_timestamp)";
         var full = stateMachine();
-        full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+        full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
         execute(full, 1, "create table t(id int primary key, u uuid, r double, t timestamp with time zone)");
         execute(full, 2, insert.formatted(1));
         execute(full, 3, insert.formatted(2));
@@ -392,7 +392,7 @@ public class CheckpointRestoreTest {
         var picked = new ArrayList<Integer>();
         for (var before : List.of(read.formatted("earlier"), "insert into earlier values(1)")) {
             var state = stateMachine();
-            state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
             execute(state, 1, "create table t(id int, k int)", "create table u(k int)", "create index t_k on t(k)",
                     "create index u_k on u(k)", "create view v as select t.id from u, t where u.k = t.k",
                     "create table earlier(id int)", "create table picked(id int)", "insert into t values(1, 5000)");
@@ -423,7 +423,7 @@ public class CheckpointRestoreTest {
                                    + "select * from c", "create view v as with c as (select id from t) select from where",
                                    "create view v as select * from (with c as (select id from t) select * from c)")) {
             var full = stateMachine();
-            full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
             execute(full, 1, create.toArray(String[]::new));
             assertThrows(ExecutionException.class, () -> execute(full, 2, refused), refused);
             // the names are free, and nothing holds the table
@@ -463,7 +463,7 @@ public class CheckpointRestoreTest {
         + ";LOCK_MODE=0;MAX_LENGTH_INPLACE_LOB=100;MAX_MEMORY_UNDO=10;DEFAULT_TABLE_TYPE=MEMORY").formatted(databases.getAbsolutePath()), new Properties(), checkpoints);
         try {
             for (var state : List.of(inMemory, onDisk)) {
-                state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+                state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
                 execute(state, 1, "create table t(id int)", "insert into t values (1)", "set ignorecase true");
             }
             same(inMemory, onDisk, 1, "with other settings");
@@ -484,7 +484,7 @@ public class CheckpointRestoreTest {
         var stayed = stateMachine();
         var stopped = new SqlStateMachine(url, new Properties(), checkpoints);
         for (var state : List.of(stayed, stopped)) {
-            state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
             execute(state, 1, create);
         }
         stopped.close();
@@ -516,7 +516,7 @@ public class CheckpointRestoreTest {
 
     private SqlStateMachine restored(List<String> statements) throws Exception {
         var full = stateMachine();
-        full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+        full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
         execute(full, 1, statements.toArray(String[]::new));
         var restored = stateMachine();
         restored.getBootstrapper()
@@ -527,7 +527,7 @@ public class CheckpointRestoreTest {
     /** The checkpoint of one that has executed everything, and of one restored between the statements */
     private void checkpointsAreEqual(List<String> before, List<String> after) throws Exception {
         var full = stateMachine();
-        full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+        full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
         execute(full, 1, before.toArray(String[]::new));
         var restored = stateMachine();
         restored.getBootstrapper()
@@ -548,7 +548,7 @@ public class CheckpointRestoreTest {
         var full = new SqlStateMachine(url.replace("restarted", "full"), new Properties(), checkpoints);
         var restarted = new SqlStateMachine(url, new Properties(), checkpoints);
         for (var state : List.of(full, restarted)) {
-            state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
             execute(state, 1, "create table t(id int primary key, n int)",
                     "insert into t select x, mod(x, 7) from system_range(1, 1500)", "delete from t where id <= 400");
         }

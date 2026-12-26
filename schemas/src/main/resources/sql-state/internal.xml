@@ -55,5 +55,15 @@
             </column>
         </createTable>
 
+        <createTable tableName="sender_rules"
+                     schemaName="delos_internal">
+            <column name="_u" type="INT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="code_allowed" type="BOOLEAN">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+
     </changeSet>
 </databaseChangeLog>

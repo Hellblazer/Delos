@@ -73,6 +73,7 @@ message Txn {
     BatchedTransaction batched = 6;
     Migration migration = 7;
     IdempotencyConfig idempotency = 9;
+    SenderRules senders = 12;
   }
   // Optional. Names one logical write: once a transaction carrying this key has been applied, a later one carrying it
   // is not executed. 1 to 128 bytes, empty means no key. It belongs to the whole transaction, so the elements of a
@@ -92,6 +93,14 @@ message Txn {
 message IdempotencyConfig {
   // A key recorded at block height h is recognised up to and including height h + retentionBlocks. 0 means the default.
   int64 retentionBlocks = 1;
+}
+
+// What senders may do after the genesis. A transaction of the genesis data, and refused in every later block, so that it
+// is the group that decides and all members have the same rules.
+message SenderRules {
+  // Scripts, migrations, and SQL that brings Java code with it, such as CREATE ALIAS and CREATE TRIGGER. The code runs
+  // in the process of every member. Without this transaction they are refused after the genesis.
+  bool codeAllowed = 1;
 }
 
 // The first application's result of a keyed transaction, as kept in the replicated state. Result sets are not kept.

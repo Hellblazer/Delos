@@ -63,7 +63,7 @@ public class IdempotencyTest {
     @BeforeEach
     public void before() throws Exception {
         machine = newMachine();
-        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
         mutator = new Mutator(null, machine.getSession());
         newBlock(1);
         succeed(txn(Mutator.batch("create schema s", "create table s.log(v varchar(20))",
@@ -388,7 +388,7 @@ public class IdempotencyTest {
         alreadyApplied(history.get(1));
 
         machine = newMachine();
-        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
         newBlock(1);
         succeed(txn(Mutator.batch("create schema s", "create table s.log(v varchar(20))")));
         for (var txn : history) {

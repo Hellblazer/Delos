@@ -86,7 +86,8 @@ A Single prepared statement that is executed in batch with a list of arguments, 
 
 #### Script
 
-A Java function that accepts an SQL connection and may return results — basically an anonymous function
+A Java function that accepts an SQL connection and may return results — basically an anonymous function. Refused after
+the genesis unless the group allows it, see [What a Sender May Do](#what-a-sender-may-do)
 
 #### BatchedTransaction
 
@@ -94,7 +95,8 @@ This is a batch of any of the types (even recursively), executed in order in a s
 
 #### Migration
 
-A Liquibase Database migration
+A Liquibase Database migration. Refused after the genesis unless the group allows it, see
+[What a Sender May Do](#what-a-sender-may-do)
 
 ## Idempotency Keys
 
@@ -168,6 +170,36 @@ after that is applied again.** Sending the transaction again changes the retenti
 bounds its retries in time, not in blocks, and the protocol does not bound how many blocks are produced in a given
 time, so no retention guarantees that every retry is recognised. Every remembered key is a row in the H2 database and
 in each checkpoint.
+
+## What a Sender May Do
+
+Every member executes every transaction, so a transaction that ends the state of one member ends it on all of them, and
+does so again when they execute the chain after a restart. Two rules follow from that. The database checks them where a
+command is executed, so they also hold for SQL inside a procedure, a trigger, a script, a migration or
+`EXECUTE IMMEDIATE`.
+
+**Always refused**, in the genesis too:
+
+- a change to the schema `delos_internal` or to anything in it. Reading it is allowed
+- `SHUTDOWN` in all its forms, and `DROP ALL OBJECTS`
+- `ALTER USER` and `DROP USER`, as the members connect with the one user there is
+- `SET ALLOW_LITERALS` and `SET CLUSTER`, after which the members cannot go on
+
+**Refused after the genesis**, unless the group allows it, as this Java code runs in the process of every member:
+
+- scripts and migrations
+- `CREATE ALIAS`, `CREATE TRIGGER`, `CREATE AGGREGATE`, `CREATE LINKED TABLE`, and `CREATE TABLE` with an `ENGINE`
+- `SET DATABASE_EVENT_LISTENER` and `SET JAVA_OBJECT_SERIALIZER`
+
+Aliases and triggers that the genesis made can be called and dropped by anyone later. A group that needs code after the
+genesis says so in its genesis data:
+
+```java
+var genesis = CHOAM.toGenesisData(List.of(Mutator.senderRules(true), schemaMigration));
+```
+
+The setting is replicated state and is in the checkpoints. It cannot be changed after the genesis. A refused transaction
+fails like any other: its sender gets the exception, and the members go on.
 
 ## Stored Procedures, Functions, and Triggers
 
@@ -594,7 +626,7 @@ Migration migration = Migration.newBuilder()
     .setContexts("production")
     .build();
 
-// Execute migration (replicated across all nodes)
+// Execute migration (replicated across all nodes). After the genesis this needs Mutator.senderRules(true) in it
 sqlStateMachine.execute(migration).get();
 ```
 
@@ -762,6 +794,8 @@ When metrics are implemented, expose via:
 - **State consistency**: Identical execution via block hash seeding
 - **Auditability**: All state changes traced to CHOAM transaction ID
 - **Isolation**: Single JDBC connection prevents concurrent access
+- **Senders**: No change to `delos_internal`, no shutdown, and no Java code after the genesis unless the group allows it,
+  see [What a Sender May Do](#what-a-sender-may-do)
 - **Durability**: Checkpoints provide recovery points
 - **Determinism**: RANDOM/TIME reproducible across replicas
 

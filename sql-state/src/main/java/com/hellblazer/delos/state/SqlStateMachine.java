@@ -22,6 +22,7 @@ import com.hellblazer.delos.choam.support.StoredChain;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.QualifiedBase64;
+import com.hellblazer.delos.h2.SenderSql;
 import com.hellblazer.delos.h2.SessionServices;
 import com.hellblazer.delos.state.Mutator.BatchedTransactionException;
 import com.hellblazer.delos.state.liquibase.*;
@@ -145,6 +146,12 @@ import java.util.function.Function;
  * The key is recorded only for work that was applied, not for work that failed. Work that commits on the way (DDL, a migration, a stored procedure that commits) and then fails stays
  * partly applied with its key unrecorded, so a retry runs it again.
  * <p>
+ * <strong>What a sender may do:</strong> all members execute the same transactions, so one that ends the state of a member
+ * ends it on all of them. A transaction that changes the schema <code>delos_internal</code> or the user of the database,
+ * or that shuts the database down or drops all of it, is refused, see {@link SenderSql}. {@link Script}s,
+ * {@link Migration}s and SQL that brings Java code run in the process of every member. They are for the data of the
+ * genesis, and are refused after it unless that data has {@link SenderRules} that allow them.
+ * <p>
  * <strong>Restarts:</strong> a database in files is gone on with only if {@link #close()} closed it between blocks: see
  * {@link StateFiles} for why. Any other is left as it is, and {@link TxnExec#lastExecuted()} asks for the chain to be
  * executed again. When that starts, with the genesis or a checkpoint, the old database is kept beside the new one, as
@@ -166,6 +173,9 @@ public class SqlStateMachine {
     private static final String        SELECT_FROM_DALOS_INTERNAL_TRAMPOLINE = "SELECT * FROM delos_internal.trampoline";
     private static final String        SELECT_CURRENT                         = "SELECT height, block_hash, transaction FROM delos_internal.current";
     private static final String        SELECT_CURRENT_TABLE                   = "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'DELOS_INTERNAL' AND table_name = 'CURRENT'";
+    private static final String        MERGE_SENDER_RULES                     = "MERGE INTO delos_internal.sender_rules(_u, code_allowed) KEY(_u) VALUES(1, ?)";
+    private static final String        RESERVED_SCHEMA                        = "DELOS_INTERNAL";
+    private static final String        SELECT_SENDER_RULES                    = "SELECT code_allowed FROM delos_internal.sender_rules WHERE _u = 1";
     private static final String        SQL_STATE_INTERNAL                     = "/sql-state/internal.xml";
     private static final String        UPDATE_CURRENT                         = "MERGE INTO delos_internal.current(_u, height, block_hash, transaction, transaction_hash) KEY(_U) VALUES(1, ?1, ?2, ?3, ?4)";
 
@@ -238,6 +248,10 @@ public class SqlStateMachine {
     /** why the database is no longer known to hold what the chain has executed, null if it is */
     private volatile Throwable                  broken;
     private final Map<String, CallService>      services       = new HashMap<>();
+    /** the transactions of the genesis execute */
+    private       boolean                       founding;
+    /** the rules of the group allow Java code after the genesis */
+    private       boolean                       codeAllowed;
     private       PreparedStatement             deleteEvents;
     private       PreparedStatement             getEvents;
     private       PreparedStatement             updateCurrent;
@@ -386,12 +400,16 @@ public class SqlStateMachine {
     }
 
     public static boolean publish(Connection connection, String channel, String jsonBody) {
+        var rules = SenderSql.CURRENT.get();
+        SenderSql.CURRENT.remove(); // this is how a sender gets an event into the reserved schema
         try (PreparedStatement statement = connection.prepareStatement(PUBLISH_INSERT)) {
             statement.setString(1, channel);
             statement.setString(2, jsonBody);
             statement.execute();
         } catch (SQLException e) {
             throw new IllegalStateException("Unable to publish: " + channel, e);
+        } finally {
+            SenderSql.CURRENT.set(rules);
         }
         return true;
     }
@@ -910,7 +928,32 @@ public class SqlStateMachine {
         return Boolean.TRUE;
     }
 
+    private Boolean acceptSenderRules(SenderRules rules) throws SQLException {
+        if (!founding) {
+            throw new IllegalArgumentException("The rules for senders are set in the genesis only");
+        }
+        try (var merge = connection().prepareStatement(MERGE_SENDER_RULES)) {
+            merge.setBoolean(1, rules.getCodeAllowed());
+            merge.execute();
+        }
+        loadSenderRules();
+        return Boolean.TRUE;
+    }
+
+    private void loadSenderRules() throws SQLException {
+        try (var statement = connection().createStatement(); var rules = statement.executeQuery(SELECT_SENDER_RULES)) {
+            codeAllowed = rules.next() && rules.getBoolean(1);
+        }
+    }
+
+    private void requireCode(Txn.ExecutionCase kind) {
+        if (!founding && !codeAllowed) {
+            throw new IllegalArgumentException("A " + kind + " is refused after the genesis");
+        }
+    }
+
     private Boolean acceptMigration(Migration migration) throws SQLException {
+        requireCode(Txn.ExecutionCase.MIGRATION);
         return this.<Boolean, SQLException>onPlatformThread(() -> migrate(migration));
     }
 
@@ -995,7 +1038,7 @@ public class SqlStateMachine {
     }
 
     private Object acceptScript(Script script) throws SQLException {
-
+        requireCode(Txn.ExecutionCase.SCRIPT);
         Object instance;
 
         Value[] args = new StreamTransfer(script.getArgs().getVersion(), getSession()).read(script.getArgs().getArgs());
@@ -1220,15 +1263,9 @@ public class SqlStateMachine {
                 refusal = recorded.refusal(tx, content);
             } else {
                 results = switch (tx.getExecutionCase()) {
-                    case BATCH -> SqlStateMachine.this.acceptBatch(tx.getBatch());
-                    case CALL -> acceptCall(tx.getCall());
-                    case BATCHUPDATE -> SqlStateMachine.this.acceptBatchUpdate(tx.getBatchUpdate());
-                    case STATEMENT -> SqlStateMachine.this.acceptPreparedStatement(tx.getStatement());
-                    case SCRIPT -> SqlStateMachine.this.acceptScript(tx.getScript());
-                    case BATCHED -> acceptBatchTransaction(tx.getBatched());
-                    case MIGRATION -> acceptMigration(tx.getMigration());
                     case IDEMPOTENCY -> acceptIdempotencyConfig(tx.getIdempotency());
-                    default -> null;
+                    case SENDERS -> acceptSenderRules(tx.getSenders());
+                    default -> executeForSender(tx);
                 };
                 resetSession();
                 if (results instanceof CallResult call && !tx.getIdempotencyNote().isEmpty()) {
@@ -1291,6 +1328,15 @@ public class SqlStateMachine {
         }
     }
 
+    private Object executeForSender(Txn txn) throws Exception {
+        SenderSql.CURRENT.set(new SenderSql(RESERVED_SCHEMA, founding || codeAllowed));
+        try {
+            return execute(txn);
+        } finally {
+            SenderSql.CURRENT.remove();
+        }
+    }
+
     private Object execute(Txn txn) throws Exception {
         return switch (txn.getExecutionCase()) {
             case BATCH -> acceptBatch(txn.getBatch());
@@ -1302,6 +1348,8 @@ public class SqlStateMachine {
             case MIGRATION -> acceptMigration(txn.getMigration());
             case IDEMPOTENCY -> throw new IllegalArgumentException(
             "Idempotency configuration is not an element of a batched transaction");
+            case SENDERS -> throw new IllegalArgumentException(
+            "The rules for senders are not an element of a batched transaction");
             default -> null;
         };
     }
@@ -1312,6 +1360,7 @@ public class SqlStateMachine {
         getEvents = connection.prepareStatement(SELECT_FROM_DALOS_INTERNAL_TRAMPOLINE);
         updateCurrent = connection.prepareStatement(UPDATE_CURRENT);
         ledger.load(connection);
+        loadSenderRules();
         log.info("Engine statements initialized on: {}", id);
     }
 
@@ -1445,11 +1494,13 @@ public class SqlStateMachine {
         }
         var random = MathUtils.SECURE_RANDOM.get();
         var time = DateTimeUtils.CLOCK.get();
+        var rules = SenderSql.CURRENT.get();
         var result = new AtomicReference<T>();
         var failure = new AtomicReference<Throwable>();
         var thread = Thread.ofPlatform().name("Liquibase on: " + id).daemon().start(() -> {
             MathUtils.SECURE_RANDOM.set(random);
             DateTimeUtils.CLOCK.set(time);
+            SenderSql.CURRENT.set(rules);
             try {
                 result.set(action.call());
             } catch (Throwable e) {
@@ -1736,8 +1787,13 @@ public class SqlStateMachine {
                 commit();
                 return null;
             });
-            for (int i = 0; i < initialization.size(); i++) {
-                execute(i, Digest.NONE, initialization.get(i), null);
+            founding = true;
+            try {
+                for (int i = 0; i < initialization.size(); i++) {
+                    execute(i, Digest.NONE, initialization.get(i), null);
+                }
+            } finally {
+                founding = false;
             }
             blockEnded();
             log.debug("Genesis executed on: {}", id);

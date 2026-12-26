@@ -179,7 +179,7 @@ Unaudited high-risk areas:
    - Checkpoint validation (every 10,000 blocks)
 
 4. **Restricted SQL Subset**
-   - **Forbidden**: Stored procedures, triggers, UDFs (until RISK-004 resolved)
+   - **Forbidden after the genesis, by default**: Making stored procedures, triggers, UDFs (RISK-004)
    - **Forbidden**: Full-text search, spatial indexes
    - **Allowed**: Standard CRUD, joins, aggregates, deterministic functions
 
@@ -195,34 +195,33 @@ Unaudited high-risk areas:
 
 ### Description
 
-**User-Defined Functions (UDFs) are completely forbidden** until sandboxing solution exists:
+**User-Defined Functions (UDFs) run unsandboxed**, and are accepted in the genesis only, unless the group allows them
+after it:
 - `SecurityManager` deprecated in Java 21, removed in Java 25
 - No replacement sandboxing mechanism available
 - UDFs can execute arbitrary code (file I/O, network, System.exit())
 - UDFs can access non-deterministic APIs (System.nanoTime(), Random)
 
-**Impact**: If UDFs were allowed, malicious/buggy code could:
+**Impact**: Malicious/buggy code in the genesis, or after it in a group that allows that, could:
 1. Break determinism by accessing wall-clock time
 2. Compromise security via file/network access
 3. Crash JVM via native code
 
 ### Evidence
 
-From `SqlStateMachine.java` (design constraint):
-```java
-// UDFs FORBIDDEN until sandboxing solution exists
-// SecurityManager deprecated Java 21+, removed Java 25+
-// No viable alternative for code sandboxing
-```
+`SenderSql` refuses the statements that bring Java code after the genesis, and `SqlStateMachine` refuses scripts and
+migrations there. `SenderSqlTest` covers both. The schema of `delphinius` creates aliases and triggers in the genesis.
 
 Related CVE: CVE-2018-11797 (H2 arbitrary code execution via UDFs)
 
 ### Mitigations
 
 1. **Prohibition Enforcement**
-   - H2 configured with `FORBID_CREATION=TRUE` for Java code aliases
-   - Schema validation rejects any CREATE ALIAS statements
-   - Documentation clearly states UDF prohibition
+   - `CREATE ALIAS`, `CREATE TRIGGER`, `CREATE AGGREGATE`, `CREATE LINKED TABLE`, table engines, scripts and migrations
+     are refused after the genesis
+   - A group that needs them after it has `Mutator.senderRules(true)` in its genesis data, and trusts all its senders
+     with the process of every member
+   - All founders have the same genesis data, so they agree on the code in it
 
 2. **Alternative Patterns**
    - Complex logic implemented in application layer (before SQL)
@@ -236,9 +235,8 @@ Related CVE: CVE-2018-11797 (H2 arbitrary code execution via UDFs)
 
 ### Residual Risk
 
-**Probability**: N/A (UDFs are blocked)
-**Impact**: N/A (feature unavailable)
-**Acceptance Rationale**: UDF use cases are rare in Byzantine consensus systems. Application-layer logic is preferred architecture.
+**Probability**: LOW without `senderRules(true)`: the code is that of the genesis. With it, any sender can bring code
+**Impact**: HIGH (the code runs in the process of every member)
 
 ---
 
@@ -396,7 +394,7 @@ From test suite analysis:
 | RISK-001: JVM-Dependent Determinism | P1 | ✅ Strong | LOW |
 | RISK-002: H2 Version Lock-In | P2 | ✅ Adequate | MEDIUM |
 | RISK-003: Unaudited H2 Codebase | P1 | ✅ Adequate | MEDIUM |
-| RISK-004: UDF Sandboxing | P0 | ✅ Blocked | N/A |
+| RISK-004: UDF Sandboxing | P0 | ✅ Genesis only by default | LOW |
 | RISK-005: Incomplete Whitelist | P1 | 🚧 In Progress | MEDIUM |
 | RISK-006: Maintenance Burden | P2 | ✅ Budgeted | LOW |
 | RISK-007: Test Coverage Gaps | P2 | 🚧 Ongoing | MEDIUM |

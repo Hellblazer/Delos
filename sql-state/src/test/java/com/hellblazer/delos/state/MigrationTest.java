@@ -18,7 +18,6 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
@@ -64,7 +63,7 @@ public class MigrationTest {
         SqlStateMachine updater = new SqlStateMachine("jdbc:h2:mem:test_migration-rollback", new Properties(),
                                                       new File("target/chkpoints"));
         final var executor = updater.getExecutor();
-        executor.genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        executor.genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
 
         Migration migration = Migration.newBuilder().setTag("test-1").build();
         CompletableFuture<Object> success = new CompletableFuture<>();
@@ -141,7 +140,7 @@ public class MigrationTest {
         SqlStateMachine updater = new SqlStateMachine("jdbc:h2:mem:test_migration-update", new Properties(),
                                                       new File("target/chkpoints"));
         final var executor = updater.getExecutor();
-        executor.genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        executor.genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
 
         Migration migration = Migration.newBuilder()
                                        .setUpdate(Mutator.changeLog(BOOK_RESOURCE_PATH, BOOK_SCHEMA_ROOT))

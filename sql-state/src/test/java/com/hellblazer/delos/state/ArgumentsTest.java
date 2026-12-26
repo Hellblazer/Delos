@@ -22,7 +22,6 @@ import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.Time;
 import java.time.LocalDate;
-import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.TimeZone;
@@ -49,7 +48,7 @@ public class ArgumentsTest {
         machine = new SqlStateMachine("jdbc:h2:mem:arguments-" + UUID.randomUUID(), new Properties(),
                                       new File("target/chkpoints"));
         mutator = machine.getMutator((Session) null);
-        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
         machine.getExecutor().beginBlock(ULong.valueOf(1), DigestAlgorithm.DEFAULT.getOrigin());
         // a statement that answers no rows fails until then
         submit(Txn.newBuilder().setIdempotency(Mutator.idempotencyConfig(0)));

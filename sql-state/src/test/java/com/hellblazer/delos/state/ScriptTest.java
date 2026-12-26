@@ -21,7 +21,6 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.Collections;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -42,7 +41,7 @@ public class ScriptTest {
                                                       new File("target/chkpoints"));
         SqlStateMachine.CallService service = mock(SqlStateMachine.CallService.class);
         machine.register("foo", service);
-        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
         Connection connection = machine.connection();
         createAndInsert(connection);
         connection.commit();
@@ -76,7 +75,7 @@ public class ScriptTest {
     public void smoke() throws Exception {
         SqlStateMachine machine = new SqlStateMachine("jdbc:h2:mem:test_script", new Properties(),
                                                       new File("target/chkpoints"));
-        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        machine.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
         Connection connection = machine.connection();
         createAndInsert(connection);
         connection.commit();

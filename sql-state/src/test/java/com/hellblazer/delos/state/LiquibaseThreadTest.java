@@ -117,7 +117,7 @@ public class LiquibaseThreadTest {
     }
 
     private static Void genesis(SqlStateMachine state) {
-        state.getExecutor().genesis(DIGEST.getLast(), List.of());
+        state.getExecutor().genesis(DIGEST.getLast(), SenderSqlTest.CODE_ALLOWED);
         return null;
     }
 
