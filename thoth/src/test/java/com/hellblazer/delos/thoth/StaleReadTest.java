@@ -11,9 +11,11 @@ import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.ControlledIdentifier;
+import com.hellblazer.delos.stereotomy.FirstSight.Verdict;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -29,6 +31,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.function.BiFunction;
@@ -46,6 +49,7 @@ public class StaleReadTest extends AbstractDhtTest {
     private       MemKERL                                        own;
     private       ControlledIdentifier<SelfAddressingIdentifier> owner;
     private       List<KerlDHT>                                  replicas;
+    private final Set<KerlDHT>                                   silent  = ConcurrentHashMap.newKeySet();
     private volatile boolean                                     refusesLogs;
 
     @BeforeEach
@@ -140,13 +144,88 @@ public class StaleReadTest extends AbstractDhtTest {
         assertNull(read(dhts.firstEntry().getValue()));
     }
 
+    @Test
+    public void aLogThatNoReplicaContradictsIsTaken() {
+        var old = copy();
+        assertEquals(Verdict.TAKE, compare(old)); // nobody has it
+        owner.rotate();
+        give(old, old, old, null);
+        assertEquals(Verdict.TAKE, compare(copy()));
+        give(copy(), copy(), old, copy());
+        assertEquals(Verdict.TAKE, compare(copy()));
+        silent.add(replicas.get(0));
+        assertEquals(Verdict.TAKE, compare(copy()));
+    }
+
+    /** One replica that has the rotation is enough, as only the owner can make it */
+    @Test
+    public void aLogWithReplacedKeysIsRefused() {
+        var old = copy();
+        owner.rotate();
+        give(old, old, old, copy());
+        silent.add(replicas.get(0));
+        assertEquals(Verdict.REFUSE, compare(old));
+    }
+
+    @Test
+    public void aLogIsRefusedIfMoreReplicasThanCanBeFaultyHaveAnother() throws Exception {
+        var old = copy();
+        var thief = new Controller();
+        thief.rotateToOtherKeys();
+        owner.rotate();
+        give(old, old, copy(), copy());
+        assertEquals(Verdict.REFUSE, compare(thief.kerl));
+        // a faulty replica alone does not keep the owner out
+        give(thief.kerl, old, copy(), copy());
+        assertEquals(Verdict.TAKE, compare(copy()));
+        // but what it has may be stored if another one does not answer
+        silent.add(replicas.get(1));
+        assertEquals(Verdict.RETRY, compare(copy()));
+    }
+
+    @Test
+    public void withoutEnoughAnswersItIsTriedAgain() {
+        silent.addAll(replicas.subList(0, 2));
+        assertEquals(Verdict.RETRY, compare(copy()));
+        silent.clear();
+        var asked = dhts.firstEntry().getValue();
+        asked.stop();
+        assertEquals(Verdict.RETRY, asked.firstSight(Duration.ofSeconds(5)).compare(owner.getIdentifier(), log(copy())));
+    }
+
+    @Test
+    public void aLogOfAnotherOrNoneIsRefused() {
+        var check = dhts.firstEntry().getValue().firstSight(Duration.ofSeconds(5));
+        assertEquals(Verdict.REFUSE, check.compare(owner.getIdentifier(), KERL_.getDefaultInstance()));
+        var other = identities.values().iterator().next().getIdentifier();
+        assertEquals(Verdict.REFUSE, check.compare(other, log(copy())));
+    }
+
+    /** @return what every member says of the log */
+    private Verdict compare(MemKERL presented) {
+        var verdicts = dhts.values()
+                           .stream()
+                           .map(d -> d.firstSight(Duration.ofSeconds(5))
+                                      .compare(owner.getIdentifier(), log(presented)))
+                           .distinct()
+                           .toList();
+        assertEquals(1, verdicts.size(), verdicts::toString);
+        return verdicts.getFirst();
+    }
+
+    private KERL_ log(MemKERL of) {
+        var log = KERL_.newBuilder();
+        of.kerl(owner.getIdentifier()).stream().map(KERL.EventWithAttachments::toKeyEvente).forEach(log::addEvents);
+        return log.build();
+    }
+
     @Override
     protected BiFunction<KerlDHT, KERL.AppendKERL, KERL.AppendKERL> wrap() {
         return (dht, kerl) -> (KERL.AppendKERL) Proxy.newProxyInstance(getClass().getClassLoader(),
                                                                        new Class<?>[] { KERL.AppendKERL.class },
                                                                        (_, method, args) -> {
             var ofIdentifier = args != null && args.length == 1 && args[0] instanceof Identifier;
-            if (ofIdentifier && method.getName().equals("kerl") && refusesLogs) {
+            if (ofIdentifier && method.getName().equals("kerl") && (refusesLogs || silent.contains(dht))) {
                 throw new IllegalStateException("refused");
             }
             var given = answers.get(dht);

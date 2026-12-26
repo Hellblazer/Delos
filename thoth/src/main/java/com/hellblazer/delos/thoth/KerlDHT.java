@@ -1140,12 +1140,52 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
      * @return the current state, or empty if the answers did not tell it in time
      */
     private Optional<KeyState> readLogs(Ident identifier, Digest digest, Instant deadline) {
-        var id = Identifier.from(identifier);
-        var operation = "readLogs(%s)".formatted(id);
-        var logs = new KeyLogs(id, quorum(), context.toleranceLevel(), digestAlgorithm());
-        var result = new CompletableFuture<Optional<KeyState>>();
-        var iter = new SliceIterator<>(context.getId().toString(), member, context.bftSubset(digest), dhtComms,
-                                       scheduler).atOnce();
+        var logs = new KeyLogs(Identifier.from(identifier), quorum(), context.toleranceLevel(), digestAlgorithm());
+        return askForLogs(identifier, digest, context.bftSubset(digest), deadline, logs::add);
+    }
+
+    /**
+     * The check for one that is met for the first time, see {@link LogComparison}. It asks the replicas of the
+     * identifier. It says RETRY while this DHT is not started, or knows no replicas.
+     *
+     * @param limit - the time to wait for the replicas. The one that is met waits as long
+     */
+    public FirstSight firstSight(Duration limit) {
+        return (identifier, log) -> {
+            var ident = identifier.toIdent();
+            var digest = digestAlgorithm().digest(ident.toByteString());
+            var replicas = context.bftSubset(digest);
+            if (!started.get() || replicas.isEmpty()) {
+                return FirstSight.Verdict.RETRY;
+            }
+            var comparison = new LogComparison(identifier, log, replicas.size(), context.toleranceLevel(),
+                                               digestAlgorithm());
+            if (comparison.verdict() == FirstSight.Verdict.REFUSE) {
+                return FirstSight.Verdict.REFUSE; // not valid
+            }
+            try {
+                return askForLogs(ident, digest, replicas, Instant.now().plus(limit),
+                                  answer -> Optional.of(comparison.add(answer))
+                                                    .filter(v -> v != FirstSight.Verdict.RETRY)).orElse(
+                FirstSight.Verdict.RETRY);
+            } catch (DhtResourceException e) {
+                KerlDHT.log.info("Cannot compare the log of: {} on: {}", identifier, member.getId(), e);
+                return FirstSight.Verdict.RETRY;
+            }
+        };
+    }
+
+    /**
+     * Ask the replicas for the log of an identifier, until their answers are enough
+     *
+     * @param enough - is given each answer, one after another, and returns the result once there is one
+     * @return the result, or empty if there was none in time
+     */
+    private <T> Optional<T> askForLogs(Ident identifier, Digest digest, Collection<? extends Member> replicas,
+                                       Instant deadline, Function<KERL_, Optional<T>> enough) {
+        var operation = "readLogs(%s)".formatted(Identifier.from(identifier));
+        var result = new CompletableFuture<Optional<T>>();
+        var iter = new SliceIterator<>(context.getId().toString(), member, replicas, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getKERL(identifier), (answer, tally, destination, respondingMember) -> {
             if (answer.isEmpty()) {
                 logFailure(operation, digest, tally, destination);
@@ -1153,9 +1193,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 byzantineProvider.recordSignatureFailure(respondingMember.getId(),
                                                          "Response signature verification failed");
             } else {
-                var current = logs.add(answer.get());
-                if (current.isPresent()) {
-                    result.complete(current);
+                var told = enough.apply(answer.get());
+                if (told.isPresent()) {
+                    result.complete(told);
                     return false;
                 }
             }
