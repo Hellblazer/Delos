@@ -193,9 +193,10 @@ or reaches what is outside of the database and not the same on all members:
 - `CREATE ALIAS`, `CREATE TRIGGER`, `CREATE AGGREGATE`, `CREATE LINKED TABLE`, and `CREATE TABLE` with an `ENGINE`
 - `SET DATABASE_EVENT_LISTENER` and `SET JAVA_OBJECT_SERIALIZER`
 - `LINK_SCHEMA`, which loads a driver and connects to another database
-- a result with a Java object, as reading it runs the code of its class. The bytes can be stored, and selected with
+- a result with a Java object, also one inside of an array or a row, as reading it runs the code of its class. The bytes can be stored, and selected with
   `CAST(v AS VARBINARY)`. An application that reads such a column with `getObject` runs that code itself
 - the settings `TRACE_LEVEL_FILE`, `TRACE_LEVEL_SYSTEM_OUT` and `TRACE_MAX_FILE_SIZE`
+- `SET AUTHENTICATOR`, whose settings each member reads from its own files
 - files: `FILE_READ`, `FILE_WRITE`, `CSVREAD`, `CSVWRITE`, `BACKUP TO`, `SCRIPT TO` and `RUNSCRIPT`
 
 Aliases and triggers that the genesis made can be called and dropped by anyone later. A group that needs code after the

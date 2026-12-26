@@ -508,6 +508,7 @@ public class Set extends Prepared {
             break;
         }
         case SetTypes.AUTHENTICATOR: {
+            SenderSql.reachesOutside("SET AUTHENTICATOR");
             session.getUser().checkAdmin();
             boolean value = expression.optimize(session).getBooleanValue(session);
             try {
