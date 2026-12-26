@@ -17,7 +17,7 @@ import java.time.Duration;
 public record Parameters(int joinRetries, int minimumBiffCardinality, int viewChangeRounds,
                          int finalizeViewRounds, double fpr, int maximumTxfr, Duration retryDelay, int maxPending,
                          Duration seedingTimeout, int validationRetries, int crowns, Duration populateDuration,
-                         int maxReseedDepth, Duration callTimeout) {
+                         int maxReseedDepth, Duration callTimeout, Duration rebuttalTime) {
 
     public static Builder newBuilder() {
         return new Builder();
@@ -29,6 +29,12 @@ public record Parameters(int joinRetries, int minimumBiffCardinality, int viewCh
          * to get through in this time, so a slow network needs more
          */
         private Duration callTimeout            = FfClient.DEFAULT_TIMEOUT;
+        /**
+         * The least time that a member has to answer an accusation. It has its rounds as well, but these follow the
+         * faster half of the members, and in a small view they are over soon. A member that is dead is kept for longer
+         * too
+         */
+        private Duration rebuttalTime           = Duration.ofSeconds(5);
         /**
          * Number of crowns for the view's hexbloom
          */
@@ -86,7 +92,8 @@ public record Parameters(int joinRetries, int minimumBiffCardinality, int viewCh
         public Parameters build() {
             return new Parameters(joinRetries, minimumBiffCardinality, viewChangeRounds,
                                   finalizeViewRounds, fpr, maximumTxfr, retryDelay, maxPending, seedingTimout,
-                                  validationRetries, crowns, populateDuration, maxReseedDepth, callTimeout);
+                                  validationRetries, crowns, populateDuration, maxReseedDepth, callTimeout,
+                                  rebuttalTime);
         }
 
         public Duration getCallTimeout() {
@@ -98,6 +105,18 @@ public record Parameters(int joinRetries, int minimumBiffCardinality, int viewCh
                 throw new IllegalArgumentException("No time for a call: " + callTimeout);
             }
             this.callTimeout = callTimeout;
+            return this;
+        }
+
+        public Duration getRebuttalTime() {
+            return rebuttalTime;
+        }
+
+        public Builder setRebuttalTime(Duration rebuttalTime) {
+            if (rebuttalTime.isNegative()) {
+                throw new IllegalArgumentException("Not a time to answer in: " + rebuttalTime);
+            }
+            this.rebuttalTime = rebuttalTime;
             return this;
         }
 

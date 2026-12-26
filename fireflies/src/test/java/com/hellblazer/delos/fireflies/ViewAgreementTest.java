@@ -38,6 +38,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -64,6 +65,8 @@ public class ViewAgreementTest {
     private final Map<Digest, ControlledIdentifierMember> members = new HashMap<>();
     /** The logs that each view keeps, if they do not share one */
     private final Map<View, KnownKeys> known  = new HashMap<>();
+    /** The tests count rounds */
+    private Duration rebuttalTime = Duration.ZERO;
     private       boolean         apart;
     private       ExecutorService executor;
     private       MemKERL         kerl;
@@ -1390,6 +1393,58 @@ public class ViewAgreementTest {
                                        .build(), from.getId());
     }
 
+    /** In a small view the rounds are over before the answer of a slow member can be here */
+    @Test
+    public void anAccusedMemberHasItsTimeWhateverTheRounds() {
+        rebuttalTime = Duration.ofMillis(500);
+        var views = formed(4, 0.1);
+        var view = views.getFirst();
+        var slow = view.getContext().getMember(views.getLast().getNode().getId());
+        var began = System.nanoTime();
+        accuse(views, view, slow);
+        assertTrue(view.awaitsRebuttal(slow));
+
+        assertTrue(Utils.waitForCondition(20_000, 1, () -> {
+            view.tick();
+            return view.getShunnedMembers().contains(slow.getId());
+        }), "it never ends");
+        assertTrue(System.nanoTime() - began >= rebuttalTime.toNanos(), "its time was cut short");
+        assertFalse(view.awaitsRebuttal(slow));
+    }
+
+    /** An answer that comes after the rounds and within the time counts */
+    @Test
+    public void anAnswerAfterTheRoundsCounts() {
+        rebuttalTime = Duration.ofHours(1);
+        var views = formed(4, 0.1);
+        var view = views.getFirst();
+        var slow = views.getLast().getNode();
+        var held = view.getContext().getMember(slow.getId());
+        accuse(views, view, held);
+        for (int i = 0; i < 10_000; i++) {
+            view.tick();
+        }
+        assertTrue(view.awaitsRebuttal(held));
+
+        slow.nextNote();
+        gossipNote(slow, view);
+        assertFalse(view.awaitsRebuttal(held));
+        assertFalse(held.isAccused());
+        for (int i = 0; i < 10_000; i++) {
+            view.tick();
+        }
+        assertEquals(Set.of(), view.getShunnedMembers());
+        assertFalse(view.hasPendingRebuttals());
+    }
+
+    /** As another member passes it on */
+    private void gossipNote(View.Node of, View to) {
+        var gossip = Gossip.newBuilder()
+                           .setNotes(NoteGossip.newBuilder().addUpdates(of.getNote().getWrapped()))
+                           .build();
+        to.stable(() -> to.processUpdates(gossip, of.getId()));
+    }
+
     /** One of those that have the view for their successor sends it the state */
     private static boolean updates(List<View> views, View to, Function<View, State.Builder> state) {
         for (var from : views) {
@@ -1541,7 +1596,7 @@ public class ViewAgreementTest {
             var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
             var keys = new KnownKeys(new MemKERL(ALGO), (_, _) -> FirstSight.Verdict.REFUSE);
             var verifiers = apart ? keys : Verifiers.from(kerl);
-            var parameters = Parameters.newBuilder().build();
+            var parameters = Parameters.newBuilder().setRebuttalTime(rebuttalTime).build();
             views.add(timers == null ? new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
                                                 ALGO, null)
                                      : new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
