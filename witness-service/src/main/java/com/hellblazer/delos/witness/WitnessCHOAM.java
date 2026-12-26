@@ -368,17 +368,36 @@ public class WitnessCHOAM {
         }
     }
 
+    /** Take the collection of a witnessed event through the states that are left, if it is under way */
+    private void complete(EventCoordinates event) {
+        stateMachine.markCollecting(event);
+        stateMachine.markThresholdMet(event);
+        stateMachine.completeCollection(event);
+    }
+
     /**
      * Cleanup expired collections (timeout or too old).
      * Called periodically to manage memory and ensure progress.
      */
     public void cleanupExpired(Duration unfinished) {
-        // Collections that did not get their signatures in this time end here, or they would be kept for good
         var receipts = stateMachine.getReceiptManager();
+        // The signatures of a receipt that is stored are not needed, a while after the last of them may come
+        for (var event : receipts.finished(parameters.drainPeriod())) {
+            complete(event);
+            receipts.dropCollection(event);
+        }
+        // Collections that did not get their signatures in this time end here, or they would be kept for good
         var oldest = Instant.now().minus(unfinished);
         for (var state : stateMachine.getInFlightStates().values()) {
-            if (!state.createdAt().isAfter(oldest)
-                && !receipts.getCollectionState(state.eventCoordinates()).isThresholdAchieved()) {
+            if (state.createdAt().isAfter(oldest)) {
+                continue;
+            }
+            if (receipts.getCollectionState(state.eventCoordinates()).isThresholdAchieved()) {
+                continue; // its receipt is not stored yet
+            }
+            if (receipts.isWitnessed(state.eventCoordinates())) {
+                complete(state.eventCoordinates()); // it had its receipt before, and nothing is collected
+            } else {
                 failCollection(state.eventCoordinates(), "timeout");
             }
         }

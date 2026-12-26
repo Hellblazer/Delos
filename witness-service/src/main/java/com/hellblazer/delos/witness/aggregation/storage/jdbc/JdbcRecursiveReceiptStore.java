@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * - Persistent storage in H2 database
  * - Transparent compression/decompression
  * - LRU cache for hot receipts (Caffeine)
- * - Idempotent store operations (INSERT IGNORE)
+ * - Idempotent store operations (the first receipt of a key stays)
  * - Atomic CRUD operations
  * - Epoch range queries with composite indexing
  * <p>
@@ -55,6 +55,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @since Phase 3.4.4
  */
 public class JdbcRecursiveReceiptStore implements RecursiveReceiptStore {
+    /** The state that SQL databases give for a key that is there. INSERT IGNORE is of MySQL alone */
+    private static final String UNIQUE_VIOLATION = "23505";
 
     private final DataSource dataSource;
     private final RecursiveAggregateReceiptCompressor compressor;
@@ -99,10 +101,10 @@ public class JdbcRecursiveReceiptStore implements RecursiveReceiptStore {
             // Compress receipt
             var compressed = compressor.toCompressedBytes(receipt, compressionConfig);
 
-            // Store in database (idempotent INSERT IGNORE)
+            // Store in database (the first one stays)
             try (var conn = dataSource.getConnection();
                  var stmt = conn.prepareStatement(
-                     "INSERT IGNORE INTO recursive_receipts (receipt_key, receipt_data, start_epoch, end_epoch, compressed, compression_codec) "
+                     "INSERT INTO recursive_receipts (receipt_key, receipt_data, start_epoch, end_epoch, compressed, compression_codec) "
                      + "VALUES (?, ?, ?, ?, ?, ?)")) {
 
                 stmt.setString(1, key);
@@ -120,6 +122,9 @@ public class JdbcRecursiveReceiptStore implements RecursiveReceiptStore {
                 }
 
             } catch (SQLException e) {
+                if (UNIQUE_VIOLATION.equals(e.getSQLState())) {
+                    return; // there is one already
+                }
                 throw new StorageException("Failed to store recursive receipt: " + key, e);
             }
 

@@ -120,7 +120,9 @@ public class WitnessBootstrap implements AutoCloseable {
     /**
      * Configure JDBC data source for persistent storage (Phase 3.4.5).
      * <p>
-     * Required if receiptConfig uses StoreType.JDBC.
+     * Required if receiptConfig uses StoreType.JDBC. The tables have to be there: they are in
+     * {@code db/changelog/db.changelog-receipts.yaml}. Without a database the witness keeps its newest receipts in memory,
+     * and none over a restart.
      * Must be called before start() to take effect.
      *
      * @param dataSource JDBC data source for receipt storage

@@ -846,7 +846,7 @@ class WitnessReceiptManagerTest {
         assertThat(manager.getInFlightCount()).isZero();
         assertThat(manager.getBLSInFlightCount()).isZero();
         assertThat(manager.getBLSAggregate(event)).isEmpty();
-        assertThat(manager.getAggregateReceipt(event)).isEmpty();
+        assertThat(manager.getAggregateReceipt(event)).as("the stored receipt").isPresent();
     }
 
     @Test
