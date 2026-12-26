@@ -14,6 +14,7 @@ import com.hellblazer.delos.fireflies.proto.ViewChange;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
@@ -30,12 +31,16 @@ public class VoteFileTest {
     @Test
     public void theLastVotesAreThereAfterARestart() throws Exception {
         var file = dir.resolve("a").resolve("votes");
-        assertEquals(Optional.empty(), new VoteFile(file).load());
-        new VoteFile(file).store(votes(1));
-        new VoteFile(file).store(votes(2));
-        assertEquals(Optional.of(votes(2)), new VoteFile(file).load());
+        assertEquals(Optional.empty(), load(file));
+        for (int i = 1; i <= 2; i++) {
+            var votes = new VoteFile(file);
+            votes.load();
+            votes.store(votes(i));
+            votes.close();
+        }
+        assertEquals(Optional.of(votes(2)), load(file));
         try (var files = Files.list(file.getParent())) {
-            assertEquals(1, files.count(), "something is left behind");
+            assertEquals(2, files.count(), "more is left behind than the votes and the lock");
         }
     }
 
@@ -45,17 +50,49 @@ public class VoteFileTest {
         var file = dir.resolve("votes");
         for (var content : new byte[][] { {}, { 1, 2, 3 } }) {
             Files.write(file, content);
-            assertEquals(Optional.empty(), new VoteFile(file).load());
+            assertEquals(Optional.empty(), load(file));
         }
         var whole = votes(3).toByteArray();
         Files.write(file, java.util.Arrays.copyOf(whole, whole.length - 1));
-        assertEquals(Optional.empty(), new VoteFile(file).load());
+        assertEquals(Optional.empty(), load(file));
     }
 
     @Test
     public void votesThatCannotBeWrittenAreRefused() throws Exception {
         var file = Files.createDirectories(dir.resolve("votes").resolve("not empty")).getParent();
-        assertThrows(RuntimeException.class, () -> new VoteFile(file).store(votes(1)));
+        var votes = new VoteFile(file);
+        votes.load();
+        assertThrows(UncheckedIOException.class, () -> votes.store(votes(1)));
+        votes.close();
+    }
+
+    /** Two that vote for one member could say two things */
+    @Test
+    public void oneAtATimeHasTheFile() {
+        var file = dir.resolve("votes");
+        var first = new VoteFile(file);
+        first.load();
+        first.store(votes(1));
+        var second = new VoteFile(file);
+        assertEquals(Optional.empty(), second.load());
+        assertThrows(IllegalStateException.class, () -> second.store(votes(2)));
+        first.store(votes(3));
+        first.close();
+        assertThrows(IllegalStateException.class, () -> first.store(votes(4)));
+        assertThrows(IllegalStateException.class, () -> second.store(votes(2)), "it has not seen what is there");
+        assertEquals(Optional.of(votes(3)), second.load());
+        second.store(votes(4));
+        second.close();
+        assertEquals(Optional.of(votes(4)), load(file));
+    }
+
+    private static Optional<CastVotes> load(Path file) {
+        var votes = new VoteFile(file);
+        try {
+            return votes.load();
+        } finally {
+            votes.close();
+        }
     }
 
     private static CastVotes votes(int attempts) {

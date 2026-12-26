@@ -32,7 +32,8 @@ import java.util.stream.Stream;
  * <p>
  * So a message counts only once all that it names is here and counts, and allows it. Until then it waits. Of an observer
  * that says two things on one level the first is kept, and another only if a message that is kept names it, as whoever
- * sent that has counted it.
+ * sent that has counted it. There is always room for what another observer has named, or what that follows from. Else a
+ * faulty one could fill the room with other things, and what the others say would never count here.
  */
 final class ViewVotes {
     private static final int MAX_ATTEMPT = Integer.MAX_VALUE / 2 - 1;
@@ -81,7 +82,7 @@ final class ViewVotes {
     }
 
     /**
-     * Whether the message would be taken if it is signed. A vote or confirmation follows on a majority of the level
+     * @return whether the message would be taken if it is signed. A vote or confirmation follows on a majority of the level
      * before. Without those here it is not taken yet, and comes again by gossip. This bounds the attempts that a faulty
      * observer can vote in.
      */
@@ -99,24 +100,42 @@ final class ViewVotes {
         if (others.isEmpty()) {
             return true;
         }
+        if (wanted.contains(said.name) && isVouchedFor(said, others)) {
+            return true;
+        }
         // Whoever had the keys that were replaced can have made the others
-        if (wanted.contains(said.name) || others.stream().noneMatch(signed)) {
-            return others.size() < versions.getAsInt();
-        }
-        var not = refused.computeIfAbsent(said.place(), _ -> new HashMap<>());
-        if (not.size() < versions.getAsInt()) {
-            not.put(said.name, said.hash);
-        }
-        return false;
+        return (wanted.contains(said.name) || others.stream().noneMatch(signed)) && others.size() < versions.getAsInt();
+    }
+
+    /**
+     * @return whether another observer names the message, or names one of the same observer that follows from it. A
+     * message that names two of one observer never counts, and is good for the first of them only
+     */
+    private boolean isVouchedFor(Said said, List<Said> others) {
+        return byName.values()
+                     .stream()
+                     .filter(s -> s.state != State.VOID && s.level == said.level + 1 && s.names.contains(said.name))
+                     .filter(s -> others.stream().noneMatch(o -> o != said && s.names.contains(o.name)))
+                     .anyMatch(s -> !s.observer.equals(said.observer) || isVouchedFor(s, places.get(s.place())));
+    }
+
+    /** @return whether the message is a second one of its observer that is not taken, and that was not noted yet */
+    synchronized boolean isAnother(Said said) {
+        return !byName.containsKey(said.name) && places.containsKey(said.place()) && said.isWellFormed(majority.getAsInt())
+        && !takes(said) && refused.getOrDefault(said.place(), Map.of()).size() < versions.getAsInt()
+        && !refused.getOrDefault(said.place(), Map.of()).containsKey(said.name);
     }
 
     private boolean isNamed(Digest name) {
         return byName.values().stream().anyMatch(s -> s.names.contains(name));
     }
 
-    /** Take the message, of which the signature was verified */
+    /** Take the message, of which the signature was verified, or note that it is not to be sent again */
     synchronized boolean add(Said said) {
         if (!takes(said)) {
+            if (isAnother(said)) {
+                refused.computeIfAbsent(said.place(), _ -> new HashMap<>()).put(said.name, said.hash);
+            }
             return false;
         }
         put(said);
@@ -137,9 +156,10 @@ final class ViewVotes {
         for (var name : said.names) {
             if (!byName.containsKey(name)) {
                 wanted.add(name);
-                refused.values().forEach(not -> not.remove(name));
             }
         }
+        // It can be taken now that this one is here
+        refused.values().forEach(not -> not.keySet().removeAll(wanted));
         // What waits names only what is of the level before
         byName.values()
               .stream()
@@ -272,12 +292,17 @@ final class ViewVotes {
 
     /** @return the messages of the quorum and all that they follow from, the first level first */
     synchronized List<Said> proofOf(Quorum quorum) {
+        return proofOf(quorum.said);
+    }
+
+    /** @return the messages and all that is here that they follow from, the first level first */
+    synchronized List<Said> proofOf(Collection<Said> of) {
         var proof = new HashSet<Said>();
-        var next = new ArrayDeque<>(quorum.said);
+        var next = new ArrayDeque<>(of);
         while (!next.isEmpty()) {
             var said = next.pop();
             if (proof.add(said)) {
-                said.names.forEach(name -> next.add(byName.get(name)));
+                said.names.stream().map(byName::get).filter(Objects::nonNull).forEach(next::add);
             }
         }
         return proof.stream().sorted(Said.ORDER).toList();

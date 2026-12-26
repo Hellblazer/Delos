@@ -406,6 +406,7 @@ public class View {
         cancelTimers();
         viewManagement.clear();
         viewManagement.stopped();
+        voteStore.close();
     }
 
     @Override
@@ -770,12 +771,15 @@ public class View {
 
     /** @return how many equal votes of one attempt install a view */
     int viewMajority() {
-        return context.size() == 1 ? 1 : viewMajority(context.getRingCount());
+        return context.size() == 1 ? 1 : viewMajority(context.getRingCount(), context.toleranceLevel());
     }
 
-    /** @return how many of the votes of that many observers install a view */
-    static int viewMajority(int rings) {
-        return rings * 3 / 4;
+    /**
+     * @return how many of the votes of that many observers install a view. Any two such sets share an honest observer, and
+     * those that are not faulty are enough
+     */
+    static int viewMajority(int rings, int tolerated) {
+        return Math.min(rings - tolerated, Math.max(rings * 3 / 4, (rings + tolerated) / 2 + 1));
     }
 
     /**
@@ -1040,7 +1044,7 @@ public class View {
     boolean initiate(SignedViewChange viewChange) {
         var said = new Said(viewChange, digestAlgo);
         try {
-            voteStore.store(said().addSaid(viewChange).build());
+            voteStore.store(said(said));
         } catch (RuntimeException e) {
             log.error("Not said, as it cannot be stored: {} view: {} on: {}", said.level, currentView(), node.getId(), e);
             return false;
@@ -1057,11 +1061,12 @@ public class View {
      * @param admitted - whether the view has admitted this run of the member, so that no other can have been in it
      */
     void recall(boolean admitted) {
-        final var last = admitted ? null : voteStore.load().orElse(null);
+        final var stored = voteStore.load().orElse(null);
+        final var last = admitted ? null : stored;
         if (admitted) {
             // Or it would not be known after a start that nothing was said
             try {
-                voteStore.store(said().build());
+                voteStore.store(said(null));
             } catch (RuntimeException e) {
                 log.error("Cannot store that nothing was said yet in: {} on: {}", currentView(), node.getId(), e);
             }
@@ -1079,6 +1084,7 @@ public class View {
         if (last == null) {
             return;
         }
+        last.getFollowsList().stream().map(signed -> new Said(signed, digestAlgo)).forEach(votes::put);
         for (var signed : last.getSaidList()) {
             var said = new Said(signed, digestAlgo);
             if (!isSigned(said)) {
@@ -1092,11 +1098,21 @@ public class View {
                  node.getId());
     }
 
-    private CastVotes.Builder said() {
+    private CastVotes said(Said next) {
+        final var own = new ArrayList<>(cast.values());
+        if (next != null) {
+            own.add(next);
+        }
         return CastVotes.newBuilder()
                         .setLink(viewManagement.link().toDigeste())
                         .setHeight(viewManagement.height())
-                        .addAllSaid(cast.values().stream().map(Said::signed).toList());
+                        .addAllSaid(own.stream().map(Said::signed).toList())
+                        .addAllFollows(votes.proofOf(own)
+                                            .stream()
+                                            .filter(said -> !said.observer.equals(node.getId()))
+                                            .map(Said::signed)
+                                            .toList())
+                        .build();
     }
 
     void introduced() {
@@ -1885,7 +1901,7 @@ public class View {
             }
             return false;
         }
-        if (!votes.takes(said)) {
+        if (!votes.takes(said) && !votes.isAnother(said)) {
             log.trace("Not taken, level: {} view: {} from: {} on: {}", said.level, inView, said.observer, node.getId());
             return false;
         }

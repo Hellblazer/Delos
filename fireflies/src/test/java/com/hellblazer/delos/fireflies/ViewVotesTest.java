@@ -185,8 +185,9 @@ public class ViewVotesTest {
             votes.add(confirmation(i, 0, List.of(many.get(3 * i), many.get(3 * i + 1), many.get(3 * i + 2))));
         }
         many.forEach(votes::add);
-        assertTrue(votes.toPassOn().stream().filter(v -> v.observer.equals(observer(3)) && v.level == 0).count() <= 4);
-        assertTrue(votes.known().size() <= 16, "known: " + votes.known().size());
+        // The first, one for each of the others that names some, and up to four with those that it names itself
+        assertTrue(votes.toPassOn().stream().filter(v -> v.observer.equals(observer(3)) && v.level == 0).count() <= 7);
+        assertTrue(votes.known().size() <= 20, "known: " + votes.known().size());
     }
 
     /** The thief of a key was first. What the observer says with its new keys counts too */
@@ -224,6 +225,53 @@ public class ViewVotesTest {
         assertFalse(ViewVotes.isPlain(plain.toBuilder().setChange(plain.getChange().toBuilder().setJoins(0, joins)).build()));
     }
 
+    /** It says many things on a level, so that there is no room for the one that the others have counted */
+    @Test
+    public void anObserverCannotCrowdOutTheVoteThatOthersName() {
+        var said = votes(0, "a", "a", "b", "x");
+        add(said);
+        var more = IntStream.range(0, 9).mapToObj(i -> vote(3, 0, "more " + i, List.of())).toList();
+        votes.add(confirmation(3, 0, more.subList(0, 3)));
+        votes.add(confirmation(3, 0, more.subList(3, 6)));
+        more.forEach(votes::add);
+        assertTrue(votes.toPassOn().stream().filter(s -> s.level == 0 && s.observer.equals(observer(3))).count() <= 4);
+
+        var named = vote(3, 0, "a", List.of());
+        votes.add(named);
+        var confirmed = List.of(confirmation(0, 0, List.of(said.get(0), said.get(1), named)),
+                                confirmation(1, 0, List.of(said.get(0), said.get(1), named)));
+        add(confirmed);
+        assertFalse(votes.known().contains(named.hash()), "nobody would send it");
+        assertTrue(votes.add(named));
+        assertEquals(2, votes.observersAt(1));
+    }
+
+    /** The others count a vote of the liar that follows from something that it alone has named */
+    @Test
+    public void whatANamedMessageFollowsFromIsTakenToo() {
+        var said = votes(0, "a", "a", "a", "a");
+        add(said);
+        var honest = IntStream.range(0, 3).mapToObj(i -> confirmation(i, 0, said.subList(0, 3))).toList();
+        add(honest);
+        // On the level of the confirmation too it says one thing here, and fills the rest with others
+        add(List.of(confirmation(3, 0, said.subList(0, 3))));
+        var junk = IntStream.range(0, 9).mapToObj(i -> confirmation(3, 0, List.of(said.get(0), said.get(1),
+                                                                                 vote(2, 0, "junk " + i, List.of()))))
+                            .toList();
+        votes.add(vote(3, 1, "a", junk.subList(0, 3)));
+        junk.forEach(votes::add);
+
+        var other = confirmation(3, 0, said.subList(1, 4));
+        var its = vote(3, 1, "a", List.of(honest.get(0), honest.get(1), other));
+        var next = List.of(vote(0, 1, "a", honest), vote(1, 1, "a", honest), vote(2, 1, "a", honest));
+        add(next);
+        add(List.of(confirmation(0, 1, List.of(next.get(0), next.get(1), its))));
+        assertEquals(0, votes.observersAt(3));
+        votes.add(its);
+        assertTrue(votes.add(other));
+        assertEquals(1, votes.observersAt(3));
+    }
+
     @Test
     public void oneObserverIsEnoughForAViewOfOne() {
         var alone = new ViewVotes(() -> 1, () -> 4, _ -> true);
@@ -232,6 +280,21 @@ public class ViewVotesTest {
         assertNull(alone.won());
         assertTrue(alone.add(confirmation(0, 0, List.of(vote))));
         assertEquals(vote.ballot(), alone.won().ballot());
+    }
+
+    /** For all that can be set: two majorities share more than can be faulty, and the faulty ones cannot block one */
+    @Test
+    public void twoMajoritiesShareAnHonestObserver() {
+        for (int bias = 3; bias <= 12; bias++) {
+            for (int tolerated = 1; tolerated <= 20; tolerated++) {
+                var rings = bias * tolerated + 1;
+                var majority = View.viewMajority(rings, tolerated);
+                assertTrue(2 * majority - rings > tolerated, "bias: " + bias + " rings: " + rings);
+                assertTrue(majority <= rings - tolerated, "bias: " + bias + " rings: " + rings);
+            }
+        }
+        assertEquals(3, View.viewMajority(4, 1));
+        assertEquals(4, View.viewMajority(5, 1));
     }
 
     private ViewVotes votes() {

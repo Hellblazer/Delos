@@ -1708,7 +1708,12 @@ public class ViewAgreementTest {
         DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(0.1).setCardinality(4).build();
         var comms = new LocalServer(UUID.randomUUID().toString(), member).router(ServerConnectionCache.newBuilder(), executor);
         var view = new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
-                            Parameters.newBuilder().build(), comms, ALGO, null, store);
+                            Parameters.newBuilder().build(), comms, ALGO, null, store) {
+            @Override
+            void schedule(Duration duration) {
+                // It would shun the first that it cannot reach. The test passes on what they say
+            }
+        };
         all.add(view);
         var joined = new CompletableFuture<Void>();
         view.viewManagement.start(joined, false);
@@ -1885,6 +1890,31 @@ public class ViewAgreementTest {
         again.addJoin(joinOf(member(), again).getNote());
         assertEquals(a.second, vote(again));
         assertEquals(1, again.votes.at(0).size());
+    }
+
+    /** The liar has shown its vote to one observer alone, which has confirmed with it and starts again */
+    @Test
+    public void whatAConfirmationNamesIsThereAfterARestart() throws Exception {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var before = o.get(0);
+        var liar = o.get(3);
+        var one = joinOf(member(), views.getFirst()).getNote();
+        var two = joinOf(member(), views.getFirst()).getNote();
+        for (var v : o) {
+            assertTrue(v.addJoin(v == o.get(2) ? two : one));
+        }
+        o.forEach(this::vote);
+        assertTrue(before.add(voteOf(o.get(1))));
+        assertTrue(before.add(voteOf(liar)));
+        confirm(List.of(before));
+        assertNotNull(confirmationOf(before, 0).ballot());
+
+        var again = restarted(before, stores.get(before.getNode().getId()), false);
+        assertEquals(1, again.votes.observersAt(1), "it does not count here");
+        var others = List.of(o.get(1), o.get(2));
+        pass(List.of(again), others);
+        others.forEach(v -> assertEquals(1, v.votes.observersAt(1)));
     }
 
     /** Else a member that stops before its first vote would have to leave */

@@ -206,6 +206,8 @@ message CastVotes {
   repeated SignedViewChange said = 2;
   // The number of views before that one
   int64 height = 3;
+  // By others, that what was said follows from. Nobody else may have it, and without it what was said does not count
+  repeated SignedViewChange follows = 4;
 }
 
 message Gateway {

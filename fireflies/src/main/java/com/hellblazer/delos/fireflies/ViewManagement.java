@@ -1056,7 +1056,7 @@ public class ViewManagement {
         } else if (!bootstrap) {
             // Finalizing takes this many votes (see View.finalizeViewChange). A view that has shrunk below its ring
             // count still changes while it holds that many, as any two such sets of its members overlap.
-            final var quorum = View.viewMajority(context.getRingCount());
+            final var quorum = View.viewMajority(context.getRingCount(), context.toleranceLevel());
             if (context.size() < quorum) {
                 log.trace("Cannot initiate view change: {} with: {} members, required >= {}} on: {}", currentView(),
                           joins.size() + context.size(), quorum, node.getId());

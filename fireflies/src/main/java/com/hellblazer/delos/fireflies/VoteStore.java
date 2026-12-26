@@ -40,4 +40,8 @@ public interface VoteStore {
      * @throws RuntimeException if it is not stored. The votes are not sent
      */
     void store(CastVotes votes);
+
+    /** The member has stopped. Another one may use what is stored */
+    default void close() {
+    }
 }
