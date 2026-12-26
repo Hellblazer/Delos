@@ -42,6 +42,8 @@ Once reported, a stall lasts until a block advances the head, and is reported on
 - no transaction submitted through this node is outstanding
 - in the last 3 gossip rounds the node has exchanged gossip with more distinct members than can be faulty (more than f)
 
+An idle node can have missed a block all the same: members gossip a block for a limited number of rounds, and a node that was out of contact for these does not hear of it. So a node that has been idle for about 6 seconds asks the other members for a later block, less and less often, down to once in 10 seconds. It logs `Found: <n> blocks after: <height>` when they have one.
+
 A larger group of members that is cut off together, with more than f + 1 members but too few to make blocks, is therefore not reported until one of them has a transaction outstanding.
 
 **Detection Log Example**:

@@ -157,6 +157,35 @@ public class MissedBlocksTest {
         assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(head.get().height())));
     }
 
+    /** An idle node asked when there may have been no later block. Now there is a sign of one */
+    @Test
+    public void whatWasAskedWhileIdleDoesNotCountForAStall() {
+        var height = head.get().height();
+        missed.askWhileIdle();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(height)));
+        var release = new CountDownLatch(1);
+        serve = _ -> {
+            await(release);
+            return Blocks.getDefaultInstance();
+        };
+        missed.ask();
+        assertFalse(missed.cameUpEmpty(height));
+        missed.askWhileIdle();
+        release.countDown();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(height)));
+        missed.ask();
+        assertTrue(missed.cameUpEmpty(height), "it began anew, though it was asking already");
+    }
+
+    @Test
+    public void anIdleNodeGoesOnAskingUntilThereIsABlock() {
+        var height = head.get().height();
+        missed.askWhileIdle();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(height)));
+        var later = chain.userBlocks(1).getLastBlock();
+        assertEquals(later.hash, take().hash);
+    }
+
     /** What was found with a block that did not advance the head is dropped, and the members are asked again */
     @Test
     public void asksAgainAfterARefusal() {
