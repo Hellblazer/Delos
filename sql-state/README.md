@@ -188,6 +188,8 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
   the database could not be opened again
 - `_ROWID_` of a table whose primary key is not an integer, or was added after rows. A member that restores a checkpoint
   numbers the rows of such a table again. Where the row id is the primary key, it can be used
+- dropping a primary key while a unique or foreign key constraint of the same table uses its index. Drop that constraint
+  first, and add it again after
 
 **Refused after the genesis**, unless the group allows it, as this is Java code that runs in the process of every member,
 or reaches what is outside of the database and not the same on all members:

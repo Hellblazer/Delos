@@ -402,6 +402,82 @@ public class CheckpointRestoreTest {
         }
     }
 
+    /** A constraint can use the index of the primary key, which is not left to it when the key goes */
+    @Test
+    public void constraintsThatUseTheIndexOfTheKey() throws Exception {
+        for (var constraint : List.of("foreign key(x) references p(id)", "unique(x)")) {
+            for (var drop : List.of("drop constraint k", "drop constraint k cascade", "drop primary key")) {
+                var full = stateMachine();
+                full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+                execute(full, 1, "create table p(id varchar(5) primary key)", "create table c(x varchar(5) not null, v int)",
+                        "alter table c add constraint k primary key(x)", "alter table c add constraint o " + constraint,
+                        "insert into p values ('a')", "insert into c values ('a', 1)");
+                var what = constraint + ", " + drop;
+                assertFalse(executes(full, 2, "alter table c " + drop), what);
+                var restored = stateMachine();
+                restored.getBootstrapper()
+                        .accept(block(2),
+                                checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(2)).toPath())));
+                var statements = List.of("insert into c values ('a', 2)", "alter table c drop constraint o",
+                                         "alter table c " + drop, "insert into c values ('a', 3)");
+                for (int i = 0; i < statements.size(); i++) {
+                    var sql = statements.get(i);
+                    assertEquals(i > 0, executes(full, 3 + i, sql), what + ": " + sql);
+                    assertEquals(i > 0, executes(restored, 3 + i, sql), "restored, " + what + ": " + sql);
+                    assertEquals(indexNames(full), indexNames(restored), what + ": " + sql);
+                    same(full, restored, 3 + i, what + ": " + sql);
+                }
+            }
+        }
+    }
+
+    /** What a view reads can go away, and what depends on the view must not differ by when each member finds out */
+    @Test
+    public void viewsThatLoseWhatTheyRead() throws Exception {
+        var before = List.of("create table c(x int, z int, q int)", "create view w as select x, z from c",
+                             "create view ww as select z from w", "create domain d as int",
+                             "create view e as select cast(x as d) as n from c", "create schema a",
+                             "create table a.t(i int, j int)", "create view v as select i from a.t",
+                             "create force view early as select k from later", "insert into c values (1, 2, 3)");
+        for (var statements : List.of(List.of("alter table c alter column z rename to zz", "alter table c drop column q",
+                                              "alter table c alter column zz rename to z", "alter table c drop column q",
+                                              "alter table c drop column z", "drop table c"),
+                                      List.of("alter table c rename to cc", "alter table cc drop column z", "drop table cc"),
+                                      List.of("alter view w rename to w1", "drop view w1", "drop table c"),
+                                      List.of("alter domain d rename to dd", "alter table c drop column x", "drop table c"),
+                                      List.of("drop domain d", "drop view w cascade", "drop table c"),
+                                      List.of("alter schema a rename to b", "alter table b.t drop column i",
+                                              "drop schema b restrict", "drop table b.t"),
+                                      List.of("create table later(k int, l int)", "alter table later drop column k",
+                                              "drop table later"))) {
+            var url = "jdbc:h2:file:%s/%s".formatted(checkpoints.getAbsolutePath(), UUID.randomUUID());
+            var full = stateMachine();
+            var member = new SqlStateMachine(url, new Properties(), checkpoints);
+            try {
+                for (var state : List.of(full, member)) {
+                    state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+                    execute(state, 1, before.toArray(String[]::new));
+                }
+                for (int i = 0; i < statements.size(); i++) {
+                    var sql = statements.get(i);
+                    member.close();
+                    member = new SqlStateMachine(url, new Properties(), checkpoints);
+                    var restored = stateMachine();
+                    restored.getBootstrapper()
+                            .accept(block(1 + i),
+                                    checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1 + i)).toPath())));
+                    var done = executes(full, 2 + i, sql);
+                    assertEquals(done, executes(restored, 2 + i, sql), "restored: " + sql);
+                    assertEquals(done, executes(member, 2 + i, sql), "reopened: " + sql);
+                    same(full, restored, 2 + i, "restored: " + sql);
+                    same(full, member, 2 + i, "reopened: " + sql);
+                }
+            } finally {
+                member.close();
+            }
+        }
+    }
+
     private static boolean executes(SqlStateMachine state, long height, String statement) throws Exception {
         try {
             execute(state, height, statement);

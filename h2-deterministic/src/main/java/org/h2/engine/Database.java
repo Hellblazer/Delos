@@ -188,6 +188,7 @@ public final class Database implements DataHandler, CastDataProvider {
     private final String cacheType;
     private boolean referentialIntegrity = true;
     private Mode mode = Mode.getRegular();
+    private Mode openedMode = Mode.getRegular();
     private DefaultNullOrdering defaultNullOrdering = DefaultNullOrdering.LOW;
     private int maxOperationMemory =
             Constants.DEFAULT_MAX_OPERATION_MEMORY;
@@ -363,6 +364,7 @@ public final class Database implements DataHandler, CastDataProvider {
             store.getTransactionStore().endLeftoverTransactions();
             store.removeTemporaryMaps(objectIds);
             recompileInvalidViews();
+            openedMode = mode;
             starting = false;
             if (!readOnly) {
                 // set CREATE_BUILD in a new database
@@ -698,6 +700,51 @@ public final class Database implements DataHandler, CastDataProvider {
             // try to close the database as well
             server = null;
             s.stop();
+        }
+    }
+
+    /**
+     * Delos: have each view as it would be were the database opened now. H2 lets a statement take away what a view
+     * reads, and finds out when the view is read, or when the database is opened: what depends on what differs until
+     * then. And it does not look again at a view that is invalid, before that.
+     *
+     * @param lost whether the statement can have taken something away
+     */
+    public void followViews(boolean lost) {
+        if (starting || closing) {
+            return;
+        }
+        ArrayList<TableView> views = new ArrayList<>();
+        for (Schema schema : schemas.values()) {
+            for (Table table : schema.getAllTablesAndViews(null)) {
+                if (table instanceof TableView view && !view.isTemporary()) {
+                    views.add(view);
+                }
+            }
+        }
+        if (views.isEmpty() || !lost && views.stream().noneMatch(TableView::isInvalid)) {
+            return;
+        }
+        SenderSql rules = SenderSql.CURRENT.get();
+        Mode sender = mode;
+        SenderSql.CURRENT.remove();
+        systemSession.lock();
+        mode = openedMode;
+        try {
+            if (lost) {
+                for (TableView view : views) {
+                    if (!view.isInvalid() && !view.compiles(systemSession)) {
+                        view.recompile(systemSession, true, false);
+                    }
+                }
+            }
+            recompileInvalidViews();
+        } finally {
+            mode = sender;
+            systemSession.unlock();
+            if (rules != null) {
+                SenderSql.CURRENT.set(rules);
+            }
         }
     }
 

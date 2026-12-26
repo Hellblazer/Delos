@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Set;
 import org.h2.api.DatabaseEventListener;
 import org.h2.api.ErrorCode;
+import org.h2.command.ddl.CreateTable;
+import org.h2.command.ddl.DefineCommand;
 import org.h2.command.dml.DataChangeStatement;
 import org.h2.engine.Database;
 import org.h2.engine.DbObject;
@@ -153,6 +155,21 @@ public class CommandContainer extends Command {
 
     @Override
     public ResultWithGeneratedKeys update(Object generatedKeysRequest) {
+        // Delos: a statement that changes the schema executes others, between which the views need not be right
+        boolean outermost = session.enterStatement();
+        try {
+            return execute(generatedKeysRequest);
+        } finally {
+            if (prepared instanceof DefineCommand) {
+                session.changesSchema(!(prepared instanceof CreateTable));
+            }
+            if (outermost) {
+                session.leaveStatement();
+            }
+        }
+    }
+
+    private ResultWithGeneratedKeys execute(Object generatedKeysRequest) {
         recompileIfRequired();
         Database database = getDatabase();
         setProgress(database, DatabaseEventListener.STATE_STATEMENT_START);

@@ -189,7 +189,9 @@ public class SenderSqlTest {
         found(batch("create table n(id varchar)"));
         for (var sql : List.of("insert into n values (current_database())",
                                "insert into n values (pg_postmaster_start_time())",
-                               "insert into n values (pg_relation_size('T'))")) {
+                               "insert into n values (pg_relation_size('T'))",
+                               "insert into n values ('T'::regclass)", "insert into n select 'T'::regclass from t",
+                               "insert into n values (pg_get_indexdef(1))", "insert into n values (pg_get_userbyid(1))")) {
             refused(batch("set mode PostgreSQL", sql));
         }
         refused(batch("set mode MySQL", "insert into n values (from_unixtime(0))"));
