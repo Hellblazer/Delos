@@ -483,6 +483,7 @@ public class ViewManagement {
 
         // The circle of life
         var previousView = currentView.get();
+        final var previousLink = link; // now, as stop() can reset it while the view is installed
 
         log.debug("View change: {}, pending: {} joining: {} leaving: {} local joins: {} leaving: {} on: {}",
                   previousView, pendingJoins.size(), ballot.joining.size(), ballot.leaving.size(), joins.size(),
@@ -528,7 +529,7 @@ public class ViewManagement {
                                                  view.bootstrapView(), params.crowns());
         // stop() resets the live identifier and link without the view lock, so what was installed is passed on, not re-read
         final var installedView = installed.compactWrapped();
-        final var installedLink = link.prefix(installedView);
+        final var installedLink = previousLink.prefix(installedView);
         setDiadem(installed);
         link = installedLink;
         attempt.set(0);
