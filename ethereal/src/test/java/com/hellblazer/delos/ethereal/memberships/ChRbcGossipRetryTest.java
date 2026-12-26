@@ -8,29 +8,38 @@
 package com.hellblazer.delos.ethereal.memberships;
 
 import com.hellblazer.delos.archipelago.Router;
+import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.ethereal.Processor;
 import com.hellblazer.delos.ethereal.memberships.comm.Gossiper;
+import com.hellblazer.delos.ethereal.memberships.comm.GossiperService;
+import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 /**
- * The gossip loop talks to one partner at a time, so whatever a failing partner costs the gossip thread, every other
- * partner waits for.
+ * What a partner that fails or does not answer costs the others
  *
  * @author hal.hildebrand
  */
@@ -80,6 +89,51 @@ public class ChRbcGossipRetryTest {
 
         verify(peer, times(3)).gossip(any());
         assertEquals(List.of(70L, 140L), sleeps);
+    }
+
+    /** It takes the call. Two others are to hear from this member all the same, and it again once its call has ended */
+    @Test
+    @Timeout(60)
+    public void aPeerThatDoesNotAnswerIsNotWaitedFor() throws Exception {
+        var release = new CountDownLatch(1);
+        var turns = new ConcurrentHashMap<Member, AtomicInteger>();
+        var peers = Stream.of("one", "two", "silent").map(name -> {
+            var member = mock(Member.class);
+            when(member.getId()).thenReturn(DigestAlgorithm.DEFAULT.digest(name));
+            turns.put(member, new AtomicInteger());
+            return member;
+        }).toList();
+        var silent = peers.getLast();
+        @SuppressWarnings("unchecked")
+        CommonCommunications<Gossiper, GossiperService> comm = mock(CommonCommunications.class);
+        when(comm.connect(any())).thenAnswer(connect -> {
+            var to = connect.getArgument(0, Member.class);
+            var link = mock(Gossiper.class);
+            when(link.getMember()).thenReturn(to);
+            when(link.gossip(any())).thenAnswer(_ -> {
+                turns.get(to).incrementAndGet();
+                if (to == silent) {
+                    release.await();
+                }
+                return Update.getDefaultInstance();
+            });
+            return link;
+        });
+        var router = mock(Router.class);
+        doReturn(comm).when(router).create(any(), any(), any(), any(), any(), any(), any());
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            gossip = new ChRbcGossip(id, self(), peers, mock(Processor.class), router, null, scheduler);
+            gossip.start(Duration.ofMillis(1));
+            assertTrue(Utils.waitForCondition(10_000, 5, () -> peers.stream()
+                                                                    .filter(p -> p != silent)
+                                                                    .allMatch(p -> turns.get(p).get() >= 20)));
+            assertEquals(1, turns.get(silent).get());
+            release.countDown();
+            assertTrue(Utils.waitForCondition(10_000, 5, () -> turns.get(silent).get() >= 5));
+        } finally {
+            scheduler.shutdownNow();
+        }
     }
 
     @Test
