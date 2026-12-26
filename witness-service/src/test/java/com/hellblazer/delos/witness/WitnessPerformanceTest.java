@@ -53,10 +53,14 @@ class WitnessPerformanceTest {
         var contextId = ALGORITHM.digest("perf-test-context".getBytes());
         firefliesContext = new StaticContext<>(
             contextId,
-            0.1,
             witnessPool,
-            COMMITTEE_SIZE  // Explicit ring count (7)
+            (short) COMMITTEE_SIZE, // as many rings as the committee has members
+            2,
+            Context.DEFAULT_EPSILON,
+            0.1,
+            WITNESS_POOL_SIZE
         );
+        assertEquals(COMMITTEE_SIZE, firefliesContext.getRingCount());
 
         var threshold = (2 * COMMITTEE_SIZE) / 3 + 1;
         parameters = WitnessParameters.newBuilder()
