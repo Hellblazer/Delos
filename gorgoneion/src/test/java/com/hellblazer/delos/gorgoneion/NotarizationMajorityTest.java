@@ -8,13 +8,18 @@
 package com.hellblazer.delos.gorgoneion;
 
 import com.google.protobuf.Any;
+import com.google.protobuf.Timestamp;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.gorgoneion.comm.endorsement.*;
+import com.hellblazer.delos.gorgoneion.proto.Credentials;
+import com.hellblazer.delos.gorgoneion.proto.MemberSignature;
+import com.hellblazer.delos.gorgoneion.proto.Nonce;
 import com.hellblazer.delos.gorgoneion.proto.Notarization;
+import com.hellblazer.delos.gorgoneion.proto.SignedNonce;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -35,6 +40,7 @@ import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -129,6 +135,42 @@ public class NotarizationMajorityTest {
     @Test
     public void strangersDoNotCount() {
         refused(strangers.subList(0, majority));
+    }
+
+    /** The member that asks for it may lie, and anyone can have the key log of another */
+    @Test
+    public void aMemberVouchesOnlyForOneThatHasAsked() {
+        var nonce = nonce(client, members);
+        var timeout = Duration.ofSeconds(10);
+        var signer = client.getIdentifier().getSigner();
+        var other = strangers.getFirst();
+        var asked = GorgoneionHarness.credentials(nonce, client.kerl(), signer);
+        for (int i = 0; i < 2; i++) { // it can be asked again
+            assertTrue(endorsement.validate(asked, timeout).hasSignature());
+        }
+
+        for (var forged : List.of(Credentials.newBuilder().setAttestation(asked.getAttestation()).build(),
+                                  GorgoneionHarness.credentials(nonce, client.kerl(), other.getIdentifier().getSigner()),
+                                  GorgoneionHarness.credentials(nonce(client, members.subList(0, majority - 1)),
+                                                                client.kerl(), signer),
+                                  GorgoneionHarness.credentials(nonce(other, members), client.kerl(), signer))) {
+            assertThrows(StatusRuntimeException.class, () -> endorsement.validate(forged, timeout));
+        }
+    }
+
+    private SignedNonce nonce(ControlledIdentifierMember applicant, List<ControlledIdentifierMember> endorsers) {
+        var now = Instant.now();
+        var nonce = Nonce.newBuilder()
+                         .setMember(applicant.getIdentifier().getIdentifier().toIdent())
+                         .setIssuer(members.getFirst().getId().toDigeste())
+                         .setNoise(DigestAlgorithm.DEFAULT.random().toDigeste())
+                         .setTimestamp(Timestamp.newBuilder().setSeconds(now.getEpochSecond()).setNanos(now.getNano()))
+                         .build();
+        var signed = SignedNonce.newBuilder().setNonce(nonce);
+        endorsers.forEach(m -> signed.addSignatures(MemberSignature.newBuilder()
+                                                                   .setId(m.getId().toDigeste())
+                                                                   .setSignature(m.sign(nonce.toByteString()).toSig())));
+        return signed.build();
     }
 
     private void enroll(List<ControlledIdentifierMember> validators) {

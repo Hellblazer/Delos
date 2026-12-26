@@ -940,6 +940,25 @@ public class Gorgoneion implements Closeable {
     }
 
     private boolean validateCredentials(Credentials credentials, Digest from) {
+        if (!isAuthentic(credentials, from)) {
+            return false;
+        }
+        // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
+        var nonce = credentials.getNonce().getNonce();
+        var nonceKey = new ReplayCache.NonceKey(Digest.from(nonce.getNoise()), Digest.from(nonce.getIssuer()),
+                                                nonce.getTimestamp());
+        if (!replayCache.tryAdmit(nonceKey)) {
+            log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Whether the applicant has made these credentials: a majority has endorsed the nonce, and the present keys of the
+     * applicant have signed it and the attestation. The key log alone does not show that, as anyone can have it.
+     */
+    private boolean isAuthentic(Credentials credentials, Digest from) {
         var sn = credentials.getNonce();
         final var issuer = Digest.from(sn.getNonce().getIssuer());
         if (!credentialValidator.isMember(issuer)) {
@@ -1052,13 +1071,6 @@ public class Gorgoneion implements Closeable {
         } else {
             log.warn("Invalid credential attestation, no establishment event in validated state for: {} from: {} on: {}",
                      identifier, from, member.getId());
-            return false;
-        }
-
-        // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
-        var nonceKey = new ReplayCache.NonceKey(Digest.from(sn.getNonce().getNoise()), issuer, nonceTimestamp);
-        if (!replayCache.tryAdmit(nonceKey)) {
-            log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
             return false;
         }
 
@@ -1212,21 +1224,14 @@ public class Gorgoneion implements Closeable {
 
         @Override
         public Validation_ validate(Credentials credentials, Digest from) {
-            // During BFT endorsement (collectinging validations), we only need to:
-            // 1. Validate the KERL chain (cryptographic proof)
-            // 2. Sign the establishment event
-            // We explicitly DO NOT check the nonce replay cache here because:
-            // - The nonce was already validated in Admit.register()
-            // - Multiple members validating the same credential is LEGITIMATE in BFT
-            // - The replay cache only needs to prevent THE SAME CLIENT from submitting twice via Admit.register()
+            // The member that asks may lie, so this is not left to it. The replay cache is: all members are asked about the
+            // same nonce, and one can be asked again
             try {
-                KeyState validatedState = validateChain(credentials.getAttestation().getAttestation().getKerl());
-                if (validatedState == null) {
-                    log.warn("Invalid credentials from: {} on: {}", from, member.getId());
+                if (!isAuthentic(credentials, from)) {
                     throw new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid credentials"));
                 }
             } catch (StatusRuntimeException e) {
-                log.warn("KERL validation failed from: {} on: {} - {}", from, member.getId(), e.getStatus().getDescription());
+                log.warn("Invalid credentials from: {} on: {} - {}", from, member.getId(), e.getStatus().getDescription());
                 throw e;
             }
             return verificationOf(credentials);
