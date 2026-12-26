@@ -71,6 +71,7 @@ public class MissedBlocks {
     private       Digest                                    offered; // the block last given to the consumer
     private       ULong                                     missing; // the height this node is to get past, or null
     private       boolean                                   asking;
+    private       boolean                                   outdated; // the round under way began before the last ask()
     private       boolean                                   quiet; // asking for no other reason than being idle
     private       int                                       emptyRounds; // since the head was at the height missing
     private       ScheduledFuture<?>                        retry;
@@ -104,8 +105,8 @@ public class MissedBlocks {
 
     /**
      * Ask the members for the blocks after the head, until it has advanced and they have no more. Does nothing if that is
-     * under way for this head, or if this node has no state. If this node falls behind again it is for its next stall to
-     * ask.
+     * under way for this head, or if this node has no state. If they have only been asked because this node was idle, it
+     * begins anew. If this node falls behind again it is for its next stall to ask.
      */
     public synchronized void ask() {
         var height = head.get().height();
@@ -113,6 +114,7 @@ public class MissedBlocks {
             return;
         }
         quiet = false; // what was asked while idle does not count: there may have been no later block then
+        outdated = asking;
         log.info("Asking for the blocks after: {} on: {}", height, params.member().getId());
         askAfter(height);
     }
@@ -229,6 +231,7 @@ public class MissedBlocks {
         }
         log.info("Found: {} blocks after: {} on: {}", found.size(), head.get().height(), params.member().getId());
         asking = false;
+        outdated = false;
         offered = null;
         window = Math.min(MAX_WINDOW, window * 2);
         return true;
@@ -293,12 +296,18 @@ public class MissedBlocks {
     /** None of the members sampled had the block after this height, or none answered */
     private synchronized void nothingFound(ULong asked) {
         asking = false;
+        var began = outdated;
+        outdated = false;
         var height = head.get().height();
         if (missing == null) {
             return;
         }
         if (height.compareTo(missing) > 0) {
-            log.info("Went on from: {} to: {} on: {}", missing, height, params.member().getId());
+            if (quiet) {
+                log.debug("Went on from: {} to: {} on: {}", missing, height, params.member().getId());
+            } else {
+                log.info("Went on from: {} to: {} on: {}", missing, height, params.member().getId());
+            }
             if (resuming != null && viewOf(head.get()).compareTo(resuming) > 0 && (foundTo == null
             || viewOf(head.get()).compareTo(foundTo) > 0)) {
                 resuming = null;
@@ -311,8 +320,8 @@ public class MissedBlocks {
             quiet = false;
             emptyRounds = 0;
         }
-        if (!height.equals(asked)) {
-            round(); // this node has stalled at a later head since. Nobody has been asked for the block after it
+        if (!height.equals(asked) || began) {
+            round(); // this node has stalled since, perhaps at a later head. Nobody has been asked for the block after it
             return;
         }
         emptyRounds++;

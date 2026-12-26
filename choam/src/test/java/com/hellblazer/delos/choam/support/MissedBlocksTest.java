@@ -177,6 +177,29 @@ public class MissedBlocksTest {
         assertTrue(missed.cameUpEmpty(height), "it began anew, though it was asking already");
     }
 
+    /** The members sampled were asked before the stall. Only those asked after it count */
+    @Test
+    public void aRoundUnderWayFromBeforeAStallDoesNotCountForIt() throws Exception {
+        var height = head.get().height();
+        var rounds = new AtomicInteger();
+        var first = new CountDownLatch(1);
+        var asked = new CountDownLatch(1);
+        var second = new CountDownLatch(1);
+        serve = request -> {
+            asked.countDown();
+            await(rounds.get() == 0 ? first : second);
+            return Blocks.getDefaultInstance();
+        };
+        missed.askWhileIdle();
+        assertTrue(asked.await(10, TimeUnit.SECONDS));
+        missed.ask();
+        rounds.set(1);
+        first.countDown();
+        assertFalse(Utils.waitForCondition(1_000, 5, () -> missed.cameUpEmpty(height)));
+        second.countDown();
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> missed.cameUpEmpty(height)));
+    }
+
     @Test
     public void anIdleNodeGoesOnAskingUntilThereIsABlock() {
         var height = head.get().height();
