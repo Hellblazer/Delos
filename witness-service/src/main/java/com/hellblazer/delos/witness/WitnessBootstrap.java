@@ -91,8 +91,12 @@ public class WitnessBootstrap implements AutoCloseable {
      * Create bootstrap with configuration.
      *
      * @param config Service configuration
+     * @throws UnsupportedOperationException if the configuration asks for MTLS, which this server does not have
      */
     public WitnessBootstrap(WitnessServiceConfig config) {
+        if (config.mtlsEnabled()) {
+            throw new UnsupportedOperationException("MTLS is asked for, and the witness service does not have it");
+        }
         this.config = config;
         this.receiptConfig = WitnessReceiptConfiguration.DEFAULT; // Default to in-memory
     }
@@ -431,7 +435,6 @@ public class WitnessBootstrap implements AutoCloseable {
 
     /**
      * Create gRPC server builder with configuration.
-     * Supports MTLS and port configuration.
      *
      * @return Configured ServerBuilder
      */
@@ -443,13 +446,6 @@ public class WitnessBootstrap implements AutoCloseable {
             builder = NettyServerBuilder.forPort(0);
         } else {
             builder = NettyServerBuilder.forPort(config.port());
-        }
-
-        // Configure MTLS if enabled
-        if (config.mtlsEnabled() && config.certPath() != null && config.keyPath() != null) {
-            // MTLS configuration would go here
-            // For now, plain-text only (will be enhanced in Phase 1B)
-            log.warn("MTLS requested but not yet implemented");
         }
 
         return builder;

@@ -22,6 +22,7 @@ import com.hellblazer.delos.witness.migration.MigrationStateTracker;
 import com.hellblazer.delos.witness.migration.ReceiptCompatibilityLayer;
 import com.hellblazer.delos.witness.proto.*;
 import com.hellblazer.delos.witness.receipt.AggregateWitnessReceipt;
+import io.grpc.Status;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
@@ -1036,6 +1037,25 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
         }
     }
 
+    /** The caller is not known, and a view change replaces the witnesses. This process has {@link #viewChanged} */
+    @Override
+    public void notifyViewChange(ViewChange request, StreamObserver<DrainStatus> responseObserver) {
+        refuse("NotifyViewChange", responseObserver);
+    }
+
+    /** The caller is not known, and this decides which receipts are valid. This process has {@link #advancePhase} */
+    @Override
+    public void manualAdvancePhase(PhaseTransitionRequest request,
+                                   StreamObserver<PhaseTransitionResponse> responseObserver) {
+        refuse("ManualAdvancePhase", responseObserver);
+    }
+
+    private static void refuse(String call, StreamObserver<?> responseObserver) {
+        log.warn("Refused {} from the network", call);
+        responseObserver.onError(
+        Status.PERMISSION_DENIED.withDescription("%s is not served to callers".formatted(call)).asRuntimeException());
+    }
+
     /**
      * Notify witness service of view change from Fireflies.
      * Initiates drain period for in-flight collections before epoch transition.
@@ -1043,9 +1063,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
      * @param request ViewChange notification with new epoch and members
      * @param responseObserver Observer for DrainStatus response
      */
-    @Override
-    public void notifyViewChange(ViewChange request,
-                                StreamObserver<DrainStatus> responseObserver) {
+    public void viewChanged(ViewChange request, StreamObserver<DrainStatus> responseObserver) {
         try {
             long newEpoch = request.getNewEpoch();
             log.debug("NotifyViewChange: old_epoch={}, new_epoch={}", request.getOldEpoch(), newEpoch);
@@ -1251,8 +1269,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
      * Task 4: Allows administrative control of migration phase transitions.
      * Triggers MigrationStateTracker phase transition and notifies all listeners.
      * <p>
-     * <strong>Security:</strong> This endpoint should require authentication/authorization
-     * in production deployments. Current implementation is a stub for integration testing.
+     * Not to be reached over the network: see {@link #manualAdvancePhase}.
      * <p>
      * Valid phase transitions:
      * <ul>
@@ -1263,8 +1280,8 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
      * @param request Phase transition request with new phase name
      * @param responseObserver Observer for phase transition response
      */
-    public void manualAdvancePhase(PhaseTransitionRequest request,
-                                  StreamObserver<PhaseTransitionResponse> responseObserver) {
+    public void advancePhase(PhaseTransitionRequest request,
+                             StreamObserver<PhaseTransitionResponse> responseObserver) {
         try {
             var newPhaseStr = request.getNewPhase();
             var force = request.getForce();

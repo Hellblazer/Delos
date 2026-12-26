@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -88,6 +89,13 @@ class WitnessBootstrapIntegrationTest {
         if (bootstrap != null) {
             bootstrap.close();
         }
+    }
+
+    /** It used to serve in the clear, with no more than a line in the log */
+    @Test
+    void shouldRefuseMtlsItDoesNotHave() {
+        var config = WitnessServiceConfig.production(0, Path.of("cert.pem"), Path.of("key.pem"));
+        assertThrows(UnsupportedOperationException.class, () -> new WitnessBootstrap(config));
     }
 
     @Test
