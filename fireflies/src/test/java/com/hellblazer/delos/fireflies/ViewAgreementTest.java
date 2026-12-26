@@ -1412,6 +1412,29 @@ public class ViewAgreementTest {
         assertFalse(view.awaitsRebuttal(slow));
     }
 
+    /** Some members are accused again and again, and answer in time. The others get their next view all the same */
+    @Test
+    public void theVoteDoesNotWaitForAccusedMembersForEver() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var accused = views.stream().filter(v -> v != observer).limit(2).map(View::getNode).toList();
+        assertTrue(observer.addJoin(joinOf(member(), observer).getNote()));
+        accused.forEach(m -> accuse(views, observer, observer.getContext().getMember(m.getId())));
+        observer.viewManagement.initiateViewChange();
+        assertEquals(-1, observer.viewManagement.votedIn(), "it does not wait at all");
+
+        for (int i = 0; i < 3_000 && observer.viewManagement.votedIn() < 0; i++) {
+            var next = accused.get(i % 2);
+            next.nextNote();
+            gossipNote(next, observer);
+            accuse(views, observer, observer.getContext().getMember(next.getId()));
+            assertTrue(observer.hasPendingRebuttals());
+            observer.tick();
+        }
+        assertEquals(0, observer.viewManagement.votedIn());
+        assertEquals(0, voteOf(observer).getChange().getLeavesCount(), "they have answered");
+    }
+
     /** An answer that comes after the rounds and within the time counts */
     @Test
     public void anAnswerAfterTheRoundsCounts() {

@@ -80,6 +80,9 @@ public class ViewManagement {
         void refused(StatusRuntimeException reason);
     }
 
+    private record Wait(long nanos, long round) {
+    }
+
     final            AtomicReference<HexBloom>                     diadem       = new AtomicReference<>();
     /** Those that vote on the next view, see {@link #resetObservers()} */
     private volatile Set<Digest>                                   observers    = Set.of();
@@ -119,6 +122,8 @@ public class ViewManagement {
      * rates, so nodes need time to converge on the same shunned set before ballot creation.
      */
     private final    AtomicLong                                    lastShunnedRound = new AtomicLong(0);
+    /** When the next vote first waited for an accused member. Null if it has not */
+    private final    AtomicReference<Wait>                         waiting      = new AtomicReference<>();
     private final    AtomicInteger                                 attempt      = new AtomicInteger(); // of the next vote
     /** The ballot that another member may have installed, for which this one votes next. Null if there is none */
     private final    AtomicReference<Ballot>                       nextBallot   = new AtomicReference<>();
@@ -237,12 +242,14 @@ public class ViewManagement {
 
     void clearVote() {
         vote.set(null);
+        waiting.set(null);
         nextBallot.set(null);
     }
 
     /** Give the vote up, and vote in the next attempt. For the ballot, or for the changes known here if it is null */
     void voteAgain(Ballot ballot) {
         vote.set(null);
+        waiting.set(null);
         nextBallot.set(ballot);
     }
 
@@ -374,8 +381,9 @@ public class ViewManagement {
                 return;
             }
 
-            // Wait for local pending rebuttals to clear before creating ballot
-            if (view.hasPendingRebuttals()) {
+            // Wait for local pending rebuttals to clear before creating ballot, but not for ever: there may always be
+            // one, of members that are accused again and again and answer in time. Who may answer still is not left out
+            if (view.hasPendingRebuttals() && !waitedEnough()) {
                 log.debug("Pending rebuttals in view: {} on: {}", currentView(), node.getId());
                 view.scheduleViewChange(1);
                 return;
@@ -447,6 +455,15 @@ public class ViewManagement {
             log.trace("View change vote: {} joins: {} leaves: {} on: {}", currentView(), change.getJoinsCount(),
                       change.getLeavesCount(), node.getId());
         });
+    }
+
+    /** @return whether the vote has waited for twice what an accused member has to answer. A new accusation adds nothing */
+    private boolean waitedEnough() {
+        var now = new Wait(System.nanoTime(), view.currentRound());
+        var since = waiting.compareAndExchange(null, now);
+        var rounds = 2L * context.timeToLive() * context.timeToLive(); // as the timer counts them
+        return since != null && now.nanos - since.nanos >= 2 * params.rebuttalTime().toNanos()
+        && now.round - since.round >= rounds;
     }
 
     /**
