@@ -242,7 +242,8 @@ public class CheckpointManagerImpl implements CheckpointManager {
     }
 
     /**
-     * Evicts the oldest checkpoints when the cache exceeds maxCachedCheckpoints.
+     * Evicts the oldest checkpoints when the cache exceeds maxCachedCheckpoints, and removes their states from the store.
+     * Each is the whole state, and nothing starts from one that old: the blocks after it are gone too.
      * Keeps the most recent checkpoints (highest height values).
      * <p>
      * Thread-safe: Uses synchronization to prevent TOCTOU race conditions
@@ -269,6 +270,9 @@ public class CheckpointManagerImpl implements CheckpointManager {
                 log.debug("Evicted checkpoint at height: {} from cache (max: {}) on: {}",
                           height, maxCached, params.member().getId());
             }
+
+            // with those that a run before this one has left
+            cachedCheckpoints.keySet().stream().min(Comparator.naturalOrder()).ifPresent(blockStore::removeCheckpointsBefore);
 
             if (!toEvict.isEmpty()) {
                 log.info("Evicted {} old checkpoint(s) from cache, kept {} on: {}",

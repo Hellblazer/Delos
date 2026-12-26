@@ -33,11 +33,14 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -113,6 +116,32 @@ public class BackgroundCheckpointTest {
 
         // Synchronous should block, so checkpoint is immediately available
         assertNotNull(checkpointManager.getCheckpointState(height), "Checkpoint state should be cached");
+    }
+
+    /** Each is the whole state. The store has those that can be given to others, and none that an earlier run has left */
+    @Test
+    public void theStatesOfOldCheckpointsAreRemovedFromTheStore() throws Exception {
+        var params = buildParameters(false);
+        var before = new CheckpointManagerImpl(blockStore, params);
+        for (int height = 9; height <= 12; height++) {
+            before.createCheckpoint(ULong.valueOf(height), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+        }
+        var manager = new CheckpointManagerImpl(new MVBlockStore(digestAlgorithm, store), params);
+        for (int height = 13; height < 13 + params.maxCachedCheckpoints(); height++) {
+            manager.createCheckpoint(ULong.valueOf(height), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+        }
+        assertEquals(4 + params.maxCachedCheckpoints(), stored().size(), "they are not too many yet: " + stored());
+
+        manager.createCheckpoint(ULong.valueOf(100), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+
+        assertEquals(Set.of("CHECKPOINT-14", "CHECKPOINT-15", "CHECKPOINT-16", "CHECKPOINT-17", "CHECKPOINT-100"), stored());
+        for (var height : List.of(14, 100)) {
+            assertEquals(10, blockStore.createCheckpoint(ULong.valueOf(height)).size(), "segments of: " + height);
+        }
+    }
+
+    private Set<String> stored() {
+        return store.getMapNames().stream().filter(name -> name.startsWith("CHECKPOINT-")).collect(Collectors.toSet());
     }
 
     /**
