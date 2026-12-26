@@ -178,13 +178,11 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
             String.format("Event %s is chained to another identifier: %s", event.getCoordinates(),
                           previousState.getCoordinates()));
         }
-        // Conflicting events can share coordinates, so the coordinates do not show which of them an interaction follows.
-        // Rotations are exempt: a replica that holds the wrong one of two interactions must still accept a rotation that
-        // directly follows them, which retires the key. Where another interaction came between, that is refused here, and
-        // the replica takes the rotation with the interactions before it, see recovery.
-        if (event instanceof InteractionEvent && previousState != null && !previousState.getDigest()
-                                                                                        .equals(
-                                                                                        event.getPriorEventDigest())) {
+        // Conflicting events can share coordinates, so the coordinates do not show which of them an event follows. A log
+        // that holds the wrong one of two interactions takes the rotation with the interactions before it, see recovery.
+        if (!(event instanceof InceptionEvent) && previousState != null && !previousState.getDigest()
+                                                                                         .equals(
+                                                                                         event.getPriorEventDigest())) {
             throw new InvalidKeyEventException(
             String.format("Event %s does not follow the stored event at %s", event.getCoordinates(),
                           previousState.getCoordinates()));

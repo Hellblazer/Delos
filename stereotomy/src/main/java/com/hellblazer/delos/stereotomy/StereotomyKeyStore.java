@@ -45,13 +45,18 @@ public interface StereotomyKeyStore {
 
     void removeNextKey(KeyCoordinates keyCoordinates);
 
+    void removeInteraction(InteractionEvent interaction);
+
+    /** All of the identifier, once its key is replaced */
+    void removeInteractions(Identifier identifier);
+
     void removeUnconfirmed(Identifier identifier);
 
     /**
-     * Keep the interactions that were made with the current key, in the place of those kept before. The log can not tell
-     * which they are: whoever gets hold of the key can write others there.
+     * Keep an interaction that was made with the current key, after those kept before. The log can not tell which they
+     * are: whoever gets hold of the key can write others there.
      */
-    void storeInteractions(Identifier identifier, List<InteractionEvent> interactions);
+    void storeInteraction(InteractionEvent interaction);
 
     void storeKey(String alias, KeyPair keyPair);
 

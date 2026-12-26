@@ -447,7 +447,10 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             while (to < events.size() && Objects.equals(identifier, digestOf(events.get(to), digestAlgorithm()))) {
                 to++;
             }
-            states.addAll(appendTogether(events.subList(from, to)));
+            var appended = appendTogether(events.subList(from, to));
+            // one for each event, as those after them are found by their place
+            states.addAll(appended.size() == to - from ? appended : Collections.nCopies(to - from,
+                                                                                        KeyState_.getDefaultInstance()));
         }
         return states;
     }

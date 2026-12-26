@@ -26,10 +26,11 @@ import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateException;
-import java.util.List;
 import java.util.function.Supplier;
 
 /**
+ * Each change writes the whole file, so there may be only one of these for a file at a time.
+ *
  * @author hal.hildebrand
  */
 public class FileKeyStore extends JksKeyStore {
@@ -64,8 +65,20 @@ public class FileKeyStore extends JksKeyStore {
     }
 
     @Override
-    public void storeInteractions(Identifier identifier, List<InteractionEvent> interactions) {
-        super.storeInteractions(identifier, interactions);
+    public synchronized void removeInteraction(InteractionEvent interaction) {
+        super.removeInteraction(interaction);
+        save();
+    }
+
+    @Override
+    public synchronized void removeInteractions(Identifier identifier) {
+        super.removeInteractions(identifier);
+        save();
+    }
+
+    @Override
+    public synchronized void storeInteraction(InteractionEvent interaction) {
+        super.storeInteraction(interaction);
         save();
     }
 

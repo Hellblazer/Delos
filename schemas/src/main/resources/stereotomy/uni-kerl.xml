@@ -47,4 +47,10 @@
             "com.hellblazer.delos.stereotomy.db.UniKERL.appendValidationsCall"
         </sql>
     </changeSet>
+    <changeSet author="hhildebrand" id="uni-kerl-3-events">
+        <sql>create
+        alias IF NOT EXISTS stereotomy.appendEvents for
+            "com.hellblazer.delos.stereotomy.db.UniKERL.appendEvents"
+        </sql>
+    </changeSet>
 </databaseChangeLog>

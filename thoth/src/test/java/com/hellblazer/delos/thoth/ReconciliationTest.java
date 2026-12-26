@@ -40,7 +40,7 @@ import org.h2.jdbcx.JdbcConnectionPool;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -111,8 +111,8 @@ public class ReconciliationTest extends AbstractDhtTest {
      * rotation after them. The long log does not fit in one answer, so that the rotation comes without the first ones.
      */
     @ParameterizedTest
-    @ValueSource(ints = { 2, 400 })
-    public void aMemberWithFalseInteractionsTakesTheRotation(int interactions) throws Exception {
+    @CsvSource({ "2,3", "400,3", "1,1" })
+    public void aMemberWithFalseInteractionsTakesTheRotation(int interactions, int others) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 0x77, 0x70 });
         var absent = dhts.lastKey();
@@ -135,7 +135,7 @@ public class ReconciliationTest extends AbstractDhtTest {
         }
         owner.rotate();
         var size = log.kerl(owner.getIdentifier()).stream().mapToInt(e -> e.event().getBytes().length).sum();
-        assertTrue(interactions == 2 || size > KerlSpace.MAX_REPLY_BYTES, "a log of %s bytes".formatted(size));
+        assertTrue(interactions < 400 || size > KerlSpace.MAX_REPLY_BYTES, "a log of %s bytes".formatted(size));
         owner.seal(InteractionSpecification.newBuilder());
         var events = log.kerl(owner.getIdentifier()).stream().map(e -> e.event()).toList();
         assertEquals(interactions + 3, events.size());
@@ -149,7 +149,7 @@ public class ReconciliationTest extends AbstractDhtTest {
             events.forEach(reference.kerl::append);
             replica.kerl.append(inception);
             var previous = inception;
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < others; i++) {
                 var seal = EventSeal.construct(owner.getIdentifier(), ALGORITHM.digest("false"), i);
                 previous = ProtobufEventFactory.INSTANCE.interaction(
                 InteractionSpecification.newBuilder()

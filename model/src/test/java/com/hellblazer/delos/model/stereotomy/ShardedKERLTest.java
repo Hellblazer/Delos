@@ -33,6 +33,10 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
+import com.hellblazer.delos.cryptography.Signer;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
@@ -227,6 +231,69 @@ public class ShardedKERLTest {
             int count = dsl.selectCount().from(VALIDATION).fetchOne(0, int.class);
             assertEquals(0, count, "Empty validations map must not insert any records");
         }
+    }
+
+    /** Someone else has the current key and was first. The owner learns of it, and its rotation settles it */
+    @Test
+    public void theOwnerRotatesAfterAConflict() throws Exception {
+        var emmy = new Emulator();
+        emmy.start(Domain.boostrapMigration());
+        var kerl = new ShardedKERL(emmy.newConnector(), emmy.getMutator(), Duration.ofSeconds(10),
+                                   DigestAlgorithm.DEFAULT);
+        var keys = new MemKeyStore();
+        var owner = new StereotomyImpl(keys, kerl, secureRandom).newIdentifier();
+        owner.seal(InteractionSpecification.newBuilder());
+        var own = kerl.getKeyEvent(owner.getCoordinates());
+        var key = keys.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        kerl.append(ProtobufEventFactory.INSTANCE.interaction(
+        InteractionSpecification.newBuilder()
+                                .setPriorEventDigest(own.hash(DigestAlgorithm.DEFAULT))
+                                .setLastEvent(own.getCoordinates())
+                                .setIdentifier(owner.getIdentifier())
+                                .addAllSeals(List.of(DigestSeal.construct(DigestAlgorithm.DEFAULT.digest("other"))))
+                                .setSigner(new Signer.SignerImpl(key.getPrivate(), ULong.MIN))
+                                .build()));
+
+        assertThrows(InvalidKeyEventException.class, () -> owner.seal(InteractionSpecification.newBuilder()));
+        assertEquals(1, keys.getInteractions(owner.getIdentifier()).size());
+        owner.rotate();
+        owner.seal(InteractionSpecification.newBuilder());
+        var log = kerl.kerl(owner.getIdentifier());
+        assertEquals(4, log.size());
+        assertEquals(own.toKeyEvent_(), log.get(1).event().toKeyEvent_());
+        assertEquals(KeyEvent.ROTATION_TYPE, log.get(2).event().getIlk());
+    }
+
+    /** The other one is in the place of an interaction of the owner, which comes with the rotation */
+    @Test
+    public void aRotationBringsTheInteractionsOfItsOwner() throws Exception {
+        var emmy = new Emulator();
+        emmy.start(Domain.boostrapMigration());
+        var kerl = new ShardedKERL(emmy.newConnector(), emmy.getMutator(), Duration.ofSeconds(10),
+                                   DigestAlgorithm.DEFAULT);
+        var keys = new MemKeyStore();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(keys, source, secureRandom).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var inception = source.getKeyEvent(owner.getCoordinates());
+        var key = keys.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        owner.seal(InteractionSpecification.newBuilder());
+        var own = source.getKeyEvent(owner.getCoordinates());
+        kerl.append(inception);
+        kerl.append(ProtobufEventFactory.INSTANCE.interaction(
+        InteractionSpecification.newBuilder()
+                                .setPriorEventDigest(inception.hash(DigestAlgorithm.DEFAULT))
+                                .setLastEvent(inception.getCoordinates())
+                                .setIdentifier(identifier)
+                                .addAllSeals(List.of(DigestSeal.construct(DigestAlgorithm.DEFAULT.digest("other"))))
+                                .setSigner(new Signer.SignerImpl(key.getPrivate(), ULong.MIN))
+                                .build()));
+
+        new StereotomyImpl(keys, kerl, secureRandom).controlOf(identifier).rotate();
+        var log = kerl.kerl(identifier);
+        assertEquals(3, log.size());
+        assertEquals(own.toKeyEvent_(), log.get(1).event().toKeyEvent_());
+        assertEquals(KeyEvent.ROTATION_TYPE, log.get(2).event().getIlk());
     }
 
     @Test

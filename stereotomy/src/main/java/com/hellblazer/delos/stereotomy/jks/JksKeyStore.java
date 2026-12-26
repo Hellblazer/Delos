@@ -38,6 +38,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.locks.Lock;
@@ -191,16 +192,35 @@ public class JksKeyStore implements StereotomyKeyStore {
     }
 
     @Override
-    public void storeInteractions(Identifier identifier, List<InteractionEvent> interactions) {
-        if (interactions.isEmpty()) {
-            drop(interactions(identifier));
-            return;
+    public synchronized void removeInteraction(InteractionEvent interaction) {
+        var others = getInteractions(interaction.getIdentifier()).stream()
+                                                                 .filter(e -> !e.toKeyEvent_()
+                                                                                .equals(interaction.toKeyEvent_()))
+                                                                 .toList();
+        if (others.isEmpty()) {
+            removeInteractions(interaction.getIdentifier());
+        } else {
+            hold(interaction.getIdentifier(), others);
         }
+    }
+
+    @Override
+    public synchronized void removeInteractions(Identifier identifier) {
+        drop(interactions(identifier));
+    }
+
+    @Override
+    public synchronized void storeInteraction(InteractionEvent interaction) {
+        var all = new ArrayList<>(getInteractions(interaction.getIdentifier()));
+        all.add(interaction);
+        hold(interaction.getIdentifier(), all);
+    }
+
+    private void hold(Identifier identifier, List<InteractionEvent> events) {
         hold(interactions(identifier), KeyEventWithAttachmentsContext.newBuilder()
-                                                                     .addAllEvents(interactions.stream()
-                                                                                               .map(
-                                                                                               KeyEvent::toKeyEvent_)
-                                                                                               .toList())
+                                                                     .addAllEvents(events.stream()
+                                                                                         .map(KeyEvent::toKeyEvent_)
+                                                                                         .toList())
                                                                      .build());
     }
 

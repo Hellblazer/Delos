@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 /**
  * @author hal.hildebrand
@@ -126,12 +127,22 @@ public class MemKeyStore implements StereotomyKeyStore {
     }
 
     @Override
-    public void storeInteractions(Identifier identifier, List<InteractionEvent> interactions) {
-        if (interactions.isEmpty()) {
-            this.interactions.remove(identifier);
-        } else {
-            this.interactions.put(identifier, List.copyOf(interactions));
-        }
+    public void removeInteraction(InteractionEvent interaction) {
+        interactions.computeIfPresent(interaction.getIdentifier(), (_, kept) -> {
+            var others = kept.stream().filter(e -> !e.toKeyEvent_().equals(interaction.toKeyEvent_())).toList();
+            return others.isEmpty() ? null : others;
+        });
+    }
+
+    @Override
+    public void removeInteractions(Identifier identifier) {
+        interactions.remove(identifier);
+    }
+
+    @Override
+    public void storeInteraction(InteractionEvent interaction) {
+        interactions.merge(interaction.getIdentifier(), List.of(interaction),
+                           (kept, added) -> Stream.concat(kept.stream(), added.stream()).toList());
     }
 
     @Override

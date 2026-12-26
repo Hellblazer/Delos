@@ -38,14 +38,18 @@ An interaction supersedes nothing, and a rotation never supersedes a rotation.
 `KeyEventProcessor.process` and `Validator` check the following.
 
 - The previous event exists and belongs to the same identifier.
-- An interaction names the digest of the stored event it follows. Coordinates alone do not show this, since conflicting events can share them.
+- An interaction or a rotation names the digest of the stored event it follows. Coordinates alone do not show this, since conflicting events can share them.
 - The signature verifies over the signed bytes. An establishment event is checked against the keys it declares, and an interaction against the keys of the state. There may not be more signatures than keys.
 - The sequence number is one more than that of the previous state, and 0 for an inception.
 - An inception names no previous event, and a self-addressing identifier is the digest of its inception statement.
 - The keys and the signing threshold of a rotation match the digest that the previous establishment event committed to.
 - Weighted thresholds have positive weights with denominators of at most 1000 (`SigningThreshold.MAX_DENOMINATOR`), and each group of weights sums to at least 1.
 
-The prior digest of a rotation is deliberately not compared with the stored event. A replica that holds the wrong one of two conflicting interactions must still accept the rotation that directly follows them, because that rotation retires the key that signed both.
+A replica that holds the wrong one of two conflicting interactions refuses the rotation that follows the other. It takes the rotation together with the interactions before it (`KeyEventProcessor.recovery`), and these replace the ones it had. The controller sends them along if the log lacks them, and so do the other replicas when they reconcile. If the rotation were taken alone, the logs of the replicas would stay different.
+
+### A controller goes on from its own events
+
+Whoever has the current key can sign interactions that the log takes. `StereotomyImpl` keeps the interactions it made since the last rotation with the keys, and builds the next event on these. Those that only the log has are reported with a warning, and the next rotation removes them. A key store that was restored from an older copy lacks the later interactions, so the next rotation removes those as well.
 
 ### A chain from outside is checked in two steps
 
@@ -77,11 +81,12 @@ The tests are in `stereotomy` unless another module is named. They run against t
 2. An event has one name, whatever its encoding. `KerlForkTest.aChangedCopyDoesNotReplaceTheEvent`, `aRepeatedRotationIsTheSameEvent`.
 3. Repeating an event leaves the current state alone. `KerlForkTest.replayLeavesTheCurrentStateAlone`.
 4. An interaction names the event it follows, and every event stays within its identifier. `KerlForkTest.interactionMustNameThePriorEvent`, `eventMustChainToItsOwnIdentifier`, `theFirstEventFollowsNoOther`.
-5. A rotation that directly follows a conflicting interaction is accepted. `KerlForkTest.aRotationRetiresAConflictingInteraction`.
+5. A rotation that follows a conflicting interaction is taken only with the interactions before it. `KerlForkTest.aRotationDoesNotFollowAConflictingInteraction`, `aRotationBringsItsInteractions`, and `ReconciliationTest.aMemberWithFalseInteractionsTakesTheRotation` in `thoth`.
 6. An unconfirmed rotation is appended before the next event, and a refused one leaves the keys. `KerlForkTest.anUnconfirmedRotationComesBeforeTheNextEvent`, `refusedRotationKeepsTheKeys`.
 7. A chain that is valid in itself is still compared with the known state at enrolment. `RetiredKeyTest.aLongerForkOfAKnownKerlIsRefused` and `applicationWithASupersededKerlIsRefused` in `gorgoneion`.
 8. An identifier without known keys verifies nothing. `RetiredKeyTest.nothingVerifiesAgainstAnUnknownMember` in `gorgoneion`.
-9. Weighted thresholds can be met and are read from the event. `WeightedThresholdTest`.
+9. A controller builds only on its own events. `KerlForkTest.theOwnerGoesOnFromItsOwnEvents`, `theSealOfADelegationStays`.
+10. Weighted thresholds can be met and are read from the event. `WeightedThresholdTest`.
 
 ### Upgrade effect
 

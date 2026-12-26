@@ -241,12 +241,24 @@ public class StereotomyImpl implements Stereotomy {
                             ? stored.getLastEstablishmentEvent() : state.getLastEstablishmentEvent();
         var latest = kerl.getKeyState(establishment);
         if (latest == null) {
-            return state;
+            if (state.getCoordinates().equals(establishment)) {
+                return state;
+            }
+            // what the state has after that may not be the controller's
+            throw new IllegalStateException("Unable to find the last establishment event: " + establishment);
         }
+        var known = stored == null || !stored.getLastEstablishmentEvent().equals(establishment)
+                    || stored.getDigest().equals(latest.getDigest());
         for (var own : keyStore.getInteractions(state.getIdentifier())) {
             if (latest.getDigest().equals(own.getPriorEventDigest())) { // or it was before the rotation
                 latest = new KeyStateProcessor(kerl).apply(latest, own);
+                known |= stored != null && stored.getDigest().equals(latest.getDigest());
             }
+        }
+        if (!known) {
+            log.warn("The log of: {} has interactions up to: {} that were not made here. Either someone else has the "
+                     + "current key or this key store is not up to date. The next rotation removes them",
+                     state.getIdentifier(), stored.getCoordinates());
         }
         return latest;
     }
@@ -301,8 +313,8 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     /**
-     * Append a rotation, and forget the keys it replaces. The interactions before it come with it, as a replica may lack
-     * them or have others in their place. Unless the log accepts or refuses it, the rotation is kept,
+     * Append a rotation, and forget the keys it replaces. The interactions before it come with it if the log does not have
+     * them, as it may have others in their place. Unless the log accepts or refuses it, the rotation is kept,
      * and is appended again before any other event of the identifier. It is kept with the keys, so that this holds when
      * the process stops as well.
      *
@@ -313,19 +325,27 @@ public class StereotomyImpl implements Stereotomy {
         keyStore.storeUnconfirmed(attempt);
         KeyState state;
         try {
-            state = append(leadingTo(identifier, attempt.rotation().getPriorEventDigest()), attempt.rotation(),
-                           attempt.attachments());
+            state = append(before(attempt.rotation()), attempt.rotation(), attempt.attachments());
         } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
             keyStore.removeUnconfirmed(identifier);
             throw e;
         }
         retireKeys(replaced);
-        keyStore.storeInteractions(identifier, List.of());
+        keyStore.removeInteractions(identifier);
         keyStore.removeUnconfirmed(identifier);
         return state;
     }
 
-    /** @param before - the events that lead to this one, in case the log does not have them */
+    /** @return the interactions made here that lead to the event, or none if the log has them */
+    private List<InteractionEvent> before(KeyEvent event) {
+        var previous = kerl.getKeyState(event.getPrevious());
+        return previous != null && previous.getDigest().equals(event.getPriorEventDigest()) ? List.of()
+                                                                                            : leadingTo(
+                                                                                              event.getIdentifier(),
+                                                                                              event.getPriorEventDigest());
+    }
+
+    /** @param before - the events that lead to this one, if the log does not have them */
     private KeyState append(List<InteractionEvent> before, KeyEvent event, List<AttachmentEvent> attachments) {
         KeyState state;
         if (before.isEmpty() && attachments.isEmpty()) {
@@ -345,21 +365,13 @@ public class StereotomyImpl implements Stereotomy {
     /**
      * Append an interaction. It is kept with the keys before that, as it may reach some replicas even if this fails, and
      * the next event has to follow it. If the log refuses it, someone else has used the key: a rotation is what helps.
-     *
-     * @param state - what the interaction follows
      */
-    private KeyState append(KeyState state, InteractionEvent interaction, List<AttachmentEvent> attachments) {
-        var identifier = interaction.getIdentifier();
-        var own = leadingTo(identifier, state.getDigest());
-        var stored = kerl.getKeyState(state.getCoordinates());
-        var known = stored != null && stored.getDigest().equals(state.getDigest());
-        var kept = new ArrayList<>(own);
-        kept.add(interaction);
-        keyStore.storeInteractions(identifier, kept);
+    private KeyState append(InteractionEvent interaction, List<AttachmentEvent> attachments) {
+        keyStore.storeInteraction(interaction);
         try {
-            return append(known ? List.of() : own, interaction, attachments);
+            return append(before(interaction), interaction, attachments);
         } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
-            keyStore.storeInteractions(identifier, own);
+            keyStore.removeInteraction(interaction);
             throw e;
         }
     }
@@ -384,7 +396,7 @@ public class StereotomyImpl implements Stereotomy {
         var attachment = eventFactory.attachment(event, new AttachmentImpl(
         EventSeal.construct(interaction.getIdentifier(), interaction.hash(kerl.getDigestAlgorithm()),
                             interaction.getSequenceNumber().longValue())));
-        delegator.setState(append(delegator.getState(), interaction, Collections.singletonList(attachment)));
+        delegator.setState(append(interaction, Collections.singletonList(attachment)));
         var delegatedState = kerl.append(event);
         if (delegatedState == null) {
             log.warn("Unable to append inception event for identifier: {}", event.getIdentifier());
@@ -493,7 +505,7 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     private KeyState seal(KeyState state, InteractionSpecification.Builder spec) {
-        return append(state, interaction(state, spec), Collections.emptyList());
+        return append(interaction(state, spec), Collections.emptyList());
     }
 
     private abstract static class AbstractCtrlId implements KeyState {

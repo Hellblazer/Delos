@@ -9,6 +9,15 @@ package com.hellblazer.delos.stereotomy;
 import com.hellblazer.delos.stereotomy.jks.FileKeyStore;
 
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.stereotomy.event.InteractionEvent;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import java.security.SecureRandom;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -71,5 +80,36 @@ public class FileKeyStoreTest extends StereotomyTests {
         assertEquals(pair.getPublic(),
                      new FileKeyStore(read, password, file).getKey("first").orElseThrow().getPublic());
         assertArrayEquals(new String[] { "keys.jks" }, directory.list());
+    }
+
+    @Test
+    public void interactionsAreKeptInOrder(@TempDir File directory) throws Exception {
+        final Supplier<char[]> password = () -> new char[] { 'f', 'o', 'o' };
+        var file = new File(directory, "keys.jks");
+        var keys = KeyStore.getInstance("jceks");
+        keys.load(null, password.get());
+        var store = new FileKeyStore(keys, password, file);
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(new MemKeyStore(), kerl, new SecureRandom()).newIdentifier();
+        for (int i = 0; i < 3; i++) {
+            owner.seal(InteractionSpecification.newBuilder());
+        }
+        var made = kerl.kerl(owner.getIdentifier())
+                       .stream()
+                       .skip(1)
+                       .map(e -> (InteractionEvent) e.event())
+                       .toList();
+        made.forEach(store::storeInteraction);
+        store.removeInteraction(made.get(1));
+
+        var read = KeyStore.getInstance("jceks");
+        try (var in = new FileInputStream(file)) {
+            read.load(in, password.get());
+        }
+        var again = new FileKeyStore(read, password, file);
+        assertEquals(List.of(made.get(0).toKeyEvent_(), made.get(2).toKeyEvent_()),
+                     again.getInteractions(owner.getIdentifier()).stream().map(KeyEvent::toKeyEvent_).toList());
+        again.removeInteractions(owner.getIdentifier());
+        assertTrue(again.getInteractions(owner.getIdentifier()).isEmpty());
     }
 }

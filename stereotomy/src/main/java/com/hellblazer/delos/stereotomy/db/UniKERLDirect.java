@@ -47,31 +47,7 @@ public class UniKERLDirect extends UniKERL {
 
     @Override
     public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
-        List<KeyState> states = new ArrayList<>();
-        dsl.transaction(ctx -> {
-            var context = DSL.using(ctx);
-            // In one order, so that two batches over the same identifiers do not wait for each other
-            Stream.concat(events.stream().map(KeyEvent::getIdentifier),
-                          attachments.stream().map(a -> a.coordinates().getIdentifier()))
-                  .map(i -> b64(i.toIdent()))
-                  .distinct()
-                  .sorted()
-                  .forEach(prefix -> lock(context, prefix, digestAlgorithm));
-            for (var i = 0; i < events.size(); ) {
-                var recovered = processor.recovery(events.subList(i, events.size()));
-                if (recovered.isEmpty()) {
-                    states.add(append(context, events.get(i++)));
-                }
-                for (var r : recovered) {
-                    replace(context, r.event(), digestAlgorithm);
-                    append(context, r.event(), r.state(), digestAlgorithm);
-                    states.add(r.state());
-                    i++;
-                }
-            }
-            attachments.forEach(attach -> append(context, this, attach));
-        });
-        return states;
+        return dsl.transactionResult(ctx -> append(DSL.using(ctx), events, attachments));
     }
 
     @Override
@@ -92,6 +68,32 @@ public class UniKERLDirect extends UniKERL {
         KeyState newState = processor.process(event);
         append(context, event, newState, digestAlgorithm);
         return newState;
+    }
+
+    /** Within the transaction of the context, which is that of its caller */
+    List<KeyState> append(DSLContext context, List<KeyEvent> events, List<AttachmentEvent> attachments) {
+        List<KeyState> states = new ArrayList<>();
+        // In one order, so that two batches over the same identifiers do not wait for each other
+        Stream.concat(events.stream().map(KeyEvent::getIdentifier),
+                      attachments.stream().map(a -> a.coordinates().getIdentifier()))
+              .map(i -> b64(i.toIdent()))
+              .distinct()
+              .sorted()
+              .forEach(prefix -> lock(context, prefix, digestAlgorithm));
+        for (var i = 0; i < events.size(); ) {
+            var recovered = processor.recovery(events.subList(i, events.size()));
+            if (recovered.isEmpty()) {
+                states.add(append(context, events.get(i++)));
+            }
+            for (var r : recovered) {
+                replace(context, r.event(), digestAlgorithm);
+                append(context, r.event(), r.state(), digestAlgorithm);
+                states.add(r.state());
+                i++;
+            }
+        }
+        attachments.forEach(attach -> append(context, this, attach));
+        return states;
     }
 
     /** The identifier's own row, which is there before it has a state: two may bring the first event */

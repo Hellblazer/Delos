@@ -37,6 +37,7 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 import org.h2.jdbc.JdbcConnection;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -323,11 +324,12 @@ public class KerlForkTest {
     }
 
     /**
-     * The rotation chains to an interaction that the log does not have: it holds another one with the same coordinates
+     * The rotation chains to an interaction that the log does not have: it holds another one with the same coordinates.
+     * Alone it would leave that one in the log.
      */
     @ParameterizedTest
     @ValueSource(strings = { "memory", "database" })
-    public void aRotationRetiresAConflictingInteraction(String kind) throws Exception {
+    public void aRotationDoesNotFollowAConflictingInteraction(String kind) throws Exception {
         var keyStore = new MemKeyStore();
         var source = new MemKERL(DigestAlgorithm.DEFAULT);
         var owner = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
@@ -337,6 +339,7 @@ public class KerlForkTest {
         var fork = interaction(identifier, inception.getCoordinates(), inception.hash(DigestAlgorithm.DEFAULT), key,
                                EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("fork"), 0));
         owner.seal(InteractionSpecification.newBuilder());
+        var own = source.getKeyEvent(owner.getCoordinates());
         owner.rotate();
         var rotation = source.getKeyEvent(owner.getCoordinates());
         owner.seal(InteractionSpecification.newBuilder());
@@ -345,9 +348,11 @@ public class KerlForkTest {
         var kerl = kerl(kind);
         kerl.append(inception);
         kerl.append(fork);
-        kerl.append(rotation);
-        assertNotNull(kerl.getKeyEvent(rotation.getCoordinates()));
-        kerl.append(next);
+        assertThrows(InvalidKeyEventException.class, () -> kerl.append(rotation));
+        assertEquals(fork.getCoordinates(), kerl.getKeyState(identifier).getCoordinates());
+        kerl.append(own, rotation, next);
+        assertEquals(source.kerl(identifier).stream().map(e -> e.event().toKeyEvent_()).toList(),
+                     kerl.kerl(identifier).stream().map(e -> e.event().toKeyEvent_()).toList());
         assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
     }
 
@@ -526,6 +531,48 @@ public class KerlForkTest {
         assertEquals(own + 2, replicas.getKeyState(identifier).getSequenceNumber().intValue());
         again.rotate();
         assertEquals(own + 4, replicas.kerl(identifier).size());
+    }
+
+    /** What was sealed for a delegated identifier stays, whatever someone else has written after it */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void theSealOfADelegationStays(String kind) throws Exception {
+        var keyStore = new MemKeyStore();
+        var kerl = kerl(kind);
+        var owner = new StereotomyImpl(keyStore, kerl, entropy).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        owner.newIdentifier(IdentifierSpecification.newBuilder());
+        var seal = kerl.getKeyEvent(owner.getCoordinates());
+        assertEquals(1, seal.getSequenceNumber().intValue());
+        kerl.append(interaction(identifier, seal.getCoordinates(), seal.hash(DigestAlgorithm.DEFAULT), key,
+                                EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("thief"), 0)));
+
+        assertThrows(InvalidKeyEventException.class, () -> owner.seal(InteractionSpecification.newBuilder()));
+        owner.rotate();
+        assertEquals(2, kerl.getKeyState(identifier).getSequenceNumber().intValue());
+        assertEquals(seal.toKeyEvent_(), kerl.kerl(identifier).get(1).event().toKeyEvent_());
+        owner.newIdentifier(IdentifierSpecification.newBuilder());
+        assertEquals(3, kerl.getKeyState(identifier).getSequenceNumber().intValue());
+    }
+
+    /** An honest log is not sent again with each rotation, as it can be long */
+    @Test
+    public void whatTheLogHasIsNotSentAgain() throws Exception {
+        var batches = new java.util.concurrent.atomic.AtomicInteger();
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
+                batches.incrementAndGet();
+                return super.append(events, attachments);
+            }
+        };
+        var owner = new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier();
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.rotate();
+        assertEquals(0, batches.get());
+        assertEquals(4, kerl.kerl(owner.getIdentifier()).size());
     }
 
     /** An interaction that reached only some replicas is one of the controller's own, and comes with what follows it */
