@@ -198,6 +198,7 @@ public class SqlStateMachine {
     private volatile JdbcConnection             connection;
     // of the session when it was opened
     private volatile SessionLocal.Settings      settings;
+    private volatile boolean sessionIsReset; // since the database was opened or restored
     private final AtomicReference<Current>      currentBlock   = new AtomicReference<>();
     private final AtomicReference<Current>      executingBlock = new AtomicReference<>();
     private final TxnExec                       executor       = new TxnExec();
@@ -490,6 +491,7 @@ public class SqlStateMachine {
                 log.error("Unable to set autocommit to false on: {}", id, e);
             }
             settings = ((SessionLocal) c.getSession()).getSettings();
+            sessionIsReset = false;
             ((SessionLocal) c.getSession()).setServices(new SessionServices() {
                 @Override
                 public <T> T call(String serviceName, Object... parameters) throws ServiceNotFoundException {
@@ -622,6 +624,7 @@ public class SqlStateMachine {
                     statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath()));
                     log.info("Restored from checkpoint: {}", block.height());
                     initializeStatements();
+                    sessionIsReset = false;
                     // the script has the block the checkpoint was made of
                     updateCurrent(block.height(), block.hash, -1, Digest.NONE);
                     commit();
@@ -1277,6 +1280,9 @@ public class SqlStateMachine {
                 log.debug("key already recorded: {} hash: {} on: {}", tx.getExecutionCase(), txnHash, id);
                 refusal = recorded.refusal(tx, content);
             } else {
+                if (!sessionIsReset) {
+                    resetSession(); // the others did, after the transaction before
+                }
                 results = switch (tx.getExecutionCase()) {
                     case IDEMPOTENCY -> acceptIdempotencyConfig(tx.getIdempotency());
                     case SENDERS -> acceptSenderRules(tx.getSenders());
@@ -1421,6 +1427,7 @@ public class SqlStateMachine {
     private void resetSession() {
         try {
             getSession().reset(settings);
+            sessionIsReset = true;
         } catch (DbException e) {
             throw new IllegalStateException("Unable to reset the session on: " + id, e);
         }

@@ -20,12 +20,15 @@ import org.h2.table.TableFilter;
 import org.h2.table.TableView;
 import org.h2.util.HasSQL;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 
 /**
  * The defaults, generated values and checks that a database keeps. One that reads a view was compiled with the view as it
  * was then, and goes on with that when the view is replaced. A database that is opened, or restored from a script,
- * compiles it with the view of now, and finds other values. So these are compiled again when the schema has changed.
+ * compiles it with the view of now, and finds other values. It also plans it for the tables of now. So these are compiled
+ * again for each transaction.
  */
 public final class StoredExpressions {
 
@@ -44,17 +47,19 @@ public final class StoredExpressions {
         }
     }
 
-    static void compile(SessionLocal session) {
+    /** @return what compiles again those that read tables, as long as the schema is the same */
+    static List<Runnable> compile(SessionLocal session) {
+        var compilations = new ArrayList<Runnable>();
         for (var schema : session.getDatabase().getAllSchemasNoMeta()) {
             for (var domain : schema.getAllDomains()) {
-                compile(session, domain);
+                compile(session, domain, compilations);
             }
             for (var table : schema.getAllTablesAndViews(null)) {
                 for (var column : table.getColumns()) {
                     if (!column.isGenerated()) {
-                        compile(session, column);
+                        compile(session, column, compilations);
                     } else if (readsTables(column.getDefaultExpression(), table)) {
-                        attempt(() -> {
+                        attempt(compilations, () -> {
                             var expression = parse(session, column.getDefaultExpression());
                             var before = column.getDefaultExpression();
                             column.setGeneratedExpression(expression);
@@ -69,23 +74,24 @@ public final class StoredExpressions {
                 }
             }
             for (var constraint : schema.getAllConstraints()) {
-                compile(session, constraint);
+                compile(session, constraint, compilations);
             }
         }
+        return compilations;
     }
 
-    private static void compile(SessionLocal session, ColumnTemplate column) {
+    private static void compile(SessionLocal session, ColumnTemplate column, List<Runnable> compilations) {
         if (readsTables(column.getDefaultExpression(), null)) {
-            attempt(() -> column.setDefaultExpression(session, parse(session, column.getDefaultExpression())));
+            attempt(compilations, () -> column.setDefaultExpression(session, parse(session, column.getDefaultExpression())));
         }
         if (readsTables(column.getOnUpdateExpression(), null)) {
-            attempt(() -> column.setOnUpdateExpression(session, parse(session, column.getOnUpdateExpression())));
+            attempt(compilations, () -> column.setOnUpdateExpression(session, parse(session, column.getOnUpdateExpression())));
         }
     }
 
-    private static void compile(SessionLocal session, Constraint constraint) {
+    private static void compile(SessionLocal session, Constraint constraint, List<Runnable> compilations) {
         if (constraint instanceof ConstraintCheck check && readsTables(check.getExpression(), check.getTable())) {
-            attempt(() -> {
+            attempt(compilations, () -> {
                 var filter = new TableFilter(session, check.getTable(), null, false, null, 0, null);
                 var expression = parse(session, check.getExpression());
                 expression.mapColumns(filter, 0, Expression.MAP_INITIAL);
@@ -94,7 +100,7 @@ public final class StoredExpressions {
                 check.setTableFilter(filter);
             });
         } else if (constraint instanceof ConstraintDomain check && readsTables(check.getExpression(), null)) {
-            attempt(() -> check.setExpression(session, new Parser(session).parseDomainConstraintExpression(
+            attempt(compilations, () -> check.setExpression(session, new Parser(session).parseDomainConstraintExpression(
             check.getExpression().getSQL(HasSQL.DEFAULT_SQL_FLAGS))));
         }
     }
@@ -104,12 +110,16 @@ public final class StoredExpressions {
     }
 
     // One that cannot be compiled, as its view is invalid now, stays as it is
-    private static void attempt(Runnable compilation) {
-        try {
-            compilation.run();
-        } catch (DbException e) {
-            // it fails, or not, as it did
-        }
+    private static void attempt(List<Runnable> compilations, Runnable compilation) {
+        Runnable attempt = () -> {
+            try {
+                compilation.run();
+            } catch (DbException e) {
+                // it fails, or not, as it did
+            }
+        };
+        attempt.run();
+        compilations.add(attempt);
     }
 
     private static boolean readsTables(Expression expression, Table own) {

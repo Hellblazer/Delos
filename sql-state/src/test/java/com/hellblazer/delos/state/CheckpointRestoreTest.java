@@ -494,6 +494,64 @@ public class CheckpointRestoreTest {
         assertEquals(picked.getLast(), picked.getFirst());
     }
 
+    private static final List<String> TWO_WAYS = List.of("create table t(id int, k int)", "create table u(k int)",
+                                                          "create index t_k on t(k)", "create index u_k on u(k)",
+                                                          "insert into t values(1, 5000)");
+    private static final List<String> GROWN   = List.of("delete from t",
+                                                          "insert into t select x, 5001 - x from system_range(1, 5000)",
+                                                          "insert into u select 5001 - x from system_range(1, 3)");
+    private static final String       FIRST   = "select t.id from u, t where u.k = t.k fetch first 1 row only";
+
+    /** A restored member plans the query of a default for the tables of now, so the others must too */
+    @Test
+    public void storedExpressionsArePlannedForEachTransaction() throws Exception {
+        var before = new ArrayList<>(TWO_WAYS);
+        before.add("create table d(id int primary key, picked int default (%s))".formatted(FIRST));
+        before.add("create table e(id int primary key, n int, picked int default 0 on update (%s))".formatted(FIRST));
+        before.add("insert into e(id) values (1)");
+        before.addAll(GROWN);
+        checkpointsAreEqual(before, List.of("insert into d(id) values (1)", "update e set n = 1"));
+    }
+
+    /** The statement that a trigger keeps is one too */
+    @Test
+    public void whatATriggerKeepsIsPlannedForEachTransaction() throws Exception {
+        for (var from : List.of(FIRST, "select id from v fetch first 1 row only")) {
+            var before = new ArrayList<>(TWO_WAYS);
+            before.add("create view v as select t.id from u, t where u.k = t.k");
+            before.add("create table picked(id int)");
+            before.add("create table fires(id int primary key)");
+            before.add("create trigger g after insert on fires for each row call '%s'".formatted(
+            (from.equals(FIRST) ? KeepsTables.class : KeepsView.class).getName()));
+            before.add("insert into fires values (1)");
+            before.addAll(GROWN);
+            checkpointsAreEqual(before, List.of("insert into fires values (2)"));
+        }
+    }
+
+    public static class KeepsTables implements org.h2.api.Trigger {
+        private java.sql.PreparedStatement kept;
+
+        String query() {
+            return FIRST;
+        }
+
+        @Override
+        public void fire(java.sql.Connection connection, Object[] oldRow, Object[] newRow) throws SQLException {
+            if (kept == null) {
+                kept = connection.prepareStatement("insert into picked " + query());
+            }
+            kept.execute();
+        }
+    }
+
+    public static class KeepsView extends KeepsTables {
+        @Override
+        String query() {
+            return "select id from v fetch first 1 row only";
+        }
+    }
+
     /**
      * H2 keeps the queries of a WITH clause in a view as hidden views, and leaves them out of a script. It makes them while
      * it reads the statement, so they could stay behind when that is wrong. Nothing of a refused one may
