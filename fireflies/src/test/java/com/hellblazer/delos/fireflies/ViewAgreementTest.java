@@ -917,6 +917,44 @@ public class ViewAgreementTest {
         assertFalse(member.isAccused());
     }
 
+    /** One has heard of newer keys than this member, and a liar names those that the present view has replaced */
+    @Test
+    public void keysThatTheViewHasReplacedAreNotListedAgain() throws Exception {
+        apart = true;
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var one = joinOf(member(), views.getFirst()).getNote();
+        var next = o.getFirst().viewManagement.ballot(List.of(), List.of(new NoteWrapper(one, ALGO).getId())).observers()
+                    .stream().map(Observing::id).toList();
+        var observer = o.stream().filter(v -> next.contains(v.getNode().getId())).findFirst().orElseThrow();
+        var id = observer.getNode().getId();
+        var before = observer.viewManagement.listed(id).seal();
+        o.forEach(v -> v.addJoin(one));
+        rotate(observer, () -> true);
+        o.forEach(v -> learn(v, observer));
+        o.forEach(this::vote);
+        for (int i = 0; i < 4 * View.MAX_UNDECIDED; i++) {
+            pass(o, o);
+            o.forEach(View::finalizeViewChange);
+            o.forEach(View::tick);
+        }
+        assertEquals(9, onlyView(o));
+        var now = observer.viewManagement.listed(id).seal();
+        assertEquals(1, now.sequenceNumber());
+
+        members.get(id).getIdentifier().rotate();
+        var later = EstablishmentSeal.of(members.get(id).getEvent(), ALGO);
+        assertEquals(2, later.sequenceNumber());
+        var here = o.stream().filter(v -> v != observer).findFirst().orElseThrow();
+        var ballot = here.viewManagement.ballot(List.of(), List.of());
+        var votes = new ArrayList<ViewVotes.Said>();
+        for (var seal : List.of(now, later, before)) {
+            votes.add(voteFor(o.get(votes.size()), ballot.observers().stream().map(l -> l.id().equals(id) ? new Observing(id, seal, l.run()) : l).toList()));
+        }
+        var listed = here.viewManagement.agreed(List.of(), List.of(), votes).observers().stream().filter(l -> l.id().equals(id)).findFirst().orElseThrow();
+        assertEquals(1, listed.seal().sequenceNumber(), "keys that the present view has replaced");
+    }
+
     /** All count the same votes, whoever has heard of a rotation */
     @Test
     public void theKeysThatTheViewListsCountUntilTheNextOne() throws Exception {

@@ -1113,7 +1113,7 @@ public class ViewManagement {
     /**
      * The ballot for these changes, that all make who have the same votes. For each observer it has the last keys that
      * more of the voters know than can be faulty, so one of them holds that event, and what is listed is no key that all
-     * know to be replaced.
+     * know to be replaced, nor one that the present view has replaced.
      * A run has to be named by more than can be faulty too, or one liar could list runs that do not exist. If there is no
      * such run, but a majority lists the observer, then the most named one is taken: the observer has given each another
      * one, and all have to come to the same. Else few have voted for a view with this observer, and the member takes the
@@ -1133,8 +1133,11 @@ public class ViewManagement {
                     runs.computeIfAbsent(o.run(), _ -> new HashSet<>()).add(vote.observer);
                 }
             }));
+            final var present = listed(id);
             var last = seals.keySet()
                             .stream()
+                            .filter(seal -> present == null || present.seal() == null
+                            || seal.sequenceNumber() >= present.seal().sequenceNumber())
                             .filter(seal -> seals.entrySet()
                                                  .stream()
                                                  .filter(e -> follows(id, e.getKey(), seal))
