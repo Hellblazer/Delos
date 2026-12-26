@@ -131,6 +131,15 @@ public class LoneMemberTest {
         }
     }
 
+    /** Whoever asks for it: the member would leave its own view */
+    @Test
+    public void aMemberDoesNotShunItself() throws Exception {
+        start(Duration.ofMillis(10));
+        assertFalse(view.shun(members.getFirst().getId()).get(10, TimeUnit.SECONDS));
+        assertTrue(view.getShunnedMembers().isEmpty());
+        assertEquals(1, view.getContext().activeCount());
+    }
+
     /** A view whose router has been closed has nobody to report, itself least of all */
     @Test
     public void aMemberDoesNotAccuseItself() throws Exception {

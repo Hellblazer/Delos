@@ -570,9 +570,7 @@ public class DhtValidationPipeline {
             log.warn("Stale response detected: operation={}, identifier={}, age={}ms, timeout={}ms, member={}",
                      context.operation, context.identifier, responseAge, timeoutMillis, respondingMember.getId());
 
-            byzantineProvider.recordValidationFailure(respondingMember.getId(),
-                                                      "Stale response: age=%dms > timeout=%dms".formatted(
-                                                      responseAge, timeoutMillis));
+            byzantineProvider.recordTimeout(respondingMember.getId());
 
             metrics.incrementValidationFailure(context.operation, "stale_response");
             return false;

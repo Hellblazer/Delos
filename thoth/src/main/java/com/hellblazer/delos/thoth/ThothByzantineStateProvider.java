@@ -16,18 +16,17 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * ByzantineStateProvider implementation for the Thoth DHT layer.
  * <p>
  * Exposes KERI key event validation failures as Byzantine anomaly signals.
- * Tracks four categories of failures:
+ * Each failure counts until it expires. Tracks these categories:
  * <ul>
  *   <li>Validation failures: Invalid signatures, out-of-sequence events, equivocation</li>
  *   <li>Signature failures: Response signature verification failures</li>
@@ -35,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li>Operation timeouts: Members consistently timing out on operations</li>
  *   <li>Connection failures: Connection failures before remote member identification (environmental anomalies)</li>
  * </ul>
+ * The last three also happen to correct members. However many there are, they add up to a score of 0.5 at most.
  * </p>
  * <p>
  * <b>Thread Safety</b>:
@@ -58,99 +58,75 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
 
     private static final Logger log = LoggerFactory.getLogger(ThothByzantineStateProvider.class);
 
-    // Failure thresholds for anomaly score calculation
-    private static final int VALIDATION_FAILURE_WEIGHT = 3;  // High weight - cryptographic failure
-    private static final int SIGNATURE_FAILURE_WEIGHT = 3;   // High weight - response forgery
-    private static final int QUORUM_FAILURE_WEIGHT = 2;      // Medium weight - consensus participation
-    private static final int TIMEOUT_WEIGHT = 1;             // Lower weight - may be network issues
-    private static final int CONNECTION_FAILURE_WEIGHT = 1;  // Lower weight - may be environmental
-    private static final int MAX_FAILURE_SCORE = 10;         // Score at which anomaly = 1.0
+    private static final int MAX_FAILURE_SCORE  = 10; // Score at which anomaly = 1.0
+    /** What can also happen to a correct member adds up to a warning, never to more: it proves nothing */
+    private static final int MAX_UNPROVEN_SCORE = 5;
+    private static final int MAX_KEPT           = 100; // of each kind, for a member
+    private static final int MAX_RECENT_SIGNALS = 5;
 
     // Failure tracking
     private final Map<Identifier, MemberFailures> memberFailures = new ConcurrentHashMap<>();
-    private final Duration failureExpiry;
+    private final Duration                        failureExpiry;
+    private final Clock                           clock;
 
-    /**
-     * Tracking structure for a single member's failures.
-     */
+    private enum Kind {
+        VALIDATION(3, true), SIGNATURE(3, true), QUORUM(2, false), TIMEOUT(1, false), CONNECTION(1, false);
+
+        private final int     weight;
+        private final boolean proven;
+
+        Kind(int weight, boolean proven) {
+            this.weight = weight;
+            this.proven = proven;
+        }
+    }
+
+    private record Failure(long number, Instant at, String signal) {
+    }
+
+    /** The failures of a member, each of which counts until it expires */
     private static class MemberFailures {
-        private static final int MAX_RECENT_SIGNALS = 5;
+        private final Map<Kind, Deque<Failure>> failures = new EnumMap<>(Kind.class);
+        private       long                      number;
 
-        final AtomicInteger validationFailures   = new AtomicInteger();
-        final AtomicInteger signatureFailures    = new AtomicInteger();
-        final AtomicInteger quorumFailures       = new AtomicInteger();
-        final AtomicInteger timeouts             = new AtomicInteger();
-        final AtomicInteger connectionFailures   = new AtomicInteger();
-        // CopyOnWriteArrayList avoids virtual thread pinning that synchronized blocks cause
-        // Not final - reassigned during trimming for optimal performance
-        CopyOnWriteArrayList<String> recentSignals = new CopyOnWriteArrayList<>();
-        volatile Instant lastFailure = Instant.now();
-
-        void recordValidation(String reason) {
-            validationFailures.incrementAndGet();
-            addSignal("VALIDATION_FAILURE:" + reason);
-            lastFailure = Instant.now();
-        }
-
-        void recordSignature(String reason) {
-            signatureFailures.incrementAndGet();
-            addSignal("SIGNATURE_FAILURE:" + reason);
-            lastFailure = Instant.now();
-        }
-
-        void recordQuorum() {
-            quorumFailures.incrementAndGet();
-            addSignal("QUORUM_FAILURE");
-            lastFailure = Instant.now();
-        }
-
-        void recordTimeout() {
-            timeouts.incrementAndGet();
-            addSignal("TIMEOUT");
-            lastFailure = Instant.now();
-        }
-
-        void recordConnectionFailure(String context) {
-            connectionFailures.incrementAndGet();
-            addSignal("CONNECTION_FAILURE:" + context);
-            lastFailure = Instant.now();
-        }
-
-        private void addSignal(String signal) {
-            recentSignals.add(signal);
-            // Trim to keep only recent signals - single copy is more efficient than subList().clear()
-            if (recentSignals.size() > MAX_RECENT_SIGNALS) {
-                // Create new list with last MAX_RECENT_SIGNALS elements
-                // This is faster than subList().clear() which copies twice
-                recentSignals = new CopyOnWriteArrayList<>(
-                    recentSignals.subList(recentSignals.size() - MAX_RECENT_SIGNALS, recentSignals.size())
-                );
+        synchronized void add(Kind kind, Instant at, String signal) {
+            var of = failures.computeIfAbsent(kind, _ -> new ArrayDeque<>());
+            of.addLast(new Failure(number++, at, signal));
+            if (of.size() > MAX_KEPT) {
+                of.removeFirst();
             }
         }
 
-        double calculateScore() {
-            var weightedScore = (validationFailures.get() * VALIDATION_FAILURE_WEIGHT)
-                                + (signatureFailures.get() * SIGNATURE_FAILURE_WEIGHT)
-                                + (quorumFailures.get() * QUORUM_FAILURE_WEIGHT)
-                                + (timeouts.get() * TIMEOUT_WEIGHT)
-                                + (connectionFailures.get() * CONNECTION_FAILURE_WEIGHT);
-            return Math.min(1.0, (double) weightedScore / MAX_FAILURE_SCORE);
+        /** @return whether any are left */
+        synchronized boolean expire(Instant before) {
+            failures.values().forEach(of -> of.removeIf(f -> f.at.isBefore(before)));
+            return failures.values().stream().anyMatch(of -> !of.isEmpty());
         }
 
-        List<String> getSignals() {
-            // CopyOnWriteArrayList snapshot iteration is already thread-safe
-            return List.copyOf(recentSignals);
+        synchronized LayerAnomalyState state(Identifier memberId, Instant now) {
+            var signals = failures.values()
+                                  .stream()
+                                  .flatMap(Collection::stream)
+                                  .sorted(Comparator.comparingLong(Failure::number).reversed())
+                                  .limit(MAX_RECENT_SIGNALS)
+                                  .map(Failure::signal)
+                                  .toList()
+                                  .reversed();
+            var score = score(true) + Math.min(MAX_UNPROVEN_SCORE, score(false));
+            return new LayerAnomalyState(IntelligenceConfig.LAYER_THOTH,
+                                         Math.min(1.0, (double) score / MAX_FAILURE_SCORE), now, List.copyOf(signals),
+                                         "Member %s failures: validation=%d, signature=%d, quorum=%d, timeout=%d, connection=%d".formatted(
+                                         memberId, count(Kind.VALIDATION), count(Kind.SIGNATURE), count(Kind.QUORUM),
+                                         count(Kind.TIMEOUT), count(Kind.CONNECTION)));
         }
 
-        boolean hasFailures() {
-            return validationFailures.get() > 0 || signatureFailures.get() > 0 || quorumFailures.get() > 0
-                || timeouts.get() > 0 || connectionFailures.get() > 0;
+        private int count(Kind kind) {
+            var of = failures.get(kind);
+            return of == null ? 0 : of.size();
         }
 
-        String getSummary() {
-            return "validation=%d, signature=%d, quorum=%d, timeout=%d, connection=%d".formatted(
-                validationFailures.get(), signatureFailures.get(), quorumFailures.get(), timeouts.get(),
-                connectionFailures.get());
+        private int score(boolean proven) {
+            return Arrays.stream(Kind.values()).filter(k -> k.proven == proven).mapToInt(k -> k.weight * count(k)).sum();
         }
     }
 
@@ -164,10 +140,15 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
     /**
      * Create a provider with custom failure expiry.
      *
-     * @param failureExpiry Duration after which failures expire
+     * @param failureExpiry Duration after which a failure no longer counts
      */
     public ThothByzantineStateProvider(Duration failureExpiry) {
+        this(failureExpiry, Clock.systemUTC());
+    }
+
+    ThothByzantineStateProvider(Duration failureExpiry, Clock clock) {
         this.failureExpiry = Objects.requireNonNull(failureExpiry, "failureExpiry cannot be null");
+        this.clock = clock;
         log.debug("Created ThothByzantineStateProvider with expiry: {}", failureExpiry);
     }
 
@@ -178,57 +159,24 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
 
     @Override
     public Map<Identifier, LayerAnomalyState> getMemberAnomalyStates() {
-        var now = Instant.now();
         var result = new HashMap<Identifier, LayerAnomalyState>();
-
-        // Clean expired entries and collect current anomalies
-        var iterator = memberFailures.entrySet().iterator();
-        while (iterator.hasNext()) {
-            var entry = iterator.next();
-            var failures = entry.getValue();
-
-            // Check expiry
-            if (Duration.between(failures.lastFailure, now).compareTo(failureExpiry) > 0) {
-                iterator.remove();
-                continue;
-            }
-
-            // Only include members with failures
-            if (failures.hasFailures()) {
-                result.put(entry.getKey(), createState(entry.getKey(), failures, now));
-            }
+        for (var memberId : memberFailures.keySet()) {
+            getMemberState(memberId).ifPresent(state -> result.put(memberId, state));
         }
-
         log.trace("getMemberAnomalyStates returning {} entries", result.size());
         return Collections.unmodifiableMap(result);
     }
 
     @Override
     public Optional<LayerAnomalyState> getMemberState(Identifier memberId) {
-        var failures = memberFailures.get(memberId);
-        if (failures == null || !failures.hasFailures()) {
-            return Optional.empty();
-        }
-
-        // Check expiry
-        var now = Instant.now();
-        if (Duration.between(failures.lastFailure, now).compareTo(failureExpiry) > 0) {
-            memberFailures.remove(memberId);
-            return Optional.empty();
-        }
-
-        return Optional.of(createState(memberId, failures, now));
+        var now = clock.instant();
+        return Optional.ofNullable(unexpired(memberId, now)).map(failures -> failures.state(memberId, now));
     }
 
     @Override
     public int getTrackedMemberCount() {
-        // Count only members with non-expired failures
-        var now = Instant.now();
-        return (int) memberFailures.entrySet().stream()
-                                   .filter(e -> e.getValue().hasFailures())
-                                   .filter(e -> Duration.between(e.getValue().lastFailure, now)
-                                                       .compareTo(failureExpiry) <= 0)
-                                   .count();
+        var now = clock.instant();
+        return (int) memberFailures.keySet().stream().filter(memberId -> unexpired(memberId, now) != null).count();
     }
 
     @Override
@@ -250,8 +198,7 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
      * @param reason   Description of the validation failure
      */
     public void recordValidationFailure(Identifier memberId, String reason) {
-        var failures = memberFailures.computeIfAbsent(memberId, k -> new MemberFailures());
-        failures.recordValidation(reason);
+        record(memberId, Kind.VALIDATION, "VALIDATION_FAILURE:" + reason);
         log.debug("Recorded validation failure for {}: {}", memberId, reason);
     }
 
@@ -264,8 +211,7 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
      * @param memberId Identifier of the member that failed quorum
      */
     public void recordQuorumFailure(Identifier memberId) {
-        var failures = memberFailures.computeIfAbsent(memberId, k -> new MemberFailures());
-        failures.recordQuorum();
+        record(memberId, Kind.QUORUM, "QUORUM_FAILURE");
         log.debug("Recorded quorum failure for {}", memberId);
     }
 
@@ -278,8 +224,7 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
      * @param memberId Identifier of the member that timed out
      */
     public void recordTimeout(Identifier memberId) {
-        var failures = memberFailures.computeIfAbsent(memberId, k -> new MemberFailures());
-        failures.recordTimeout();
+        record(memberId, Kind.TIMEOUT, "TIMEOUT");
         log.debug("Recorded timeout for {}", memberId);
     }
 
@@ -314,8 +259,7 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
      * @param reason   Description of the signature failure
      */
     public void recordSignatureFailure(Identifier memberId, String reason) {
-        var failures = memberFailures.computeIfAbsent(memberId, k -> new MemberFailures());
-        failures.recordSignature(reason);
+        record(memberId, Kind.SIGNATURE, "SIGNATURE_FAILURE:" + reason);
         log.debug("Recorded signature failure for {}: {}", memberId, reason);
     }
 
@@ -337,8 +281,7 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
      * @param context  Description of the operation context (e.g., "Connection failure during getKERL for identifier XYZ")
      */
     public void recordConnectionFailure(Identifier memberId, String context) {
-        var failures = memberFailures.computeIfAbsent(memberId, k -> new MemberFailures());
-        failures.recordConnectionFailure(context);
+        record(memberId, Kind.CONNECTION, "CONNECTION_FAILURE:" + context);
         log.debug("Recorded connection failure for {}: {}", memberId, context);
     }
 
@@ -351,13 +294,17 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
 
     // ========== Private Methods ==========
 
-    private LayerAnomalyState createState(Identifier memberId, MemberFailures failures, Instant timestamp) {
-        return new LayerAnomalyState(
-            IntelligenceConfig.LAYER_THOTH,
-            failures.calculateScore(),
-            timestamp,
-            failures.getSignals(),
-            "Member %s failures: %s".formatted(memberId, failures.getSummary())
-        );
+    private void record(Identifier memberId, Kind kind, String signal) {
+        memberFailures.compute(memberId, (_, held) -> {
+            var failures = held == null ? new MemberFailures() : held;
+            failures.add(kind, clock.instant(), signal);
+            return failures;
+        });
+    }
+
+    /** @return those that still count, or null if there are none, and then the member is forgotten */
+    private MemberFailures unexpired(Identifier memberId, Instant now) {
+        return memberFailures.computeIfPresent(memberId, (_, failures) -> failures.expire(now.minus(failureExpiry))
+                                                                          ? failures : null);
     }
 }

@@ -312,7 +312,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 var evtIdentifier = digestOf(evt, digestAlgorithm());
                 var reason = "STRUCTURAL_VALIDATION_FAILURE: KERL event has invalid structure";
                 log.warn("Pre-quorum structural validation failed: {} for event: {}", reason, evtIdentifier);
-                byzantineProvider.recordValidationFailure(evtIdentifier != null ? evtIdentifier : identifier, reason);
+                // The caller has made it, or passes it on. That says nothing about the member it names
                 dhtMetrics.incrementValidationFailure("appendKERL", "structural");
                 // Advisory-only: Continue with append despite structural failure
             }
@@ -385,7 +385,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         if (!events.stream().allMatch(DhtValidationPipeline::validateEventStructure)) {
             var reason = "STRUCTURAL_VALIDATION_FAILURE: Event has invalid structure (missing identifier, signatures, or type)";
             log.warn("Pre-quorum structural validation failed: {} for identifier: {}", reason, identifier);
-            byzantineProvider.recordValidationFailure(identifier, reason);
+            // The caller has made it, or passes it on. That says nothing about the member it names
             dhtMetrics.incrementValidationFailure("appendEvent", "structural");
             // Advisory-only: Continue with append despite structural failure
         }
@@ -1322,7 +1322,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                     }
                 }
 
-                schedulePostQuorumValidation(element, gathered, operation);
+                schedulePostQuorumValidation(element, operation);
                 return;
             }
         } else {
@@ -1440,7 +1440,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             if (majority) {
                 var element = max.getElement();
                 result.complete(element);
-                schedulePostQuorumValidation(element, gathered, action);
+                schedulePostQuorumValidation(element, action);
                 log.debug("Majority: {} achieved: {}: {} tally: {} on: {}", max.getCount(), action, identifier,
                           tally.get(), member.getId());
                 return false;
@@ -1487,22 +1487,23 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private <T> void schedulePostQuorumValidation(T element, QuorumResponseTracker<T> gathered, String action) {
+    /**
+     * Check what a quorum has answered against what this member holds. More members than can be faulty have said the same,
+     * so if it does not hold here, it is this member that is behind or cannot read its store. Nobody is charged for it.
+     */
+    private <T> void schedulePostQuorumValidation(T element, String action) {
         Runnable validation = null;
         if (element instanceof KeyState_ keyState) {
-            var providers = ((QuorumResponseTracker<KeyState_>) gathered).providersOf(keyState);
             validation = () -> {
-                var result = validationPipeline.validateKeyState(keyState, providers);
+                var result = validationPipeline.validateKeyState(keyState, Set.of());
                 if (!result.valid()) {
                     validationPipeline.reportFailure(result);
                     log.warn("Advisory: KeyState validation failed but accepted response: {}", action);
                 }
             };
         } else if (element instanceof KeyStates keyStates) {
-            var providers = ((QuorumResponseTracker<KeyStates>) gathered).providersOf(keyStates);
             validation = () -> {
-                var result = validationPipeline.validateKeyStates(keyStates, providers);
+                var result = validationPipeline.validateKeyStates(keyStates, Set.of());
                 if (!result.valid()) {
                     validationPipeline.reportFailure(result);
                     log.warn("Advisory: KeyStates validation failed but accepted response: {}", action);

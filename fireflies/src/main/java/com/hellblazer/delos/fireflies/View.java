@@ -921,9 +921,14 @@ public class View {
      * </p>
      *
      * @param memberId The Digest ID of the member to shun
-     * @return CompletableFuture completing with true if member was shunned, false if already shunned or not found
+     * @return CompletableFuture completing with true if member was shunned, false if already shunned, not found or this
+     * member itself
      */
     public CompletableFuture<Boolean> shun(Digest memberId) {
+        if (node.getId().equals(memberId)) {
+            log.warn("Not shunning itself on: {}", node.getId());
+            return CompletableFuture.completedFuture(false);
+        }
         return CompletableFuture.supplyAsync(() -> stable(() -> {
             if (shunned.contains(memberId)) {
                 log.debug("Member already shunned: {} on: {}", memberId, node.getId());
