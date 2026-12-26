@@ -67,6 +67,8 @@ public class ViewAssembly {
     protected final      Transitions                   transitions;
     private final        Digest                        nextViewId;
     private final        Map<Digest, Views>            viewProposals = new ConcurrentHashMap<>();
+    /* By member of this committee, the last views it has proposed in any attempt, also if they came after the vote */
+    private final        Map<Digest, Views>            latest        = new HashMap<>();
     private final        Map<Digest, SignedViewMember> proposals     = new ConcurrentHashMap<>();
     private final        Consumer<Assemblies>          publisher;
     private final        Map<Digest, Join>             slate         = new HashMap<>();
@@ -160,14 +162,14 @@ public class ViewAssembly {
         }
         log.debug("Assembling views: {} on: {}", views.size(), params().member().getId());
 
-        if (!isElecting()) {
-            log.trace("Already voted, ignoring views: {} on: {}", views.size(), params().member().getId());
-            return;
-        }
         views.forEach(svs -> view.wellFormed("views", () -> {
             proposed(svs);
             return svs;
         }));
+        if (!isElecting()) {
+            log.trace("Already voted, views are for the next vote: {} on: {}", views.size(), params().member().getId());
+            return;
+        }
         if (viewProposals.size() >= majority()) {
             if (selected == null) {
                 transitions.proposed();
@@ -180,22 +182,26 @@ public class ViewAssembly {
     }
 
     private void proposed(SignedViews svs) {
-        if (svs.getViews().getAttempt() != attempt) {
-            log.trace("Views of: {} for attempt: {} in: {} on: {}", Digest.from(svs.getViews().getMember()),
-                      svs.getViews().getAttempt(), attempt, params().member().getId());
-        } else if (view.validate(svs)) {
-            // read here, where a malformed one does no harm, and not first when the vote is counted
-            svs.getViews().getViewsList().forEach(v -> v.getCommitteeList().forEach(Digest::from));
-            log.debug("Adding views: {} from: {} on: {}",
-                      svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
-                      Digest.from(svs.getViews().getMember()), params().member().getId());
-            viewProposals.merge(Digest.from(svs.getViews().getMember()), svs.getViews(),
-                                (held, v) -> v.getNumber() > held.getNumber() ? v : held);
-        } else {
+        var views = svs.getViews();
+        var from = Digest.from(views.getMember());
+        if (!view.validate(svs)) {
             log.warn("Invalid views: {} from: {} on: {}",
-                     svs.getViews().getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(),
-                     Digest.from(svs.getViews().getMember()), params().member().getId());
+                     views.getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(), from,
+                     params().member().getId());
+            return;
         }
+        // read here, where a malformed one does no harm, and not first when the vote is counted
+        views.getViewsList().forEach(v -> v.getCommitteeList().forEach(Digest::from));
+        latest.merge(from, views, (held, v) -> v.getNumber() > held.getNumber() ? v : held);
+        if (!isElecting() || views.getAttempt() != attempt) {
+            log.trace("Views of: {} for attempt: {} in: {} on: {}", from, views.getAttempt(), attempt,
+                      params().member().getId());
+            return;
+        }
+        log.debug("Adding views: {} from: {} on: {}",
+                  views.getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(), from,
+                  params().member().getId());
+        viewProposals.merge(from, views, (held, v) -> v.getNumber() > held.getNumber() ? v : held);
     }
 
     boolean complete() {
@@ -482,9 +488,17 @@ public class ViewAssembly {
                      .forEach(v -> candidates.addAll(
                      v.getViewsList().stream().filter(ViewAssembly::isCommittee).collect(Collectors.toSet())));
         var majority = majority();
+        // A member whose proposal was late for this vote may have shown before that it knows a view. The committee, which
+        // is another in each attempt, is then as more members propose it now than can be faulty
+        Multiset<Digest> knows = HashMultiset.create();
+        latest.values()
+              .forEach(v -> knows.addAll(
+              v.getViewsList().stream().map(w -> Digest.from(w.getDiadem())).collect(Collectors.toSet())));
+        var faulty = (view.roster().size() - 1) / 3;
         var majorities = candidates.entrySet()
                                    .stream()
-                                   .filter(e -> e.getCount() >= majority)
+                                   .filter(e -> e.getCount() >= majority || e.getCount() > faulty && knows.count(
+                                   Digest.from(e.getElement().getDiadem())) >= majority)
                                    .map(Multiset.Entry::getElement)
                                    .sorted(ORDER)
                                    .toList();

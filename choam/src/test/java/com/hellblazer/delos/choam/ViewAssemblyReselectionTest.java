@@ -177,6 +177,40 @@ public class ViewAssemblyReselectionTest {
         has.forEach(id -> assertTrue(one.getSlate().get(id).getMember().getVm().hasConsensusKey()));
     }
 
+    /**
+     * Two of the four members of the older view are gone, so it cannot have a committee. One member leaves the newer view
+     * out of what it proposes, and the proposals of another are ordered after each vote. All but the first know the newer
+     * view.
+     */
+    @Test
+    public void anOlderViewIsGivenUpThoughAMemberIsLateForEveryVote() {
+        var older = DigestAlgorithm.DEFAULT.getOrigin().prefix("older view");
+        var four = new ArrayList<Member>(List.copyOf(members.values()).subList(8, 12));
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(older, new StaticContext<>(
+        DigestAlgorithm.DEFAULT.getOrigin(), four, (short) 4, 3, Context.DEFAULT_EPSILON, 0.2, 4)).add(diadem, group()));
+        var one = new Assembly(committee.get(0));
+        var other = new Assembly(committee.get(1));
+        for (var i = 0; i < 6 && (one.chosen.isEmpty() || !one.chosen.getLast().diadem().equals(diadem)); i++) {
+            var views = one.proposal();
+            assertEquals(i, views.getAttempt());
+            assertEquals(2, views.getViewsCount());
+            var without = views.toBuilder().clearViews().addViews(views.getViews(0)).build();
+            propose(views, committee.subList(0, 2), one, other);
+            propose(without, committee.subList(2, 3), one, other);
+            epochs(2, one, other);
+            assertFalse(one.chosen.isEmpty());
+            propose(views, committee.subList(3, 4), one, other);
+            if (one.chosen.getLast().diadem().equals(older)) {
+                one.chosen.getLast().assembly().stream().sorted().limit(2).forEach(id -> join(id, one, other));
+                for (var e = 0; e < 100 && one.proposal().getAttempt() == i; e++) {
+                    epochs(1, one, other);
+                }
+            }
+        }
+        assertEquals(diadem, one.chosen.getLast().diadem());
+        assertEquals(one.chosen, other.chosen);
+    }
+
     /** Members which are only slow get more time with every choice */
     @Test
     public void waitsLongerEachTime() {
@@ -213,9 +247,13 @@ public class ViewAssemblyReselectionTest {
     }
 
     private void everyMemberProposes(Views views, Assembly... assemblies) {
+        propose(views, committee, assemblies);
+    }
+
+    private void propose(Views views, List<SigningMember> by, Assembly... assemblies) {
         number++;
         var all = Assemblies.newBuilder();
-        for (var m : committee) {
+        for (var m : by) {
             var proposal = views.toBuilder().setMember(m.getId().toDigeste()).setNumber(1_000 + number).build();
             all.addViews(SignedViews.newBuilder()
                                     .setViews(proposal)
