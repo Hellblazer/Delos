@@ -826,7 +826,7 @@ public class View {
     }
 
     boolean hasMajorityObservations(boolean bootstrap) {
-        // Votes of a later attempt are only here with a majority of the first
+        // A vote of a later attempt is only taken after enough of the one before, so the first are those to count
         return bootstrap && context.size() == 1 || votesOf(0).size() >= context.majority();
     }
 
