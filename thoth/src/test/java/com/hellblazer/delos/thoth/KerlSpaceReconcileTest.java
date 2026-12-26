@@ -420,7 +420,7 @@ public class KerlSpaceReconcileTest {
         assertTrue(silent(source, replica));
     }
 
-    /** Whoever fills up an event does not keep a partner that has the event from its good validations */
+    /** Up to {@link KerlSpace#MAX_PARTS}, whoever fills up an event does not keep a partner from its good validations */
     @Test
     public void aValidationAmongManyInventedOnesArrives() throws Exception {
         var source = node();
