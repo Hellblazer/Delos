@@ -138,9 +138,8 @@ the method again is a new write.
 The overloads that take an `IdempotencyKey` (`(x, key)` and `(x, retries, key)` on `ShardedOracle`;
 `append(event, key)`, `append(attachments, key)` and `append(events, attachments, key)` on `ShardedKERL`) also protect
 the caller's own repeats, from another process too, for as long as the key is remembered. A repeat answers as the first
-application did: the height it was applied at, or, for adding and deleting an assertion, the time it wrote, although the
-repeat reads the clock again. The clock given to `ShardedOracle` must count block heights, as `Domain`'s does, since the
-other writes return the height that applied them.
+application did: with the height it was applied at, which is also the time that write recorded. The clock given to
+`ShardedOracle` must be the height of the last block executed here, as `Domain`'s is.
 
 ### Enabling, and the upgrade condition
 

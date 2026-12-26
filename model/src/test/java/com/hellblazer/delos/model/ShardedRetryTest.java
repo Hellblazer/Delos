@@ -16,6 +16,7 @@ import com.hellblazer.delos.choam.proto.SubmitResult.Result;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.SubmittedTransaction;
 import com.hellblazer.delos.context.DynamicContextImpl;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.delphinius.Oracle;
 import com.hellblazer.delos.delphinius.Oracle.Assertion;
@@ -60,7 +61,6 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -78,7 +78,6 @@ public class ShardedRetryTest {
     @TempDir
     Path directory;
 
-    private final AtomicLong               clock = new AtomicLong();
     private       ScheduledExecutorService scheduler;
     private       ExecutorService          callers;
     private       HeldChain                chain;
@@ -91,7 +90,7 @@ public class ShardedRetryTest {
         callers = Executors.newVirtualThreadPerTaskExecutor();
         chain = new HeldChain();
         oracle = new ShardedOracle(chain.dataSource(), chain.mutator, TIMEOUT,
-                                   () -> ULong.valueOf(clock.incrementAndGet()));
+                                   () -> chain.machine.getCurrentBlock().height());
         var ns = Oracle.namespace("my-org");
         grant = ns.subject("Users", ns.relation("member"))
                   .assertion(ns.object("123", ns.relation("View")));
@@ -181,31 +180,75 @@ public class ShardedRetryTest {
     }
 
     @Test
+    public void aGrantHoldsFromTheBlockThatAppliesItUntilTheOneThatAppliesItsDeletion() throws Exception {
+        chain.newBlock(5);
+        chain.holding = true;
+        var added = oracle.add(grant);
+        var add = chain.next();
+        chain.newBlock(8);
+        assertFalse(oracle.check(grant, ULong.valueOf(5)));
+        chain.newBlock(9);
+        assertFalse(oracle.check(grant, ULong.valueOf(8)));
+        chain.execute(add);
+        assertEquals(ULong.valueOf(9), added.get(10, TimeUnit.SECONDS).ts());
+        var deleted = oracle.delete(grant);
+        var delete = chain.next();
+        chain.newBlock(14);
+        assertTrue(oracle.check(grant, ULong.valueOf(9)));
+        chain.newBlock(15);
+        assertTrue(oracle.check(grant, ULong.valueOf(14)));
+        chain.execute(delete);
+        assertEquals(ULong.valueOf(15), deleted.get(10, TimeUnit.SECONDS));
+        chain.endBlock();
+
+        assertFalse(oracle.check(grant, ULong.valueOf(5)), "the answer given before the grant was applied");
+        assertFalse(oracle.check(grant, ULong.valueOf(8)), "the answer given before the grant was applied");
+        assertTrue(oracle.check(grant, ULong.valueOf(9)));
+        assertTrue(oracle.check(grant, ULong.valueOf(14)), "the answer given before the deletion was applied");
+        assertFalse(oracle.check(grant, ULong.valueOf(15)));
+    }
+
+    @Test
+    public void aCheckForTheTimeOfAnOwnWriteWaitsForItsBlock() throws Exception {
+        chain.newBlock(7);
+        var written = oracle.add(grant).get(10, TimeUnit.SECONDS).ts();
+        var checked = callers.submit(() -> oracle.check(grant, written));
+        assertThrows(TimeoutException.class, () -> checked.get(300, TimeUnit.MILLISECONDS), "its block has not ended");
+        assertThrows(FutureCheckRefusedException.class, () -> oracle.check(grant, ULong.valueOf(8)));
+
+        chain.endBlock();
+        assertTrue(checked.get(10, TimeUnit.SECONDS));
+    }
+
+    @Test
     public void aCheckForATimeBeforeAMappingChangedIsRefused() throws Exception {
         var ns = Oracle.namespace("my-org");
         var user = ns.subject("alice", ns.relation("member"));
         var users = grant.subject();
         var throughMapping = user.assertion(grant.object());
-        clock.set(10);
+        chain.newBlock(10);
         oracle.add(grant).get(10, TimeUnit.SECONDS);
-        clock.set(20);
+        chain.newBlock(20);
         oracle.map(user, users).get(10, TimeUnit.SECONDS);
-        clock.set(30);
+        chain.newBlock(30);
+        chain.endBlock();
 
         assertThrows(FutureCheckRefusedException.class, () -> oracle.check(grant, ULong.valueOf(31)));
         assertThrows(PastCheckRefusedException.class, () -> oracle.check(throughMapping, ULong.valueOf(15)));
         assertTrue(oracle.check(throughMapping, ULong.valueOf(25)));
         assertTrue(oracle.check(grant, ULong.valueOf(15)), "a grant of its own needs no history");
 
-        clock.set(40);
+        chain.newBlock(40);
         oracle.remove(user, users).get(10, TimeUnit.SECONDS);
-        clock.set(50);
+        chain.newBlock(50);
+        chain.endBlock();
         assertThrows(PastCheckRefusedException.class, () -> oracle.check(throughMapping, ULong.valueOf(35)));
         assertFalse(oracle.check(throughMapping, ULong.valueOf(45)));
 
-        clock.set(60);
+        chain.newBlock(60);
         oracle.delete(users).get(10, TimeUnit.SECONDS);
-        clock.set(70);
+        chain.newBlock(70);
+        chain.endBlock();
         // the grant went with its subject
         assertThrows(PastCheckRefusedException.class, () -> oracle.check(grant, ULong.valueOf(55)));
         assertFalse(oracle.check(grant, ULong.valueOf(65)));
@@ -475,6 +518,7 @@ public class ShardedRetryTest {
         private final BlockingQueue<SubmittedTransaction> held   = new LinkedBlockingQueue<>();
         private volatile boolean                          holding;
         private final AtomicInteger                       submissions = new AtomicInteger();
+        private       long                                height; // of the block that is executing, 0 if none is
         private       int                                 index;
         private       long                                view   = 1;
 
@@ -488,7 +532,7 @@ public class ShardedRetryTest {
                                                                                                         Mutator.idempotencyConfig(
                                                                                                         0))
                                                                                                         .build())));
-            machine.getExecutor().beginBlock(ULong.valueOf(1), origin.prefix(1));
+            newBlock(1);
 
             var entropy = SecureRandom.getInstance("SHA1PRNG");
             entropy.setSeed(new byte[] { 6, 6, 6 });
@@ -579,11 +623,23 @@ public class ShardedRetryTest {
             return stx;
         }
 
+        private synchronized void endBlock() {
+            machine.getExecutor().endBlock(ULong.valueOf(height), hashOf(height));
+            height = 0;
+        }
+
+        private Digest hashOf(long height) {
+            return DigestAlgorithm.DEFAULT.getOrigin().prefix(height);
+        }
+
         // Later submissions execute in the block of this height
-        private synchronized void newBlock(long height) {
+        private synchronized void newBlock(long next) {
+            if (height != 0) {
+                endBlock();
+            }
+            height = next;
             index = 0;
-            machine.getExecutor()
-                   .beginBlock(ULong.valueOf(height), DigestAlgorithm.DEFAULT.getOrigin().prefix(height));
+            machine.getExecutor().beginBlock(ULong.valueOf(height), hashOf(height));
         }
 
         private void viewChange() {
