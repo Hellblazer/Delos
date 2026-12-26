@@ -18,6 +18,8 @@ import com.hellblazer.delos.fireflies.proto.*;
 import com.hellblazer.delos.fireflies.proto.Update.Builder;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Utils;
@@ -38,6 +40,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Management of the view state logic
@@ -66,6 +69,9 @@ public class ViewManagement {
     ) { }
 
     /** One that waits here for the next view, to be told of it or that it has to ask again */
+    /** Of all key logs in one gateway, in bytes. A message has to stay below 4 MB */
+    private static final int MAX_KEYS_SIZE = 2 * 1024 * 1024;
+
     private interface PendingJoin {
         void joined(HexBloom installed, Collection<SignedNote> seeds);
 
@@ -146,12 +152,21 @@ public class ViewManagement {
         view.hasten(delayOf(JOIN_QUIESCENCE_ROUNDS));
     }
 
-    boolean addJoin(Digest id, NoteWrapper note) {
-        var added = joins.put(id, note) == null;
-        if (added) {
+    /**
+     * Keep the latest note of a joiner, so that all come to the same one
+     *
+     * @return true if this one is kept
+     */
+    boolean addJoin(NoteWrapper note) {
+        var before = new AtomicReference<NoteWrapper>();
+        var kept = joins.merge(note.getId(), note, (held, next) -> {
+            before.set(held);
+            return view.follows(next, held) ? next : held;
+        });
+        if (before.get() == null) {
             joinArrived();
         }
-        return added;
+        return kept == note;
     }
 
     void bootstrap(NoteWrapper nw, final Duration dur) {
@@ -257,6 +272,7 @@ public class ViewManagement {
             log.debug("Ignored enjoin of view: {} from: {} invalid identifier on: {}", joinView, from, node.getId());
             throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid identifier"));
         }
+        view.meet(note, join.getKeys());
         if (!view.verify(note)) {
             log.debug("Ignored enjoin of view: {} from: {} invalid signature on: {}", joinView, from, node.getId());
             throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid signature"));
@@ -288,10 +304,7 @@ public class ViewManagement {
                           node.getId());
                 throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid mask"));
             }
-            var previousNote = joins.putIfAbsent(note.getId(), note);
-            if (previousNote == null) {
-                joinArrived();
-            }
+            addJoin(note);
             log.debug("Member pending enjoin: {} via: {} view: {} context: {} on: {}", from, observer, currentView(),
                       context.getId(), node.getId());
         });
@@ -329,7 +342,7 @@ public class ViewManagement {
     BloomFilter<Digest> getJoinsBff(long seed, double p) {
         BloomFilter<Digest> bff = new BloomFilter.DigestBloomFilter(seed, Math.max(params.minimumBiffCardinality(),
                                                                                    joins.size() * 2), p);
-        joins.keySet().forEach(bff::add);
+        joins.values().forEach(note -> bff.add(note.getHash()));
         return bff;
     }
 
@@ -536,6 +549,7 @@ public class ViewManagement {
                 log.error("Exception in pending join on: {}", node.getId(), t);
             }
         });
+        view.keep(result.joining());
         result.refused().forEach(r -> refuse(r, new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
         "View: %s is now: %s".formatted(result.previousView(), result.currentView())))));
 
@@ -643,6 +657,12 @@ public class ViewManagement {
             return;
         }
 
+        try {
+            view.meet(note, join.getKeys());
+        } catch (StatusRuntimeException e) {
+            responseObserver.onError(e);
+            return;
+        }
         if (!view.verify(note)) {
             log.warn("ViewManagement.join() INVALID SIGNATURE - rejecting from: {} on: {}", from, node.getId());
             responseObserver.onError(
@@ -772,10 +792,7 @@ public class ViewManagement {
                 refuse(pending, new StatusRuntimeException(Status.UNAVAILABLE.withDescription("The view is stopped")));
                 return;
             }
-            var existingNote = joins.put(note.getId(), note);
-            if (existingNote == null) {
-                joinArrived();
-            }
+            addJoin(note);
             log.info("ViewManagement.join() member pending, broadcasting enjoin from: {} on: {}", from, node.getId());
 
             // Broadcast enjoin to all observers with majority acknowledgment
@@ -880,15 +897,18 @@ public class ViewManagement {
                         //                        populate(new ArrayList<>(context.activeMembers()));
                     }
                 });
+                view.keep(Stream.concat(bound.successors().stream(), bound.initialSeedSet().stream())
+                                .map(NoteWrapper::getIdentifier)
+                                .collect(Collectors.toSet()));
             }, log));
         };
     }
 
     void joinUpdatesFor(BloomFilter<Digest> joinBff, Builder builder) {
-        joins.entrySet()
+        joins.values()
              .stream()
-             .filter(e -> !joinBff.contains(e.getKey()))
-             .forEach(e -> builder.addJoins(e.getValue().getWrapped()));
+             .filter(note -> !joinBff.contains(note.getHash()))
+             .forEach(note -> builder.addJoins(note.getWrapped()));
     }
 
     /** @return the ids of those that asked to join the current view */
@@ -979,8 +999,8 @@ public class ViewManagement {
         // Add all updates that this view has that aren't reflected in the inbound bff
         joins.entrySet()
              .stream()
-             .filter(m -> !bff.contains(m.getKey()))
              .map(Map.Entry::getValue)
+             .filter(note -> !bff.contains(note.getHash()))
              .forEach(n -> builder.addUpdates(n.getWrapped()));
         return builder;
     }
@@ -1213,6 +1233,7 @@ public class ViewManagement {
                  installedDiadem.compactWrapped(), currentView(), diadem.get().compactWrapped(), from, node.getId());
         var gateway = Gateway.newBuilder()
                              .addAllInitialSeedSet(initialSeeds)
+                             .addAllKeys(keysOf(successors, initialSeeds))
                              .setTrust(BootstrapTrust.newBuilder()
                                                      .addAllSuccessors(successors)
                                                      .setDiadem(installedDiadem.toHexBloome()))
@@ -1233,6 +1254,14 @@ public class ViewManagement {
             metrics.recordOutboundGatewaySize(serializedSize);
             metrics.recordInboundJoinDuration(System.nanoTime() - startNanos);
         }
+    }
+
+    /** The logs of the successors come first, as the joining member can do without the others */
+    private List<KERL_> keysOf(Collection<SignedNote> successors, Collection<SignedNote> seeds) {
+        return view.keysOf(Stream.concat(successors.stream(), seeds.stream())
+                                 .map(sn -> Identifier.from(sn.getNote().getIdentifier()))
+                                 .distinct()
+                                 .toList(), MAX_KEYS_SIZE);
     }
 
     /** @return whether so many of the observers are shunned that the rest cannot agree on a view */

@@ -13,6 +13,7 @@ import com.hellblazer.delos.archipelago.Link;
 import com.hellblazer.delos.fireflies.View.Node;
 import com.hellblazer.delos.fireflies.proto.*;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -45,6 +46,15 @@ public interface Fireflies extends Link {
             }
 
             @Override
+            public KERL_ keyEvents(KeyEventsAfter request) {
+                return KERL_.getDefaultInstance();
+            }
+
+            @Override
+            public void rotated(Rotated notice) {
+            }
+
+            @Override
             public ListenableFuture<Empty> ping(Ping ping, Duration timeout) {
                 var fs = SettableFuture.<Empty>create();
                 fs.set(Empty.getDefaultInstance());
@@ -60,6 +70,10 @@ public interface Fireflies extends Link {
     Void enjoin(Join join);
 
     Gossip gossip(SayWhat sw);
+
+    KERL_ keyEvents(KeyEventsAfter request);
+
+    void rotated(Rotated notice);
 
     ListenableFuture<Empty> ping(Ping ping, Duration timeout);
 

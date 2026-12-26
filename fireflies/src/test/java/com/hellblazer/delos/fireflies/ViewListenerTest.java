@@ -813,7 +813,7 @@ public class ViewListenerTest {
         var note = joiner.getNode().getNote();
         var installed = new AtomicReference<ViewManagement.InstallResult>();
         view.viewChange(() -> {
-            view.viewManagement.addJoin(joiner.getNodeId(), note);
+            view.viewManagement.addJoin(note);
             installed.set(view.viewManagement.installCore(
             new ViewManagement.Ballot(view.currentView(), List.of(), List.of(joiner.getNodeId()),
                                       DigestAlgorithm.DEFAULT)));

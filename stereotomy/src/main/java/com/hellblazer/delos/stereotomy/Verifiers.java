@@ -6,11 +6,13 @@
  */
 package com.hellblazer.delos.stereotomy;
 
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.stereotomy.event.InceptionEvent;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
@@ -18,6 +20,8 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 
 import java.io.InputStream;
 import java.util.*;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * @author hal.hildebrand
@@ -81,9 +85,69 @@ public interface Verifiers {
         return new FixedVerifiers(FixedVerifiers.fromKeyState_(states));
     }
 
+    /** @see KnownKeys#establishment(Identifier) */
+    default Optional<EstablishmentSeal> establishment(Identifier identifier) {
+        return Optional.empty();
+    }
+
+    /** @see KnownKeys#eventsAfter(Identifier, Digest, int) */
+    default KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
+        return KERL_.getDefaultInstance();
+    }
+
+    /** @see KnownKeys#meet(Identifier, KERL_, Predicate) */
+    default FirstSight.Verdict meet(Identifier identifier, KERL_ log, Predicate<Verifiers> statement) {
+        return FirstSight.Verdict.TAKE;
+    }
+
+    /** @see KnownKeys#meet(Identifier, Function, Predicate) */
+    default FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source,
+                                    Predicate<Verifiers> statement) {
+        return FirstSight.Verdict.TAKE;
+    }
+
+    /** @see KnownKeys#adopt(Identifier, KERL_) */
+    default void adopt(Identifier identifier, KERL_ log) {
+    }
+
+    /** @see KnownKeys#keep(Collection) */
+    default void keep(Collection<? extends Identifier> identifiers) {
+    }
+
+    /** @see KnownKeys#learn(Identifier, KERL_) */
+    default boolean learn(Identifier identifier, KERL_ events) {
+        return false;
+    }
+
+    /** @see KnownKeys#learn(Identifier, Function) */
+    default boolean learn(Identifier identifier, Function<Digest, KERL_> source) {
+        return false;
+    }
+
+    /**
+     * @param named - the event that a statement of the identifier names as the one of its keys
+     * @return where that event stands in the log of the identifier. Those that keep no logs cannot tell
+     */
+    default Standing standing(Identifier identifier, EstablishmentSeal named) {
+        return Standing.UNCHECKED;
+    }
+
     Optional<Verifier> verifierFor(EventCoordinates coordinates);
 
     Optional<Verifier> verifierFor(Identifier identifier);
+
+    enum Standing {
+        /** The keys are the current ones */
+        CURRENT,
+        /** A later establishment event is known here, or another one in this place. Such a statement does not count */
+        REPLACED,
+        /** Later than the last establishment event that is known here */
+        LATER,
+        /** No event of the identifier is known here */
+        UNKNOWN,
+        /** No logs are kept here, so nothing is known of the place that a statement names */
+        UNCHECKED
+    }
 
     class DelegatedVerifiers implements Verifiers {
         private volatile Verifiers delegate;
@@ -94,6 +158,52 @@ public interface Verifiers {
 
         public void setDelegate(Verifiers delegate) {
             this.delegate = delegate;
+        }
+
+        @Override
+        public Optional<EstablishmentSeal> establishment(Identifier identifier) {
+            return delegate().establishment(identifier);
+        }
+
+        @Override
+        public KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
+            return delegate().eventsAfter(identifier, after, limit);
+        }
+
+        @Override
+        public FirstSight.Verdict meet(Identifier identifier, KERL_ log, Predicate<Verifiers> statement) {
+            return delegate().meet(identifier, log, statement);
+        }
+
+        @Override
+        public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source,
+                                       Predicate<Verifiers> statement) {
+            return delegate().meet(identifier, source, statement);
+        }
+
+        @Override
+        public void adopt(Identifier identifier, KERL_ log) {
+            delegate().adopt(identifier, log);
+        }
+
+        @Override
+        public void keep(Collection<? extends Identifier> identifiers) {
+            delegate().keep(identifiers);
+        }
+
+        @Override
+        public boolean learn(Identifier identifier, KERL_ events) {
+            return delegate().learn(identifier, events);
+        }
+
+        @Override
+        public boolean learn(Identifier identifier, Function<Digest, KERL_> source) {
+            return delegate().learn(identifier, source);
+        }
+
+        @Override
+        public Standing standing(Identifier identifier, EstablishmentSeal named) {
+            return delegate().standing(identifier, named);
         }
 
         @Override
