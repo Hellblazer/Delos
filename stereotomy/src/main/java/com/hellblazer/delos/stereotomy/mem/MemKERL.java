@@ -131,9 +131,26 @@ public class MemKERL implements KERL.AppendKERL {
 
     @Override
     public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
-        var states = events.stream().map(event -> {
-            return append(event);
-        }).toList();
+        var states = new ArrayList<KeyState>();
+        while (states.size() < events.size()) {
+            var run = KeyEventProcessor.run(events.subList(states.size(), events.size()));
+            var lock = lockFor(run.getFirst().getIdentifier());
+            lock.lock();
+            try {
+                var recovered = processor.recovery(run);
+                if (recovered.isEmpty()) {
+                    run.forEach(event -> states.add(append(event)));
+                }
+                for (var r : recovered) {
+                    if (!r.state().getDigest().equals(locationToHash.get(coordinateOrdering(r.event().getCoordinates())))) {
+                        append(r.event(), r.state());
+                    }
+                    states.add(r.state());
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
         append(attachments);
         return states;
     }
@@ -208,8 +225,9 @@ public class MemKERL implements KERL.AppendKERL {
         // Lock is already held by public append(KeyEvent) caller
         String coordinates = coordinateOrdering(event.getCoordinates());
         if (events.put(coordinates, event) != null) {
-            // A superseded event with the same ordering; its attachments do not speak for this one
+            // A superseded event with the same ordering; its attachments and validations do not speak for this one
             receipts.remove(coordinates);
+            validations.remove(event.getCoordinates());
         }
         eventsByHash.put(newState.getDigest(), coordinates);
         locationToHash.put(coordinates, newState.getDigest());

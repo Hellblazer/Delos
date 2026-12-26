@@ -93,9 +93,9 @@ void rotateViewKeys(ViewChange change)
 - A founder signs nothing if its block store has no file, or if its settings or genesis data are not those of the
   founding. The log says which
 
-**Example** (the whole sequence is in [Pattern: Initialize Cluster](#pattern-initialize-cluster)). The View whose context
-CHOAM is given must be built with `.setBias(3)` or more: with the default, 2, a four-member cluster has three rings,
-too few for a committee.
+**Example** (the whole sequence is in [Pattern: Initialize Cluster](#pattern-initialize-cluster)). The View
+refuses a context with a bias below 3, so set it: the default of the builder is 2. All members of a group need the same
+bias, and the first view needs as many members as the context has rings, four or more.
 
 <!-- example: choam -->
 ```java
@@ -819,8 +819,7 @@ view.register("app", viewChange -> System.out.println("View " + viewChange.diade
 // Join through the seeds; an empty list bootstraps a new cluster
 view.start(() -> System.out.println("Joined"), Duration.ofMillis(5), seeds); // List<View.Seed>
 
-// The View's context. A View that CHOAM runs over must be built with .setBias(3) or more: with the
-// default, 2, four members have three rings, too few for a committee
+// The View's context, with a bias of 3 or more
 var context = view.getContext();
 ```
 
@@ -914,7 +913,7 @@ import com.hellblazer.delos.fireflies.Parameters; // CHOAM's Parameters is writt
 <!-- example: initialize-cluster -->
 ```java
 // 1. Membership: the node's View. It is started in step 3, once CHOAM listens to it
-// CHOAM needs bias 3: four members then have four rings and can form a committee
+// A View needs a bias of 3 or more: four members then have four rings and can form a committee
 DynamicContext<View.Participant> membership = DynamicContext.<View.Participant>newBuilder()
                                                             .setBias(3)
                                                             .setpByz(0.1)

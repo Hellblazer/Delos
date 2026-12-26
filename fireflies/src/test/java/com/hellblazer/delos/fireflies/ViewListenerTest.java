@@ -898,7 +898,7 @@ public class ViewListenerTest {
                         RoundScheduler roundTimers) {
         var parameters = Parameters.newBuilder().setMaxPending(20).setMaximumTxfr(5).build();
         var ctxBuilder = DynamicContext.<Participant>newBuilder()
-                                       .setBias(2)
+                                       .setBias(3)
                                        .setpByz(0.1)
                                        .setCardinality(CARDINALITY);
         var prefix = UUID.randomUUID().toString();

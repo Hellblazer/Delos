@@ -89,7 +89,8 @@ public class FailingScriptTest {
                                         new File(directory, "checkpoints"));
         try {
             var executor = state.getExecutor();
-            executor.genesis(DIGEST.getOrigin(), List.of(sql("create table t (id int primary key)")));
+            executor.genesis(DIGEST.getOrigin(), List.of(transaction(Mutator.senderRules(true)),
+                                                         sql("create table t (id int primary key)")));
             executor.beginBlock(ULong.valueOf(1), DIGEST.getLast());
             var script = Txn.newBuilder()
                             .setScript(new Mutator(null, state.getSession()).callScript("test.Failing", "call",

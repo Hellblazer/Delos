@@ -21,6 +21,7 @@ import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.RotationEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -32,6 +33,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * A KEL that caches the state of the KEL with several caches
@@ -124,9 +126,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
             log.error("Cannot complete append", e);
             return null;
         } finally {
-            for (var event : events) {
-                keyCoords.invalidate(event.getCoordinates());
-            }
+            forget(List.of(events));
         }
     }
 
@@ -146,9 +146,23 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         } finally {
             // Invalidate cache entries for appended events - CRITICAL FIX for Delos-4026
             // Without this, cache gets out of sync with underlying KEL after append succeeds
-            for (var event : events) {
-                keyCoords.invalidate(event.getCoordinates());
-            }
+            forget(events);
+        }
+    }
+
+    /** A batch with a rotation can put events in the place of others, and those that followed them are gone too */
+    private void forget(List<KeyEvent> events) {
+        if (events.size() > 1) {
+            var rotated = events.stream()
+                                .filter(RotationEvent.class::isInstance)
+                                .map(KeyEvent::getIdentifier)
+                                .collect(Collectors.toSet());
+            keyCoords.asMap().keySet().removeIf(c -> rotated.contains(c.getIdentifier()));
+            ksCoords.asMap().keySet().removeIf(c -> rotated.contains(c.getIdentifier()));
+        }
+        for (var event : events) {
+            keyCoords.invalidate(event.getCoordinates());
+            ksCoords.invalidate(event.getCoordinates());
         }
     }
 

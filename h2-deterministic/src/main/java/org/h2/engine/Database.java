@@ -5,6 +5,7 @@
  */
 package org.h2.engine;
 
+import com.hellblazer.delos.h2.SenderSql;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -906,6 +907,7 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param obj the object to add
      */
     public void addSchemaObject(SessionLocal session, SchemaObject obj) {
+        SenderSql.changes(obj.getSchema());
         int id = obj.getId();
         if (id > 0 && !starting) {
             checkWritingAllowed();
@@ -1539,6 +1541,9 @@ public final class Database implements DataHandler, CastDataProvider {
      */
     public synchronized void renameDatabaseObject(SessionLocal session,
             DbObject obj, String newName) {
+        if (obj instanceof Schema schema) {
+            SenderSql.changes(schema);
+        }
         checkWritingAllowed();
         int type = obj.getType();
         ConcurrentHashMap<String, DbObject> map = getMap(type);

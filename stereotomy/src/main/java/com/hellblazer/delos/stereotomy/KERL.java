@@ -48,26 +48,17 @@ public interface KERL extends KEL {
         return kerl(ke);
     }
 
-    private EventWithAttachments completeKerl(EventCoordinates c, List<EventWithAttachments> result) {
-        if (c == null) {
-            return null;
-        }
-        var a = getAttachment(c);
-        var e = getKeyEvent(c);
-        if (e == null) {
-            return null;
-        }
-        result.add(new EventWithAttachments(e, a));
-        return completeKerl(e.getPrevious(), result);
-    }
-
     private List<EventWithAttachments> kerl(KeyEvent event) {
         var result = new ArrayList<EventWithAttachments>();
-        Attachment a = getAttachment(event.getCoordinates());
-
-        result.add(new EventWithAttachments(event, a));
-        var c = event.getPrevious();
-        completeKerl(c, result);
+        for (var e = event; e != null; ) {
+            result.add(new EventWithAttachments(e, getAttachment(e.getCoordinates())));
+            var previous = e.getPrevious() == null ? null : getKeyEvent(e.getPrevious());
+            if (previous != null && previous.getSequenceNumber().compareTo(e.getSequenceNumber()) >= 0) {
+                throw new IllegalStateException(
+                "%s cannot follow: %s".formatted(e.getCoordinates(), previous.getCoordinates()));
+            }
+            e = previous;
+        }
         Collections.reverse(result);
         return result;
     }

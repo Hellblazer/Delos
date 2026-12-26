@@ -185,7 +185,8 @@ public class ShardedKERL extends UniKERL {
 
     private Call attachmentsCall(List<AttachmentEvent> events) {
         return mutator.call("{ ? = call stereotomy.appendAttachments(?) }", Collections.singletonList(JDBCType.BINARY),
-                            events.stream().map(AttachmentEvent::getBytes).toList());
+                            // an SQL array: a list would go as a serialized Java object, which no replica reads
+                            (Object) events.stream().map(AttachmentEvent::getBytes).toArray(byte[][]::new));
     }
 
     private KeyState_ keyStateOf(byte[] b) throws InvalidProtocolBufferException {

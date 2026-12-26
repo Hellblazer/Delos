@@ -26,6 +26,8 @@ import com.hellblazer.delos.membership.byzantine.ByzantineIntelligenceCoordinato
 import com.hellblazer.delos.membership.byzantine.ByzantineStateProvider;
 import com.hellblazer.delos.membership.byzantine.IntelligenceConfig;
 import com.hellblazer.delos.ring.SliceIterator;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
@@ -61,6 +63,8 @@ import liquibase.exception.LiquibaseException;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import liquibase.ui.ConsoleUIService;
 import liquibase.ui.UIService;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -91,6 +95,11 @@ import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactor
  * @author hal.hildebrand
  */
 public class KerlDHT implements ProtoKERLService, AutoCloseable {
+    /** What a replica answers that refuses an event, as opposed to one that is unable to take it now */
+    private static final Status   REFUSED      = Status.FAILED_PRECONDITION;
+    /** How long a write that a majority has taken waits for the answers of the other replicas */
+    private static final Duration LAST_ANSWERS = Duration.ofMillis(250);
+
     private final static Logger log = LoggerFactory.getLogger(KerlDHT.class);
 
     private final Ani                                                         ani;
@@ -115,6 +124,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private final Service                                                     service        = new Service();
     private final AtomicBoolean                                               started        = new AtomicBoolean();
     private final Duration                                                    operationTimeout;
+    private final Duration                                                    lastAnswers;
     private final Duration                                                    shutdownTimeout;
     private final Set<CompletableFuture<Void>>                                inFlightValidations = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final DhtMetricsCollector                                         metricsCollector;
@@ -138,6 +148,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         this.context = new DelegatedContext<>((Context<Member>) new StaticContext<>(context));
         this.member = member;
         this.operationTimeout = operationTimeout;
+        var tenth = operationTimeout.dividedBy(10);
+        this.lastAnswers = tenth.compareTo(LAST_ANSWERS) < 0 ? tenth : LAST_ANSWERS;
         this.shutdownTimeout = shutdownTimeout != null ? shutdownTimeout : Duration.ofSeconds(10);
         this.fpr = falsePositiveRate;
         this.operationsFrequency = operationsFrequency;
@@ -159,7 +171,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             Object answer;
             try {
                 answer = f.apply(kerlAdapter);
-            } catch (DhtException e) {
+            } catch (DhtException | InvalidKeyEventException e) {
                 throw e;
             } catch (Exception e) {
                 log.error("Cache operation failed on: {}", member.getId(), e);
@@ -173,6 +185,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         kerl = new CachingKERL(f -> {
             try (var k = kerlPool.create()) {
                 return f.apply(wrap.apply(this, k));
+            } catch (InvalidKeyEventException e) {
+                throw e;
             } catch (Exception e) {
                 log.error("KERL operation failed on: {}", member.getId(), e);
                 throw new IllegalStateException("KERL operation failed", e);
@@ -258,12 +272,12 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<KeyStates>();
         QuorumResponseTracker<KeyStates> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(identifier);
-        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         try {
             iterator.iterate((link) -> link.append(Collections.emptyList(), Collections.singletonList(event)),
                              (futureSailor, tally, link, respondingMember) -> mutate(gathered, futureSailor, respondingMember,
                                                                      identifier, isTimedOut,
-                                                                      tally, link, "append events"),
+                                                                      tally, link, "append events", () -> completeIt(result, gathered, "appendEvent")),
                              () -> completeIt(result, gathered, "appendEvent"), operationsFrequency);
             List<KeyState_> s = await(result, gathered, "append").getKeyStatesList();
             return s.isEmpty() ? KeyState_.getDefaultInstance() : s.getFirst();
@@ -317,12 +331,12 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<KeyStates>();
         QuorumResponseTracker<KeyStates> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(identifier);
-        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         try {
-            iterator.iterate((link) -> link.append(kerl),
+            iterator.iterate(unlessRefused(result, link -> link.append(kerl)),
                              (futureSailor, tally, link, respondingMember) -> mutate(gathered, futureSailor, respondingMember,
                                                                      identifier, isTimedOut,
-                                                                      tally, link, "append kerl"),
+                                                                      tally, link, "append kerl", () -> completeIt(result, gathered, "appendKERL")),
                              () -> completeIt(result, gathered, "appendKERL"), operationsFrequency);
             var keyStates = await(result, gathered, "append").getKeyStatesList();
             dhtMetrics.recordWriteLatency("appendKERL", System.nanoTime() - startNanos);
@@ -343,6 +357,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 throw new DhtQuorumException(majority, achieved, "append(KERL_)");
             }
             dhtMetrics.incrementQuorumFailure("appendKERL");
+            if (e.getCause() instanceof InvalidKeyEventException refused) {
+                throw refused;
+            }
             throw new DhtResourceException("Append KERL failed", e.getCause());
         }
     }
@@ -379,12 +396,12 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<KeyStates>();
         QuorumResponseTracker<KeyStates> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(identifier);
-        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         try {
-            iterator.iterate((link) -> link.append(Collections.singletonList(event)),
+            iterator.iterate(unlessRefused(result, link -> link.append(Collections.singletonList(event))),
                              (futureSailor, tally, link, respondingMember) -> mutate(gathered, futureSailor, respondingMember,
                                                                      identifier, isTimedOut,
-                                                                      tally, link, "append kerl"),
+                                                                      tally, link, "append kerl", () -> completeIt(result, gathered, "appendEvent")),
                              () -> completeIt(result, gathered, "appendEvent"), operationsFrequency);
             var ks = await(result, gathered, "append");
             dhtMetrics.recordWriteLatency("appendEvent", System.nanoTime() - startNanos);
@@ -405,6 +422,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 throw new DhtQuorumException(majority, achieved, "append(KeyEvent_)");
             }
             dhtMetrics.incrementQuorumFailure("appendEvent");
+            if (e.getCause() instanceof InvalidKeyEventException refused) {
+                throw refused;
+            }
             throw new DhtResourceException("Append key event failed", e.getCause());
         }
     }
@@ -466,12 +486,12 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<Empty>();
         QuorumResponseTracker<Empty> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(identifier);
-        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         try {
             iterator.iterate((link) -> link.appendAttachments(events),
                              (futureSailor, tally, link, respondingMember) -> mutate(gathered, futureSailor, respondingMember,
                                                                      identifier, isTimedOut,
-                                                                      tally, link, "append kerl"),
+                                                                      tally, link, "append kerl", () -> completeIt(result, gathered, "appendAttachments")),
                              () -> completeIt(result, gathered, "appendAttachments"), operationsFrequency);
             return await(result, gathered, "appendAttachments");
         } catch (InterruptedException e) {
@@ -510,12 +530,12 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<Empty>();
         QuorumResponseTracker<Empty> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(identifier);
-        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         try {
             iterator.iterate((link) -> link.appendValidations(validations),
                              (futureSailor, tally, link, respondingMember) -> mutate(gathered, futureSailor, respondingMember,
                                                                      identifier, isTimedOut,
-                                                                      tally, link, "append kerl"),
+                                                                      tally, link, "append kerl", () -> completeIt(result, gathered, "appendValidations")),
                              () -> completeIt(result, gathered, "appendValidations"), operationsFrequency);
             var empty = await(result, gathered, "appendValidations");
             dhtMetrics.recordWriteLatency("appendValidations", System.nanoTime() - startNanos);
@@ -583,7 +603,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         QuorumResponseTracker<Attachment> gathered = new QuorumResponseTracker<>();
         var operation = "getAttachment(%s)".formatted(EventCoordinates.from(coordinates));
         var slice = context.bftSubset(identifier);
-        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getAttachment(coordinates),
                      (futureSailor, tally, destination, respondingMember) -> read(result, gathered, respondingMember,
                                                                         tally, futureSailor, identifier,
@@ -630,7 +650,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         QuorumResponseTracker<KERL_> gathered = new QuorumResponseTracker<>();
         var operation = "getKerl(%s)".formatted(Identifier.from(identifier));
         var slice = context.bftSubset(digest);
-        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getKERL(identifier),
                      (futureSailor, tally, destination, respondingMember) -> read(result, gathered, respondingMember,
                                                                         tally, futureSailor, digest,
@@ -680,7 +700,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<KeyEvent_>();
         QuorumResponseTracker<KeyEvent_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
-        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         result = iter.voteAsync(link -> link.getKeyEvent(coordinates), event -> nameOf(event, digestAlgorithm()),
                                 context.size() == 1 ? 1 : context.majority(), operationsFrequency, operationTimeout);
         return awaitQuorumRead(result, gathered, startNanos, "getKeyEvent", operation,
@@ -742,7 +762,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             var result = new CompletableFuture<KeyState_>();
             QuorumResponseTracker<KeyState_> gathered = new QuorumResponseTracker<>();
             var slice = context.bftSubset(digest);
-            var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+            var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
             iter.iterate(link -> link.getKeyState(coordinates),
                          (futureSailor, tally, destination, respondingMember) -> read(result, gathered,
                                                                                       respondingMember, tally,
@@ -782,7 +802,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<KeyState_>();
         QuorumResponseTracker<KeyState_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
-        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getKeyState(identAndSeq),
                      (futureSailor, tally, destination, respondingMember) -> read(result, gathered, respondingMember,
                                                                         tally, futureSailor, digest,
@@ -813,14 +833,23 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<KeyState_>();
         QuorumResponseTracker<KeyState_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
-        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getKeyState(identifier),
                      (futureSailor, tally, destination, respondingMember) -> read(result, gathered, respondingMember,
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, gathered, startNanos, "getKeyState", operation,
-                               "Get key state by identifier failed");
+        try {
+            return awaitQuorumRead(result, gathered, startNanos, "getKeyState", operation,
+                                   "Get key state by identifier failed");
+        } catch (DhtQuorumException e) {
+            // With a bias below 3 one faulty replica and one that lags are a majority
+            if (gathered.size() < quorum() || context.getBias() < 3) {
+                throw e;
+            }
+            // enough have answered, but not the same
+            return readLogs(identifier, digest, timedOut).orElseThrow(() -> e).toKeyState_();
+        }
     }
 
     @Override
@@ -850,7 +879,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<KeyState_>();
         QuorumResponseTracker<KeyState_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
-        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getKeyState(identAndSeq),
                      (futureSailor, tally, destination, respondingMember) -> read(result, gathered, respondingMember,
                                                                         tally, futureSailor, digest,
@@ -881,7 +910,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<KeyStateWithAttachments_>();
         QuorumResponseTracker<KeyStateWithAttachments_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
-        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getKeyStateWithAttachments(coordinates),
                      (futureSailor, tally, destination, respondingMember) -> read(result, gathered, respondingMember,
                                                                         tally, futureSailor, digest,
@@ -912,7 +941,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<KeyStateWithEndorsementsAndValidations_>();
         QuorumResponseTracker<KeyStateWithEndorsementsAndValidations_> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(digest);
-        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getKeyStateWithEndorsementsAndValidations(coordinates),
                      (futureSailor, tally, destination, respondingMember) -> read(result, gathered, respondingMember,
                                                                         tally, futureSailor, digest,
@@ -943,7 +972,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var result = new CompletableFuture<Validations>();
         QuorumResponseTracker<Validations> gathered = new QuorumResponseTracker<>();
         var slice = context.bftSubset(identifier);
-        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
+        var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getValidations(coordinates),
                      (futureSailor, tally, destination, respondingMember) -> read(result, gathered, respondingMember,
                                                                         tally, futureSailor, identifier,
@@ -1072,10 +1101,56 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private <T> T complete(Function<ProtoKERLAdapter, T> func) {
         try {
             return func.apply(new ProtoKERLAdapter(kerl));
+        } catch (InvalidKeyEventException e) {
+            log.info("Event refused: {} on: {}", e.getMessage(), member.getId());
+            throw REFUSED.withDescription(e.getMessage()).asRuntimeException();
         } catch (Exception e) {
             log.error("Error completing on: {}", member.getId(), e);
             throw new DhtResourceException("Completion operation failed", e);
         }
+    }
+
+    /**
+     * Ask the replicas for the log of an identifier, until their answers tell the current state
+     *
+     * @return the current state, or empty if the answers did not tell it in time
+     */
+    private Optional<KeyState> readLogs(Ident identifier, Digest digest, Instant deadline) {
+        var id = Identifier.from(identifier);
+        var operation = "readLogs(%s)".formatted(id);
+        var logs = new KeyLogs(id, quorum(), context.toleranceLevel(), digestAlgorithm());
+        var result = new CompletableFuture<Optional<KeyState>>();
+        var iter = new SliceIterator<>(context.getId().toString(), member, context.bftSubset(digest), dhtComms,
+                                       scheduler).atOnce();
+        iter.iterate(link -> link.getKERL(identifier), (answer, tally, destination, respondingMember) -> {
+            if (answer.isEmpty()) {
+                logFailure(operation, digest, tally, destination);
+            } else if (!validationPipeline.verifyResponseSignature(answer.get(), respondingMember, destination)) {
+                byzantineProvider.recordSignatureFailure(respondingMember.getId(),
+                                                         "Response signature verification failed");
+            } else {
+                var current = logs.add(answer.get());
+                if (current.isPresent()) {
+                    result.complete(current);
+                    return false;
+                }
+            }
+            return Instant.now().isBefore(deadline);
+        }, () -> result.complete(Optional.empty()), operationsFrequency);
+        try {
+            return result.get(Math.max(1, Duration.between(Instant.now(), deadline).toMillis()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DhtResourceException("%s interrupted".formatted(operation), e);
+        } catch (ExecutionException e) {
+            throw new DhtResourceException("%s failed".formatted(operation), e.getCause());
+        } catch (TimeoutException e) {
+            return Optional.empty();
+        }
+    }
+
+    private int quorum() {
+        return context.size() == 1 ? 1 : context.majority();
     }
 
     /**
@@ -1131,7 +1206,36 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
     }
 
+    /**
+     * An event that a majority of the replicas refuse is refused for good: there is no majority left that could take it.
+     * A replica refuses an event that conflicts with its log or is not valid. One that only lacks what the event follows
+     * does not.
+     *
+     * @return the append, where a refusal is an answer without a state
+     */
+    private Function<DhtService, KeyStates> unlessRefused(CompletableFuture<KeyStates> result,
+                                                          Function<DhtService, KeyStates> append) {
+        var refusals = new AtomicInteger();
+        return link -> {
+            try {
+                return append.apply(link);
+            } catch (StatusRuntimeException e) {
+                if (e.getStatus().getCode() != REFUSED.getCode()) {
+                    throw e;
+                }
+                if (refusals.incrementAndGet() >= (context.size() == 1 ? 1 : context.majority())) {
+                    result.completeExceptionally(new InvalidKeyEventException(
+                    "Refused by a majority: %s".formatted(e.getStatus().getDescription())));
+                }
+                return KeyStates.getDefaultInstance();
+            }
+        };
+    }
+
     private <T> void completeIt(CompletableFuture<T> result, QuorumResponseTracker<T> gathered, String operation) {
+        if (result.isDone()) {
+            return;
+        }
         var max = gathered.maxEntry();
         var majority = context.size() == 1 ? 1 : context.majority();
         if (max != null) {
@@ -1201,7 +1305,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
 
     private <T> boolean mutate(QuorumResponseTracker<T> gathered, Optional<T> futureSailor, Member respondingMember,
                                Digest identifier, Supplier<Boolean> isTimedOut, AtomicInteger tally,
-                               DhtService destination, String action) {
+                               DhtService destination, String action, Runnable complete) {
         if (futureSailor.isEmpty()) {
             logFailure(action, identifier, tally, destination);
             recordFailureSignal(destination, isTimedOut, action, identifier);
@@ -1219,9 +1323,17 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
 
         gathered.add(content, respondingMember, byzantineProvider);
-        var max = gathered.maxEntry();
-        if (max != null) {
-            tally.set(max.getCount());
+        var majority = context.size() == 1 ? 1 : context.majority();
+        var agreed = gathered.maxCount();
+        if (tally.getAndSet(agreed) < majority && agreed >= majority) {
+            // The write holds. The others usually answer right away, and have the write before the next one if they are
+            // waited for, but one that does not answer must not hold up the caller
+            try {
+                scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(complete, log)), lastAnswers.toNanos(),
+                                   TimeUnit.NANOSECONDS);
+            } catch (RejectedExecutionException e) {
+                complete.run();
+            }
         }
         logResponse(action, identifier, tally, destination);
         return !isTimedOut.get();

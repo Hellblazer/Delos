@@ -37,7 +37,8 @@ public class MutatorIdempotencyTest {
     @BeforeEach
     public void before() throws Exception {
         emulator = new Emulator();
-        emulator.start(Txn.newBuilder().setIdempotency(Mutator.idempotencyConfig(0)).build());
+        emulator.start(Mutator.senderRules(true),
+                       Txn.newBuilder().setIdempotency(Mutator.idempotencyConfig(0)).build());
         mutator = emulator.getMutator();
         emulator.newBlock();
         mutator.execute(mutator.batch("create schema s", "create table s.log(v varchar(20))",

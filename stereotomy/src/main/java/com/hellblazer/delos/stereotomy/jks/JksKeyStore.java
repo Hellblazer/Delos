@@ -46,6 +46,9 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
 import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifier.qb64;
 
 /**
+ * Keeps the keys in a Java key store, in memory. They outlive the process only if whoever made the key store saves it:
+ * {@link FileKeyStore} does so with every change.
+ *
  * @author hal.hildebrand
  */
 public class JksKeyStore implements StereotomyKeyStore {

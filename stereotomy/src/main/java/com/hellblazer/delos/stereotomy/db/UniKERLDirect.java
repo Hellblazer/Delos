@@ -12,6 +12,7 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
 import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
 
@@ -57,7 +58,18 @@ public class UniKERLDirect extends UniKERL {
                   .distinct()
                   .sorted()
                   .forEach(prefix -> lock(context, prefix, digestAlgorithm));
-            events.forEach(event -> states.add(append(context, event)));
+            while (states.size() < events.size()) {
+                var run = KeyEventProcessor.run(events.subList(states.size(), events.size()));
+                var recovered = processor.recovery(run);
+                if (recovered.isEmpty()) {
+                    run.forEach(event -> states.add(append(context, event)));
+                }
+                for (var r : recovered) {
+                    replace(context, r.event(), digestAlgorithm);
+                    append(context, r.event(), r.state(), digestAlgorithm);
+                    states.add(r.state());
+                }
+            }
             attachments.forEach(attach -> append(context, this, attach));
         });
         return states;

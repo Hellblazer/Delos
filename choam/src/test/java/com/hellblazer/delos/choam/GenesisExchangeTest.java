@@ -272,9 +272,10 @@ public class GenesisExchangeTest {
                         .noneMatch(c -> Digest.from(c.getId()).equals(members.get(3).getId())));
     }
 
-    /** It shows one join to some, and another to the others */
-    @Test
-    public void aFounderWithTwoJoins() {
+    /** It shows one join to some, and another to the others. The one that two of the correct founders see first is fixed */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    public void aFounderWithTwoJoins(int first) {
         var founding = founding(4);
         var faulty = members.get(3);
         var one = join(faulty, founding);
@@ -283,20 +284,28 @@ public class GenesisExchangeTest {
         forger.faulty = true;
         forger.lies = (to, _) -> FoundingAnswer.newBuilder()
                                                .addJoins(FoundingJoin.newBuilder()
-                                                                  .setJoin(to == 0 ? one : two)
+                                                                  .setJoin(to < first ? one : two)
                                                                   .addCountersignatures(
-                                                                  countersignature(faulty, faulty, to == 0 ? one : two,
+                                                                  countersignature(faulty, faulty, to < first ? one : two,
                                                                                    founding)))
                                             .build();
         for (int i = 0; i < 3; i++) {
-            new Node(i, 4).start();
+            var node = new Node(i, 4);
+            // each sees the join of the forger before those that the others pass on
+            node.unreachable.addAll(Set.of(0, 1, 2));
+            node.start();
         }
-        // Two of the correct founders and itself have countersigned the second
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> IntStream.range(0, 3)
+                                                                         .allMatch(i -> nodes.get(i)
+                                                                                             .joinsOf(forger)
+                                                                                             .size() == 1)));
+        IntStream.range(0, 3).forEach(i -> nodes.get(i).unreachable.clear());
+        // Two of the correct founders and itself have countersigned the same
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> IntStream.range(0, 3)
                                                                          .allMatch(i -> nodes.get(i).fixed(forger))));
         forger.lies = (_, _) -> FoundingAnswer.getDefaultInstance();
         assertFounded(List.of(nodes.get(0), nodes.get(1), nodes.get(2)));
-        assertTrue(nodes.get(0).genesis().block.getGenesis().getInitialView().getJoinsList().contains(two));
+        assertTrue(nodes.get(0).genesis().block.getGenesis().getInitialView().getJoinsList().contains(first == 1 ? two : one));
     }
 
     /** Each of the others gets another join of it, and countersigns that. None can be fixed, so there is no genesis */

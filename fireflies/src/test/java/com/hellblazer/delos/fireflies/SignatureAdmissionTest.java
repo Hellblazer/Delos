@@ -295,8 +295,8 @@ public class SignatureAdmissionTest {
         view.removeTimer("Scheduled View Change"); // the one from the start
         view.finalizeViewChange();
 
-        assertFalse(view.hasOngoingViewChange());
         assertTrue(view.isViewChangeScheduledOrOngoing(), "no further change of view is scheduled");
+        assertNotNull(view.observation(view.getNode().getId()), "the vote is lost, and the member may vote otherwise");
     }
 
     /** Who passes a note or an accusation on can change its signature, and that is not another one */

@@ -5,6 +5,7 @@
  */
 package org.h2.command.ddl;
 
+import com.hellblazer.delos.h2.SenderSql;
 import java.util.ArrayList;
 import java.util.HashSet;
 import org.h2.api.ErrorCode;
@@ -81,6 +82,7 @@ public class CreateTable extends CommandWithColumns {
         Database db = getDatabase();
         String tableEngine = data.tableEngine;
         if (tableEngine != null || db.getSettings().defaultTableEngine != null) {
+            SenderSql.bringsCode("CREATE TABLE ENGINE");
             session.getUser().checkAdmin();
         } else if (!isSessionTemporary) {
             session.getUser().checkSchemaOwner(schema);

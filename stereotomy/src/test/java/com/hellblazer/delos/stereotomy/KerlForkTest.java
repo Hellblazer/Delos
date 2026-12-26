@@ -12,6 +12,7 @@ import com.google.protobuf.UnknownFieldSet;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
@@ -27,6 +28,7 @@ import com.hellblazer.delos.stereotomy.jks.FileKeyStore;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.MissingEventException;
 import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
 import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import liquibase.Liquibase;
@@ -38,6 +40,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.KeyPair;
@@ -346,6 +349,135 @@ public class KerlForkTest {
         assertNotNull(kerl.getKeyEvent(rotation.getCoordinates()));
         kerl.append(next);
         assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
+    }
+
+    /** The log has false interactions where the owner made others, and gets the rotation together with those */
+    @ParameterizedTest
+    @CsvSource({ "memory,0", "database,0", "memory,1", "database,1", "cached,0", "cached,1" })
+    public void aRotationBringsItsInteractions(String kind, int shared) throws Exception {
+        var keyStore = new MemKeyStore();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        for (int i = 0; i < 3; i++) {
+            owner.seal(InteractionSpecification.newBuilder());
+        }
+        owner.rotate();
+        owner.seal(InteractionSpecification.newBuilder());
+        var own = source.kerl(identifier).stream().map(e -> e.event()).toList();
+        assertEquals(6, own.size());
+
+        var store = kerl(kind.equals("cached") ? "database" : kind);
+        var kerl = kind.equals("cached") ? new CachingKERL(f -> f.apply(store)) : store;
+        own.subList(0, shared + 1).forEach(kerl::append);
+        var previous = own.get(shared);
+        for (int i = 0; i < 4; i++) {
+            var fork = interaction(identifier, previous.getCoordinates(), previous.hash(DigestAlgorithm.DEFAULT), key,
+                                   EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("fork"), 0));
+            kerl.append(fork);
+            previous = fork;
+        }
+        var false1 = own.get(shared + 1).getCoordinates();
+        kerl.appendValidations(false1, java.util.Map.of(owner.getCoordinates(),
+                                                        new SignerImpl(key.getPrivate(), ULong.MIN).sign("x")));
+        var before = kerl.getKeyState(identifier);
+        assertNotNull(kerl.getKeyState(false1));
+
+        // without the rotation, with one missing, or with a rotation of another key they are refused as before
+        assertThrows(InvalidKeyEventException.class, () -> kerl.append(own.subList(1, 4), List.of()));
+        assertThrows(InvalidKeyEventException.class,
+                     () -> kerl.append(List.of(own.get(1), own.get(3), own.get(4)), List.of()));
+        var forged = changed(own.get(4), c -> c.setAuthentication(c.getAuthenticationBuilder()
+                                                                   .setSignatures(0, ByteString.copyFrom(new byte[64]))));
+        assertThrows(InvalidKeyEventException.class,
+                     () -> kerl.append(List.of(own.get(1), own.get(2), own.get(3), forged), List.of()));
+        assertEquals(before, kerl.getKeyState(identifier));
+
+        // the signature does not cover what an event claims to follow, and the log is read by following that
+        var other = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
+        kerl.append(source.getKeyEvent(other.getCoordinates()));
+        for (int i = shared + 2; i < 5; i++) {
+            for (var claimed : List.of(own.get(i).getCoordinates(), own.getFirst().getCoordinates(), EventCoordinates.NONE,
+                                       other.getCoordinates())) {
+                var events = new java.util.ArrayList<>(own.subList(0, 5));
+                events.set(i, changed(own.get(i), c -> c.setPrevious(claimed.toEventCoords())));
+                assertThrows(InvalidKeyEventException.class, () -> kerl.append(events, List.of()),
+                             "%s claims to follow: %s".formatted(i, claimed));
+                assertEquals(before, kerl.getKeyState(identifier));
+            }
+        }
+
+        assertEquals(6, kerl.append(own, List.of()).size());
+
+        assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
+        assertEquals(own.stream().map(e -> e.hash(DigestAlgorithm.DEFAULT)).toList(),
+                     kerl.kerl(identifier).stream().map(e -> e.event().hash(DigestAlgorithm.DEFAULT)).toList());
+        for (var event : own) {
+            assertEquals(source.getKeyState(event.getCoordinates()), kerl.getKeyState(event.getCoordinates()));
+            assertEquals(source.getKeyState(identifier, event.getSequenceNumber()),
+                         kerl.getKeyState(identifier, event.getSequenceNumber()));
+        }
+        assertEquals(0, kerl.getValidations(false1).size(), "those of the other event");
+        // and nothing brings the others back
+        var last = previous;
+        try {
+            kerl.append(interaction(identifier, last.getCoordinates(), last.hash(DigestAlgorithm.DEFAULT), key));
+        } catch (InvalidKeyEventException | MissingEventException e) {
+            // a database does not keep its predecessor
+        }
+        assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
+    }
+
+    /** What a member sends again and again is looked at once */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void repeatedInteractionsAreAppendedInLittleTime(String kind) throws Exception {
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(new MemKeyStore(), source, entropy).newIdentifier();
+        owner.seal(InteractionSpecification.newBuilder());
+        var own = source.kerl(owner.getIdentifier()).stream().map(e -> e.event()).toList();
+        var kerl = kerl(kind);
+        kerl.append(own.getFirst());
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60),
+                                  () -> kerl.append(java.util.Collections.nCopies(8_000, own.getLast()), List.of()));
+        assertEquals(2, kerl.kerl(owner.getIdentifier()).size());
+    }
+
+    /** Whoever has the key can make as many false interactions as they like */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void manyFalseInteractionsDoNotKeepTheRotationOut(String kind) throws Exception {
+        var keyStore = new MemKeyStore();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.rotate();
+        var own = source.kerl(owner.getIdentifier()).stream().map(e -> e.event()).toList();
+
+        var kerl = kerl(kind);
+        kerl.append(own.getFirst());
+        var previous = own.getFirst();
+        for (int i = 0; i < 4_000; i++) {
+            previous = interaction(owner.getIdentifier(), previous.getCoordinates(),
+                                   previous.hash(DigestAlgorithm.DEFAULT), key,
+                                   EventSeal.construct(owner.getIdentifier(), DigestAlgorithm.DEFAULT.digest("fork"), i));
+            kerl.append(previous);
+        }
+        kerl.append(own, List.of());
+        assertEquals(source.getKeyState(owner.getIdentifier()), kerl.getKeyState(owner.getIdentifier()));
+    }
+
+    /** Each event of a log is read in a loop, not in a call within the last one */
+    @Test
+    public void aLongLogIsRead() {
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier();
+        for (int i = 0; i < 12_000; i++) {
+            owner.seal(InteractionSpecification.newBuilder());
+        }
+        assertEquals(12_001, kerl.kerl(owner.getIdentifier()).size());
     }
 
     /**

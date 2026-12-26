@@ -217,6 +217,15 @@ public class Mutator {
         return IdempotencyConfig.newBuilder().setRetentionBlocks(retentionBlocks).build();
     }
 
+    /**
+     * @param codeAllowed true if scripts, migrations and SQL that brings Java code are executed after the genesis too. They
+     *                    run in the process of every member
+     * @return the transaction that sets this for the group. It is refused anywhere but in the data of the genesis
+     */
+    public static Txn senderRules(boolean codeAllowed) {
+        return Txn.newBuilder().setSenders(SenderRules.newBuilder().setCodeAllowed(codeAllowed)).build();
+    }
+
     public static Migration update(ChangeLog changeLog) {
         return Migration.newBuilder().setUpdate(changeLog).build();
     }

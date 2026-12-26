@@ -158,7 +158,7 @@ public class DhtClient implements DhtService {
     @Override
     public KeyStates append(KERL_ kerl) {
         var startTime = System.nanoTime();
-        var request = KERLContext.newBuilder().build();
+        var request = KERLContext.newBuilder().setKerl(kerl).build();
         if (metrics != null) {
             final var serializedSize = request.getSerializedSize();
             metrics.recordOutboundBandwidth(serializedSize);

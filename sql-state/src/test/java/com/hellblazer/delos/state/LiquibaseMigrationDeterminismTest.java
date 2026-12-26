@@ -75,7 +75,7 @@ public class LiquibaseMigrationDeterminismTest {
                                                new File("target/chkpoints-det-" + i));
 
             // Initialize with genesis block
-            replicas[i].getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+            replicas[i].getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
 
             // Apply basic schema migration
             Migration migration = Migration.newBuilder()
@@ -137,8 +137,8 @@ public class LiquibaseMigrationDeterminismTest {
         SqlStateMachine replica2 = new SqlStateMachine("jdbc:h2:mem:safe_changes_2", new Properties(),
                                                         new File("target/chkpoints-safe-2"));
 
-        replica1.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
-        replica2.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+        replica1.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
+        replica2.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
 
         // Apply basic schema (tests createTable, addColumn, createIndex)
         applyMigration(replica1, 1, "basic-schema.xml");
@@ -187,7 +187,7 @@ public class LiquibaseMigrationDeterminismTest {
             replicas[i] = new SqlStateMachine(String.format("jdbc:h2:mem:linked_hashset_%d", i),
                                                new Properties(),
                                                new File("target/chkpoints-lhs-" + i));
-            replicas[i].getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+            replicas[i].getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
 
             // Apply complex changeset with many affected objects
             // This exercises getAffectedDatabaseObjects() heavily
@@ -231,7 +231,7 @@ public class LiquibaseMigrationDeterminismTest {
             replicas[i] = new SqlStateMachine(String.format("jdbc:h2:mem:evolution_%d", i),
                                                new Properties(),
                                                new File("target/chkpoints-evo-" + i));
-            replicas[i].getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+            replicas[i].getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
 
             // V1: Initial schema
             applyMigration(replicas[i], 1, "evolution-v1.xml");

@@ -33,7 +33,7 @@ public class EmulationTest {
 
         // Start the emulation. Here we're not providing any initial "genesis"
         // transactions for the chain
-        emmy.start();
+        emmy.start(Mutator.senderRules(true));
 
         // Mutator for all write (mutation) operations on the shard
         var mutator = emmy.getMutator();

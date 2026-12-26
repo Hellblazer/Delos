@@ -73,7 +73,7 @@ public class MultiReplicaSqlConsensusTest {
                 new Properties(),
                 new File(String.format("target/chkpoints-consensus-%d-%d", testId, i))
             );
-            replica.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), Collections.emptyList());
+            replica.getExecutor().genesis(DigestAlgorithm.DEFAULT.getLast(), SenderSqlTest.CODE_ALLOWED);
             replicas.add(replica);
         }
     }

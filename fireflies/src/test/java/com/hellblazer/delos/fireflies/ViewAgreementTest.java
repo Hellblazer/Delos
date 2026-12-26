@@ -9,7 +9,9 @@ package com.hellblazer.delos.fireflies;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
+import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
+import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -17,6 +19,7 @@ import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.fireflies.View.Node;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.proto.*;
+import com.hellblazer.delos.membership.RoundScheduler;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -35,6 +38,8 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -47,6 +52,7 @@ public class ViewAgreementTest {
     private static final DigestAlgorithm ALGO = DigestAlgorithm.DEFAULT;
 
     private final List<View>      all    = new ArrayList<>();
+    private final List<SignedNote> joining = new ArrayList<>();
     private final String          prefix = UUID.randomUUID().toString();
     private       ExecutorService executor;
     private       MemKERL         kerl;
@@ -568,6 +574,132 @@ public class ViewAgreementTest {
         assertTrue(rebutted > 10);
     }
 
+    /** A member whose time was over in the moment it rebut has all of its time for the next accusation */
+    @Test
+    public void aTimerOfAnAccusationThatWasRebutDoesNotCountForTheNext() {
+        var timers = new ArrayList<Runnable>();
+        var views = formed(8, 0.1, () -> new RoundScheduler("test", 1) {
+            @Override
+            public Timer schedule(Runnable action, long delayRounds) {
+                timers.add(action);
+                return super.schedule(action, delayRounds);
+            }
+        });
+        var view = views.getFirst();
+        var accused = views.get(1);
+        var member = view.getContext().getMember(accused.getNode().getId());
+        accuse(views, view, member);
+        assertTrue(view.awaitsRebuttal(member));
+        var first = timers.getLast();
+
+        accused.getNode().nextNote();
+        assertTrue(view.addToView(accused.getNode().getNote()));
+        assertFalse(view.awaitsRebuttal(member));
+        accuse(views, view, member);
+        assertTrue(view.awaitsRebuttal(member));
+        var second = timers.getLast();
+        assertNotSame(first, second);
+
+        first.run();
+        assertTrue(view.awaitsRebuttal(member), "the time to rebut was cut short");
+        assertTrue(view.getContext().isActive(member));
+
+        second.run();
+        assertFalse(view.getContext().isActive(member));
+    }
+
+    /** One that calls again waits for the second call. The first may be of a connection that is gone */
+    @Test
+    public void aJoinerThatAsksAgainIsAnsweredOnItsLastCall() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var joiner = member();
+        var join = joinOf(joiner, views.getFirst());
+        views.forEach(v -> v.addJoin(join.getNote()));
+        var first = new Joining();
+        var second = new Joining();
+        observers.getFirst().viewManagement.join(join, joiner.getId(), first, 0);
+        observers.getFirst().viewManagement.join(join, joiner.getId(), second, 0);
+        assertNotNull(first.failure);
+        assertNull(second.failure);
+
+        views.forEach(this::vote);
+        deliver(observers, views);
+        views.forEach(View::finalizeViewChange);
+
+        assertEquals(9, onlyView(views));
+        assertNull(first.gateway);
+        assertNotNull(second.gateway);
+    }
+
+    /** It came in by the votes of others, and both its calls are open */
+    @Test
+    public void aMemberThatAsksToJoinIsAnswered() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var joiner = member();
+        var join = joinOf(joiner, observer);
+        var first = new Joining();
+        var second = new Joining();
+        observer.viewManagement.join(join, joiner.getId(), first, 0);
+        observer.getContext().activate(observer.new Participant(new NoteWrapper(join.getNote(), ALGO)));
+        observer.viewManagement.setDiadem(HexBloom.construct(9, observer.getContext().allMembers().map(Participant::getId),
+                                                             observer.bootstrapView(), 2));
+        observer.viewManagement.join(join.toBuilder().setView(observer.currentView().toDigeste()).build(),
+                                     joiner.getId(), second, 0);
+        assertNotNull(first.gateway);
+        assertNotNull(second.gateway);
+    }
+
+    /** The join may have begun before the view was stopped */
+    @Test
+    public void aJoinerIsNotKeptByAViewThatHasStopped() {
+        var observer = observers(formed(8, 0.1)).getFirst();
+        var joiner = member();
+        var join = joinOf(joiner, observer);
+        var asked = new Joining();
+        observer.started.set(false);
+        observer.viewManagement.join(join, joiner.getId(), asked, 0);
+        observer.started.set(true);
+        assertNotNull(asked.failure);
+        assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(asked.failure).getCode());
+    }
+
+    @Test
+    public void aJoinerIsToldThatTheViewStops() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var joiner = member();
+        var asked = new Joining();
+        observer.viewManagement.join(joinOf(joiner, observer), joiner.getId(), asked, 0);
+        assertNull(asked.failure);
+        observer.stop();
+        assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(asked.failure).getCode());
+    }
+
+    /** With fewer rings for each faulty member the observers cannot always agree */
+    @Test
+    public void aViewNeedsABiasOfThree() {
+        var member = member();
+        var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
+        for (int bias = 1; bias < 5; bias++) {
+            DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
+                                                                .setBias(bias)
+                                                                .setCardinality(8)
+                                                                .build();
+            if (bias < 3) {
+                assertThrows(IllegalArgumentException.class, () -> view(context, member, comms));
+            } else {
+                view(context, member, comms);
+            }
+        }
+    }
+
+    private View view(DynamicContext<Participant> context, ControlledIdentifierMember member, Router comms) {
+        return new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
+                        Parameters.newBuilder().build(), ALGO, null);
+    }
+
     /** The wait after a join is counted in rounds, of which one of a timer has several */
     @Test
     public void theVoteFollowsAHundredRoundsAfterAJoin() {
@@ -584,6 +716,292 @@ public class ViewAgreementTest {
             observer.tick();
         }
         assertTrue(observer.hasOngoingViewChange());
+    }
+
+    /** Each observer knows of another joiner, and no ballot ever wins. All votes are kept, so there are to be few */
+    @Test
+    public void observersWaitLongerWhenManyAttemptsFail() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        observers.forEach(o -> assertTrue(o.addJoin(joinOf(member(), o).getNote())));
+        var waits = new ArrayList<Integer>();
+        for (int attempt = 0; attempt < 8; attempt++) {
+            deliver(observers, observers);
+            var observer = observers.getFirst();
+            var before = voteOf(observer);
+            observer.finalizeViewChange();
+            int ticks = 0;
+            for (; voteOf(observer).equals(before) && ticks < 20_000; ticks++) {
+                observer.tick();
+            }
+            waits.add(ticks);
+            observers.stream().skip(1).forEach(this::voteAgain);
+        }
+        assertEquals(8, voteOf(observers.getFirst()).getChange().getAttempt());
+        assertTrue(waits.get(0) * 2 > waits.get(2), "the first ones are not to wait longer: " + waits);
+        assertTrue(waits.get(7) > waits.get(0) * 8, "the last ones are to wait longer: " + waits);
+        assertEquals(observers.getFirst().roundsAfter(6), observers.getFirst().roundsAfter(1_000_000));
+    }
+
+    /** The votes that come while a member waits for longer are counted */
+    @Test
+    public void aMemberThatWaitsForLongerIsNotLate() {
+        var observers = holdingBack(6);
+        var waits = observers.getFirst();
+        observers.stream().skip(1).forEach(o -> joining.forEach(o::addJoin));
+        observers.stream().skip(1).map(this::voteAgain).toList().forEach(vote -> assertTrue(waits.add(vote)));
+        var ticks = 0;
+        for (; waits.getContext().size() == 8 && ticks < 20_000; ticks++) {
+            waits.tick();
+        }
+        assertEquals(8 + observers.size(), waits.getContext().size());
+        assertTrue(ticks <= 3 * waits.getContext().timeToLive(), "it took: " + ticks);
+    }
+
+    /** A member that waits for longer votes sooner when it hears of something that may help */
+    @Test
+    public void aMemberThatWaitsForLongerIsHastened() {
+        var usual = ticksToVote(_ -> {
+        });
+        assertTrue(usual > 400, "it waits: " + usual);
+
+        var ahead = ticksToVote(observers -> assertTrue(
+        observers.getFirst().add(voteAgain(observers.get(1)))));
+        assertTrue(ahead < 50, "the others are ahead: " + ahead);
+
+        var gossip = ticksToVote(observers -> assertTrue(
+        observers.getFirst().addJoin(joinOf(member(), observers.getFirst()).getNote())));
+        assertTrue(gossip < 200, "a join came by gossip: " + gossip);
+
+        var join = ticksToVote(observers -> {
+            var joiner = member();
+            observers.getFirst().viewManagement.join(joinOf(joiner, observers.getFirst()), joiner.getId(), new Joining(), 0);
+        });
+        assertTrue(join < 200, "a member asked to join: " + join);
+
+        var enjoined = ticksToVote(observers -> {
+            var joiner = member();
+            observers.getFirst().viewManagement.enjoin(joinOf(joiner, observers.getFirst()),
+                                                       observers.get(1).getNode().getId());
+        });
+        assertTrue(enjoined < 200, "another observer told of a join: " + enjoined);
+
+        var shunned = ticksToVote(observers -> {
+            var view = observers.getFirst();
+            var other = view.getContext()
+                            .allMembers()
+                            .filter(m -> !view.viewManagement.observers().contains(m.getId()))
+                            .findFirst()
+                            .orElseThrow();
+            assertTrue(view.shun(other.getId()).join());
+        });
+        assertTrue(shunned < 300, "a member is shunned: " + shunned);
+    }
+
+    /** What is heard never makes the wait longer */
+    @Test
+    public void aMemberIsNotHeldUpByWhatItHears() {
+        var view = holdingBack(6).getFirst();
+        var deadline = view.timers.get(View.SCHEDULED_VIEW_CHANGE).getDeadline();
+        view.hasten(1_000);
+        assertEquals(deadline, view.timers.get(View.SCHEDULED_VIEW_CHANGE).getDeadline());
+        view.hasten(30);
+        var sooner = view.timers.get(View.SCHEDULED_VIEW_CHANGE).getDeadline();
+        assertTrue(sooner < deadline);
+        view.hasten(1);
+        assertTrue(view.timers.get(View.SCHEDULED_VIEW_CHANGE).getDeadline() < sooner);
+    }
+
+    /** @return the ticks until the first observer votes again, if this happens after many attempts have failed */
+    private int ticksToVote(Consumer<List<View>> happens) {
+        var observers = holdingBack(6);
+        var waits = observers.getFirst();
+        var before = voteOf(waits);
+        happens.accept(observers);
+        var ticks = 0;
+        for (; voteOf(waits).equals(before) && ticks < 20_000; ticks++) {
+            waits.tick();
+        }
+        return ticks;
+    }
+
+    /**
+     * Each knows of another joiner, so no attempt succeeds
+     *
+     * @return the observers, the first of which has given up the attempt and waits to vote again
+     */
+    private List<View> holdingBack(int failed) {
+        var observers = observers(formed(8, 0.1));
+        joining.clear();
+        observers.forEach(o -> {
+            var note = joinOf(member(), o).getNote();
+            assertTrue(o.addJoin(note));
+            joining.add(note);
+        });
+        for (int attempt = 0; attempt < failed; attempt++) {
+            deliver(observers, observers);
+            observers.forEach(this::voteAgain);
+        }
+        deliver(observers, observers);
+        var waits = observers.getFirst();
+        for (int i = 0; i < 1_000 && waits.viewManagement.votedIn() >= 0; i++) {
+            waits.tick(); // until its own timer has counted them
+        }
+        assertEquals(-1, waits.viewManagement.votedIn());
+        return observers;
+    }
+
+    /** The vote of the member itself may be the one that decides */
+    @Test
+    public void theOwnVoteIsCounted() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var note = joinOf(member(), views.getFirst()).getNote();
+        observers.forEach(o -> assertTrue(o.addJoin(note)));
+        var last = observers.getFirst();
+        observe(last, observers.get(1), observers.get(2));
+        last.finalizeViewChange();
+        assertEquals(8, last.getContext().size());
+        vote(last);
+        last.finalizeViewChange();
+        assertEquals(9, last.getContext().size());
+    }
+
+    /** Votes are counted once. Those that win are found again if the view could not be installed */
+    @Test
+    public void votesAreCountedOnce() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        split(views, o);
+        observe(o.get(0), o.get(1), o.get(3));
+        assertFalse(o.getFirst().uncounted.isEmpty());
+        o.getFirst().finalizeViewChange();
+        assertTrue(o.getFirst().uncounted.isEmpty());
+        assertFalse(o.getFirst().add(vote(o.get(1))));
+        assertTrue(o.getFirst().uncounted.isEmpty(), "it had the vote");
+        observe(o.get(0), o.get(2));
+        o.getFirst().finalizeViewChange();
+        assertEquals(9, o.getFirst().getContext().size());
+    }
+
+    /** The member takes the votes of an attempt only after those of the one before, so the first ones go first */
+    @Test
+    public void aMessageCarriesOnlySoManyVotes() {
+        var views = formed(8, 0.1);
+        views.forEach(v -> v.addJoin(joinOf(member(), v).getNote()));
+        var votes = observers(views).stream().map(this::vote).toList();
+        var size = votes.stream().mapToInt(SignedViewChange::getSerializedSize).max().orElseThrow();
+        for (int fit = 1; fit < votes.size(); fit++) {
+            assertEquals(votes.subList(0, fit), View.within(fit * size, votes.stream()));
+        }
+        assertEquals(votes.subList(0, 1), View.within(1, votes.stream()), "none would ever come");
+    }
+
+    private static List<Integer> attempts(List<SignedViewChange> votes) {
+        return votes.stream().map(vote -> vote.getChange().getAttempt()).toList();
+    }
+
+    @Test
+    public void theAnswerToGossipCarriesOnlySoManyVotes() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            var change = ViewChange.newBuilder()
+                                   .setObserver(view.getNode().getId().toDigeste())
+                                   .setCurrent(view.currentView().toDigeste())
+                                   .setAttempt(attempt);
+            for (int i = 0; i < 15_000; i++) {
+                change.addJoins(ALGO.digest("joiner: " + i).toDigeste());
+            }
+            view.initiate(signed(view, change.build()));
+        }
+        var size = view.observation(view.getNode().getId()).getSerializedSize();
+        assertTrue(size < View.MAX_VOTE_BYTES && 2 * size > View.MAX_VOTE_BYTES, "size: " + size);
+        var id = view.getContext().predecessor(0, view.getNode(), _ -> true).getId();
+        var asks = views.stream().filter(v -> v.getNode().getId().equals(id)).findFirst().orElseThrow();
+        var none = new BloomFilter.DigestBloomFilter(1, 10, 0.1).toBff();
+        var reply = view.new Service().rumors(SayWhat.newBuilder()
+                                                     .setView(view.currentView().toDigeste())
+                                                     .setNote(asks.getNode().getNote().getWrapped())
+                                                     .setRing(0)
+                                                     .setGossip(Digests.newBuilder()
+                                                                       .setNoteBff(none)
+                                                                       .setAccusationBff(none)
+                                                                       .setObservationBff(none)
+                                                                       .setJoinBiff(none))
+                                                     .build(), id);
+        assertEquals(List.of(0), attempts(reply.getObservations().getUpdatesList()));
+        var lacking = Gossip.newBuilder().setObservations(ViewChangeGossip.newBuilder().setBff(none)).build();
+        assertEquals(List.of(0), attempts(view.updatesForDigests(lacking).getObservationsList()));
+    }
+
+    @Test
+    public void aVoteThatIsCastIsCounted() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        assertTrue(observer.addJoin(joinOf(member(), observer).getNote()));
+        vote(observer);
+        observer.removeTimer(View.FINALIZE_VIEW_CHANGE);
+        observer.viewManagement.initiateViewChange();
+        assertTrue(observer.hasOngoingViewChange());
+    }
+
+    /** It may have waited for the votes of others when it became an observer */
+    @Test
+    public void anObserverThatWaitsForVotesGoesOnToVote() {
+        var observer = observers(formed(8, 0.1)).getFirst();
+        observer.removeTimer(View.SCHEDULED_VIEW_CHANGE);
+        observer.finalizeViewChange();
+        observer.removeTimer(View.FINALIZE_VIEW_CHANGE);
+        assertTrue(observer.isViewChangeScheduledOrOngoing());
+    }
+
+    @Test
+    public void aJoinerIsNotSentToAMemberThatIsGone() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var seed = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var gone = observers.getFirst().getNode().getId();
+        var joiner = member();
+        var registration = Registration.newBuilder()
+                                       .setView(seed.viewManagement.bootstrapView.toDigeste())
+                                       .setNote(note(joiner, seed.viewManagement.bootstrapView, seed))
+                                       .build();
+        assertTrue(introduced(seed, registration, joiner).contains(gone));
+        seed.getContext().offline(seed.getContext().getMember(gone));
+        var introduced = introduced(seed, registration, joiner);
+        assertFalse(introduced.isEmpty());
+        assertFalse(introduced.contains(gone));
+    }
+
+    private static Set<Digest> introduced(View seed, Registration registration, ControlledIdentifierMember joiner) {
+        return seed.viewManagement.seed(registration, joiner.getId())
+                                  .getIntroductionsList()
+                                  .stream()
+                                  .map(sn -> new NoteWrapper(sn, ALGO).getId())
+                                  .collect(Collectors.toSet());
+    }
+
+    /** It joined by the votes, and its note comes with its own gossip */
+    @Test
+    public void theNoteOfAMemberIsTakenWhenItGossips() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var late = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var joiner = member();
+        var join = joinOf(joiner, views.getFirst()).getNote();
+        views.stream().filter(v -> v != late).forEach(v -> assertTrue(v.addJoin(join)));
+        views.stream().filter(v -> v != late).forEach(this::vote);
+        deliver(observers, views);
+        views.forEach(View::finalizeViewChange);
+        assertNull(late.getContext().getMember(joiner.getId()).getNote());
+
+        late.new Service().rumors(SayWhat.newBuilder()
+                                   .setView(late.currentView().toDigeste())
+                                   .setNote(note(joiner, late.currentView(), late))
+                                   .setRing(0)
+                                   .build(), joiner.getId());
+        assertNotNull(late.getContext().getMember(joiner.getId()).getNote());
     }
 
     /** All vote for one that joins, but the fourth observer for one more */
@@ -683,14 +1101,39 @@ public class ViewAgreementTest {
         return SignedNote.newBuilder().setNote(note).setSignature(member.sign(note.toByteString()).toSig()).build();
     }
 
+    /** Have the view take an accusation of the member, by its predecessor on the first ring it has not disabled */
+    private static void accuse(List<View> views, View view, Participant member) {
+        var context = view.getContext();
+        for (int ring = 0; ring < context.getRingCount(); ring++) {
+            var id = context.predecessor(ring, member, _ -> true).getId();
+            if (member.isDisabled(ring) || id.equals(view.getNode().getId())) {
+                continue;
+            }
+            var accuser = views.stream().filter(v -> v.getNode().getId().equals(id)).findFirst().orElseThrow();
+            if (view.add(accuser.getNode().accuse(member, ring))) {
+                return;
+            }
+        }
+        fail("no accusation taken");
+    }
+
     private List<View> formed(int members, double pByz) {
+        return formed(members, pByz, null);
+    }
+
+    /** @param timers makes the scheduler of the round timers, or null for the View's own */
+    private List<View> formed(int members, double pByz, Supplier<RoundScheduler> timers) {
         var views = new ArrayList<View>();
         for (int i = 0; i < members; i++) {
             var member = member();
             DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(pByz).setCardinality(4).build();
             var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
-            views.add(new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
-                               Parameters.newBuilder().build(), ALGO, null));
+            var verifiers = Verifiers.from(kerl);
+            var parameters = Parameters.newBuilder().build();
+            views.add(timers == null ? new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
+                                                ALGO, null)
+                                     : new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
+                                                comms, ALGO, null, executor, timers.get()));
         }
         all.addAll(views);
         for (var view : views) {

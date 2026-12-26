@@ -48,9 +48,12 @@ public interface ControlledIdentifier<D extends Identifier> extends BoundIdentif
     Void commit(DelegatedRotationEvent delegation, AttachmentEvent commitment);
 
     /**
-     * Construct a delegated rotation event
+     * Construct a delegated rotation event. Nothing is kept of it until it is committed, except for its next key: another
+     * call before that makes another rotation. Once a commit was not confirmed, that rotation is the only one that does
+     * not conflict with what some members may have stored. It is what this returns until its commit is confirmed or
+     * refused, whatever the specification.
      *
-     * @return the future DelegatedRotation event
+     * @return the DelegatedRotation event
      */
     DelegatedRotationEvent delegateRotate(RotationSpecification.Builder spec);
 

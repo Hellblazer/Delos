@@ -47,6 +47,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.sql.Connection;
+import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -184,6 +185,48 @@ abstract public class UniKERL implements DigestKERL {
         }
     }
 
+    /**
+     * Remove another event that has the coordinates of this one, with what was attached to it. The events that follow it
+     * go too, as their coordinates refer to its digest.
+     */
+    static void replace(DSLContext context, KeyEvent event, DigestAlgorithm digestAlgorithm) {
+        var coordinates = event.getCoordinates();
+        var other = context.select(EVENT.COORDINATES)
+                           .from(EVENT)
+                           .join(COORDINATES)
+                           .on(EVENT.COORDINATES.eq(COORDINATES.ID))
+                           .join(IDENTIFIER)
+                           .on(COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
+                           .where(IDENTIFIER.PREFIX.eq(b64(coordinates.getIdentifier().toIdent())))
+                           .and(COORDINATES.DIGEST.eq(b64(coordinates.getDigest().getBytes())))
+                           .and(COORDINATES.SEQUENCE_NUMBER.eq(coordinates.getSequenceNumber().toBigInteger()))
+                           .and(COORDINATES.ILK.eq(coordinates.getIlk()))
+                           .and(EVENT.DIGEST.ne(b64(event.hash(digestAlgorithm).getBytes())))
+                           .fetchOne(EVENT.COORDINATES);
+        if (other == null) {
+            return;
+        }
+        // The last first: the database would follow a whole log from its first event in calls within each other
+        var following = new ArrayDeque<Long>();
+        var open = new ArrayDeque<Long>(List.of(other));
+        while (!open.isEmpty()) {
+            var at = open.remove();
+            following.push(at);
+            open.addAll(context.select(COORDINATES.ID)
+                               .from(COORDINATES)
+                               .join(EVENT)
+                               .on(COORDINATES.DIGEST.eq(EVENT.DIGEST))
+                               .where(EVENT.COORDINATES.eq(at))
+                               .fetch(COORDINATES.ID));
+        }
+        for (var at : following) {
+            // the current state goes with the event if it was the last one, and is set as the new events are appended
+            context.deleteFrom(EVENT).where(EVENT.COORDINATES.eq(at)).execute();
+            // and with the coordinates all that is attached
+            context.deleteFrom(COORDINATES).where(COORDINATES.ID.eq(at)).execute();
+        }
+    }
+
     public static void append(DSLContext context, KeyEvent event, KeyState newState, DigestAlgorithm digestAlgorithm) {
         assert newState != null;
         final EventCoordinates prevCoords = event.getPrevious();
@@ -266,21 +309,21 @@ abstract public class UniKERL implements DigestKERL {
         log.info("Inserted key state: {}", event);
     }
 
-    public static void appendAttachments(Connection connection, List<byte[]> attachments) {
+    public static void appendAttachments(Connection connection, byte[][] attachments) {
         // in the transaction of whoever calls the alias: one of its own would commit that
         var context = DSL.using(connection, SQLDialect.H2);
         var kel = new UniKERLDirect(connection, DigestAlgorithm.DEFAULT);
-        attachments.forEach(bytes -> {
+        for (var bytes : attachments) {
             AttachmentEvent event;
             try {
                 event = new AttachmentEventImpl(
                 com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent.parseFrom(bytes));
             } catch (InvalidProtocolBufferException e) {
                 log.error("Error deserializing attachment event", e);
-                return;
+                continue;
             }
             append(context, kel, event);
-        });
+        }
     }
 
     /**
