@@ -214,8 +214,6 @@ public class DemesneImpl implements Demesne {
                                              .build();
                 var stub = KERLServiceGrpc.newBlockingStub(channel);
                 return f.apply(new KERLAdapter(new CommonKERLClient(stub, null), DigestAlgorithm.DEFAULT));
-            } catch (Throwable t) {
-                return f.apply(null);
             } finally {
                 if (channel != null) {
                     channel.shutdown();

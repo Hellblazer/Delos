@@ -14,6 +14,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.*;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.Seal.DigestSeal;
@@ -21,12 +22,16 @@ import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
+import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import com.hellblazer.delos.stereotomy.services.grpc.kerl.KERLAdapter;
 import com.hellblazer.delos.stereotomy.services.grpc.kerl.KERLClient;
 import com.hellblazer.delos.stereotomy.services.grpc.kerl.KERLServer;
 import com.hellblazer.delos.stereotomy.services.grpc.kerl.KERLService;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLService;
+import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,9 +40,11 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * @author hal.hildebrand
@@ -107,6 +114,38 @@ public class TestKerlService {
         keyState = service.getKeyState(i.getCoordinates());
         assertNotNull(keyState);
         assertEquals(kel.getKeyState(i.getIdentifier()), keyState);
+    }
+
+    /** Else whoever made the event takes it for one that may be appended, and tries it again for good */
+    @Test
+    public void aRefusalArrivesAsOne() throws Exception {
+        var refused = new InvalidKeyEventException("refused here");
+        var failure = new AtomicReference<RuntimeException>(refused);
+        var log = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                throw failure.get();
+            }
+
+            @Override
+            public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
+                throw failure.get();
+            }
+        };
+        var event = kel.getKeyEvent(new StereotomyImpl(ks, kel, secureRandom).newIdentifier().getCoordinates());
+        kel = log;
+        var service = new KERLAdapter(setup(DigestAlgorithm.DEFAULT.getLast().prefix("foo")), DigestAlgorithm.DEFAULT);
+
+        for (var e : List.of(refused, new UnmetSigningThresholdException(event),
+                             new UnmetWitnessThresholdException(event))) {
+            failure.set(e);
+            assertEquals(e.getMessage(),
+                         assertThrows(InvalidKeyEventException.class, () -> service.append(event)).getMessage());
+            assertThrows(InvalidKeyEventException.class, () -> service.append(List.of(event), List.of()));
+        }
+        failure.set(new IllegalStateException("not now"));
+        assertThrows(StatusRuntimeException.class, () -> service.append(event));
+        assertThrows(StatusRuntimeException.class, () -> service.append(List.of(event), List.of()));
     }
 
     private KERLService setup(Digest context) throws Exception {

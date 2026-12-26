@@ -12,6 +12,7 @@ import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.*;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.KERLServiceGrpc.KERLServiceImplBase;
 import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
+import com.hellblazer.delos.stereotomy.services.grpc.kerl.Refusal;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLService;
 import io.grpc.stub.StreamObserver;
 
@@ -36,7 +37,7 @@ public class DemesneKERLServer extends KERLServiceImplBase {
             metrics.recordInboundBandwidth(request.getSerializedSize());
             metrics.recordInboundAppendEventsRequest(request.getSerializedSize());
         }
-        var result = service.append(request.getKeyEventList());
+        var result = Refusal.sent(() -> service.append(request.getKeyEventList()));
         if (result == null) {
             responseObserver.onNext(KeyStates.getDefaultInstance());
             responseObserver.onCompleted();
@@ -83,7 +84,7 @@ public class DemesneKERLServer extends KERLServiceImplBase {
             metrics.recordInboundBandwidth(request.getSerializedSize());
             metrics.recordInboundAppendKERLRequest(request.getSerializedSize());
         }
-        var result = service.append(request.getKerl());
+        var result = Refusal.sent(() -> service.append(request.getKerl()));
         if (result == null) {
             responseObserver.onNext(KeyStates.getDefaultInstance());
             responseObserver.onCompleted();
@@ -131,7 +132,8 @@ public class DemesneKERLServer extends KERLServiceImplBase {
             metrics.recordInboundBandwidth(request.getSerializedSize());
             metrics.recordInboundAppendWithAttachmentsRequest(request.getSerializedSize());
         }
-        List<KeyState_> result = service.append(request.getEventsList(), request.getAttachmentsList());
+        List<KeyState_> result = Refusal.sent(
+        () -> service.append(request.getEventsList(), request.getAttachmentsList()));
         if (result == null) {
             responseObserver.onNext(KeyStates.getDefaultInstance());
             responseObserver.onCompleted();

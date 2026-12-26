@@ -139,6 +139,9 @@ public class StereotomyImpl implements Stereotomy {
                                                                         IdentifierSpecification.Builder<T> spec) {
         var event = inception(controller, spec);
         KeyState ks = kerl.append(event);
+        if (ks == null) {
+            throw new IllegalStateException("Unable to append event: " + event.getCoordinates());
+        }
         var cid = new ControlledIdentifierImpl<T>(ks);
         log.info("New {} identifier: {} coordinates: {}", spec.getWitnesses().isEmpty() ? "Private" : "Public",
                  cid.getIdentifier(), cid.getCoordinates());

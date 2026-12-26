@@ -27,6 +27,8 @@ import com.hellblazer.delos.membership.byzantine.ByzantineStateProvider;
 import com.hellblazer.delos.membership.byzantine.IntelligenceConfig;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
+import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
@@ -185,7 +187,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         kerl = new CachingKERL(f -> {
             try (var k = kerlPool.create()) {
                 return f.apply(wrap.apply(this, k));
-            } catch (InvalidKeyEventException e) {
+            } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
                 throw e;
             } catch (Exception e) {
                 log.error("KERL operation failed on: {}", member.getId(), e);
@@ -1123,7 +1125,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private <T> T complete(Function<ProtoKERLAdapter, T> func) {
         try {
             return func.apply(new ProtoKERLAdapter(kerl));
-        } catch (InvalidKeyEventException e) {
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
             log.info("Event refused: {} on: {}", e.getMessage(), member.getId());
             throw REFUSED.withDescription(e.getMessage()).asRuntimeException();
         } catch (Exception e) {
