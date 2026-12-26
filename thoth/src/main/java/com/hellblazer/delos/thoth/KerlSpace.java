@@ -398,8 +398,8 @@ public class KerlSpace {
                 continue;
             }
             var digest = rotation.hash(algorithm);
-            if (!byDigest.containsKey(digest)) {
-                continue;
+            if (!byDigest.containsKey(digest) || refused.contains(digest)) {
+                continue; // the log is the same as when it was refused
             }
             try {
                 var chain = chain(rotation, byDigest, refused, kerl);
