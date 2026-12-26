@@ -414,7 +414,8 @@ public class KnownKeys implements Verifiers {
         }
         var before = current(identifier);
         learn(identifier, events, storeOf(identifier));
-        return !before.equals(Optional.ofNullable(last.compute(identifier, (i, _) -> read(i))));
+        last.remove(identifier); // first, or the keys before would stay if the store fails now
+        return !before.equals(current(identifier));
     }
 
     /**

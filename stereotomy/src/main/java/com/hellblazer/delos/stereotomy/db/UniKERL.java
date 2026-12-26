@@ -292,7 +292,10 @@ abstract public class UniKERL implements DigestKERL {
                    .execute();
         } catch (DataAccessException e) {
             var stored = context.select(EVENT.DIGEST).from(EVENT).where(EVENT.COORDINATES.eq(id)).fetchOne();
-            if (stored == null || !stored.value1().equals(b64(digest.getBytes()))) {
+            if (stored == null) {
+                throw e; // the database failed, and there is nothing wrong with the event
+            }
+            if (!stored.value1().equals(b64(digest.getBytes()))) {
                 // the state would be that of an event which is not in the log
                 throw new InvalidKeyEventException(
                 "Another event is stored at: %s".formatted(event.getCoordinates()));

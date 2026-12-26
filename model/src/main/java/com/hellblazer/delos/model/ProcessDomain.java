@@ -200,18 +200,18 @@ public class ProcessDomain extends Domain {
         Digest published = null;
         var publishedIn = 0;
         while (!stopped) {
-            var view = views.get();
-            var current = member.getEvent().hash(params.digestAlgorithm());
-            if (!current.equals(published) || view != publishedIn) { // the replicas may be others in another view
-                try {
+            try {
+                var view = views.get();
+                var current = member.getEvent().hash(params.digestAlgorithm());
+                if (!current.equals(published) || view != publishedIn) { // the replicas may be others in another view
                     if (!dht.append(member.kerl()).isEmpty()) {
                         published = current;
                         publishedIn = view;
                         log.debug("Published the key event log of: {}", member.getId());
                     }
-                } catch (RuntimeException e) {
-                    log.warn("Cannot publish the key event log of: {}, trying again", member.getId(), e);
                 }
+            } catch (RuntimeException e) {
+                log.warn("Cannot publish the key event log of: {}, trying again", member.getId(), e);
             }
             try {
                 Thread.sleep(PUBLISH);
