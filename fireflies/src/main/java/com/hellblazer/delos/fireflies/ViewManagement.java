@@ -22,6 +22,7 @@ import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -883,7 +884,7 @@ public class ViewManagement {
                 view.stop();
                 return;
             }
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            Threads.start(scheduler, Utils.wrapped(() -> {
                 view.viewChange(() -> {
                     final var hex = bound.view();
                     var oldView = currentView.get();

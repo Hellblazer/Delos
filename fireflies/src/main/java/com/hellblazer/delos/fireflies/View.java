@@ -47,6 +47,7 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.utils.BbBackedInputStream;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -110,8 +111,6 @@ public class View {
     /** How many logs of strangers are asked of one member at a time. Each may take megabytes */
     private static final int MAX_STRANGERS = 4;
 
-    private static final Executor DELIVERY = task -> Thread.ofVirtual().start(task);
-
     static final String         FINALIZE_VIEW_CHANGE  = "Finalize View Change";
     private static final Logger log                   = LoggerFactory.getLogger(View.class);
     static final String         SCHEDULED_VIEW_CHANGE = "Scheduled View Change";
@@ -153,6 +152,7 @@ public class View {
     final            ViewManagement                              viewManagement;
     private final    EventValidation                             validation;
     private final    Verifiers                                   verifiers;
+    private final    Threads                                     threads             = new Threads();
     private final    ScheduledExecutorService                    scheduler;
     private volatile ScheduledFuture<?>                          futureGossip;
     private final Asides asides = new Asides();
@@ -174,12 +174,12 @@ public class View {
         // CRITICAL: Must use static timeToLive() for safety-critical timers (accusations, rebuttals, view changes)
         // dynamicTimeToLive() can cause timing violations during network growth - see Delos-8b7
         this(context, member, endpoint, validation, verifiers, communications, params, gateway, digestAlgo, metrics,
-             DELIVERY, new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive()));
+             null, new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive()));
     }
 
     /**
-     * As the public constructor, with the executor that view changes are delivered to listeners on and the scheduler of
-     * the view's round timers supplied
+     * As the public constructor, with the scheduler of the view's round timers supplied, and the executor that view
+     * changes are delivered to listeners on. If that is null, it is the threads of this View
      */
     View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
          EventValidation validation, Verifiers verifiers, Router communications, Parameters params, Router gateway,
@@ -188,8 +188,10 @@ public class View {
             throw new IllegalArgumentException(
             "The bias of the context of a View must be at least %s: %s".formatted(MINIMUM_BIAS, context.getBias()));
         }
-        this.delivery = delivery;
-        scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
+        this.delivery = delivery == null ? threads : delivery;
+        scheduler = threads.scheduler();
+        // What waits for its time is not to run once this has stopped, and nothing should have to wait for it
+        ((ScheduledThreadPoolExecutor) scheduler).setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
         this.metrics = metrics;
         this.params = params;
         this.digestAlgo = digestAlgo;
@@ -327,8 +329,7 @@ public class View {
         context.clear();
         node.reset();
 
-        Thread.ofVirtual()
-              .start(Utils.wrapped(
+        threads.start(Utils.wrapped(
               () -> new Binding(this, seeds, d, context, approaches, node, params, metrics, digestAlgo,
                                 scheduler).seeding(), log));
 
@@ -360,7 +361,7 @@ public class View {
      * <p>
      * Once stop has returned nothing further is announced, {@link #getCurrentViewId()} no longer changes, and queued
      * notifications are dropped. Listeners stay registered. A listener whose delivery had already begun may still be
-     * running, and stop does not wait for it.
+     * running, and stop does not wait for it, see {@link #awaitTermination(Duration)}.
      */
     public void stop() {
         // Under the announcement monitor: an announcement in progress finishes first, and none is made afterwards
@@ -384,6 +385,18 @@ public class View {
         cancelTimers();
         viewManagement.clear();
         viewManagement.stopped();
+    }
+
+    /**
+     * Wait, after {@link #stop()}, until nothing that this View has started is still at work, listeners of view changes
+     * included. The keys of this member and the stores that its verifiers read may be closed then. The calls of other
+     * members are answered by the threads of the router: close that first. Not to be called by what this runs, as a
+     * listener.
+     *
+     * @return false if something is still at work after this time, or this has not been stopped
+     */
+    public boolean awaitTermination(Duration timeout) throws InterruptedException {
+        return threads.awaitTermination(timeout);
     }
 
     @Override
@@ -1125,7 +1138,7 @@ public class View {
     }
 
     void schedule(final Duration duration) {
-        Thread.ofVirtual().start(Utils.wrapped(() -> gossip(duration), log));
+        threads.start(Utils.wrapped(() -> gossip(duration), log));
     }
 
     /** Nothing calls this method, and CLEAR_OBSERVATIONS is used only here. */
@@ -1585,7 +1598,7 @@ public class View {
      */
     private void compareAgain(Identifier identifier, Digest id, Digest from) {
         if (from != null && asides.begin(node.getId(), id, params.maximumTxfr())) {
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            threads.start(Utils.wrapped(() -> {
                 try {
                     verifiers.compareAgain(identifier);
                 } finally {
@@ -1636,7 +1649,7 @@ public class View {
      */
     void installed(Collection<? extends Identifier> identifiers) {
         for (var identifier : identifiers) {
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            threads.start(Utils.wrapped(() -> {
                 var dropped = false;
                 try {
                     dropped = verifiers.compareAgain(identifier);
@@ -1667,7 +1680,7 @@ public class View {
         timers.remove(KEEP_KEYS);
         var again = List.copyOf(unkept);
         again.forEach(unkept::remove);
-        Thread.ofVirtual().start(Utils.wrapped(() -> keep(again), log)); // the store may be slow, and this is a round
+        threads.start(Utils.wrapped(() -> keep(again), log)); // the store may be slow, and this is a round
     }
 
     /**
@@ -1716,7 +1729,7 @@ public class View {
         if (!asides.begin(to, about, limit)) {
             return;
         }
-        Thread.ofVirtual().start(Utils.wrapped(() -> {
+        threads.start(Utils.wrapped(() -> {
             try (var link = comm.connect(member)) {
                 if (link != null) {
                     call.accept(link);
@@ -2009,7 +2022,7 @@ public class View {
             return underWay;
         }
         var view = currentView();
-        Thread.ofVirtual().start(Utils.wrapped(() -> {
+        threads.start(Utils.wrapped(() -> {
             try (var link = comm.connect(member)) {
                 if (link != null) {
                     gossip(gossip(link, ring, view), member, link, ring, view);
@@ -2732,7 +2745,7 @@ public class View {
             if (last.equals(followed) || !following.compareAndSet(false, true)) {
                 return;
             }
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            threads.start(Utils.wrapped(() -> {
                 try {
                     if (!isKnown(keys())) {
                         keys = null; // so that it is learned in the next round
