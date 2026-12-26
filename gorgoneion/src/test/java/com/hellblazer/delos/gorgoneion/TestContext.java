@@ -52,6 +52,15 @@ public class TestContext implements AutoCloseable {
      * @throws Exception if member creation fails
      */
     public TestContext(int cardinality, SecureRandom entropy) throws Exception {
+        // with as many rings as members, any f of 3f + 1 members can be faulty, whoever asks
+        this(cardinality, entropy, 0.3);
+    }
+
+    /**
+     * @param pByz the probability that a member is faulty. The fewer, the fewer rings there are, and members that an
+     *             identifier selects
+     */
+    public TestContext(int cardinality, SecureRandom entropy, double pByz) throws Exception {
         this.entropy = entropy;
         this.kerl = new MemKERL(DigestAlgorithm.DEFAULT);
         this.stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
@@ -59,8 +68,7 @@ public class TestContext implements AutoCloseable {
 
         // Create dynamic context
         var builder = DynamicContext.<Member>newBuilder();
-        // with as many rings as members, any f of 3f + 1 members can be faulty, whoever asks
-        builder.setCardinality(cardinality).setBias(3).setpByz(0.3);
+        builder.setCardinality(cardinality).setBias(3).setpByz(pByz);
         this.context = builder.build();
 
         // Create and activate members
