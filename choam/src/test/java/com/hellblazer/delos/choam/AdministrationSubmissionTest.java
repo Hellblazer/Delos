@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -59,12 +60,36 @@ public class AdministrationSubmissionTest {
         assertEquals(25, calls, "a full buffer empties within an epoch: its member keeps its turn");
     }
 
+    /** The session counts them: one member alone cannot fail a submission, and more than can be faulty do */
+    @Test
+    public void onlyAMemberThatRefusesIsNoted() {
+        for (var refusal : List.of(Result.INVALID_SUBMIT, Result.ERROR_SUBMITTING, Result.INVALID_RESULT)) {
+            var refusedBy = new HashSet<Digest>();
+            callsToTheFailingMember(() -> SubmitResult.newBuilder().setResult(refusal).build(), refusedBy);
+            assertEquals(Set.of(DigestAlgorithm.DEFAULT.digest("member-3")), refusedBy, refusal.toString());
+        }
+        for (var other : List.of(Result.NO_COMMITTEE, Result.INACTIVE, Result.BUFFER_FULL, Result.RATE_LIMITED)) {
+            var refusedBy = new HashSet<Digest>();
+            callsToTheFailingMember(() -> SubmitResult.newBuilder().setResult(other).build(), refusedBy);
+            assertEquals(Set.of(), refusedBy, other.toString());
+        }
+        var refusedBy = new HashSet<Digest>();
+        callsToTheFailingMember(() -> {
+            throw Status.UNAVAILABLE.asRuntimeException();
+        }, refusedBy);
+        assertEquals(Set.of(), refusedBy, "its answer may have been lost");
+    }
+
+    private int callsToTheFailingMember(Supplier<SubmitResult> failure) {
+        return callsToTheFailingMember(failure, new HashSet<>());
+    }
+
     /**
      * Submit 100 transactions to a committee of four of which one member answers as supplied, and count what that member
      * was sent.
      */
     @SuppressWarnings("unchecked")
-    private int callsToTheFailingMember(Supplier<SubmitResult> failure) {
+    private int callsToTheFailingMember(Supplier<SubmitResult> failure, Set<Digest> refusedBy) {
         var members = IntStream.range(0, 4).mapToObj(i -> member("member-" + i)).toList();
         var failing = members.getLast();
 
@@ -98,7 +123,7 @@ public class AdministrationSubmissionTest {
                                                   .collect(Collectors.toMap(m -> m, _ -> mock(Verifier.class)));
         var committee = new Client(choam, validators, validators.size(), DigestAlgorithm.DEFAULT.getOrigin());
         for (int i = 0; i < 100; i++) {
-            committee.submitTxn(Transaction.getDefaultInstance(), new HashSet<>());
+            committee.submitTxn(Transaction.getDefaultInstance(), refusedBy);
         }
         return (int) mockingDetails(links.get(failing)).getInvocations()
                                                        .stream()
