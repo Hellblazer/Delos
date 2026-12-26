@@ -1121,7 +1121,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var logs = new KeyLogs(id, quorum(), context.toleranceLevel(), digestAlgorithm());
         var result = new CompletableFuture<Optional<KeyState>>();
         var iter = new SliceIterator<>(context.getId().toString(), member, context.bftSubset(digest), dhtComms,
-                                       scheduler);
+                                       scheduler).atOnce();
         iter.iterate(link -> link.getKERL(identifier), (answer, tally, destination, respondingMember) -> {
             if (answer.isEmpty()) {
                 logFailure(operation, digest, tally, destination);
