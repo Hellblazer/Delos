@@ -8,8 +8,10 @@
 package com.hellblazer.delos.choam;
 
 import com.hellblazer.delos.choam.support.TransactionFailed;
+import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.choam.support.TxDataSource;
 import com.google.protobuf.ByteString;
+import com.sun.management.HotSpotDiagnosticMXBean;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
@@ -44,6 +46,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.HashSet;
 import java.util.ArrayList;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -52,7 +56,9 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.IntStream;
 
+import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -362,6 +368,64 @@ public class FoundingClusterTest {
         }
     }
 
+    /** Whoever stops a member can wait until none of its threads is at work, and close what it uses */
+    @Test
+    public void nothingIsAtWorkOnceAMemberHasTerminated() throws Exception {
+        epochs = 2;
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        var first = nodes.get(0);
+        assertFalse(first.choam.awaitTermination(Duration.ofMillis(100)), "it is running");
+        var view = first.choam.blockChainState().getView().hash;
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> !view.equals(first.choam.blockChainState().getView().hash)),
+                   this::states);
+        var release = new CountDownLatch(1);
+        first.held = release;
+        var message = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("under way")).build();
+        nodes.values().forEach(n -> {
+            try {
+                n.choam.getSession().submit(message, Duration.ofSeconds(60));
+            } catch (InvalidTransaction e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        assertTrue(first.executing.await(PATIENCE, TimeUnit.MILLISECONDS), this::states);
+        assertFalse(atWork("before").isEmpty(), "the threads of the members are not found");
+
+        try {
+            nodes.values().forEach(Node::stop);
+            assertFalse(first.choam.awaitTermination(Duration.ofMillis(500)), "it executes a transaction");
+        } finally {
+            release.countDown();
+        }
+        for (var n : nodes.values()) {
+            assertTrue(n.choam.awaitTermination(Duration.ofSeconds(30)), () -> "member: " + n.index + atWorkNow("late"));
+        }
+        assertEquals(List.of(), atWork("after"));
+    }
+
+    private List<String> atWorkNow(String name) {
+        try {
+            return atWork(name);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** The stacks of all threads, virtual ones too, that are in the consensus or the chain, but for those of this test */
+    private List<String> atWork(String name) throws IOException {
+        var dump = directory.resolve(name + ".threads").toAbsolutePath();
+        ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class)
+                         .dumpThreads(dump.toString(), HotSpotDiagnosticMXBean.ThreadDumpFormat.TEXT_PLAIN);
+        return Arrays.stream(Files.readString(dump).split("\n\\s*\n"))
+                     .filter(t -> t.contains("com.hellblazer.delos.choam.") || t.contains("com.hellblazer.delos.ethereal.")
+                     || t.contains("com.hellblazer.delos.ring."))
+                     .filter(t -> !t.contains("FoundingClusterTest.nothingIsAtWork"))
+                     .toList();
+    }
+
     private static List<ByteString> contents(Node node) {
         return node.transactions.stream().map(Transaction::getContent).toList();
     }
@@ -427,9 +491,11 @@ public class FoundingClusterTest {
         private final CHOAM         choam;
         private final Queue<Digest> executed = new ConcurrentLinkedQueue<>();
         private final Queue<Transaction> transactions = new ConcurrentLinkedQueue<>();
+        private final CountDownLatch executing = new CountDownLatch(1);
         private final Path          home;
         private final int           index;
         private final Router        router;
+        private volatile CountDownLatch held; // keeps the next transaction from being executed
         private volatile boolean    stopped;
 
         private Node(int index, int seen) {
@@ -467,6 +533,11 @@ public class FoundingClusterTest {
                 @SuppressWarnings({ "unchecked", "rawtypes" })
                 @Override
                 public void execute(int i, Digest hash, Transaction tx, CompletableFuture onComplete) {
+                    var latch = held;
+                    if (latch != null) {
+                        executing.countDown();
+                        awaitUninterruptibly(latch);
+                    }
                     executed.add(hash);
                     transactions.add(tx);
                     if (onComplete != null) {

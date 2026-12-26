@@ -20,6 +20,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -105,7 +106,7 @@ public class AnchorElection {
     }
 
     private void schedule(Runnable action) {
-        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+        scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> {
             if (elected.isDone()) {
                 return;
             }

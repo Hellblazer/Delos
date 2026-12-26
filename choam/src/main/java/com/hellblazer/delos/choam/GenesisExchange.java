@@ -19,6 +19,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import org.slf4j.Logger;
@@ -378,7 +379,7 @@ public class GenesisExchange {
         if (!asking.add(founder)) {
             return;
         }
-        Thread.ofVirtual().start(() -> {
+        Threads.start(scheduler, () -> {
             try {
                 var askedAt = System.nanoTime();
                 var answer = answerOf(to, query);
@@ -419,7 +420,7 @@ public class GenesisExchange {
 
     private void schedule(long delay) {
         try {
-            scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+            scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> {
                 try {
                     round();
                 } catch (UnkeptException e) {
@@ -643,7 +644,7 @@ public class GenesisExchange {
             log.error("The genesis: {} is not the one that this member has certified: {} on: {}", accepted.hash, vote.hash,
                       member);
         }
-        Thread.ofVirtual().start(Utils.wrapped(found, log));
+        Threads.start(scheduler, Utils.wrapped(found, log));
     }
 
     /**

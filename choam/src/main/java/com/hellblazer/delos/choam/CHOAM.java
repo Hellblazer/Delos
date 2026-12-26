@@ -42,6 +42,7 @@ import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.MessageAdapter;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Msg;
 import com.hellblazer.delos.messaging.proto.AgedMessageOrBuilder;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.StatusRuntimeException;
 import io.netty.util.concurrent.ImmediateExecutor;
@@ -56,6 +57,7 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.ByteBuffer;
 import java.security.KeyPair;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -109,6 +111,7 @@ public class CHOAM implements ConsensusEngine {
     private volatile Digest                                                certifiedWaiting;
     private final    Combine.Transitions                                   transitions;
     private final    TransSubmission                                       txnSubmission         = new TransSubmission(this);
+    private final    Threads                                               threads = new Threads();
     private final    ScheduledExecutorService                              scheduler;
     private final    com.chiralbehaviors.tron.Fsm<Combine, Combine.Transitions> fsm;
     private final    ByzantineDetectionMapper                             byzantineMapper;
@@ -130,7 +133,7 @@ public class CHOAM implements ConsensusEngine {
     private volatile HashedCertifiedBlock                                  lastHeard;
 
     public CHOAM(Parameters params) {
-        scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
+        scheduler = threads.scheduler();
         this.store = new MVBlockStore(params.digestAlgorithm(), params.mvBuilder().clone().build());
         this.checkpointManager = new CheckpointManagerImpl(store, params);
         this.params = params;
@@ -145,6 +148,7 @@ public class CHOAM implements ConsensusEngine {
         this.viewStateLock = viewStateHolder.viewStateLock;
 
         this.blockProcessor = new BlockProcessorImpl(blockChainState.getPendingQueue(), controlState.getStartedRef(), params, blockChainState.getHeadRef(), this::consume);
+        blockProcessor.setThreadFactory(threads.named("Linear[%s on: %s]".formatted(params.context().getId(), params.member().getId())));
         // Register for stall detection events
         blockProcessor.setStallListener(this::handleStallDetected);
         blockProcessor.setIdleCheck(this::noBlockIsDue, this::idleAsLongAsAStall);
@@ -158,7 +162,7 @@ public class CHOAM implements ConsensusEngine {
         combine = new BoundedEpidemicGossip(bContext, params.member(), params.combine(), params.communications(),
                                             params.metrics() == null ? null : params.metrics().getCombineMetrics(),
                                             gossipAdapter(params.digestAlgorithm()));
-        combine.registerHandler((_, messages) -> Thread.ofVirtual().start(() -> {
+        combine.registerHandler((_, messages) -> Threads.start(scheduler, () -> {
             if (!controlState.isStarted()) {
                 return;
             }
@@ -241,7 +245,7 @@ public class CHOAM implements ConsensusEngine {
             combine, params.context(), params.gossipDuration());
         this.blockProducer = new BlockProducerImpl(params, blockChainState, checkpointManager, membershipProvider,
                                                    transitions, log, this::checkpoint);
-        this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
+        this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom, threads);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute, () -> transitions.fail());
         this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.member().getId());
         this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> restoredCommitteeOf(reconfigure));
@@ -372,7 +376,7 @@ public class CHOAM implements ConsensusEngine {
                 return;
             }
             combine.removeRoundListener(registration.get());
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            Threads.start(scheduler, Utils.wrapped(() -> {
                 if (controlState.isStarted() && awaitingFirstView() && Objects.equals(height, currentHeight())) {
                     if (height != null && !missedBlocks.cameUpEmpty(height)) {
                         failUnlessAdvanced(height); // they have yet to answer
@@ -717,11 +721,26 @@ public class CHOAM implements ConsensusEngine {
         } catch (Throwable e) {
             // ignore
         }
+        checkpointManager.stop();
         try {
             store.sync(); // the state may be made to last once this has stopped, and must not be ahead of the blocks
         } catch (RuntimeException e) {
             log.warn("Cannot sync the block store on: {}", params.member().getId(), e);
         }
+    }
+
+    /**
+     * Wait, after {@link #stop()}, until nothing that this has started is still at work. The stores of this member, its
+     * keys and what executes its transactions may be closed then. The calls of other members are answered by the threads of
+     * the router and those that wait for a result are the sender's: close the router first. Not to be called by what this
+     * runs, as the executor of transactions, or what follows the result of one.
+     *
+     * @return false if something is still at work after this time, or this has not been stopped
+     */
+    public boolean awaitTermination(Duration timeout) throws InterruptedException {
+        var deadline = System.nanoTime() + timeout.toNanos();
+        return threads.awaitTermination(timeout) && checkpointManager.awaitTermination(
+        Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
     }
 
     @Override
@@ -1152,7 +1171,7 @@ public class CHOAM implements ConsensusEngine {
                 }
                 bootstrapped(heard, attempt.anchor(), s, t);
             }
-        }, action -> Thread.ofVirtual().start(action));
+        }, threads);
     }
 
     /**
@@ -1228,7 +1247,7 @@ public class CHOAM implements ConsensusEngine {
 
     /** The members have other blocks than this one, which cannot go on from its store. Told by a thread that holds a lock */
     private void onAnotherChain() {
-        Thread.ofVirtual().start(Utils.wrapped(() -> {
+        Threads.start(scheduler, Utils.wrapped(() -> {
             transitions.fail();
         }, log));
     }

@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.Map;
 import java.util.concurrent.*;
@@ -193,6 +194,19 @@ public class CheckpointManagerImpl implements CheckpointManager {
     void cacheCheckpoint(ULong height, CheckpointState state) {
         cachedCheckpoints.put(height, state);
         evictOldCheckpoints();
+    }
+
+    @Override
+    public void stop() {
+        if (checkpointExecutor != null) {
+            shutdown.set(true);
+            checkpointExecutor.shutdown();
+        }
+    }
+
+    @Override
+    public boolean awaitTermination(Duration timeout) throws InterruptedException {
+        return checkpointExecutor == null || checkpointExecutor.awaitTermination(timeout.toNanos(), TimeUnit.NANOSECONDS);
     }
 
     /**

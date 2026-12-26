@@ -18,6 +18,7 @@ import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import org.h2.mvstore.MVMap;
 import org.joou.ULong;
@@ -574,7 +575,7 @@ public class Bootstrapper {
             log.info("Scheduling Anchor completion ({} to {}) attempt {}/{} duration: {} on: {}", start, anchorTo, attempts, MAX_ANCHOR_ATTEMPTS,
                      params.gossipDuration(), params.member().getId());
         }
-        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+        scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> {
             try {
                 anchor(start, anchorTo);
             } catch (Throwable e) {
@@ -601,7 +602,7 @@ public class Bootstrapper {
         } else {
             log.info("Scheduling state sample attempt {}/{} on: {}", attempts, MAX_SAMPLE_ATTEMPTS, params.member().getId());
         }
-        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+        scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> {
             if (sync.isDone() || decided) {
                 log.trace("Synchronization isDone: {} decided: {} on: {}", sync.isDone(), decided,
                           params.member().getId());
@@ -639,7 +640,7 @@ public class Bootstrapper {
             log.info("Scheduling view chain completion ({} to {}) attempt {}/{} duration: {} on: {}", start, to, attempts, MAX_VIEW_CHAIN_ATTEMPTS, params.gossipDuration(),
                      params.member().getId());
         }
-        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+        scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> {
             try {
                 completeViewChain(start, to);
             } catch (Throwable e) {

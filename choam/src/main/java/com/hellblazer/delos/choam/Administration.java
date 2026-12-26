@@ -9,6 +9,8 @@ package com.hellblazer.delos.choam;
 
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.protobuf.Empty;
+import com.hellblazer.delos.utils.Threads;
+import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.delos.choam.comm.Terminal;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
@@ -197,15 +199,12 @@ abstract class Administration implements Committee {
                                   .setVm(inView)
                                   .setSignature(choam.params().member().sign(inView.toByteString()).toSig())
                                   .build();
-        var scheduler = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory());
-        scheduler.schedule(() -> join(view, svm, new Joining(scheduler, new ConcurrentSkipListSet<>(validators.keySet()),
-                                                             new AtomicInteger()), JOIN_DELAY),
-                           JOIN_DELAY.toMillis(), TimeUnit.MILLISECONDS);
+        joinAfter(JOIN_DELAY, view, svm, new Joining(new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger()),
+                  JOIN_DELAY);
     }
 
     private void join(View view, SignedViewMember svm, Joining joining, Duration delay) {
         if (hasEnded(svm)) {
-            joining.scheduler.shutdown();
             return;
         }
         try {
@@ -214,7 +213,6 @@ abstract class Administration implements Committee {
             log.warn("Failed join attempt, view: {} on: {}", viewId, choam.params().member().getId(), e);
         }
         if (hasEnded(svm)) {
-            joining.scheduler.shutdown();
             return;
         }
         final Joining then;
@@ -222,16 +220,25 @@ abstract class Administration implements Committee {
         if (joining.joined.get() >= Committee.quorumOf(seats)) {
             log.trace("Joined: {} diadem: {} with: {} on: {}", viewId, Digest.from(view.getDiadem()), joining.joined,
                       choam.params().member().getId());
-            then = new Joining(joining.scheduler, new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger());
+            then = new Joining(new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger());
             pause = REJOIN_DELAY;
         } else {
             then = joining;
             pause = delay;
         }
         var doubled = delay.multipliedBy(2);
-        joining.scheduler.schedule(() -> join(view, svm, then,
-                                              doubled.compareTo(MAX_JOIN_DELAY) > 0 ? MAX_JOIN_DELAY : doubled),
-                                   pause.toMillis(), TimeUnit.MILLISECONDS);
+        joinAfter(pause, view, svm, then, doubled.compareTo(MAX_JOIN_DELAY) > 0 ? MAX_JOIN_DELAY : doubled);
+    }
+
+    /** On a thread of its own, as this waits for the members */
+    private void joinAfter(Duration pause, View view, SignedViewMember svm, Joining joining, Duration delay) {
+        var scheduler = choam.getScheduler();
+        try {
+            scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> join(view, svm, joining, delay), log)),
+                               pause.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+            log.trace("Stopped, not joining: {} on: {}", viewId, choam.params().member().getId());
+        }
     }
 
     /** The view that the member joins with this key has begun, and perhaps the join of the one after it. Or it has stopped */
@@ -314,7 +321,7 @@ abstract class Administration implements Committee {
      * @param servers - the members of the committee that have not taken the key yet
      * @param joined  - the number that have
      */
-    private record Joining(ScheduledExecutorService scheduler, Collection<Member> servers, AtomicInteger joined) {
+    private record Joining(Collection<Member> servers, AtomicInteger joined) {
     }
 
     record Attempt(Member m, ListenableFuture<Empty> fs) {

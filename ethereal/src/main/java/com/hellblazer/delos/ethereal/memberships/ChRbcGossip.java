@@ -24,6 +24,7 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
@@ -141,7 +142,7 @@ public class ChRbcGossip {
         log.trace("Starting GossipService[{}] on: {}", id, member.getId());
         comm.register(id, terminal, validator);
         try {
-            scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+            scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> {
                 try {
                     gossip(duration, scheduler);
                 } catch (Throwable e) {
@@ -239,7 +240,7 @@ public class ChRbcGossip {
                     // Calculate adaptive interval based on current backlog
                     var adaptiveInterval = calculateAdaptiveInterval(frequency);
                     scheduled = scheduler.schedule(
-                    () -> Thread.ofVirtual().start(Utils.wrapped(() -> gossip(frequency, scheduler), log)),
+                    () -> Threads.start(scheduler, Utils.wrapped(() -> gossip(frequency, scheduler), log)),
                     adaptiveInterval.toNanos(), TimeUnit.NANOSECONDS);
                 } catch (RejectedExecutionException e) {
                     log.trace("Reject scheduling on: {}", member.getId());
@@ -261,7 +262,7 @@ public class ChRbcGossip {
             return false;
         }
         var ended = new CountDownLatch(1);
-        Thread.ofVirtual().start(Utils.wrapped(() -> {
+        Threads.start(scheduler, Utils.wrapped(() -> {
             try (var link = comm.connect(partner)) {
                 if (link != null) {
                     handle(Optional.ofNullable(gossipRound(link)), link);
