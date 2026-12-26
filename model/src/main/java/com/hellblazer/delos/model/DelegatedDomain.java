@@ -30,13 +30,16 @@ import org.h2.mvstore.MVStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.Executors;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -79,6 +82,7 @@ public class DelegatedDomain extends Domain {
     private final AtomicBoolean                       started     = new AtomicBoolean();
     private final MVStore                             store;
     private final ScheduledExecutorService            scheduler;
+    private final CountDownLatch                      stopped     = new CountDownLatch(1);
     private final CommonCommunications<Delegation, ?> comms;
 
     public DelegatedDomain(ControlledIdentifierMember member, Builder params, Path checkpointBaseDir,
@@ -103,11 +107,16 @@ public class DelegatedDomain extends Domain {
                       .create(member, params.context().getId(), delegation(), "delegates", r -> new DelegationServer(
                       (RoutingClientIdentity) params.communications().getClientIdentityProvider(), r, null));
         this.gossipInterval = gossipInterval;
-        scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
+        var executor = new ScheduledThreadPoolExecutor(1, Thread.ofVirtual().factory());
+        executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        scheduler = executor;
     }
 
     @Override
     public void start() {
+        if (stopped.getCount() == 0) {
+            throw new IllegalStateException("Stopped: " + this);
+        }
         if (!started.compareAndSet(false, true)) {
             return;
         }
@@ -118,12 +127,17 @@ public class DelegatedDomain extends Domain {
 
     @Override
     public void stop() {
-        if (!started.compareAndSet(true, false)) {
-            return;
+        started.set(false);
+        synchronized (stopped) {
+            if (stopped.getCount() == 0) {
+                return;
+            }
+            stopped.countDown();
         }
         try {
             super.stop();
         } finally {
+            comms.deregister(params.context().getId());
             // Shutdown scheduler to prevent thread pool leak
             scheduler.shutdown();
             try {
@@ -213,24 +227,31 @@ public class DelegatedDomain extends Domain {
         try {
             var successors = params.context().successors(member.getId(), _ -> true, member);
             Collections.shuffle(successors);
-            successors.forEach(i -> {
-                var link = comms.connect(i.m());
-                if (link != null) {
-                    handle(gossipRound(link), link, i.ring());
+            for (var i : successors) {
+                try (var link = comms.connect(i.m())) {
+                    if (link != null) {
+                        handle(gossipRound(link), link, i.ring());
+                    }
+                } catch (IOException | RuntimeException e) {
+                    log.debug("No gossip with: {} on: {}", i.m().getId(), member.getId(), e);
                 }
-                try {
-                    Thread.sleep(duration.toMillis());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                if (stopped.await(duration.toMillis(), TimeUnit.MILLISECONDS)) {
+                    return;
                 }
-            });
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } finally {
             schedule(duration);
         }
     }
 
     private void schedule(Duration duration) {
-        scheduler.schedule(Utils.wrapped(() -> oneRound(duration), log), duration.toMillis(), TimeUnit.MILLISECONDS);
+        try {
+            scheduler.schedule(Utils.wrapped(() -> oneRound(duration), log), duration.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+            log.trace("Stopped, no further round on: {}", member.getId());
+        }
     }
 
     private DelegationUpdate.Builder update(DelegationUpdate update, DelegationUpdate.Builder builder) {
