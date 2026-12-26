@@ -63,14 +63,15 @@ public class ChurnTest {
     private static final boolean                                                     IS_CI          = Boolean.parseBoolean(System.getenv().getOrDefault("CI", "false"));
     private static final boolean                                                     LARGE_TESTS    = System.getProperty("large_tests") != null ? Boolean.getBoolean("large_tests") : !IS_CI;
     private static final int                                                         CARDINALITY    = IS_CI ? 12 : (LARGE_TESTS ? 100 : 25);
-    private static final int                                                         SEED_COUNT     = CARDINALITY / 4;
+    private static final int                                                         SEED_COUNT     = Math.max(4, CARDINALITY / 4);
     private static final int                                                         BATCH_SIZE     = CARDINALITY / 4;
     // Churn delta: larger batches = fewer iterations = faster test
     // 100 nodes: delta=10 → 6 iterations (vs 16 with delta=5)
     // 25 nodes: delta=5 → 1 iteration
     // 12 nodes (CI): delta=3 → 1 iteration (minimum enforced below)
     private static final int                                                         CHURN_DELTA    = LARGE_TESTS ? 10 : (IS_CI ? 3 : 5);
-    private static final double                                                      P_BYZ          = 0.2;
+    // With 0.2 a hundred members have 52 rings, too many for one machine
+    private static final double                                                      P_BYZ          = 0.1;
     private static       Map<Digest, ControlledIdentifier<SelfAddressingIdentifier>> identities;
     private static       KERL.AppendKERL                                             kerl;
     private final        List<Router>                                                communications = new ArrayList<>();
@@ -323,7 +324,7 @@ public class ChurnTest {
                             .stream()
                             .map(identity -> new ControlledIdentifierMember(identity))
                             .collect(Collectors.toMap(m -> m.getId(), m -> m));
-        var ctxBuilder = DynamicContext.<Participant>newBuilder().setpByz(P_BYZ).setCardinality(CARDINALITY);
+        var ctxBuilder = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(P_BYZ).setCardinality(CARDINALITY);
 
         AtomicBoolean frist = new AtomicBoolean(true);
         final var prefix = UUID.randomUUID().toString();

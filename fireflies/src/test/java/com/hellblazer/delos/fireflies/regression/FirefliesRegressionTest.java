@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public class FirefliesRegressionTest {
 
     private static final int CARDINALITY = 5;
-    private static final int BIAS = 2;
+    private static final int BIAS = 3;
     private static final double P_BYZ = 0.1;
     private static final long SEED = 42L;
 
