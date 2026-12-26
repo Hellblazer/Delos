@@ -26,6 +26,7 @@ import com.hellblazer.delos.membership.byzantine.ByzantineIntelligenceCoordinato
 import com.hellblazer.delos.membership.byzantine.ByzantineStateProvider;
 import com.hellblazer.delos.membership.byzantine.IntelligenceConfig;
 import com.hellblazer.delos.ring.SliceIterator;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
@@ -62,6 +63,8 @@ import liquibase.exception.LiquibaseException;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import liquibase.ui.ConsoleUIService;
 import liquibase.ui.UIService;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -92,6 +95,8 @@ import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactor
  * @author hal.hildebrand
  */
 public class KerlDHT implements ProtoKERLService, AutoCloseable {
+    /** What a replica answers that refuses an event, as opposed to one that is unable to take it now */
+    private static final Status   REFUSED      = Status.FAILED_PRECONDITION;
     /** How long a write that a majority has taken waits for the answers of the other replicas */
     private static final Duration LAST_ANSWERS = Duration.ofMillis(250);
 
@@ -166,7 +171,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             Object answer;
             try {
                 answer = f.apply(kerlAdapter);
-            } catch (DhtException e) {
+            } catch (DhtException | InvalidKeyEventException e) {
                 throw e;
             } catch (Exception e) {
                 log.error("Cache operation failed on: {}", member.getId(), e);
@@ -180,6 +185,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         kerl = new CachingKERL(f -> {
             try (var k = kerlPool.create()) {
                 return f.apply(wrap.apply(this, k));
+            } catch (InvalidKeyEventException e) {
+                throw e;
             } catch (Exception e) {
                 log.error("KERL operation failed on: {}", member.getId(), e);
                 throw new IllegalStateException("KERL operation failed", e);
@@ -326,7 +333,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var slice = context.bftSubset(identifier);
         var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         try {
-            iterator.iterate((link) -> link.append(kerl),
+            iterator.iterate(unlessRefused(result, link -> link.append(kerl)),
                              (futureSailor, tally, link, respondingMember) -> mutate(gathered, futureSailor, respondingMember,
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl", () -> completeIt(result, gathered, "appendKERL")),
@@ -350,6 +357,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 throw new DhtQuorumException(majority, achieved, "append(KERL_)");
             }
             dhtMetrics.incrementQuorumFailure("appendKERL");
+            if (e.getCause() instanceof InvalidKeyEventException refused) {
+                throw refused;
+            }
             throw new DhtResourceException("Append KERL failed", e.getCause());
         }
     }
@@ -388,7 +398,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var slice = context.bftSubset(identifier);
         var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         try {
-            iterator.iterate((link) -> link.append(Collections.singletonList(event)),
+            iterator.iterate(unlessRefused(result, link -> link.append(Collections.singletonList(event))),
                              (futureSailor, tally, link, respondingMember) -> mutate(gathered, futureSailor, respondingMember,
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl", () -> completeIt(result, gathered, "appendEvent")),
@@ -412,6 +422,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 throw new DhtQuorumException(majority, achieved, "append(KeyEvent_)");
             }
             dhtMetrics.incrementQuorumFailure("appendEvent");
+            if (e.getCause() instanceof InvalidKeyEventException refused) {
+                throw refused;
+            }
             throw new DhtResourceException("Append key event failed", e.getCause());
         }
     }
@@ -1079,6 +1092,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private <T> T complete(Function<ProtoKERLAdapter, T> func) {
         try {
             return func.apply(new ProtoKERLAdapter(kerl));
+        } catch (InvalidKeyEventException e) {
+            log.info("Event refused: {} on: {}", e.getMessage(), member.getId());
+            throw REFUSED.withDescription(e.getMessage()).asRuntimeException();
         } catch (Exception e) {
             log.error("Error completing on: {}", member.getId(), e);
             throw new DhtResourceException("Completion operation failed", e);
@@ -1136,6 +1152,32 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             }
             throw new DhtResourceException(errorMessage, e.getCause());
         }
+    }
+
+    /**
+     * An event that a majority of the replicas refuse is refused for good: there is no majority left that could take it.
+     * A replica refuses an event that conflicts with its log or is not valid. One that only lacks what the event follows
+     * does not.
+     *
+     * @return the append, where a refusal is an answer without a state
+     */
+    private Function<DhtService, KeyStates> unlessRefused(CompletableFuture<KeyStates> result,
+                                                          Function<DhtService, KeyStates> append) {
+        var refusals = new AtomicInteger();
+        return link -> {
+            try {
+                return append.apply(link);
+            } catch (StatusRuntimeException e) {
+                if (e.getStatus().getCode() != REFUSED.getCode()) {
+                    throw e;
+                }
+                if (refusals.incrementAndGet() >= (context.size() == 1 ? 1 : context.majority())) {
+                    result.completeExceptionally(new InvalidKeyEventException(
+                    "Refused by a majority: %s".formatted(e.getStatus().getDescription())));
+                }
+                return KeyStates.getDefaultInstance();
+            }
+        };
     }
 
     private <T> void completeIt(CompletableFuture<T> result, QuorumResponseTracker<T> gathered, String operation) {

@@ -15,8 +15,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.KeyPair;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
@@ -92,12 +95,22 @@ public class FileKeyStore extends JksKeyStore {
                     fos.getFD().sync();
                 }
                 Files.move(written, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                syncDirectory(target.toAbsolutePath().getParent());
             } finally {
                 Files.deleteIfExists(written);
             }
         } catch (IOException | KeyStoreException | NoSuchAlgorithmException | CertificateException e) {
             log.error("Cannot store to: {}", file.getAbsolutePath(), e);
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** The new name of a file is on the disk once its directory is. Not every file system can open a directory for it */
+    private static void syncDirectory(Path directory) {
+        try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException e) {
+            log.debug("Cannot sync the directory: {}", directory, e);
         }
     }
 
