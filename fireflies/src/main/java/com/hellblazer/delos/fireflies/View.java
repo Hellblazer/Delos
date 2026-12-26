@@ -2085,8 +2085,8 @@ public class View {
         if (!started.get()) {
             return;
         }
-        node.followKeys();
         try {
+            node.followKeys();
             var successors = context.successors(getNodeId(), context::isActive, getNode());
             // Filter out successors with null members to prevent gossip topology breaks
             var validSuccessors = new ArrayList<>(successors.stream()

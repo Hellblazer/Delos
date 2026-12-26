@@ -18,6 +18,7 @@ import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,8 @@ import java.util.concurrent.ScheduledExecutorService;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 /**
@@ -177,6 +180,16 @@ public class DhtReconciliationValidationTest {
         // the identifier is not the digest of the inception statement
         assertThat(result).isEmpty();
         verify(byzantineProvider, atLeastOnce()).recordValidationFailure(eq(peerId), any(String.class));
+    }
+
+    /** The digest algorithm that digests nothing gives every statement the same identifier */
+    @Test
+    void anInceptionOfAnIdentifierWithoutADigestIsRejected() {
+        var none = new SelfAddressingIdentifier(DigestAlgorithm.NONE.digest(new byte[0])).toIdent();
+        var result = pipeline.validateReconciliationBatch(List.of(inception(inceptionStatement(0), none)), peerId);
+
+        assertThat(result).isEmpty();
+        verify(byzantineProvider).recordValidationFailure(eq(peerId), contains("digest mismatch"));
     }
 
     // -----------------------------------------------------------------------

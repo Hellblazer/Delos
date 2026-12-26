@@ -38,16 +38,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -1478,6 +1481,56 @@ public class ViewAgreementTest {
     private static List<View> observers(List<View> of, List<View> views) {
         var ids = of.getFirst().viewManagement.observers();
         return views.stream().filter(v -> ids.contains(v.getNode().getId())).toList();
+    }
+
+    /** The crown of a view also answers for some that are not in it. Who has joined knows all members */
+    @Test
+    public void whoeverTheCrownIsWrongAboutIsNoMember() {
+        var view = formed(8, 0.1).getFirst();
+        var stranger = member().getId();
+        view.viewManagement.diadem.set(
+        HexBloom.construct(9, Stream.concat(view.getContext().allMembers().map(Participant::getId), Stream.of(stranger)),
+                           view.bootstrapView(), 2));
+        assertTrue(view.viewManagement.diadem.get().contains(stranger));
+
+        assertFalse(view.viewManagement.contains(stranger));
+        view.getContext().allMembers().forEach(m -> assertTrue(view.viewManagement.contains(m.getId())));
+    }
+
+    /** The one that redirects may be in another view, and its note then says nothing for this one */
+    @Test
+    public void aRedirectBringsNoNoteOfAnotherView() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var other = views.get(1).getNode();
+        var partner = view.getContext().getMember(views.get(2).getNode().getId());
+        var held = view.getContext().getMember(other.getId()).getNote();
+        var member = members.get(other.getId());
+
+        var elsewhere = note(member, ALGO.digest("another view"), view, held.getEpoch() + 1);
+        assertTrue(view.redirect(partner, Gossip.newBuilder().setRedirect(elsewhere).build(), 0));
+        assertEquals(held.getEpoch(), view.getContext().getMember(other.getId()).getEpoch());
+
+        var here = note(member, view.currentView(), view, held.getEpoch() + 1);
+        assertTrue(view.redirect(partner, Gossip.newBuilder().setRedirect(here).build(), 0));
+        assertEquals(held.getEpoch() + 1, view.getContext().getMember(other.getId()).getEpoch());
+    }
+
+    /** One round that fails is not the last one */
+    @Test
+    public void gossipGoesOnAfterARoundThatFailed() throws Exception {
+        var rounds = new AtomicInteger();
+        var views = formed(1, 0.1, () -> new RoundScheduler("test", 1) {
+            @Override
+            public void tick() {
+                if (rounds.incrementAndGet() <= 3) {
+                    throw new IllegalStateException("for the test");
+                }
+                super.tick();
+            }
+        });
+        views.getFirst().schedule(Duration.ofMillis(5));
+        assertTrue(Utils.waitForCondition(10_000, () -> rounds.get() > 5), "rounds: " + rounds.get());
     }
 
     private ControlledIdentifierMember member() {
