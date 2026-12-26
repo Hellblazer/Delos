@@ -471,7 +471,8 @@ public class ViewManagement {
             }
             final var after = attempt.get() == 0 ? null : view.confirmations(attempt.get() - 1);
             if (attempt.get() > 0 && after == null) {
-                log.error("No majority has confirmed the attempt before: {} view: {} on: {}", attempt.get(),
+                // Also after a restart, until the others have sent the confirmations again
+                log.info("No majority has confirmed the attempt before: {} view: {} on: {}", attempt.get(),
                           currentView(), node.getId());
                 return;
             }
@@ -1097,7 +1098,7 @@ public class ViewManagement {
         final var joining = joins.get(member);
         final var present = context.getMember(member);
         final var note = present != null && present.getNote() != null ? present.getNote() : joining;
-        return note == null ? ByteString.EMPTY : note.getRun();
+        return note == null || note.getRun().size() > ViewVotes.MAX_RUN ? ByteString.EMPTY : note.getRun();
     }
 
     /** @return the observers of the view that these changes make, as {@link #resetObservers()} finds them */

@@ -73,6 +73,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -212,7 +213,7 @@ public class View {
             "The bias of the context of a View must be at least %s: %s".formatted(MINIMUM_BIAS, context.getBias()));
         }
         this.delivery = delivery;
-        this.voteStore = voteStore;
+        this.voteStore = Objects.requireNonNull(voteStore, "voteStore");
         run = runOf(voteStore, digestAlgo); // the first note names it
         scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         this.metrics = metrics;
@@ -407,11 +408,15 @@ public class View {
         if (current != null) {
             current.cancel(true);
         }
-        clearObservations();
+        synchronized (cast) { // what is about to be stored goes with all that was said before. Nothing is said after this
+            clearObservations();
+        }
         cancelTimers();
         viewManagement.clear();
         viewManagement.stopped();
-        voteStore.close();
+        synchronized (cast) {
+            voteStore.close();
+        }
     }
 
     @Override
@@ -585,9 +590,13 @@ public class View {
 
     /** @return the run that the stored votes are of, or a new one */
     private static ByteString runOf(VoteStore voteStore, DigestAlgorithm algorithm) {
-        final var stored = voteStore.load().map(CastVotes::getRun).filter(id -> !id.isEmpty());
-        if (stored.isPresent()) {
-            return stored.get();
+        try {
+            final var stored = voteStore.load().map(CastVotes::getRun).filter(id -> !id.isEmpty());
+            if (stored.isPresent()) {
+                return stored.get();
+            }
+        } catch (RuntimeException e) {
+            log.error("Cannot read the stored votes. This member is a new run", e);
         }
         final var next = algorithm.random().toDigeste().toByteString();
         try {
@@ -793,11 +802,19 @@ public class View {
         return votes.confirmations(attempt);
     }
 
+    /** A faulty observer can have several votes in one attempt that count, and is one voter for each thing all the same */
+    private static <T> HashMultiset<T> countedOnce(List<Said> votes, Function<Said, Stream<T>> what) {
+        var voters = new HashMap<T, Set<Digest>>();
+        votes.forEach(vote -> what.apply(vote)
+                                  .forEach(it -> voters.computeIfAbsent(it, _ -> new HashSet<>()).add(vote.observer)));
+        var counted = HashMultiset.<T>create();
+        voters.forEach((it, by) -> counted.add(it, by.size()));
+        return counted;
+    }
+
     /** @return the ballot with the most votes, or null if there are none */
     private Entry<Ballot> leading(List<Said> votes) {
-        HashMultiset<Ballot> ballots = HashMultiset.create();
-        votes.forEach(vote -> ballots.add(vote.ballot()));
-        return ballots.entrySet()
+        return countedOnce(votes, vote -> Stream.of(vote.ballot())).entrySet()
                       .stream()
                       .max(Ordering.natural().onResultOf(Multiset.Entry::getCount))
                       .orElse(null);
@@ -805,14 +822,8 @@ public class View {
 
     /** @return the ballot for the changes that so many of the votes are for as install a view, or null if there are none */
     private Ballot agreed(List<Said> votes) {
-        var ballots = HashMultiset.<Ballot>create();
-        votes.forEach(vote -> ballots.add(vote.ballot()));
-        var leaving = HashMultiset.<Digest>create();
-        var joining = HashMultiset.<Digest>create();
-        ballots.forEach(ballot -> {
-            leaving.addAll(ballot.leaving());
-            joining.addAll(ballot.joining());
-        });
+        var leaving = countedOnce(votes, vote -> vote.ballot().leaving().stream());
+        var joining = countedOnce(votes, vote -> vote.ballot().joining().stream());
         final var majority = viewMajority();
         leaving.entrySet().removeIf(e -> e.getCount() < majority);
         joining.entrySet().removeIf(e -> e.getCount() < majority);
@@ -1098,22 +1109,43 @@ public class View {
      */
     boolean initiate(SignedViewChange viewChange) {
         var said = new Said(viewChange, digestAlgo);
-        try {
-            voteStore.store(said(said));
-        } catch (RuntimeException e) {
-            log.error("Not said, as it cannot be stored: {} view: {} on: {}", said.level, currentView(), node.getId(), e);
-            return false;
+        synchronized (cast) {
+            if (!started.get()) {
+                return false;
+            }
+            try {
+                voteStore.store(said(said));
+            } catch (RuntimeException e) {
+                log.error("Not said, as it cannot be stored: {} view: {} on: {}", said.level, currentView(),
+                          node.getId(), e);
+                return false;
+            }
+            cast.put(said.level, said);
+            votes.put(said);
+            return true;
         }
-        cast.put(said.level, said);
-        votes.put(said);
-        return true;
     }
 
     /**
      * The gateways have given the view that this member starts in. It may have been there before, or in a later one that
-     * they have not come to yet, and have voted.
+     * they have not come to yet, and have voted. If what is stored cannot be read it is silent in this group.
      */
     void recall() {
+        synchronized (cast) {
+            if (!started.get()) {
+                return; // the store is closed
+            }
+            try {
+                takeUp();
+            } catch (RuntimeException e) {
+                log.error("Silent, as the stored votes cannot be read on: {}", node.getId(), e);
+                clearObservations();
+                viewManagement.remember(CastVotes.newBuilder().setHeight(Long.MAX_VALUE).build());
+            }
+        }
+    }
+
+    private void takeUp() {
         final var stored = voteStore.load().filter(votes -> votes.getRun().equals(run)).orElse(null);
         final var origin = viewManagement.origin().toDigeste();
         if (stored == null || !stored.hasLink() || stored.getOrigin().equals(origin)) {

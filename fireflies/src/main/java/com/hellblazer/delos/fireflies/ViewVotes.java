@@ -11,6 +11,7 @@ import com.google.protobuf.Descriptors.FieldDescriptor.JavaType;
 import com.google.protobuf.Message;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.fireflies.ViewManagement.Ballot;
 import com.hellblazer.delos.fireflies.proto.SignedViewChange;
 import com.hellblazer.delos.fireflies.proto.ViewChange;
@@ -18,6 +19,7 @@ import com.hellblazer.delos.fireflies.proto.ViewChange;
 import java.util.*;
 import java.util.function.IntSupplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -35,6 +37,8 @@ import java.util.stream.Stream;
  * faulty one could fill the room with other things, and what the others say would never count here.
  */
 final class ViewVotes {
+    /** Of the id of a run, in bytes. A member makes up its own */
+    static final         int MAX_RUN     = 128;
     private static final int MAX_ATTEMPT = Integer.MAX_VALUE / 2 - 1;
 
     private final IntSupplier                     majority;
@@ -385,7 +389,16 @@ final class ViewVotes {
             var change = signed.getChange();
             return names.size() == (level == 0 ? 0 : majority) && names.stream().distinct().count() == names.size()
             && (isConfirmation() ? change.getJoinsCount() + change.getLeavesCount() + change.getObserversCount() == 0
-                                 : change.getObserversCount() > 0);
+                                 : change.getObserversCount() > 0 && areInOrder(change.getJoinsList().stream())
+                                 && areInOrder(change.getLeavesList().stream())
+                                 && areInOrder(change.getObserversList().stream().map(com.hellblazer.delos.fireflies.proto.Observing::getObserver))
+                                 && change.getObserversList().stream().allMatch(o -> o.getRun().size() <= MAX_RUN));
+        }
+
+        /** Else one ballot could be written in any number of ways */
+        private static boolean areInOrder(Stream<Digeste> ids) {
+            var all = ids.map(Digest::from).toList();
+            return IntStream.range(1, all.size()).allMatch(i -> all.get(i - 1).compareTo(all.get(i)) < 0);
         }
     }
 }

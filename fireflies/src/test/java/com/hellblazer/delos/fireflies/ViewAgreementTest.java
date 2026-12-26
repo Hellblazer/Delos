@@ -284,7 +284,7 @@ public class ViewAgreementTest {
                 honest.forEach(View::tick);
                 honest.stream().map(View::currentView).filter(v -> !v.equals(before)).forEach(installed::add);
             }
-            assertTrue(installed.size() <= 1, "the members have different views: " + installed);
+            assertEquals(1, installed.size(), "the members have different views, or none: " + installed);
         }
     }
 
@@ -1401,7 +1401,7 @@ public class ViewAgreementTest {
 
     /** The change with another observer that votes for it */
     private static ViewChange as(View observer, ViewChange change) {
-        return change.toBuilder().setObserver(observer.getNode().getId().toDigeste()).build();
+        return change.toBuilder().setObserver(observer.getNode().getId().toDigeste()).setRun(observer.run()).build();
     }
 
     /** All vote for one that joins, but the fourth observer for one more */
@@ -2074,9 +2074,163 @@ public class ViewAgreementTest {
         assertNotNull(vote(observer));
     }
 
+    /** It gives each its own vote, and fills the room for more with others. What each has confirmed has to count for all */
+    @Test
+    public void aLiarCannotStopTheViewWithManyVotes() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var one = joinOf(member(), views.getFirst()).getNote();
+        var two = joinOf(member(), views.getFirst()).getNote();
+        var liar = o.stream().min(Comparator.comparing(v -> v.getNode().getId())).orElseThrow(); // the first that is named
+        var honest = o.stream().filter(v -> v != liar).toList();
+        var others = views.stream().filter(v -> v != liar).toList();
+        // They are divided, so that each confirms no ballot, and names the vote of the liar that it has
+        for (var v : honest) {
+            assertTrue(v.addJoin(v == honest.getLast() ? two : one));
+        }
+        var votes = honest.stream().map(this::vote).toList();
+        others.forEach(v -> votes.forEach(v::add));
+        var its = IntStream.range(0, 8).mapToObj(i -> signed(liar, as(liar, votes.getFirst().getChange())
+            .toBuilder().clearJoins().addJoins(ALGO.digest("its " + i).toDigeste()).build())).toList();
+        var namesThem = signed(liar, its.getFirst().getChange().toBuilder().clearJoins().clearObservers().setConfirms(true)
+                                        .addAllNames(its.subList(4, 7).stream()
+                                                        .map(v -> ViewVotes.nameOf(v.getChange(), ALGO).toDigeste()).toList())
+                                        .build());
+        for (int i = 0; i < honest.size(); i++) {
+            assertTrue(honest.get(i).add(its.get(i)));
+        }
+        others.forEach(v -> {
+            v.add(its.get(7));
+            assertTrue(v.add(namesThem));
+            its.subList(4, 7).forEach(v::add);
+        });
+        var before = liar.currentView();
+        for (int i = 0; i < 6_000 && others.stream().anyMatch(v -> v.currentView().equals(before)); i++) {
+            others.forEach(View::tick);
+            if (i % 5 == 0) {
+                pass(others, others);
+            }
+        }
+        // The timers of these views do not run until they vote, and those that are no observers do not
+        others.forEach(View::finalizeViewChange);
+        onlyView(others);
+        assertNotEquals(before, others.getFirst().currentView());
+    }
+
+    /** The others are divided, so that its votes for one ballot would be the most if each of them counted */
+    @Test
+    public void aLiarCannotChooseTheNextVoteWithManyVotes() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var one = joinOf(member(), views.getFirst()).getNote();
+        var two = joinOf(member(), views.getFirst()).getNote();
+        var liar = o.get(3);
+        var honest = o.subList(0, 3);
+        var others = views.stream().filter(v -> v != liar).toList();
+        var victim = views.stream().filter(v -> !o.contains(v)).findFirst().orElseThrow().getNode().getId();
+        for (var v : honest) {
+            assertTrue(v.addJoin(v == o.get(2) ? two : one));
+        }
+        var votes = honest.stream().map(this::vote).toList();
+        others.forEach(v -> votes.forEach(v::add));
+        // Each is for another list of observers, but all have the victim leave
+        var its = IntStream.range(0, 4).mapToObj(i -> {
+            var change = as(liar, votes.getFirst().getChange()).toBuilder().clearJoins().addLeaves(victim.toDigeste());
+            change.getObserversBuilder(0).setRun(com.google.protobuf.ByteString.copyFromUtf8("run " + i));
+            return signed(liar, change.build());
+        }).toList();
+        var namesThem = signed(liar, its.getFirst().getChange().toBuilder().clearLeaves().clearObservers().setConfirms(true)
+                                        .addAllNames(its.subList(1, 4).stream()
+                                                        .map(v -> ViewVotes.nameOf(v.getChange(), ALGO).toDigeste()).toList())
+                                        .build());
+        others.forEach(v -> {
+            assertTrue(v.add(its.getFirst()));
+            assertTrue(v.add(namesThem));
+            its.subList(1, 4).forEach(vote -> assertTrue(v.add(vote)));
+        });
+        var before = liar.currentView();
+        for (int i = 0; i < 8_000 && honest.stream().anyMatch(v -> v.currentView().equals(before)); i++) {
+            others.forEach(View::tick);
+            if (i % 5 == 0) {
+                pass(others, others);
+            }
+        }
+        onlyView(honest);
+        assertNotEquals(before, honest.getFirst().currentView());
+        assertTrue(honest.getFirst().getContext().isMember(victim), "one liar has removed a member");
+    }
+
+    /** They have not voted yet, and know that */
+    @Test
+    public void twoObserversThatStartAgainBeforeAVoteDoNotStopTheView() throws Exception {
+        var views = formed(8, 0.1);
+        var now = views;
+        for (var before : observers(views).subList(0, 2)) {
+            now = with(now, before, restarted(before, stores.get(before.getNode().getId())));
+        }
+        var running = now;
+        var join = joinOf(member(), running.getLast()).getNote();
+        running.forEach(v -> v.addJoin(join));
+        observers(running).forEach(v -> assertNotNull(vote(v)));
+        pass(running, running);
+        running.forEach(View::finalizeViewChange);
+        for (int i = 0; i < 6_000 && running.stream().anyMatch(v -> v.getContext().size() == 8); i++) {
+            running.forEach(View::tick);
+            if (i % 5 == 0) {
+                pass(running, running);
+            }
+        }
+        running.forEach(View::finalizeViewChange);
+        assertEquals(9, onlyView(running));
+    }
+
+    /** The member is there all the same, and is silent */
+    @Test
+    public void aMemberJoinsIfItsVotesCannotBeRead() throws Exception {
+        var r = restart();
+        var store = stores.get(r.before.getNode().getId());
+        store.store(store.load().orElseThrow().toBuilder().clearSaid().addSaid(
+            SignedViewChange.newBuilder().setChange(ViewChange.newBuilder().setAttempt(-1))).build());
+        var again = restarted(r.before, store);
+        again.addJoin(r.other);
+        assertFalse(again.viewManagement.mayVote());
+        assertNull(vote(again));
+    }
+
+    /** What is said as the view stops is stored with all before it, or not said */
+    @Test
+    public void nothingIsForgottenAsTheViewStops() throws Exception {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var one = joinOf(member(), views.getFirst()).getNote();
+        views.forEach(v -> assertTrue(v.addJoin(one)));
+        o.forEach(this::vote);
+        pass(o, o);
+        var view = o.getFirst();
+        var store = (Kept) stores.get(view.getNode().getId());
+        var link = store.kept.getLink();
+        var stopping = new Thread(view::stop);
+        store.storing = () -> {
+            stopping.start();
+            Utils.waitForCondition(500, () -> !stopping.isAlive());
+        };
+        view.finalizeViewChange();
+        stopping.join(10_000);
+        assertFalse(stopping.isAlive());
+        assertEquals(link, store.kept.getLink());
+        assertEquals(List.of(false, true), store.kept.getSaidList().stream().map(s -> s.getChange().getConfirms()).toList());
+
+        var stopped = o.get(1);
+        stopped.stop();
+        var before = ((Kept) stores.get(stopped.getNode().getId())).kept;
+        assertFalse(stopped.initiate(confirmationOf(o.get(2), 0) == null ? voteOf(o.get(2)) : confirmationOf(o.get(2), 0).signed()));
+        assertEquals(before, ((Kept) stores.get(stopped.getNode().getId())).kept);
+    }
+
     private static class Kept implements VoteStore {
         private volatile CastVotes kept;
         private volatile boolean   full;
+        private volatile Runnable  storing;
 
         @Override
         public Optional<CastVotes> load() {
@@ -2087,6 +2241,11 @@ public class ViewAgreementTest {
         public void store(CastVotes votes) {
             if (full) {
                 throw new IllegalStateException("full");
+            }
+            var first = storing;
+            storing = null;
+            if (first != null) {
+                first.run();
             }
             kept = votes;
         }

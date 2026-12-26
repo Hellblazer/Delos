@@ -166,6 +166,9 @@ public class ViewVotesTest {
         var change = confirmation(0, 0, said.subList(0, 3)).signed().getChange().toBuilder();
         assertFalse(votes.add(said(change.addJoins(ALGO.digest("a").toDigeste()).build(), "")));
 
+        var repeated = vote(0, 0, "a", List.of()).signed().getChange().toBuilder();
+        assertFalse(votes().add(said(repeated.addJoins(repeated.getJoins(0)).build(), "")), "another way to write it");
+
         var twice = vote(1, 0, "b", List.of());
         assertTrue(votes.add(confirmation(0, 0, List.of(said.get(0), said.get(1), twice))));
         assertTrue(votes.add(twice));
