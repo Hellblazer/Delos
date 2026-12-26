@@ -13,6 +13,10 @@ on:
         required: false
         default: '50'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   soak-test-24h:
     name: 24h Soak Test (${{ github.event.inputs.node_count || 50 }} nodes)
