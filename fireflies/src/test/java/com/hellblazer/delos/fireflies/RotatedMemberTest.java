@@ -11,6 +11,7 @@ import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.fireflies.View.Participant;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -141,11 +143,26 @@ public class RotatedMemberTest {
     /** The owner says nothing after its rotation, and only one member has it */
     @Test
     public void aMemberThatPassesOnAnOldNoteIsToldOfTheRotation() throws Exception {
+        rotatesUnheard(false);
+    }
+
+    /** Whoever has it does not take part in what concerns the owner any more */
+    @Test
+    public void alsoByAMemberThatShunnedTheOwner() throws Exception {
+        rotatesUnheard(true);
+    }
+
+    private void rotatesUnheard(boolean shunned) throws Exception {
         start();
         var rotated = members.getLast();
         var id = rotated.getIdentifier().getIdentifier();
         rotated.getIdentifier().rotate();
         var now = EstablishmentSeal.of(rotated.getEvent(), DigestAlgorithm.DEFAULT);
+        if (shunned) {
+            var field = View.class.getDeclaredField("shunned");
+            field.setAccessible(true);
+            ((Collection<Digest>) field.get(views.get(1))).add(rotated.getId());
+        }
         assertTrue(known.get(1).learn(id, rotated.kerl()));
         assertTrue(Utils.waitForCondition(30_000, () -> known.stream()
                                                             .allMatch(k -> k.establishment(id)

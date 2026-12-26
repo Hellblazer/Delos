@@ -1341,6 +1341,9 @@ public class View {
     private boolean add(NoteWrapper note, Digest from) {
         if (shunned.contains(note.getId())) {
             log.trace("Note: {} is shunned on: {}", note.getId(), node.getId());
+            // The member that passed it on may still take the replaced keys
+            otherKeys(note, from, () -> {
+            });
             if (metrics != null) {
                 metrics.recordFilteredNote();
             }
@@ -1580,13 +1583,6 @@ public class View {
             if (metrics != null) {
                 metrics.recordFilteredNote();
             }
-            return false;
-        }
-        if (shunned.contains(note.getId())) {
-            if (metrics != null) {
-                metrics.recordFilteredNote();
-            }
-            log.trace("Note shunned: {} on: {}", note.getId(), node.getId());
             return false;
         }
         return add(note, from);
