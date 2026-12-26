@@ -32,6 +32,7 @@ import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.KnownKeys;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.Verifiers;
+import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -239,6 +240,27 @@ public class GatewayReplyTest {
         reply(withKeys(gateway(view, owner.note(0)), owner.log()), remaining);
         assertEquals(false, complete.getNow(null));
         assertTrue(known.establishment(owner.id().getIdentifier()).isEmpty());
+    }
+
+    /** A rotation can follow an interaction that is not the one before it in the log */
+    @Test
+    public void aLogWithAnotherEventInItIsNotRead() throws Exception {
+        var owner = owner();
+        var other = owner();
+        owner.id().seal(InteractionSpecification.newBuilder());
+        other.id()
+             .seal(InteractionSpecification.newBuilder()
+                                           .addAllSeals(List.of(Seal.DigestSeal.construct(ALGO.digest("other")))));
+        owner.id().rotate();
+        var log = owner.log().toBuilder().setEvents(1, other.log().getEvents(1)).build();
+        assertNotEquals(owner.log(), log);
+        keepingLogs();
+        var view = diadem(owner.member());
+
+        var remaining = new AtomicInteger(2);
+        reply(withKeys(gateway(view, owner.note(2)), log), remaining);
+        reply(withKeys(gateway(view, owner.note(2)), log), remaining);
+        assertEquals(false, complete.getNow(null));
     }
 
     /** Else one that withholds the keys, or never answers, could keep the member out */

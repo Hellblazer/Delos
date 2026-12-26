@@ -17,6 +17,7 @@ import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.View.Seed;
 import com.hellblazer.delos.fireflies.proto.EstablishedBy;
+import com.hellblazer.delos.fireflies.proto.Join;
 import com.hellblazer.delos.fireflies.proto.KeyEventsAfter;
 import com.hellblazer.delos.fireflies.proto.Note;
 import com.hellblazer.delos.fireflies.proto.SignedNote;
@@ -148,6 +149,28 @@ public class RotatedMemberTest {
         strangers = (_, _) -> asked.incrementAndGet() <= 3 ? Verdict.RETRY : Verdict.TAKE;
         form();
         assertTrue(asked.get() > 3);
+    }
+
+    /** An observer that the joiner did not ask itself has its keys from the one that passes the join on */
+    @Test
+    public void anObserverIsGivenTheKeysOfTheJoiner() throws Exception {
+        strangers = (_, _) -> Verdict.TAKE;
+        var view = lone(views.getFirst());
+        var service = view.new Service();
+        var observer = members.getFirst().getId();
+        var joiner = members.getLast();
+        var join = Join.newBuilder()
+                       .setView(view.currentView().toDigeste())
+                       .setNote(views.getLast().getNode().getNote().getWrapped());
+        var refused = assertThrows(StatusRuntimeException.class, () -> service.enjoin(join.build(), observer));
+        assertEquals(Status.Code.INVALID_ARGUMENT, refused.getStatus().getCode());
+
+        try {
+            service.enjoin(join.setKeys(joiner.kerl()).build(), observer);
+        } catch (StatusRuntimeException e) {
+            assertNotEquals(Status.Code.INVALID_ARGUMENT, e.getStatus().getCode(), "its note is of another view");
+        }
+        assertTrue(knows(known.getFirst(), joiner));
     }
 
     @Test
