@@ -28,9 +28,10 @@ import java.util.Set;
  *
  * @param reserved    the name of the schema that no sender changes. Reading it is allowed
  * @param codeAllowed true if the SQL may bring Java code, which runs in the process of every member, and use files
+ * @param work        what the transaction has cost, and how much it may
  * @author hal.hildebrand
  */
-public record SenderSql(String reserved, boolean codeAllowed) {
+public record SenderSql(String reserved, boolean codeAllowed, Work work) {
 
     public static final ThreadLocal<SenderSql> CURRENT = new ThreadLocal<>();
 

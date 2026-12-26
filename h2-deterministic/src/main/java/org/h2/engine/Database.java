@@ -5,6 +5,7 @@
  */
 package org.h2.engine;
 
+import com.hellblazer.delos.h2.Work;
 import com.hellblazer.delos.h2.SenderSql;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -12,6 +13,7 @@ import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
@@ -748,6 +750,39 @@ public final class Database implements DataHandler, CastDataProvider {
                 SenderSql.CURRENT.set(rules);
             }
         }
+    }
+
+    /**
+     * Delos: the steps that a change of the schema takes beside the change itself. It goes through all tables, and compiles
+     * all views, each with those that it reads
+     */
+    public long costOfSchemaChange() {
+        long cost = 100;
+        IdentityHashMap<TableView, Long> known = new IdentityHashMap<>();
+        for (Schema schema : schemas.values()) {
+            for (Table table : schema.getAllTablesAndViews(null)) {
+                cost += 2 + (table instanceof TableView view ? costOf(view, known) : 0);
+            }
+        }
+        return cost;
+    }
+
+    private static long costOf(TableView view, IdentityHashMap<TableView, Long> known) {
+        Long before = known.get(view);
+        if (before != null) {
+            return before;
+        }
+        long cost = 1 + (view.getQuerySQL().length() >> 6);
+        known.put(view, cost); // one can read itself
+        if (!view.isInvalid()) {
+            for (Table table : view.getTables()) {
+                if (table instanceof TableView read && cost < Work.DEFAULT_STEPS) {
+                    cost += costOf(read, known);
+                }
+            }
+        }
+        known.put(view, cost);
+        return cost;
     }
 
     private void recompileInvalidViews() {

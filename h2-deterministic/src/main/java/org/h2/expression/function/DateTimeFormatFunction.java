@@ -5,6 +5,7 @@
  */
 package org.h2.expression.function;
 
+import com.hellblazer.delos.h2.Work;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -118,6 +119,7 @@ public final class DateTimeFormatFunction extends FunctionN {
     @Override
     public Value getValue(SessionLocal session, Value v1, Value v2, Value v3) {
         String format = v2.getString(), locale, tz;
+        Work.format(format); // Delos
         if (v3 != null) {
             locale = v3.getString();
             tz = args.length > 3 ? args[3].getValue(session).getString() : null;

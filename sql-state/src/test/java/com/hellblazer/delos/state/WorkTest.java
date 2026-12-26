@@ -1,0 +1,365 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.state;
+
+import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.h2.Work;
+import com.hellblazer.delos.state.proto.BatchedTransaction;
+import com.hellblazer.delos.state.proto.SenderRules;
+import com.hellblazer.delos.state.proto.Txn;
+import org.joou.ULong;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * A transaction that does too much, or takes too much memory, is refused, and by all members at the same place
+ *
+ * @author hal.hildebrand
+ */
+public class WorkTest {
+    private static final DigestAlgorithm DIGEST = DigestAlgorithm.DEFAULT;
+    private static final String[]        TABLE  = { "create table t(id int primary key, n int, s varchar)",
+                                                    "create index tn on t(n)",
+                                                    "insert into t select x, mod(x, 10), 'row ' || x from system_range(1, 1000)" };
+
+    private final List<SqlStateMachine>         states  = new ArrayList<>();
+    private final Map<SqlStateMachine, Integer> heights = new HashMap<>();
+
+    @TempDir
+    private File directory;
+
+    @AfterEach
+    public void stop() {
+        states.forEach(SqlStateMachine::close);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { //
+    "select count(*) from t a, t b, t c", //
+    "select sum(x) from system_range(1, 1000000000000)", //
+    "insert into t(id) with recursive r(n) as (select 5000 union all select n + 1 from r) select n from r", //
+    "insert into t select x + 1000, 1, 'a' from system_range(1, 100000000)", //
+    "select repeat('x', 1000000000)", //
+    "select repeat('xy', 2000000000)", //
+    "select space(1000000000)", //
+    "select lpad('x', 1000000000)", "select rpad('x', 1000000000, 'ab')", //
+    "select cast('x' as char(1000000000))", //
+    "select replace(repeat('x', 100000), 'x', repeat('y', 100000))", //
+    "select repeat('x', 1000000) || repeat('x', 1000000)", //
+    "select concat(repeat('x', 1000000), repeat('x', 1000000))", //
+    "select array_agg(repeat('x', 1000000) || id) from t", //
+    "create table u(c) as select listagg(s, repeat(',', 100000)) from t", //
+    "create table u(c) as select json_arrayagg(repeat('x', 10000)) from t", //
+    "create table u(c) as select json_objectagg(s: repeat('x', 10000)) from t", //
+    "create table u(c) as select json_array(repeat('x', 500000), repeat('x', 500000), repeat('x', 500000))", //
+    "select cast(1e999999999 as numeric) + 1", "select 1e999999999 + 1", //
+    "select cast('1e999999999' as decfloat) + 1", //
+    "select count(distinct x) from system_range(1, 100000000)", //
+    "select x, count(*) from system_range(1, 100000000) group by x", //
+    "select x from system_range(1, 100000000) order by -x", //
+    "create table u(c) as select sum(a.n) over (order by a.id, b.id rows between 5000 preceding and 5000 following exclude current row) from t a, (select id from t limit 20) b", //
+    "create table u(c) as select nth_value(a.n, 9000) over (order by a.id, b.id rows between unbounded preceding and unbounded following) from t a, (select id from t limit 20) b", //
+    "select median(a.id * b.id) from t a, t b, t c", //
+    "create table u(c) as select histogram(a.id * b.id + c.id) from t a, t b, t c", //
+    "select count(*) from t a, t b where repeat('a', 5000) || a.id like '%a%a%a%a%b'", //
+    "create table u(c) as select hash('SHA-256', 'x', 1000000000)", //
+    "select count(*) from t a, t b where a.n in (select n from t c where c.id <> a.id + b.id)", //
+    "select count(*) from t a, t b, t c where a.id = any(array(select id from t))", //
+    "update t set s = (select listagg(b.s) from t b, t c where b.id <> t.id)", //
+    "merge into t using system_range(1, 100000000) r on t.id = r.x when matched then update set n = 0", //
+    "delete from t where (select count(*) from t a, t b where a.id > t.id) > 5", //
+    "select count(*) from information_schema.columns a, information_schema.columns b, information_schema.columns c", //
+    "create table u as select x from system_range(1, 100000000)", //
+    "select array_agg(array[a.id, b.id, c.id]) from t a, t b, t c", //
+    "select * from t a, t b, t c", //
+    "select count(*) from (select a.id, b.s from t a, t b union select a.id, c.s from t a, t c)", //
+    "select * from t a, t b, t c offset 900000000 rows fetch first 1 rows only", //
+    "create table u(c) as select x from unnest(array(select x from system_range(1, 60000))) as v(x), t", //
+    "create table u(c) as select sum(x) from generate_series(1, 100000000) g(x)", //
+    "select cast(repeat('9', 30000) as numeric(100000)) * cast(repeat('9', 30000) as numeric(100000))", //
+    "select count(*) from t a, t b where cast(repeat('9', 19000) || (a.id + b.id) as numeric(20000)) = 5", //
+    "select count(*) from t a, t b where to_char(a.id * b.id, repeat('9', 100000)) = '5'", //
+    "select count(*) from t a, t b where instr(repeat('a', 500000), repeat('a', 250000) || 'b' || a.id || b.id) = 5", //
+    })
+    public void isRefusedBeforeItHurts(String sql) throws Exception {
+        var state = state(0, 0, TABLE);
+        var before = System.nanoTime();
+        var failure = assertThrows(ExecutionException.class, () -> execute(state, one(state, sql)), sql);
+        var took = Duration.ofNanos(System.nanoTime() - before);
+        assertTrue(failure.getCause().getMessage().contains("in a transaction"), failure.getCause().getMessage());
+        assertTrue(took.toSeconds() < 30, took + " " + sql);
+        execute(state, batch("insert into t values(0, 0, 'after')"));
+    }
+
+    /** It is the same for each member how much a transaction does, whatever it did before and has in its cache */
+    @Test
+    public void allMembersCountTheSame() throws Exception {
+        var first = state(0, 0, TABLE);
+        var big = new String[] { "create table big(id int primary key, s varchar, c clob)",
+                                 "insert into big select x, repeat('s', 50000) || x, repeat('c', 60000) || x from system_range(1, 60)" };
+        execute(first, batch(big));
+        execute(first, batch("create view v as select a.id, b.s from t a join big b on b.id = a.n"));
+
+        for (int i = 0; i < 2; i++) { // the other has not seen these
+            execute(first, one(first, "select count(*), max(length(s)) from big"));
+            execute(first, one(first, "select n, count(*) from t group by n"));
+        }
+
+        var height = ULong.valueOf(heights.get(first));
+        var file = first.getCheckpointer().apply(height);
+        var restored = machine("mem:" + System.nanoTime());
+        restored.getBootstrapper()
+                .accept(CheckpointRestoreTest.block(height.longValue()),
+                        CheckpointRestoreTest.checkpoint(Files.readAllBytes(file.toPath())));
+        heights.put(restored, heights.get(first));
+
+        for (var sql : List.of("select count(*), max(length(s)) from big", "select max(s) from big",
+                               "select sum(length(c)) from big", "select id, s from v where id < 100 order by s",
+                               "update big set s = s || 'x' where id > 30", "delete from big where s like '%5'",
+                               "select count(*) from big a join big b on a.s = b.s", "create index bs on big(s)",
+                               "alter table big add column z int default 3", "select n, count(*) from t group by n",
+                               "select * from t a join t b on a.n = b.n where a.id < 20 order by b.s",
+                               "insert into big select x, repeat('t', 50000) || x, 'c', 1 from system_range(100, 160)",
+                               "select count(*) from information_schema.tables",
+                               "drop table big cascade")) {
+            for (int times = 0; times < 2; times++) {
+                var counts = new ArrayList<String>();
+                for (var state : List.of(first, restored)) {
+                    if (times == 0 || sql.startsWith("select")) {
+                        execute(state, one(state, sql));
+                    }
+                    counts.add(state.getLastWork().getSteps() + " steps, " + state.getLastWork().getBytes() + " bytes");
+                }
+                assertEquals(counts.get(0), counts.get(1), sql);
+            }
+        }
+    }
+
+    @Test
+    public void theLimitsAreExact() throws Exception {
+        var sql = "insert into t select x + 5000, 2, 'more' from system_range(1, 500)";
+        var free = state(0, 0, TABLE);
+        execute(free, batch(sql));
+        var steps = free.getLastWork().getSteps();
+        var bytes = free.getLastWork().getBytes();
+
+        execute(state(steps, bytes, TABLE), batch(sql));
+        var few = state(steps - 1, bytes, TABLE);
+        assertThrows(ExecutionException.class, () -> execute(few, batch(sql)));
+        var small = state(steps, bytes - 1, TABLE);
+        assertThrows(ExecutionException.class, () -> execute(small, batch(sql)));
+    }
+
+    /** The whole transaction counts, and a script that catches the failure does not go on */
+    @Test
+    public void whatIsOverStaysOver() throws Exception {
+        var state = state(0, 0, TABLE);
+        var half = "update t set n = 1 where id = 1 and (select count(*) from t a, t b, (select 1 from t limit 2) c) > 0";
+        execute(state, batch(half));
+        assertThrows(ExecutionException.class, () -> execute(state, batch(half, half, half, half, half)));
+
+        var script = Txn.newBuilder().setScript(state.getMutator(null).callScript("test.Again", "call", """
+            package test;
+            import java.sql.*;
+            public class Again {
+                public int call(Connection connection) throws SQLException {
+                    try (Statement s = connection.createStatement()) {
+                        s.execute("insert into t values(-1, 1, 'first')");
+                        try {
+                            s.execute("select count(*) from t a, t b, t c");
+                        } catch (SQLException e) {
+                            // goes on
+                        }
+                    }
+                    return 1;
+                }
+            }""")).build();
+        var failure = assertThrows(ExecutionException.class, () -> execute(state, script));
+        assertTrue(failure.getCause().getMessage().contains("in a transaction"), failure.getCause().getMessage());
+        try (var connection = state.newConnection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("select count(*) from t where id = -1")) {
+            assertTrue(rows.next());
+            assertEquals(0, rows.getInt(1));
+        }
+    }
+
+    @Test
+    public void theGenesisMayDoTenTimesAsMuch() throws Exception {
+        var sql = "insert into t select x + 5000, 2, 'more' from system_range(1, 50000)";
+        var state = state(100_000, 0, TABLE[0], TABLE[1], TABLE[2], sql);
+        try (var connection = state.newConnection(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("select count(*) from t")) {
+            assertTrue(rows.next());
+            assertEquals(51_000, rows.getInt(1));
+        }
+        assertThrows(ExecutionException.class,
+                     () -> execute(state, batch("insert into t select id + 100000, n, s from t")));
+    }
+
+    @Test
+    public void whatApplicationsDoIsFarBelowTheLimits() throws Exception {
+        var state = state(0, 0, TABLE);
+        var inserts = new String[1000];
+        for (int i = 0; i < inserts.length; i++) {
+            inserts[i] = "insert into t values(%d, %d, 'a row of an application')".formatted(i + 2000, i);
+        }
+        execute(state, batch(inserts));
+        var work = state.getLastWork();
+        assertTrue(work.getSteps() < Work.DEFAULT_STEPS / 100, "steps: " + work.getSteps());
+        assertTrue(work.getBytes() < Work.DEFAULT_BYTES / 100, "bytes: " + work.getBytes());
+    }
+
+    /** What each change of the schema looks at grows with the number of tables */
+    @Test
+    public void manyTablesAreRefused() throws Exception {
+        var state = state(0, 0, TABLE);
+        var tables = new String[20_000];
+        for (int i = 0; i < tables.length; i++) {
+            tables[i] = "create table m%d(id int primary key)".formatted(i);
+        }
+        var failure = assertThrows(ExecutionException.class, () -> execute(state, batch(tables)));
+        assertTrue(failure.getCause().getMessage().contains("in a transaction"), failure.getCause().getMessage());
+    }
+
+    /** A regular expression can take for ever, or all of the stack, and none of it can be counted */
+    @Test
+    public void regularExpressionsAreForGroupsThatAllowCode() throws Exception {
+        var expressions = List.of("update t set n = 1 where id = (select count(*) from t where s regexp 'row 1.*')",
+                                  "update t set n = 1 where id = (select count(*) from t where regexp_like(s, 'row 1.*'))",
+                                  "update t set n = 1 where id = (select count(regexp_replace(s, 'r.w', 'x')) from t)",
+                                  "update t set n = 1 where id = (select count(regexp_substr(s, 'r.w')) from t)");
+        var closed = state(false, 0, 0, TABLE);
+        var open = state(true, 0, 0, TABLE);
+        for (var sql : expressions) {
+            var failure = assertThrows(ExecutionException.class, () -> execute(closed, batch(sql)), sql);
+            assertTrue(failure.getCause().getMessage().contains("regular expression"), failure.getCause().getMessage());
+            execute(open, batch(sql));
+        }
+    }
+
+    @Test
+    public void whatAScriptDoesCounts() throws Exception {
+        var state = state(0, 0, TABLE);
+        var script = Txn.newBuilder().setScript(state.getMutator(null).callScript("test.Much", "call", """
+            package test;
+            import java.sql.*;
+            public class Much {
+                public int call(Connection connection) throws SQLException {
+                    try (Statement s = connection.createStatement()) {
+                        s.execute("select count(*) from t a, t b, t c");
+                    }
+                    return 1;
+                }
+            }""")).build();
+        assertThrows(ExecutionException.class, () -> execute(state, script));
+        assertTrue(state.getLastWork().isOver());
+    }
+
+    @Test
+    public void anEventCountsByItsLength() throws Exception {
+        var state = state(0, 0, TABLE);
+        execute(state, batch("call delos_internal.publish('c', '{\"a\": 1}')"));
+        var small = state.getLastWork().getSteps();
+        execute(state, batch("call delos_internal.publish('c', '{\"a\": \"" + "x".repeat(500_000) + "\"}')"));
+        assertTrue(state.getLastWork().getSteps() > small + 400, small + " and " + state.getLastWork().getSteps());
+    }
+
+    /** The founder is told. In a genesis that has it nevertheless, it changes nothing */
+    @Test
+    public void aLimitBelowZeroIsRefused() throws Exception {
+        for (var limits : List.of(new long[] { -1, 0 }, new long[] { 0, -1 }, new long[] { Long.MAX_VALUE, 0 })) {
+            assertThrows(IllegalArgumentException.class, () -> Mutator.senderRules(true, limits[0], limits[1]));
+            var state = machine("mem:" + System.nanoTime());
+            var rules = SenderRules.newBuilder().setCodeAllowed(true).setSteps(limits[0]).setBytes(limits[1]);
+            state.getExecutor()
+                 .genesis(DIGEST.getOrigin(), List.of(transaction(Txn.newBuilder().setSenders(rules).build()),
+                                                      transaction(batch(TABLE))));
+            execute(state, batch("insert into t values(0, 0, 'fine')"));
+            assertThrows(ExecutionException.class,
+                         () -> execute(state, one(state, "select count(*) from t a, t b, t c")));
+        }
+    }
+
+    /** Whether the memory is enough can differ from member to member, so the transaction must not be what fails */
+    @Test
+    public void aMemberOutOfMemoryStops() throws Exception {
+        var insert = batch("insert into t values(1, too_much(), '')");
+        for (var txn : List.of(insert, Txn.newBuilder()
+                                          .setBatched(BatchedTransaction.newBuilder().addTransactions(insert))
+                                          .build())) {
+            var state = state(0, 0, TABLE[0], "create alias too_much for '" + WorkTest.class.getName() + ".tooMuch'");
+            var failure = assertThrows(IllegalStateException.class, () -> execute(state, txn));
+            assertInstanceOf(OutOfMemoryError.class, failure.getCause());
+            assertThrows(IllegalStateException.class, () -> execute(state, batch("insert into t values(2, 2, '')")));
+        }
+    }
+
+    public static int tooMuch() {
+        throw new OutOfMemoryError("for the test");
+    }
+
+    private SqlStateMachine state(long steps, long bytes, String... founding) {
+        return state(true, steps, bytes, founding);
+    }
+
+    private SqlStateMachine state(boolean codeAllowed, long steps, long bytes, String... founding) {
+        var state = machine("mem:" + System.nanoTime());
+        state.getExecutor()
+             .genesis(DIGEST.getOrigin(),
+                      List.of(transaction(Mutator.senderRules(codeAllowed, steps, bytes)), transaction(batch(founding))));
+        return state;
+    }
+
+    private SqlStateMachine machine(String where) {
+        var state = new SqlStateMachine(DIGEST.getOrigin(), "jdbc:h2:" + where, new Properties(),
+                                        new File(directory, "checkpoints-" + states.size()));
+        states.add(state);
+        heights.put(state, 0);
+        return state;
+    }
+
+    private static Txn one(SqlStateMachine state, String sql) {
+        return sql.startsWith("select") || sql.startsWith("with")
+               ? Txn.newBuilder().setStatement(state.getMutator(null).statement(sql)).build() : batch(sql);
+    }
+
+    private static Txn batch(String... sql) {
+        return Txn.newBuilder().setBatch(Mutator.batch(sql)).build();
+    }
+
+    private static Transaction transaction(Txn txn) {
+        return Transaction.newBuilder().setContent(txn.toByteString()).build();
+    }
+
+    private Object execute(SqlStateMachine state, Txn txn) throws Exception {
+        var result = new CompletableFuture<Object>();
+        var height = ULong.valueOf(heights.merge(state, 1, Integer::sum));
+        var executor = state.getExecutor();
+        executor.beginBlock(height, DIGEST.digest("" + height));
+        executor.execute(0, DIGEST.getOrigin(), transaction(txn), result);
+        executor.endBlock(height, DIGEST.digest("" + height));
+        return result.get();
+    }
+}

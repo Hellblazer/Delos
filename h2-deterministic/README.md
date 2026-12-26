@@ -42,6 +42,11 @@ group have theirs in memory, or all have it in a file. `MAX_MEMORY_ROWS` and `h2
 same for all members.
 `Parser` and `TableView` are copies that count, with `com.hellblazer.delos.h2.Nesting`, how deep a statement and the views
 it reads are nested, and how often their queries are planned.
+`com.hellblazer.delos.h2.Work` counts what a transaction does and collects. The copies that count are `TableFilter`,
+`IndexCursor`, `MetaIndex`, `MVTable`, `ValueDataType`, `Analyze`, `CommandContainer` and `Tokenizer`, `LocalResult` and
+`SelectGroups`, the aggregates and window functions, the functions that make or search text, and the values that hold
+text, bytes, arrays and numbers. Nothing may be counted that differs between a member that has executed all transactions and
+one that has restored a checkpoint: not what is read from a file or a cache, nor whether a large object is in its row.
 See [What a Sender May Do](../sql-state/README.md#what-a-sender-may-do).
 
 ## Related Modules

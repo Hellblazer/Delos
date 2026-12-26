@@ -223,7 +223,27 @@ public class Mutator {
      * @return the transaction that sets this for the group. It is refused anywhere but in the data of the genesis
      */
     public static Txn senderRules(boolean codeAllowed) {
-        return Txn.newBuilder().setSenders(SenderRules.newBuilder().setCodeAllowed(codeAllowed)).build();
+        return senderRules(codeAllowed, 0, 0);
+    }
+
+    /**
+     * @param steps how much work one transaction may do; 0 for the default, 10 million. A step is about the work of looking
+     *              at a row
+     * @param bytes how much a transaction may collect in memory; 0 for the default, 128 MB. All members must have this much
+     *              to spare
+     * @see #senderRules(boolean)
+     */
+    public static Txn senderRules(boolean codeAllowed, long steps, long bytes) {
+        checkLimits(steps, bytes);
+        return Txn.newBuilder()
+                  .setSenders(SenderRules.newBuilder().setCodeAllowed(codeAllowed).setSteps(steps).setBytes(bytes))
+                  .build();
+    }
+
+    static void checkLimits(long steps, long bytes) {
+        if (steps < 0 || bytes < 0 || Math.max(steps, bytes) > Long.MAX_VALUE / 10) { // the genesis may do ten times as much
+            throw new IllegalArgumentException("Not limits for transactions: %s steps, %s bytes".formatted(steps, bytes));
+        }
     }
 
     public static Migration update(ChangeLog changeLog) {

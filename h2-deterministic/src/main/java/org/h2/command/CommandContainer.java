@@ -5,6 +5,7 @@
  */
 package org.h2.command;
 
+import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -82,6 +83,17 @@ public class CommandContainer extends Command {
     private boolean readOnlyKnown;
     private boolean readOnly;
 
+    /** Delos: the length of the text of the statement and the views it reads */
+    private long text;
+
+    void setText(long text) {
+        this.text = text;
+    }
+
+    private long startWork() {
+        return Work.start(text, prepared.getParameters().stream().map(Parameter::getParamValue).toArray(Value[]::new));
+    }
+
     /**
      * Clears CTE views for a specified statement.
      *
@@ -156,10 +168,15 @@ public class CommandContainer extends Command {
     @Override
     public ResultWithGeneratedKeys update(Object generatedKeysRequest) {
         // Delos: a statement that changes the schema executes others, between which the views need not be right
+        if (prepared instanceof DefineCommand) {
+            Work.steps(getDatabase().costOfSchemaChange());
+        }
         boolean outermost = session.enterStatement();
+        long outer = startWork();
         try {
             return execute(generatedKeysRequest);
         } finally {
+            Work.end(outer);
             if (prepared instanceof DefineCommand) {
                 session.changesSchema(!(prepared instanceof CreateTable));
             }
@@ -262,6 +279,15 @@ public class CommandContainer extends Command {
 
     @Override
     public ResultInterface query(long maxrows) {
+        long outer = startWork();
+        try {
+            return runQuery(maxrows);
+        } finally {
+            Work.end(outer);
+        }
+    }
+
+    private ResultInterface runQuery(long maxrows) {
         recompileIfRequired();
         Database database = getDatabase();
         setProgress(database, DatabaseEventListener.STATE_STATEMENT_START);

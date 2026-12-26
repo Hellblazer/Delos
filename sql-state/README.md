@@ -197,6 +197,20 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - a statement of more than 1000 levels with its chains (`a + b + c` is 2, `UNION` counts for 3) and the views it reads
 - views and derived tables that are planned more than 2000 times. One in the query of another is planned twice each time
   that the other is, so 10 levels of one table in each pass
+- a transaction of more than 10 million steps. A step is about the work of looking at a row; a longer value, a sort, an
+  index, a table in the schema that is changed and the like count for more. That takes a member one to eight seconds
+- a transaction that collects more than 128 MB: rows of results and groups, written values, and text and bytes that
+  functions make. What is let go of again counts too
+- a value of more than 1 MB (1,048,576 characters or bytes) that a transaction makes, an array or result as a value of more
+  than 16 MB, a number of more than 20,000 digits or zeros, and a format of more than 1,024 characters
+
+All members count the same, also one that has restored a checkpoint, so all refuse the transaction at the same place. What
+is over stays over: a script that catches the exception fails nevertheless. The group can have other limits, in its
+genesis: `Mutator.senderRules(codeAllowed, steps, bytes)`. The genesis itself may do ten times as much. Each member needs
+the memory for it to spare: with 128 MB, a heap of 1 GB is enough. A member that runs out of memory nevertheless stops, and
+does not fail the transaction, as the others may have executed it.
+
+What Java code does, in a script, a trigger or an alias, is counted only where it uses the database.
 
 **Refused after the genesis**, unless the group allows it, as this is Java code that runs in the process of every member,
 or reaches what is outside of the database and not the same on all members:
@@ -216,6 +230,9 @@ or reaches what is outside of the database and not the same on all members:
   `LOCK_TIMEOUT`, `AUTOCOMMIT`, `READONLY`, `DISK_SPACE_USED`, `ESTIMATED_ENVELOPE`, `DB_OBJECT_ID` and `DB_OBJECT_SQL`, and
   in the modes of other databases `FROM_UNIXTIME` and `PG_GET_INDEXDEF` and its kind
 - `SET AUTHENTICATOR`, whose settings each member reads from its own files
+- regular expressions: `REGEXP`, `~` and `!~`, `REGEXP_LIKE`, `REGEXP_REPLACE` and
+  `REGEXP_SUBSTR`. One can take for ever, or all of the stack, and cannot be counted. A group that allows them takes that
+  risk, and its members must run the same version of Java
 - files: `FILE_READ`, `FILE_WRITE`, `CSVREAD`, `CSVWRITE`, `BACKUP TO`, `SCRIPT TO` and `RUNSCRIPT`
 
 Aliases and triggers that the genesis made can be called and dropped by anyone later. A group that needs code after the

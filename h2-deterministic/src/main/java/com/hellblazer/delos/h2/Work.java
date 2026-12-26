@@ -1,0 +1,347 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.h2;
+
+import org.h2.message.DbException;
+import org.h2.value.Value;
+
+import java.math.BigDecimal;
+
+/**
+ * What a sender's transaction has cost so far, and how much it may. One thread of each member executes the transactions,
+ * so one that does not end holds the group, and one that takes more memory than a member has ends it. No clock and no
+ * measure of the heap can say when it is enough, since members differ in both. This counts what follows from the state
+ * and the statement alone, so that all members refuse a transaction at the same place.
+ * <p>
+ * A step is about the work of looking at a row. The bytes are those of all that the transaction collects in memory:
+ * results, groups, and large values. What is let go of again is not taken off, so they are more than what is held at any
+ * time.
+ * <p>
+ * What is over stays over: a procedure that catches the failure fails again with the next step, and
+ * {@link #isOver()} says so at the end.
+ * <p>
+ * Nothing may be counted that differs between a member that executed all transactions and one that restored a checkpoint.
+ * So a value that is read from the store does not count when it is made, as it may be in memory already, see
+ * {@link #pause()}.
+ *
+ * @author hal.hildebrand
+ */
+public final class Work {
+    public static final long DEFAULT_STEPS = 10_000_000;
+    public static final long DEFAULT_BYTES = 128L << 20;
+
+    /** Characters or bytes of a value that is not a large object, and of the text of a statement */
+    public static final int MAX_LENGTH = 1 << 20;
+
+    /** The memory of an array or a row, with all that is in it. The same value can be in it many times */
+    private static final long MAX_COLLECTION = 16L * MAX_LENGTH;
+
+    /** The digits of a number, and the zeros between them and its point. A few characters can stand for a billion zeros */
+    private static final int MAX_DIGITS = 20_000;
+
+    /** The memory of what stands for a large object */
+    private static final int LOB = 140;
+
+    /** Up to this length, a value costs no more than the row it is in */
+    private static final int SMALL = 1024;
+
+    private final long maxSteps;
+    private final long maxBytes;
+    private final int  maxLength;
+    private       long steps;
+    private       long bytes;
+    private       long text;
+    private       long weight = 1;
+    private       int  paused;
+
+    /**
+     * @param maxSteps 0 for the default
+     * @param maxBytes 0 for the default
+     * @param founding true for the genesis, which may do ten times as much
+     */
+    public Work(long maxSteps, long maxBytes, boolean founding) {
+        int times = founding ? 10 : 1;
+        this.maxSteps = Math.multiplyExact(maxSteps == 0 ? DEFAULT_STEPS : maxSteps, times);
+        this.maxBytes = Math.multiplyExact(maxBytes == 0 ? DEFAULT_BYTES : maxBytes, times);
+        this.maxLength = MAX_LENGTH * times;
+    }
+
+    private static Work counting() {
+        var rules = SenderSql.CURRENT.get();
+        return rules == null || rules.work().paused > 0 ? null : rules.work();
+    }
+
+    /** A row was looked at. That takes longer the longer the statement is, since it says what is done with the row */
+    public static void row() {
+        var work = counting();
+        if (work != null) {
+            work.addSteps(work.weight);
+        }
+    }
+
+    public static void steps(long steps) {
+        if (steps > 0) {
+            var work = counting();
+            if (work != null) {
+                work.addSteps(steps);
+            }
+        }
+    }
+
+    /** These many bytes are collected in memory */
+    public static void collect(long bytes) {
+        var work = counting();
+        if (work != null) {
+            work.addSteps(1 + (bytes >> 10));
+            work.addBytes(bytes);
+        }
+    }
+
+    /** The values are collected in memory */
+    public static void collect(Value... values) {
+        var work = counting();
+        if (work != null) {
+            var size = memory(values);
+            work.addSteps(1 + (size >> 10));
+            work.addBytes(size);
+        }
+    }
+
+    /**
+     * A row is written to, or removed from, these many indexes. Until the transaction ends the database keeps what it was as
+     * well
+     */
+    public static void write(int indexes, Value... values) {
+        var work = counting();
+        if (work != null) {
+            var size = memory(values);
+            work.addSteps(indexes * (4 + (size >> 10)));
+            work.addBytes(size);
+        }
+    }
+
+    /** A value is read, or searched for, again. Large ones take time each time */
+    public static void read(Value... values) {
+        var work = counting();
+        if (work != null) {
+            work.addSteps(memory(values) >> 10);
+        }
+    }
+
+    /** There will be a value with these many characters or bytes. Ask before the memory for it is taken */
+    public static void length(long length) {
+        if (length > SMALL) {
+            var work = counting();
+            if (work != null && length > work.maxLength) {
+                throw refused("A value of " + length + " characters or bytes");
+            }
+        }
+    }
+
+    /** There is a new value with these many characters or bytes */
+    public static void made(int length) {
+        if (length > SMALL) {
+            var work = counting();
+            if (work != null) {
+                length(length);
+                work.addSteps(length >> 10);
+                work.addBytes(length);
+            }
+        }
+    }
+
+    /**
+     * There is a new array or row
+     *
+     * @return the memory of all that is in it, or 0 if that is not known
+     */
+    public static long made(Value[] values) {
+        var work = counting();
+        if (work == null) {
+            return 0;
+        }
+        var size = memory(values);
+        if (size > Math.min(MAX_COLLECTION, work.maxBytes)) {
+            throw refused("An array or a row of " + size + " bytes");
+        }
+        if (values.length > 16) {
+            work.addSteps(values.length >> 4);
+            work.addBytes(8L * values.length);
+        }
+        return size;
+    }
+
+    /**
+     * Refuse a number with too many digits, or zeros, before more is done with it
+     */
+    public static BigDecimal number(BigDecimal number) {
+        if (number != null && (Math.abs((long) number.scale()) > MAX_DIGITS || number.precision() > MAX_DIGITS)
+            && counting() != null) {
+            throw refused("A number of more than " + MAX_DIGITS + " digits");
+        }
+        return number;
+    }
+
+    /** The text is made a number, which takes the square of its length. Ask before */
+    public static String numeral(String text) {
+        if (text.length() > SMALL) {
+            var work = counting();
+            if (work != null) {
+                if (text.length() > 2 * MAX_DIGITS) {
+                    throw refused("A number of " + text.length() + " characters");
+                }
+                work.addSteps((long) text.length() * text.length() >> 14);
+            }
+        }
+        return text;
+    }
+
+    /** The number is made a text */
+    public static void print(BigDecimal number) {
+        product(number, number);
+    }
+
+    /** Two numbers with these many digits are multiplied or divided */
+    public static void product(BigDecimal a, BigDecimal b) {
+        if (a != null && b != null) {
+            steps((long) a.precision() * b.precision() >> 18);
+        }
+    }
+
+    /** The formats of numbers and times are gone through many times */
+    public static void format(String format) {
+        if (format != null && format.length() > SMALL && counting() != null) {
+            throw refused("A format of " + format.length() + " characters");
+        }
+    }
+
+    /** One text of this length is searched for in another */
+    public static void search(String text, String what) {
+        if (text != null && what != null) {
+            steps((long) text.length() * what.length() >> 14);
+        }
+    }
+
+    /** The text of a statement, or of a view that it reads, is parsed */
+    public static void parse(String sql) {
+        var work = counting();
+        if (work != null) {
+            if (sql.length() > work.maxLength) {
+                throw refused("A statement of " + sql.length() + " characters");
+            }
+            work.addSteps(1 + (sql.length() >> 6));
+            work.text += sql.length();
+        }
+    }
+
+    /** All text that was parsed. The difference between two calls is that of a statement with the views it reads */
+    public static long parsed() {
+        var work = counting();
+        return work == null ? 0 : work.text;
+    }
+
+    /**
+     * A statement starts, perhaps in the midst of another. Give the result to {@link #end(long)}
+     *
+     * @param text       the length of all text that was parsed for it
+     * @param parameters the values it was given
+     */
+    public static long start(long text, Value... parameters) {
+        var work = counting();
+        if (work == null) {
+            return 1;
+        }
+        var outer = work.weight;
+        work.weight = 1 + (text + memory(parameters) >> 10);
+        return outer;
+    }
+
+    public static void end(long outer) {
+        var work = counting();
+        if (work != null) {
+            work.weight = outer;
+        }
+    }
+
+    /**
+     * What follows reads from the store, and does so only if it is not in memory yet: it does not count. Give the result
+     * to {@link #resume(Work)}
+     */
+    public static Work pause() {
+        var rules = SenderSql.CURRENT.get();
+        if (rules == null) {
+            return null;
+        }
+        rules.work().paused++;
+        return rules.work();
+    }
+
+    public static void resume(Work work) {
+        if (work != null) {
+            work.paused--;
+        }
+    }
+
+    /**
+     * The memory of the values, and the length of the large objects. Those can be in the row or beside it, which is not the
+     * same for a member that has restored a checkpoint, and so is what {@link Value#getMemory()} says of them
+     */
+    public static long memory(Value... values) {
+        long size = 0;
+        for (var value : values) {
+            if (value != null) {
+                size += switch (value.getValueType()) {
+                    case Value.CLOB -> LOB + value.charLength();
+                    case Value.BLOB -> LOB + value.octetLength();
+                    default -> value.getMemory();
+                };
+            }
+        }
+        return size + 8L * values.length;
+    }
+
+    private static DbException refused(String what) {
+        return DbException.getUnsupportedException(what + " in a transaction");
+    }
+
+    private void addSteps(long more) {
+        steps += more;
+        check();
+    }
+
+    private void addBytes(long more) {
+        bytes += more;
+        check();
+    }
+
+    private void check() {
+        if (steps > maxSteps) {
+            throw refused("More than " + maxSteps + " steps");
+        }
+        if (bytes > maxBytes) {
+            throw refused("Collecting more than " + maxBytes + " bytes");
+        }
+    }
+
+    /** Fail if the transaction has done too much, whatever became of the failure when it did */
+    public void end() {
+        check();
+    }
+
+    public boolean isOver() {
+        return steps > maxSteps || bytes > maxBytes;
+    }
+
+    public long getSteps() {
+        return steps;
+    }
+
+    public long getBytes() {
+        return bytes;
+    }
+}

@@ -8,6 +8,8 @@
  */
 package org.h2.command;
 
+import com.hellblazer.delos.h2.SenderSql;
+import com.hellblazer.delos.h2.Work;
 import static org.h2.command.Token.ASTERISK;
 import static org.h2.command.Token.AT;
 import static org.h2.command.Token.BIGGER;
@@ -436,6 +438,18 @@ public final class Parser extends ParserBase {
     /** Delos: how deep the statement is nested */
     private final Nesting nesting = new Nesting();
 
+    /** The text is a statement, and not that of a view or a constraint that the group has accepted */
+    private boolean ofSender;
+
+    /**
+     * How long a regular expression takes, and how much of the stack, cannot be told beforehand, and Java does not say
+     */
+    private void usesPattern() {
+        if (ofSender) {
+            SenderSql.bringsCode("A regular expression");
+        }
+    }
+
     /**
      * Creates a new instance of parser.
      *
@@ -493,6 +507,8 @@ public final class Parser extends ParserBase {
      * @return the command object
      */
     public Command prepareCommand(String sql) {
+        ofSender = true;
+        long parsed = Work.parsed();
         try {
             Prepared p = parse(sql, null);
             if (currentTokenType != SEMICOLON && currentTokenType != END_OF_INPUT) {
@@ -510,6 +526,7 @@ public final class Parser extends ParserBase {
                 sql = sql.substring(0, sqlIndex);
             }
             CommandContainer c = new CommandContainer(session, sql, p);
+            c.setText(Work.parsed() - parsed);
             while (currentTokenType == SEMICOLON) {
                 read();
             }
@@ -571,6 +588,7 @@ public final class Parser extends ParserBase {
      * @return the prepared object
      */
     Prepared parse(String sql, ArrayList<Token> tokens) {
+        Work.parse(sql);
         initialize(sql, tokens, false);
         Prepared p;
         try {
@@ -3170,6 +3188,7 @@ public final class Parser extends ParserBase {
                 if (readIf("ILIKE")) {
                     r = readLikePredicate(r, LikeType.ILIKE, not, whenOperand);
                 } else if (readIf("REGEXP")) {
+                    usesPattern();
                     Expression b = readConcat();
                     recompileAlways = true;
                     r = new CompareLike(database, r, not, whenOperand, b, null, LikeType.REGEXP);
@@ -3406,6 +3425,7 @@ public final class Parser extends ParserBase {
         if (readIf(ASTERISK)) {
             r = new CastSpecification(r, TypeInfo.TYPE_VARCHAR_IGNORECASE);
         }
+        usesPattern();
         return new CompareLike(database, r, not, false, readSum(), null, LikeType.REGEXP);
     }
 
@@ -4245,10 +4265,13 @@ public final class Parser extends ParserBase {
             return new TrimFunction(readExpression(), readIfArgument(),
                     TrimFunction.LEADING | TrimFunction.TRAILING | TrimFunction.MULTI_CHARACTER);
         case "REGEXP_LIKE":
+            usesPattern();
             return readParameters(new RegexpFunction(RegexpFunction.REGEXP_LIKE));
         case "REGEXP_REPLACE":
+            usesPattern();
             return readParameters(new RegexpFunction(RegexpFunction.REGEXP_REPLACE));
         case "REGEXP_SUBSTR":
+            usesPattern();
             return readParameters(new RegexpFunction(RegexpFunction.REGEXP_SUBSTR));
         case "XMLATTR":
             return readParameters(new XMLFunction(XMLFunction.XMLATTR));

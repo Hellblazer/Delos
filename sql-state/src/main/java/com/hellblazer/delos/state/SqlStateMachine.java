@@ -23,6 +23,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.QualifiedBase64;
 import com.hellblazer.delos.h2.SenderSql;
+import com.hellblazer.delos.h2.Work;
 import com.hellblazer.delos.h2.SessionServices;
 import com.hellblazer.delos.state.Mutator.BatchedTransactionException;
 import com.hellblazer.delos.state.liquibase.*;
@@ -173,9 +174,9 @@ public class SqlStateMachine {
     private static final String        SELECT_FROM_DALOS_INTERNAL_TRAMPOLINE = "SELECT * FROM delos_internal.trampoline";
     private static final String        SELECT_CURRENT                         = "SELECT height, block_hash, transaction FROM delos_internal.current";
     private static final String        SELECT_CURRENT_TABLE                   = "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'DELOS_INTERNAL' AND table_name = 'CURRENT'";
-    private static final String        MERGE_SENDER_RULES                     = "MERGE INTO delos_internal.sender_rules(_u, code_allowed) KEY(_u) VALUES(1, ?)";
+    private static final String        MERGE_SENDER_RULES                     = "MERGE INTO delos_internal.sender_rules(_u, code_allowed, steps, bytes) KEY(_u) VALUES(1, ?, ?, ?)";
     private static final String        RESERVED_SCHEMA                        = "DELOS_INTERNAL";
-    private static final String        SELECT_SENDER_RULES                    = "SELECT code_allowed FROM delos_internal.sender_rules WHERE _u = 1";
+    private static final String        SELECT_SENDER_RULES                    = "SELECT code_allowed, steps, bytes FROM delos_internal.sender_rules WHERE _u = 1";
     private static final String        SQL_STATE_INTERNAL                     = "/sql-state/internal.xml";
     private static final String        UPDATE_CURRENT                         = "MERGE INTO delos_internal.current(_u, height, block_hash, transaction, transaction_hash) KEY(_U) VALUES(1, ?1, ?2, ?3, ?4)";
 
@@ -254,6 +255,9 @@ public class SqlStateMachine {
     private       boolean                       founding;
     /** the rules of the group allow Java code after the genesis */
     private       boolean                       codeAllowed;
+    private       long                          maxSteps;
+    private       long                          maxBytes;
+    private       Work                          lastWork;
     private       PreparedStatement             deleteEvents;
     private       PreparedStatement             getEvents;
     private       PreparedStatement             updateCurrent;
@@ -414,6 +418,7 @@ public class SqlStateMachine {
     }
 
     public static boolean publish(Connection connection, String channel, String jsonBody) {
+        Work.write(1 + (channel.length() + jsonBody.length() >> 10));
         var rules = SenderSql.CURRENT.get();
         SenderSql.CURRENT.remove(); // this is how a sender gets an event into the reserved schema
         try (PreparedStatement statement = connection.prepareStatement(PUBLISH_INSERT)) {
@@ -950,8 +955,11 @@ public class SqlStateMachine {
         if (!founding) {
             throw new IllegalArgumentException("The rules for senders are set in the genesis only");
         }
+        Mutator.checkLimits(rules.getSteps(), rules.getBytes());
         try (var merge = connection().prepareStatement(MERGE_SENDER_RULES)) {
             merge.setBoolean(1, rules.getCodeAllowed());
+            merge.setLong(2, rules.getSteps());
+            merge.setLong(3, rules.getBytes());
             merge.execute();
         }
         loadSenderRules();
@@ -960,7 +968,10 @@ public class SqlStateMachine {
 
     private void loadSenderRules() throws SQLException {
         try (var statement = connection().createStatement(); var rules = statement.executeQuery(SELECT_SENDER_RULES)) {
-            codeAllowed = rules.next() && rules.getBoolean(1);
+            var set = rules.next();
+            codeAllowed = set && rules.getBoolean(1);
+            maxSteps = set ? rules.getLong(2) : 0;
+            maxBytes = set ? rules.getLong(3) : 0;
         }
     }
 
@@ -1298,8 +1309,9 @@ public class SqlStateMachine {
             }
             updateCurrent(executing.height, executing.blkHash, index, txnHash);
         } catch (Throwable e) {
-            if (e instanceof VirtualMachineError vm && !(e instanceof StackOverflowError) && !runsJava(tx)) {
-                throw vm; // of this member, and not of the transaction
+            var ofMember = runsJava(tx) ? null : errorOfMember(e, 0);
+            if (ofMember != null) {
+                throw ofMember;
             }
             // Whatever a sender can bring about fails the transaction alone. If the database is lost, this throws
             rollback();
@@ -1327,6 +1339,21 @@ public class SqlStateMachine {
     }
 
     /** @return true if the transaction brings Java code */
+    /**
+     * @return the error of the virtual machine that the failure comes from, if any. The database wraps it, and a batch has it
+     * as its next exception. It is of this member and not of the transaction, which is limited long before
+     */
+    private static VirtualMachineError errorOfMember(Throwable e, int depth) {
+        if (e == null || depth > 20) {
+            return null;
+        }
+        if (e instanceof VirtualMachineError error) {
+            return error;
+        }
+        var error = errorOfMember(e.getCause(), depth + 1);
+        return error != null || !(e instanceof SQLException sql) ? error : errorOfMember(sql.getNextException(), depth + 1);
+    }
+
     private static boolean runsJava(Txn txn) {
         return txn.hasScript() || txn.hasBatched() && txn.getBatched()
                                                          .getTransactionsList()
@@ -1349,12 +1376,22 @@ public class SqlStateMachine {
         }
     }
 
+    /** What the last transaction of a sender has cost */
+    Work getLastWork() {
+        return lastWork;
+    }
+
     private Object executeForSender(Txn txn) throws Exception {
-        SenderSql.CURRENT.set(new SenderSql(RESERVED_SCHEMA, founding || codeAllowed));
+        var work = new Work(maxSteps, maxBytes, founding);
+        SenderSql.CURRENT.set(new SenderSql(RESERVED_SCHEMA, founding || codeAllowed, work));
         try {
-            return execute(txn);
+            var result = execute(txn);
+            work.end();
+            return result;
         } finally {
             SenderSql.CURRENT.remove();
+            lastWork = work;
+            log.trace("Steps: {} bytes: {} on: {}", work.getSteps(), work.getBytes(), id);
         }
     }
 
