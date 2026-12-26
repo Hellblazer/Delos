@@ -1500,10 +1500,15 @@ public class View {
     /**
      * One with later keys comes after all with the keys before, whatever their epochs: whoever has a replaced key can
      * choose the epoch. Where no logs are kept the place that a note names is not checked, and the epoch alone counts.
+     * One whose keys are not those known here any more is followed by any that has them: the log of a stranger can give
+     * way to another one.
      *
      * @return true if the note is later than the other one of the member
      */
     boolean follows(NoteWrapper note, NoteWrapper other) {
+        if (standing(note) == Verifiers.Standing.CURRENT && standing(other) != Verifiers.Standing.CURRENT) {
+            return true;
+        }
         var keys = standing(note) == Verifiers.Standing.UNCHECKED ? 0 : Long.compareUnsigned(
         note.getEstablishment().sequenceNumber(), other.getEstablishment().sequenceNumber());
         return keys > 0 || keys == 0 && note.getEpoch() > other.getEpoch();
@@ -1533,7 +1538,8 @@ public class View {
                         log.addAllEvents(events.getEventsList());
                         return events;
                     }, theirs -> verify(note, theirs));
-                    if (verdict == FirstSight.Verdict.TAKE || adopt(note, from, log.build())) {
+                    if (verdict == FirstSight.Verdict.TAKE
+                    || verdict == FirstSight.Verdict.RETRY && adopt(note, from, log.build())) {
                         stable(() -> {
                             if (viewManagement.contains(note.getId())) {
                                 keep(List.of(identifier));
@@ -1551,13 +1557,30 @@ public class View {
             case REPLACED -> {
                 verifiers.establishment(identifier).ifPresent(current -> aside(from, note.getId(), link -> link.rotated(
                 Rotated.newBuilder().setIdentifier(identifier.toIdent()).setEstablishment(establishedBy(current)).build())));
+                compareAgain(identifier, note.getId(), from);
                 yield true;
             }
         };
     }
 
     /**
-     * The view has installed the member, but its log could not be compared here, or was refused
+     * The note of a member names other keys than those of the log held. If no view has installed it, that log may be the
+     * false one of the two. Once it is dropped the note is asked for again, as any that is not held.
+     */
+    private void compareAgain(Identifier identifier, Digest id, Digest from) {
+        if (from != null && asides.begin(node.getId(), id, params.maximumTxfr())) {
+            Thread.ofVirtual().start(Utils.wrapped(() -> {
+                try {
+                    verifiers.compareAgain(identifier);
+                } finally {
+                    asides.end(node.getId(), id);
+                }
+            }, log));
+        }
+    }
+
+    /**
+     * The view has installed the member, but its log could not be compared here
      *
      * @param from - the member that sent the log. Only the successors of this node count, as few enough of them are
      *             faulty
@@ -1587,6 +1610,20 @@ public class View {
 
     KERL_ keysOf(Identifier identifier) {
         return verifiers.eventsAfter(identifier, null, Integer.MAX_VALUE);
+    }
+
+    /**
+     * A view has installed these. From now on their logs bind, so each is compared once more before that. One that cannot
+     * be compared now is kept, as the view goes on with it.
+     */
+    void installed(Collection<? extends Identifier> identifiers) {
+        for (var identifier : identifiers) {
+            Thread.ofVirtual().start(Utils.wrapped(() -> {
+                if (!verifiers.compareAgain(identifier)) {
+                    keep(List.of(identifier));
+                }
+            }, log));
+        }
     }
 
     /** These are members now */
@@ -1621,6 +1658,8 @@ public class View {
             if (verifiers.learn(identifier, after -> link.keyEvents(keyEventsAfter(identifier, after)))) {
                 log.debug("New keys of: {} from: {} on: {}", id, from, node.getId());
                 stable(again);
+            } else {
+                verifiers.compareAgain(identifier); // the later keys may not go on from the log held
             }
         });
     }

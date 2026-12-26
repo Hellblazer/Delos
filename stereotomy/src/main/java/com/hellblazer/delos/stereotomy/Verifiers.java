@@ -116,6 +116,11 @@ public interface Verifiers {
     default void adopt(Identifier identifier, KERL_ log) {
     }
 
+    /** @see KnownKeys#compareAgain(Identifier) */
+    default boolean compareAgain(Identifier identifier) {
+        return false;
+    }
+
     /** @see KnownKeys#keep(Collection) */
     default void keep(Collection<? extends Identifier> identifiers) {
     }
@@ -210,6 +215,11 @@ public interface Verifiers {
         @Override
         public void adopt(Identifier identifier, KERL_ log) {
             delegate().adopt(identifier, log);
+        }
+
+        @Override
+        public boolean compareAgain(Identifier identifier) {
+            return delegate().compareAgain(identifier);
         }
 
         @Override

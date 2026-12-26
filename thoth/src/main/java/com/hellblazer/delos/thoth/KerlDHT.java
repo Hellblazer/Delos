@@ -1149,8 +1149,13 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
      * identifier. It says RETRY while this DHT is not started, or knows no replicas.
      *
      * @param limit - the time to wait for the replicas. The one that is met waits as long
+     * @throws IllegalStateException if the bias of the context is less than 3: of 2t + 1 replicas only one honest one may
+     *                               have an event that is stored, and the others cannot tell it from a faulty one
      */
     public FirstSight firstSight(Duration limit) {
+        if (context.getBias() < 3) {
+            throw new IllegalStateException("Logs cannot be compared with a bias of: " + context.getBias());
+        }
         return (identifier, log) -> {
             var ident = identifier.toIdent();
             var digest = digestAlgorithm().digest(ident.toByteString());

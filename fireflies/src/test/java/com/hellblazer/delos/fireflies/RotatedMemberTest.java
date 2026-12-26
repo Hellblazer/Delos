@@ -66,7 +66,7 @@ public class RotatedMemberTest {
     /** What each member finds when it compares the log of a stranger with those of others */
     private volatile FirstSight strangers = (_, _) -> Verdict.REFUSE;
 
-    /** The place of a member that never gets enough answers to compare */
+    /** The place of a member that never gets enough answers to take a log. It can still find that one is false */
     private volatile int cannotCompare = -1;
 
     private final List<Runnable>                   closing = new ArrayList<>();
@@ -106,8 +106,10 @@ public class RotatedMemberTest {
             var copy = new MemKERL(DigestAlgorithm.DEFAULT);
             copies.add(copy);
             var index = copies.size() - 1;
-            var keys = new KnownKeys(copy, (id, log) -> index == cannotCompare ? Verdict.RETRY
-                                                                               : strangers.compare(id, log));
+            var keys = new KnownKeys(copy, (id, log) -> {
+                var verdict = strangers.compare(id, log);
+                return index == cannotCompare && verdict == Verdict.TAKE ? Verdict.RETRY : verdict;
+            });
             known.add(keys);
             DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
                                                                 .setBias(3)
@@ -151,22 +153,43 @@ public class RotatedMemberTest {
     @Test
     public void whoCannotCompareGoesByItsSuccessors() throws Exception {
         strangers = (_, _) -> Verdict.TAKE;
-        var gossip = Duration.ofMillis(5);
-        lone(views.getFirst());
-        var seeds = List.of(new Seed(members.getFirst().getIdentifier().getIdentifier(), "0"));
-        var joined = new CountDownLatch(CARDINALITY - 2);
-        views.subList(1, CARDINALITY - 1).forEach(v -> v.start(joined::countDown, gossip, seeds));
-        assertTrue(joined.await(60, TimeUnit.SECONDS), "did not form");
-        assertTrue(Utils.waitForCondition(30_000, () -> views.subList(0, CARDINALITY - 1)
-                                                             .stream()
-                                                             .allMatch(v -> v.getContext().activeCount()
-                                                             == CARDINALITY - 1)), "not all are there");
+        formWithoutLast();
         cannotCompare = 1;
-        var last = new CountDownLatch(1);
-        views.getLast().start(last::countDown, gossip, seeds);
-        assertTrue(last.await(60, TimeUnit.SECONDS), "did not join");
+        joinLast();
         assertTrue(Utils.waitForCondition(30_000, () -> knows(known.get(1), members.getLast())),
                    "it does not know the keys of the one that joined");
+        assertTrue(Utils.waitForCondition(30_000, () -> views.stream()
+                                                             .allMatch(v -> v.getContext().activeCount()
+                                                             == CARDINALITY)), "one was voted out");
+    }
+
+    /**
+     * It came before the others had the log of the owner. One of the members cannot take that of the owner when it
+     * joins, so it still has the false one when the view installs it
+     */
+    @Test
+    public void aFalseLogThatIsHeldGivesWayToThatOfTheOneThatJoins() throws Exception {
+        var member = members.getLast();
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 1, CARDINALITY - 1 });
+        var thief = new ControlledIdentifierMember(
+        new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
+        assertEquals(member.getId(), thief.getId());
+        entropy.setSeed(new byte[] { 1 });
+        thief.getIdentifier().rotate();
+        member.getIdentifier().rotate();
+        var stolen = thief.kerl();
+
+        strangers = (_, _) -> Verdict.TAKE;
+        formWithoutLast();
+        for (var keys : known.subList(1, CARDINALITY - 1)) {
+            assertEquals(Verdict.TAKE, keys.meet(member.getIdentifier().getIdentifier(), stolen, _ -> true));
+        }
+        strangers = (_, log) -> log.equals(stolen) ? Verdict.REFUSE : Verdict.TAKE;
+        cannotCompare = 1;
+        joinLast();
+        assertTrue(Utils.waitForCondition(30_000, () -> known.stream().allMatch(k -> knows(k, member))),
+                   "some have the false keys");
         assertTrue(Utils.waitForCondition(30_000, () -> views.stream()
                                                              .allMatch(v -> v.getContext().activeCount()
                                                              == CARDINALITY)), "one was voted out");
@@ -486,6 +509,27 @@ public class RotatedMemberTest {
     /** Give each the logs of all */
     private void introduce() {
         known.forEach(keys -> members.forEach(m -> keys.learn(m.getIdentifier().getIdentifier(), m.kerl())));
+    }
+
+    private void formWithoutLast() throws Exception {
+        lone(views.getFirst());
+        var joined = new CountDownLatch(CARDINALITY - 2);
+        views.subList(1, CARDINALITY - 1).forEach(v -> v.start(joined::countDown, Duration.ofMillis(5), seed()));
+        assertTrue(joined.await(60, TimeUnit.SECONDS), "did not form");
+        assertTrue(Utils.waitForCondition(30_000, () -> views.subList(0, CARDINALITY - 1)
+                                                             .stream()
+                                                             .allMatch(v -> v.getContext().activeCount()
+                                                             == CARDINALITY - 1)), "not all are there");
+    }
+
+    private void joinLast() throws Exception {
+        var last = new CountDownLatch(1);
+        views.getLast().start(last::countDown, Duration.ofMillis(5), seed());
+        assertTrue(last.await(60, TimeUnit.SECONDS), "did not join");
+    }
+
+    private List<Seed> seed() {
+        return List.of(new Seed(members.getFirst().getIdentifier().getIdentifier(), "0"));
     }
 
     private void form() throws Exception {

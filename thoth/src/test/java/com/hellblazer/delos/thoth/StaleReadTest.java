@@ -201,6 +201,14 @@ public class StaleReadTest extends AbstractDhtTest {
         assertEquals(Verdict.REFUSE, check.compare(other, log(copy())));
     }
 
+    /** One faulty replica and one that lags would hide a stored rotation */
+    @Test
+    public void withABiasOfTwoNothingIsCompared() {
+        group(2);
+        assertThrows(IllegalStateException.class,
+                     () -> dhts.firstEntry().getValue().firstSight(Duration.ofSeconds(5)));
+    }
+
     /** @return what every member says of the log */
     private Verdict compare(MemKERL presented) {
         var verdicts = dhts.values()

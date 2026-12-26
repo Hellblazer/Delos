@@ -549,7 +549,7 @@ public class ViewManagement {
                 log.error("Exception in pending join on: {}", node.getId(), t);
             }
         });
-        view.keep(result.joining());
+        view.installed(result.joining());
         result.refused().forEach(r -> refuse(r, new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
         "View: %s is now: %s".formatted(result.previousView(), result.currentView())))));
 

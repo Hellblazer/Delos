@@ -204,6 +204,37 @@ public class KnownKeysTest {
     }
 
     @Test
+    public void whileTheOneHeldCannotBeComparedTheOtherTriesAgain() throws Exception {
+        var id = owner.identifier();
+        var thief = new Controller(OWNER);
+        owner.id.rotate();
+        thief.rotateToOtherKeys();
+        var ofThief = new AtomicReference<>(Verdict.TAKE);
+        known = new KnownKeys(copy, (_, log) -> log.equals(thief.log()) ? ofThief.get() : Verdict.TAKE);
+        assertEquals(Verdict.TAKE, known.meet(id, thief.log(), saidBy(thief)));
+        ofThief.set(Verdict.RETRY);
+        assertEquals(Verdict.RETRY, known.meet(id, owner.log(), saidBy(owner)));
+        assertFalse(known.compareAgain(id));
+        assertEquals(Standing.CURRENT, known.standing(id, thief.establishment()));
+        ofThief.set(Verdict.REFUSE);
+        assertTrue(known.compareAgain(id));
+        assertEquals(Standing.UNKNOWN, known.standing(id, owner.establishment()));
+        assertFalse(known.compareAgain(id));
+    }
+
+    @Test
+    public void whatOthersAgreeOnTakesThePlaceOfAStranger() throws Exception {
+        var id = owner.identifier();
+        var thief = new Controller(OWNER);
+        owner.id.rotate();
+        thief.rotateToOtherKeys();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        assertEquals(Verdict.TAKE, known.meet(id, thief.log(), saidBy(thief)));
+        known.adopt(id, owner.log());
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+    }
+
+    @Test
     public void strangersDoNotTakeAllMemory() throws Exception {
         known = new KnownKeys(copy, (_, _) -> Verdict.TAKE, 4 * owner.log().getSerializedSize() + 40);
         var second = new Controller(OWNER + 1);

@@ -156,8 +156,33 @@ public class KnownKeys implements Verifiers {
         }
         var stranger = new Stranger(identifier);
         if (stranger.add(log)) {
-            take(stranger, _ -> true, (_, _) -> FirstSight.Verdict.TAKE);
+            // Enough others agree on this one, so it takes the place of another one that is held
+            var held = stranger(identifier);
+            var other = held == null ? null : held.log.build();
+            take(stranger, _ -> true, (_, compared) -> compared.equals(other) ? FirstSight.Verdict.REFUSE
+                                                                              : FirstSight.Verdict.TAKE);
         }
+    }
+
+    /**
+     * Compare the log of one that no view has installed once more. It was taken when nobody had another one, which may
+     * not be so any more. It is dropped if it is refused now.
+     *
+     * @return true if it was dropped, so that the identifier can be met again
+     */
+    @Override
+    public boolean compareAgain(Identifier identifier) {
+        var held = stranger(identifier);
+        return held != null && compareAgain(held, firstSight) == FirstSight.Verdict.REFUSE;
+    }
+
+    private FirstSight.Verdict compareAgain(Stranger held, FirstSight firstSight) {
+        var verdict = firstSight.compare(held.identifier, held.log.build());
+        if (verdict == FirstSight.Verdict.REFUSE) {
+            log.info("Dropped the log of: {}, others have a conflicting one now", held.identifier);
+            drop(held);
+        }
+        return verdict;
     }
 
     private FirstSight.Verdict take(Stranger stranger, Predicate<Verifiers> statement, FirstSight firstSight) {
@@ -173,11 +198,16 @@ public class KnownKeys implements Verifiers {
         var held = stranger(identifier);
         if (held != null && !stranger.goesOnFrom(held) && !held.goesOnFrom(stranger)) {
             // Both were taken when nobody had another log. That may not be so any more for the one that came first
-            if (firstSight.compare(identifier, held.log.build()) != FirstSight.Verdict.REFUSE) {
-                return FirstSight.Verdict.REFUSE;
+            switch (compareAgain(held, firstSight)) {
+                case TAKE -> {
+                    return FirstSight.Verdict.REFUSE;
+                }
+                case RETRY -> {
+                    return FirstSight.Verdict.RETRY;
+                }
+                case REFUSE -> {
+                }
             }
-            log.info("Dropped the log of: {}, others have a conflicting one now", identifier);
-            drop(held);
         }
         if (put(stranger)) {
             learn(identifier, events); // it was met by another way meanwhile
