@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.thoth;
 
+import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.DynamicContext;
@@ -32,6 +33,8 @@ import org.junit.jupiter.api.function.Executable;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -104,6 +107,15 @@ public class OperationTimeoutTest extends AbstractDhtTest {
     private void ends(String operation, Executable call) {
         assertTimeoutPreemptively(Duration.ofSeconds(20),
                                   () -> assertThrows(DhtTimeoutException.class, call, operation), operation);
+    }
+
+    /** A warm machine answers within the millisecond, so the replicas take longer than that */
+    @Override
+    protected BiFunction<KerlDHT, KERL.AppendKERL, KERL.AppendKERL> wrap() {
+        return (_, kerl) -> {
+            LockSupport.parkNanos(Duration.ofMillis(20).toNanos());
+            return kerl;
+        };
     }
 
     @Override
