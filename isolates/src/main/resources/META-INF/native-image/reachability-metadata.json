@@ -845,6 +845,14 @@
           ]
         },
         {
+          "name": "appendEvents",
+          "parameterTypes": [
+            "java.sql.Connection",
+            "byte[]",
+            "int"
+          ]
+        },
+        {
           "name": "appendEvent",
           "parameterTypes": [
             "java.sql.Connection",

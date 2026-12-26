@@ -20,10 +20,13 @@ import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.db.UniKERL;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
-import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
 import com.hellblazer.delos.stereotomy.event.proto.Validation_;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.KeyEventProcessingException;
+import com.hellblazer.delos.stereotomy.services.grpc.proto.KeyEventsContext;
+import com.hellblazer.delos.stereotomy.services.grpc.proto.KeyStates;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 
@@ -33,6 +36,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
@@ -78,7 +82,7 @@ public class ShardedKERL extends UniKERL {
         } catch (InvalidProtocolBufferException e) {
             return null;
         } catch (ExecutionException e) {
-            throw new RuntimeException(e);
+            throw refusal(e).orElseGet(() -> new RuntimeException(e));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
@@ -116,33 +120,32 @@ public class ShardedKERL extends UniKERL {
      */
     public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments, IdempotencyKey key) {
         var batch = mutator.batch();
-        for (KeyEvent event : events) {
-            batch.execute(appendCall(event));
+        if (!events.isEmpty()) {
+            // together, as a rotation may bring the interactions before it
+            batch.execute(eventsCall(events));
         }
         if (!attachments.isEmpty()) {
             // after the events they are attached to
             batch.execute(attachmentsCall(attachments));
         }
         try {
-            return batch.submit(timeout, key)
-                        .thenApply(results -> results.stream()
-                                                     .limit(events.size())
-                                                     .map(result -> (CallResult) result)
-                                                     .map(cr -> cr.get(0))
-                                                     .map(o -> (byte[]) o)
-                                                     .map(b -> {
-                                                         try {
-                                                             return new KeyStateImpl(keyStateOf(b));
-                                                         } catch (InvalidProtocolBufferException e) {
-                                                             return (KeyState) null;
-                                                         }
-                                                     })
-                                                     .toList())
-                        .get();
-        } catch (InvalidTransaction | InterruptedException | ExecutionException e) {
+            var results = batch.submit(timeout, key).get();
+            if (events.isEmpty()) {
+                return Collections.emptyList();
+            }
+            return KeyStates.parseFrom((byte[]) ((CallResult) results.getFirst()).get(0))
+                            .getKeyStatesList()
+                            .stream()
+                            .map(s -> (KeyState) new KeyStateImpl(s))
+                            .toList();
+        } catch (ExecutionException e) {
+            throw refusal(e).orElseGet(() -> new IllegalStateException(e.getCause()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (InvalidTransaction | InvalidProtocolBufferException e) {
             throw new IllegalStateException(e);
         }
-
     }
 
     @Override
@@ -183,13 +186,27 @@ public class ShardedKERL extends UniKERL {
                             event.getBytes(), event.getIlk(), getDigestAlgorithm().digestCode());
     }
 
+    private Call eventsCall(List<KeyEvent> events) {
+        return mutator.call("{ ? = call stereotomy.appendEvents(?, ?) }", Collections.singletonList(JDBCType.BINARY),
+                            KeyEventsContext.newBuilder()
+                                            .addAllKeyEvent(events.stream().map(KeyEvent::toKeyEvent_).toList())
+                                            .build()
+                                            .toByteArray(), getDigestAlgorithm().digestCode());
+    }
+
+    /** The database wraps what the log throws. Whoever appends has to know that the log refused, not that it failed */
+    private static Optional<RuntimeException> refusal(Throwable thrown) {
+        for (var e = thrown; e != null; e = e.getCause()) {
+            if (e instanceof InvalidKeyEventException || e instanceof KeyEventProcessingException) {
+                return Optional.of((RuntimeException) e);
+            }
+        }
+        return Optional.empty();
+    }
+
     private Call attachmentsCall(List<AttachmentEvent> events) {
         return mutator.call("{ ? = call stereotomy.appendAttachments(?) }", Collections.singletonList(JDBCType.BINARY),
                             // an SQL array: a list would go as a serialized Java object, which no replica reads
                             (Object) events.stream().map(AttachmentEvent::getBytes).toArray(byte[][]::new));
-    }
-
-    private KeyState_ keyStateOf(byte[] b) throws InvalidProtocolBufferException {
-        return KeyState_.parseFrom(b);
     }
 }

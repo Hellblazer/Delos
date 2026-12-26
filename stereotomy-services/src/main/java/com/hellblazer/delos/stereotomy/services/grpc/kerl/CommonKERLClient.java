@@ -131,7 +131,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundAppendKERLRequest(bsize);
         }
-        var ks = client.appendKERL(request);
+        var ks = Refusal.received(() -> client.appendKERL(request));
         if (metrics != null) {
             metrics.recordAppendKERLClientDuration(System.nanoTime() - start);
         }
@@ -158,7 +158,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundAppendEventsRequest(bsize);
         }
-        var result = client.append(request);
+        var result = Refusal.received(() -> client.append(request));
         if (metrics != null) {
             metrics.recordAppendEventsClientDuration(System.nanoTime() - start);
         }
@@ -188,7 +188,7 @@ public class CommonKERLClient implements ProtoKERLService {
             metrics.recordOutboundBandwidth(bsize);
             metrics.recordOutboundAppendWithAttachmentsRequest(bsize);
         }
-        var result = client.appendWithAttachments(request);
+        var result = Refusal.received(() -> client.appendWithAttachments(request));
         if (metrics != null) {
             metrics.recordAppendWithAttachmentsClientDuration(System.nanoTime() - start);
         }

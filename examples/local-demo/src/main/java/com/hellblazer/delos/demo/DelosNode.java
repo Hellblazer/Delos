@@ -11,15 +11,10 @@ import com.hellblazer.delos.archipelago.*;
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.TransactionExecutor;
-import com.hellblazer.delos.comm.grpc.ClientContextSupplier;
-import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.delos.cryptography.SignatureAlgorithm;
-import com.hellblazer.delos.cryptography.cert.CertificateWithPrivateKey;
-import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.fireflies.MicrometerFireflyMetrics;
 import com.hellblazer.delos.fireflies.View;
@@ -28,6 +23,7 @@ import com.hellblazer.delos.fireflies.View.Seed;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.membership.stereotomy.MemberCertificate;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -37,7 +33,6 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheus.PrometheusConfig;
 import io.micrometer.prometheus.PrometheusMeterRegistry;
 import io.netty.handler.ssl.ClientAuth;
-import io.netty.handler.ssl.SslContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,7 +45,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -61,7 +55,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.Executors;
-import java.util.function.Function;
 
 /**
  * Main entry point for a containerized Delos node with MTLS networking.
@@ -101,7 +94,8 @@ public class DelosNode {
     private final Map<Digest, String> endpointRegistry = new ConcurrentHashMap<>();
 
     private ControlledIdentifierMember member;
-    private CertificateWithPrivateKey certificate;
+    private MemberCertificate certificate;
+    private KnownKeys keys;
     private Router communications;
     private View view;
     private CHOAM choam;
@@ -163,9 +157,12 @@ public class DelosNode {
         member = new ControlledIdentifierMember(identifier);
         log.info("Node identity created: {}", member.getId());
 
-        // Provision X.509 certificate from KERI identity
-        certificate = identifier.provision(Instant.now(), Duration.ofDays(365), SignatureAlgorithm.DEFAULT);
-        log.info("X.509 certificate provisioned");
+        // X.509 certificates from the KERI identity, a new one when its keys change
+        certificate = new MemberCertificate(member, Duration.ofDays(365));
+        // The keys of the others are those of the first log that comes with a valid statement, and a restart forgets which
+        // log was first. A node that is to be safe from one that has stolen keys keeps the logs on disk and compares a new
+        // one with what others have of it, see ProcessDomain
+        keys = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT), (_, _) -> FirstSight.Verdict.TAKE);
 
         // Register our own endpoint
         endpointRegistry.put(member.getId(), config.getEndpoint());
@@ -181,7 +178,7 @@ public class DelosNode {
         EndpointProvider ep = new StandardEpProvider(
             config.getEndpoint(),
             ClientAuth.REQUIRE,
-            CertificateValidator.NONE,
+            new StereotomyValidator(keys),
             this::resolveEndpoint
         );
 
@@ -190,7 +187,7 @@ public class DelosNode {
             .setTarget(30)
             .setMetrics(new MicrometerServerConnectionCacheMetrics(metrics));
 
-        communications = new MtlsServer(member, ep, clientContextSupplier(), serverContextSupplier())
+        communications = new MtlsServer(member, ep, certificate, keys)
             .router(cacheBuilder, executor);
 
         // Create Fireflies parameters
@@ -212,7 +209,7 @@ public class DelosNode {
             member,
             config.getEndpoint(),
             EventValidation.NONE,
-            Verifiers.NONE,
+            keys,
             communications,
             ffParams,
             DigestAlgorithm.DEFAULT,
@@ -579,6 +576,7 @@ public class DelosNode {
      * and receive the peer's certificate.
      */
     private X509Certificate extractPeerCertificateViaMtls(String host, int port) throws Exception {
+        var certificate = this.certificate.get();
         // Create a KeyStore containing our certificate and private key
         var keyStore = KeyStore.getInstance("PKCS12");
         keyStore.load(null, null);
@@ -694,39 +692,6 @@ public class DelosNode {
     }
 
     /**
-     * Create client context supplier for outgoing TLS connections.
-     */
-    private Function<Member, ClientContextSupplier> clientContextSupplier() {
-        return m -> new ClientContextSupplier() {
-            @Override
-            public SslContext forClient(ClientAuth clientAuth, String alias,
-                                        CertificateValidator validator, String tlsVersion) {
-                return MtlsServer.forClient(clientAuth, alias,
-                    certificate.getX509Certificate(), certificate.getPrivateKey(), validator);
-            }
-        };
-    }
-
-    /**
-     * Create server context supplier for incoming TLS connections.
-     */
-    private ServerContextSupplier serverContextSupplier() {
-        return new ServerContextSupplier() {
-            @Override
-            public SslContext forServer(ClientAuth clientAuth, String alias,
-                                        CertificateValidator validator, Provider provider) {
-                return MtlsServer.forServer(clientAuth, alias,
-                    certificate.getX509Certificate(), certificate.getPrivateKey(), validator);
-            }
-
-            @Override
-            public Digest getMemberId(X509Certificate key) {
-                return ((SelfAddressingIdentifier) Stereotomy.decode(key).get().identifier()).getDigest();
-            }
-        };
-    }
-
-    /**
      * Log current node status.
      */
     private void logStatus() {
@@ -747,6 +712,7 @@ public class DelosNode {
     public View getView() { return view; }
     public CHOAM getCHOAM() { return choam; }
     public ControlledIdentifierMember getMember() { return member; }
+    public Verifiers getKeys() { return keys; }
     public NodeConfig getConfig() { return config; }
     public boolean isRunning() { return running.get(); }
     public boolean isCHOAMActive() { return choam != null && choam.active(); }

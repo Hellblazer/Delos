@@ -36,7 +36,7 @@ public class KERLServer extends KERLServiceImplBase {
             metrics.recordInboundAppendEventsRequest(request.getSerializedSize());
         }
         routing.evaluate(responseObserver, s -> {
-            var result = s.append(request.getKeyEventList());
+            var result = Refusal.sent(() -> s.append(request.getKeyEventList()));
             if (result == null) {
                 responseObserver.onNext(KeyStates.getDefaultInstance());
                 responseObserver.onCompleted();
@@ -82,7 +82,7 @@ public class KERLServer extends KERLServiceImplBase {
             metrics.recordInboundAppendKERLRequest(request.getSerializedSize());
         }
         routing.evaluate(responseObserver, s -> {
-            var result = s.append(request.getKerl());
+            var result = Refusal.sent(() -> s.append(request.getKerl()));
             if (metrics != null) {
                 metrics.recordAppendKERLServiceDuration(System.nanoTime() - start);
             }
@@ -124,7 +124,7 @@ public class KERLServer extends KERLServiceImplBase {
             metrics.recordInboundAppendWithAttachmentsRequest(request.getSerializedSize());
         }
         routing.evaluate(responseObserver, s -> {
-            var result = s.append(request.getEventsList(), request.getAttachmentsList());
+            var result = Refusal.sent(() -> s.append(request.getEventsList(), request.getAttachmentsList()));
             if (metrics != null) {
                 metrics.recordAppendWithAttachmentsServiceDuration(System.nanoTime() - start);
             }

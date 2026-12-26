@@ -17,10 +17,24 @@ service Fireflies {
   rpc update (State) returns (google.protobuf.Empty) {}
   rpc enjoin (Join) returns (google.protobuf.Empty) {}
   rpc ping (Ping) returns (google.protobuf.Empty) {}
+  rpc keyEvents (KeyEventsAfter) returns (stereotomy.KERL_) {}
+  rpc rotated (Rotated) returns (google.protobuf.Empty) {}
 }
 
 message Ping {
   int32 ring = 1;
+}
+
+message KeyEventsAfter {
+  stereotomy.Ident identifier = 1;
+  // The last establishment event that is known, not set if there is none
+  crypto.Digeste after = 2;
+}
+
+// The answer to a statement that is signed with replaced keys: the sender knows this later establishment event
+message Rotated {
+  stereotomy.Ident identifier = 1;
+  EstablishedBy establishment = 2;
 }
 
 message SayWhat {
@@ -42,11 +56,18 @@ message Accusation {
   crypto.Digeste accuser = 3;
   crypto.Digeste accused = 4;
   crypto.Digeste currentView = 5;
+  EstablishedBy establishment = 6; // of the note that this is about, as the epochs start again with new keys
 }
 
 message SignedAccusation {
   Accusation accusation = 1;
   crypto.Sig signature = 2;
+}
+
+// The event that established the keys which the statement is signed with
+message EstablishedBy {
+  uint64 sequenceNumber = 1;
+  crypto.Digeste digest = 2;
 }
 
 message Note {
@@ -55,6 +76,7 @@ message Note {
   stereotomy.Ident identifier = 3;
   bytes mask = 4;
   string endpoint = 5;
+  EstablishedBy establishment = 6;
 }
 
 message ViewChange {
@@ -163,11 +185,15 @@ message Redirect {
 message Join {
   crypto.Digeste view = 1;
   SignedNote note = 2;
+  // The log of the one that joins, up to its current keys
+  stereotomy.KERL_ keys = 3;
 }
 
 message Gateway {
   BootstrapTrust trust = 1;
   repeated SignedNote initialSeedSet = 2;
+  // The logs of those that the notes are of, those of the successors first
+  repeated stereotomy.KERL_ keys = 3;
 }
 
 message BootstrapTrust {

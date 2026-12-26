@@ -94,8 +94,8 @@ void rotateViewKeys(ViewChange change)
   founding. The log says which
 
 **Example** (the whole sequence is in [Pattern: Initialize Cluster](#pattern-initialize-cluster)). The View
-refuses a context with a bias below 3, so set it: the default of the builder is 2. All members of a group need the same
-bias, and the first view needs as many members as the context has rings, four or more.
+refuses a context with a bias below 3, the default of the builder. All members of a group need the same bias, and
+the first view needs as many members as the context has rings, four or more.
 
 <!-- example: choam -->
 ```java

@@ -144,6 +144,12 @@ Environment variables for node configuration:
 | `DELOS_SEEDING_TIMEOUT_S` | 30 | Join timeout (seconds) |
 | `JAVA_OPTS` | "" | Additional JVM options |
 
+## Keys of the Other Nodes
+
+The demo keeps the key event logs of the other nodes in memory and takes the first valid one that it is shown for a node.
+It does not compare it with what others have, and a restart forgets it. `ProcessDomain` does both, and that is what to
+start from where stolen keys matter.
+
 ## Staged Bootstrap (Alternative)
 
 For fine-grained control, use the separate compose files:

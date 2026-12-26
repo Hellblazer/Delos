@@ -123,7 +123,9 @@ public class ProcessContainerMultiTenancyTest {
                                                                      "jdbc:h2:mem:%s-state".formatted(d),
                                                                      checkpointDirBase, Duration.ofMillis(10), 0.00125,
                                                                      Duration.ofMinutes(1), 3, Duration.ofMillis(100),
-                                                                     10, 0.1);
+                                                                     10, 0.1,
+                                                                     "jdbc:h2:mem:keys-%s;DB_CLOSE_DELAY=-1".formatted(
+                                                                     UUID.randomUUID()));
             var domain = new ProcessContainerDomain(group, member, pdParams, params.clone(),
                                                     Parameters.RuntimeParameters.newBuilder()
                                                                                 .setFoundation(sealed)

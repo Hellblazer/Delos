@@ -30,4 +30,13 @@ public interface CertificateValidator {
     void validateClient(X509Certificate[] chain) throws CertificateException;
 
     void validateServer(X509Certificate[] chain) throws CertificateException;
+
+    /**
+     * Asked for each call on a connection, so this has to answer at once
+     *
+     * @param certificate - of the peer, which was valid when the connection was made
+     * @throws CertificateException if it is not any more
+     */
+    default void validateAgain(X509Certificate certificate) throws CertificateException {
+    }
 }

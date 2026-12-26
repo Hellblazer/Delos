@@ -19,6 +19,8 @@ import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
@@ -30,8 +32,10 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -131,6 +135,173 @@ public class ServerConnectionCacheTest {
         cache.borrow(contextDigest, to).release();
         verify(mockFactory, times(2)).connectTo(to);
         verify(mockMetrics, times(1)).recordCloseConnection();
+    }
+
+    /** The members know this one by what it showed when it connected */
+    @Test
+    public void aMemberWithAnotherIdentityConnectsAgain() {
+        var to = testMembers.getFirst();
+        when(mockFactory.identity()).thenReturn("first");
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(fixedClock)
+                                     .build();
+        cache.borrow(contextDigest, to).release();
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(1)).connectTo(to);
+
+        when(mockFactory.identity()).thenReturn("second");
+        cache.borrow(contextDigest, to).release();
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+
+        when(mockFactory.identity()).thenThrow(new IllegalStateException("not known"));
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+    }
+
+    /** A failure in the middle of an exchange would look like that of the peer */
+    @Test
+    public void aReplacedConnectionIsClosedWhenItIsReleased() {
+        var to = testMembers.getFirst();
+        var first = mock(ManagedChannel.class);
+        var second = mock(ManagedChannel.class);
+        var third = mock(ManagedChannel.class);
+        when(mockFactory.connectTo(to)).thenReturn(first, second, third);
+        when(mockFactory.identity()).thenReturn("first");
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(fixedClock)
+                                     .build();
+        var one = cache.borrow(contextDigest, to);
+        var other = cache.borrow(contextDigest, to);
+        when(mockFactory.identity()).thenReturn("second");
+        var next = cache.borrow(contextDigest, to);
+        one.release();
+        verify(first, never()).shutdown();
+        other.release();
+        verify(first).shutdown();
+
+        // a thread that has asked before the change, and comes late
+        when(mockFactory.identity()).thenReturn("first");
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+
+        // one that is still lent is closed with the cache
+        when(mockFactory.identity()).thenReturn("third");
+        cache.borrow(contextDigest, to).release();
+        verify(second, never()).shutdown();
+        cache.close();
+        verify(second).shutdown();
+        verify(third).shutdown();
+        next.release();
+    }
+
+    /** Two wait for one connection. It is replaced after the first has it, and before the second does */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void aReplacedConnectionIsNotLentToOneThatWaitedForIt(boolean replacedFirst) throws Exception {
+        var to = testMembers.getFirst();
+        var first = mock(ManagedChannel.class);
+        var second = mock(ManagedChannel.class);
+        when(first.shutdown()).thenAnswer(_ -> {
+            when(first.isShutdown()).thenReturn(true);
+            return first;
+        });
+        var connected = new CountDownLatch(1);
+        var made = new AtomicInteger();
+        when(mockFactory.connectTo(to)).thenAnswer(_ -> {
+            if (made.incrementAndGet() > 1) {
+                return second;
+            }
+            connected.await();
+            return first;
+        });
+        when(mockFactory.identity()).thenReturn("first");
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(fixedClock)
+                                     .build();
+        var late = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        var lock = ServerConnectionCache.class.getDeclaredField("lock");
+        lock.setAccessible(true);
+        lock.set(cache, new ReentrantLock(true) {
+            @Override
+            public void lock() {
+                if (Thread.currentThread().getName().equals("late") && connected.getCount() == 0) {
+                    late.countDown();
+                    try {
+                        go.await();
+                    } catch (InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                super.lock();
+            }
+        });
+        var a = new FutureTask<>(() -> cache.borrow(contextDigest, to));
+        var b = new FutureTask<>(() -> cache.borrow(contextDigest, to));
+        var threads = List.of(new Thread(a, "early"), new Thread(b, "late"));
+        for (var thread : threads) {
+            thread.start();
+            while (thread.getState() != Thread.State.TIMED_WAITING && thread.getState() != Thread.State.WAITING) {
+                Thread.sleep(1);
+            }
+        }
+        connected.countDown();
+        var early = a.get(10, TimeUnit.SECONDS);
+        assertThat(late.await(10, TimeUnit.SECONDS)).isTrue();
+
+        when(mockFactory.identity()).thenReturn("second");
+        ManagedServerChannel next = null;
+        if (replacedFirst) {
+            next = cache.borrow(contextDigest, to);
+        } else {
+            // replaced, and the next connection is not there yet
+            var retire = ServerConnectionCache.class.getDeclaredMethod("retire",
+                                                                        ServerConnectionCache.ReleasableManagedChannel.class);
+            retire.setAccessible(true);
+            var cached = ServerConnectionCache.class.getDeclaredField("cache");
+            cached.setAccessible(true);
+            retire.invoke(cache, ((Map<?, ?>) cached.get(cache)).get(to));
+        }
+        go.countDown();
+        var other = b.get(10, TimeUnit.SECONDS);
+        verify(first, never()).shutdown();
+        early.release();
+        verify(first).shutdown();
+        assertThat(made.get()).isEqualTo(2);
+        verify(second, never()).shutdown();
+        other.release();
+        if (next != null) {
+            next.release();
+        }
+    }
+
+    /** The keys of the peer were replaced after it was connected to */
+    @Test
+    public void aConnectionThatIsNotTrustedAnyMoreIsMadeAgain() {
+        var to = testMembers.getFirst();
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(fixedClock)
+                                     .build();
+        cache.borrow(contextDigest, to).release();
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(1)).connectTo(to);
+
+        when(mockFactory.isDistrusted(any())).thenReturn(true);
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+
+        when(mockFactory.isDistrusted(any())).thenThrow(new IllegalStateException("not known"));
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
     }
 
     // ========== Eviction Behavior Tests ==========

@@ -1,6 +1,7 @@
 package com.netflix.concurrency.limits.limit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.TimeUnit;
 
@@ -88,5 +89,21 @@ public class VegasLimitTest {
         // Second decrease
         limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(20), 100, false);
         assertEquals(25, limit.getLimit());
+    }
+
+    /** Refused at once, while the answers take as long as before */
+    @Test
+    public void aRefusalIsNotAnAnswerWithoutLoad() {
+        var limit = VegasLimit.newBuilder().initialLimit(100).build();
+        for (int i = 0; i < 200; i++) {
+            limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(60), limit.getLimit(), false);
+        }
+        var before = limit.getLimit();
+        limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(1), before, true);
+        assertTrue(limit.getLimit() < before, "a refusal lowers the limit");
+        for (int i = 0; i < 200; i++) {
+            limit.onSample(0, TimeUnit.MILLISECONDS.toNanos(60), limit.getLimit(), false);
+        }
+        assertTrue(limit.getLimit() >= before, "stays at " + limit.getLimit() + " of " + before);
     }
 }

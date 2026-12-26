@@ -397,7 +397,7 @@ public class GorgoneionTimeoutRecoveryTest {
     @Test
     @DisplayName("Cascading timeouts do not deadlock")
     void testCascadingTimeoutsDoNotDeadlock() throws Exception {
-        try (var ctx = setupMultiMemberContext(7, entropy)) {
+        try (var ctx = new TestContext(7, entropy, 0.1)) {
             var params = testParameters(fixedClock).setKerl(ctx.getKerl())
                                                    .setRegistrationTimeout(Duration.ofSeconds(2))
                                                    .build();
@@ -478,7 +478,7 @@ public class GorgoneionTimeoutRecoveryTest {
                     for (int i = 0; i < numClients - 1; i++) {
                         assertNotNull(clientFutures.get(i).get(), "Client: " + i + " has a majority of its endorsers");
                     }
-                    assertNull(clientFutures.getLast().get(), "Two of this client's three endorsers are stopped");
+                    assertNull(clientFutures.getLast().get(), "Too many of this client's endorsers are stopped");
 
                 } finally {
                     delay1.restore();

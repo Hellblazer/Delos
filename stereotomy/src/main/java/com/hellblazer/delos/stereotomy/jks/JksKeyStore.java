@@ -17,6 +17,8 @@ import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.stereotomy.KeyCoordinates;
 import com.hellblazer.delos.stereotomy.StereotomyKeyStore;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.InteractionEvent;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.RotationEvent;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
@@ -36,8 +38,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -54,8 +58,8 @@ import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifi
 public class JksKeyStore implements StereotomyKeyStore {
     private static final Logger log = LoggerFactory.getLogger(JksKeyStore.class);
 
-    // the extension that holds an unconfirmed rotation, a UUID based identifier that needs no registration
-    private static final ASN1ObjectIdentifier UNCONFIRMED = new ASN1ObjectIdentifier(
+    // the extension that holds events, a UUID based identifier that needs no registration
+    private static final ASN1ObjectIdentifier EVENTS = new ASN1ObjectIdentifier(
     "2.25.%s".formatted(new BigInteger("5b1c8e0c7d0f4c36a7f29d4e61b83f20", 16)));
 
     protected final KeyStore               keyStore;
@@ -82,6 +86,10 @@ public class JksKeyStore implements StereotomyKeyStore {
 
     private static String current(KeyCoordinates keyCoordinates) {
         return String.format("%s:%s", coordinateOrdering(keyCoordinates), "0");
+    }
+
+    private static String interactions(Identifier identifier) {
+        return qb64(identifier) + ":interactions";
     }
 
     private static String unconfirmed(Identifier identifier) {
@@ -178,54 +186,101 @@ public class JksKeyStore implements StereotomyKeyStore {
     }
 
     @Override
-    public Optional<UnconfirmedRotation> getUnconfirmed(Identifier identifier) {
-        try {
-            var kept = (X509Certificate) keyStore.getCertificate(unconfirmed(identifier));
-            if (kept == null) {
-                return Optional.empty();
-            }
-            var value = ASN1OctetString.getInstance(kept.getExtensionValue(UNCONFIRMED.getId())).getOctets();
-            var context = KeyEventWithAttachmentsContext.parseFrom(ASN1OctetString.getInstance(value).getOctets());
-            return Optional.of(new UnconfirmedRotation(
-            (RotationEvent) ProtobufEventFactory.from(context.getEvents(0)),
-            context.getAttachmentsList().stream().map(a -> (AttachmentEvent) new AttachmentEventImpl(a)).toList()));
-        } catch (KeyStoreException | InvalidProtocolBufferException e) {
-            // going on without it could make a second rotation from the same event
-            throw new IllegalStateException("Error reading the unconfirmed rotation of: " + identifier, e);
+    public List<InteractionEvent> getInteractions(Identifier identifier) {
+        return held(interactions(identifier)).map(
+        c -> c.getEventsList().stream().map(e -> (InteractionEvent) ProtobufEventFactory.from(e)).toList()).orElse(
+        List.of());
+    }
+
+    @Override
+    public synchronized void removeInteractions(Identifier identifier, List<InteractionEvent> removed) {
+        var events = removed.stream().map(KeyEvent::toKeyEvent_).collect(Collectors.toSet());
+        var others = getInteractions(identifier).stream().filter(e -> !events.contains(e.toKeyEvent_())).toList();
+        if (others.isEmpty()) {
+            drop(interactions(identifier));
+        } else {
+            hold(identifier, others);
         }
+    }
+
+    @Override
+    public synchronized void storeInteraction(InteractionEvent interaction) {
+        var all = new ArrayList<>(getInteractions(interaction.getIdentifier()));
+        all.add(interaction);
+        hold(interaction.getIdentifier(), all);
+    }
+
+    private void hold(Identifier identifier, List<InteractionEvent> events) {
+        hold(interactions(identifier), KeyEventWithAttachmentsContext.newBuilder()
+                                                                     .addAllEvents(events.stream()
+                                                                                         .map(KeyEvent::toKeyEvent_)
+                                                                                         .toList())
+                                                                     .build());
+    }
+
+    @Override
+    public Optional<UnconfirmedRotation> getUnconfirmed(Identifier identifier) {
+        return held(unconfirmed(identifier)).map(c -> new UnconfirmedRotation(
+        (RotationEvent) ProtobufEventFactory.from(c.getEvents(0)),
+        c.getAttachmentsList().stream().map(a -> (AttachmentEvent) new AttachmentEventImpl(a)).toList()));
     }
 
     @Override
     public void removeUnconfirmed(Identifier identifier) {
+        drop(unconfirmed(identifier));
+    }
+
+    @Override
+    public void storeUnconfirmed(UnconfirmedRotation rotation) {
+        hold(unconfirmed(rotation.rotation().getIdentifier()), KeyEventWithAttachmentsContext.newBuilder()
+                                                                                             .addEvents(
+                                                                                             rotation.rotation()
+                                                                                                     .toKeyEvent_())
+                                                                                             .addAllAttachments(
+                                                                                             rotation.attachments()
+                                                                                                     .stream()
+                                                                                                     .map(
+                                                                                                     AttachmentEvent::toEvent_)
+                                                                                                     .toList())
+                                                                                             .build());
+    }
+
+    private Optional<KeyEventWithAttachmentsContext> held(String alias) {
         try {
-            if (keyStore.containsAlias(unconfirmed(identifier))) {
-                keyStore.deleteEntry(unconfirmed(identifier));
+            var kept = (X509Certificate) keyStore.getCertificate(alias);
+            if (kept == null) {
+                return Optional.empty();
             }
-        } catch (KeyStoreException e) {
-            throw new IllegalStateException("Error deleting the unconfirmed rotation of: " + identifier, e);
+            var value = ASN1OctetString.getInstance(kept.getExtensionValue(EVENTS.getId())).getOctets();
+            return Optional.of(
+            KeyEventWithAttachmentsContext.parseFrom(ASN1OctetString.getInstance(value).getOctets()));
+        } catch (KeyStoreException | InvalidProtocolBufferException e) {
+            // going on without them could make a second event at the same place
+            throw new IllegalStateException("Error reading the events of: " + alias, e);
         }
     }
 
-    /** Every type of key store holds certificates, so the rotation is an extension of one that has no other use */
-    @Override
-    public void storeUnconfirmed(UnconfirmedRotation rotation) {
-        var identifier = rotation.rotation().getIdentifier();
-        var context = KeyEventWithAttachmentsContext.newBuilder()
-                                                    .addEvents(rotation.rotation().toKeyEvent_())
-                                                    .addAllAttachments(rotation.attachments()
-                                                                               .stream()
-                                                                               .map(AttachmentEvent::toEvent_)
-                                                                               .toList())
-                                                    .build();
+    private void drop(String alias) {
+        try {
+            if (keyStore.containsAlias(alias)) {
+                keyStore.deleteEntry(alias);
+            }
+        } catch (KeyStoreException e) {
+            throw new IllegalStateException("Error deleting the events of: " + alias, e);
+        }
+    }
+
+    /** Every type of key store holds certificates, so the events are an extension of one that has no other use */
+    private void hold(String alias, KeyEventWithAttachmentsContext events) {
         var now = Instant.now();
         var holder = Certificates.selfSign(true, new BcX500NameDnImpl("CN=noop"), BigInteger.ONE,
                                            SignatureAlgorithm.DEFAULT.generateKeyPair(), now,
                                            now.plusSeconds(2_000_000_000), List.of(
-            new CertExtension(UNCONFIRMED, false, new DEROctetString(context.toByteArray()))));
+            new CertExtension(EVENTS, false, new DEROctetString(events.toByteArray()))));
         try {
-            keyStore.setCertificateEntry(unconfirmed(identifier), holder);
+            keyStore.setCertificateEntry(alias, holder);
         } catch (KeyStoreException e) {
-            throw new IllegalStateException("Error storing the unconfirmed rotation of: " + identifier, e);
+            throw new IllegalStateException("Error storing the events of: " + alias, e);
         }
     }
 

@@ -9,6 +9,7 @@ package com.hellblazer.delos.fireflies;
 
 import com.google.common.collect.HashMultiset;
 import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -22,9 +23,22 @@ import com.hellblazer.delos.fireflies.proto.BootstrapTrust;
 import com.hellblazer.delos.fireflies.proto.Gateway;
 import com.hellblazer.delos.fireflies.proto.SignedNote;
 import com.hellblazer.delos.membership.MockMember;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
 
+import com.hellblazer.delos.stereotomy.ControlledIdentifier;
+import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.KnownKeys;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.Verifiers;
+import com.hellblazer.delos.stereotomy.event.Seal;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
@@ -47,9 +61,11 @@ public class GatewayReplyTest {
     private static final Digest          VIEW = ALGO.digest("view");
 
     private final HashMultiset<Binding.Bootstrapping> trusts   = HashMultiset.create();
+    private final HashSet<SignedNote>                 seeds    = new HashSet<>();
     private final CompletableFuture<Binding.Bound>    gateway  = new CompletableFuture<>();
     private final CompletableFuture<Boolean>          complete = new CompletableFuture<>();
     private final Binding                             binding  = binding();
+    private       GatewayLogs                         logs     = new GatewayLogs(Verifiers.NONE, 2, ALGO);
 
     @Test
     public void aGatewayWithADiademThatCannotBeReadIsCounted() {
@@ -78,6 +94,29 @@ public class GatewayReplyTest {
 
         assertEquals(true, complete.getNow(null));
         assertEquals(1, gateway.getNow(null).successors().size());
+    }
+
+    /** Else it is found unreadable in the change to the view that is joined, which then never ends */
+    @Test
+    public void aNoteWithKeysThatCannotBeReadIsRefused() {
+        var malformed = note().toBuilder();
+        malformed.getNoteBuilder().getEstablishmentBuilder().getDigestBuilder().setType(99).addHash(1);
+        var remaining = new AtomicInteger(3);
+
+        reply(gateway(diadem("one"), malformed.build()), remaining);
+        assertEquals(2, remaining.get());
+        assertTrue(trusts.isEmpty());
+    }
+
+    @Test
+    public void aNoteOfNobodyIsRefused() {
+        var malformed = note().toBuilder();
+        malformed.getNoteBuilder().clearIdentifier();
+        var remaining = new AtomicInteger(3);
+
+        reply(gateway(diadem("one"), malformed.build()), remaining);
+        assertEquals(2, remaining.get());
+        assertTrue(trusts.isEmpty());
     }
 
     /** The crowns are right, so the view has the right name, but the joining member would wait for one more forever */
@@ -121,13 +160,217 @@ public class GatewayReplyTest {
         assertFalse(gateway.isDone());
     }
 
+    /** The one that lies goes on from the log that an honest one has, with keys that nobody else has seen */
+    @Test
+    public void oneGatewayCannotAddKeys() throws Exception {
+        var owner = owner();
+        var before = owner.log();
+        owner.id().rotate();
+        var known = keepingLogs();
+        var remaining = new AtomicInteger(3);
+        var view = diadem(owner.member());
+        var note = owner.note(0);
+
+        reply(withKeys(gateway(view, note), owner.log(), owner.log()), remaining);
+        reply(withKeys(gateway(view, note), before), remaining);
+        assertEquals(true, complete.getNow(null), "both have the first keys, and the note is signed with these");
+        assertEquals(0, known.establishment(owner.id().getIdentifier()).orElseThrow().sequenceNumber());
+    }
+
+    /** Two name the view, but only one has the keys */
+    @Test
+    public void oneGatewayAloneIsNotBelieved() throws Exception {
+        var owner = owner();
+        var known = keepingLogs();
+        var remaining = new AtomicInteger(4);
+        var view = diadem(owner.member());
+
+        reply(withKeys(gateway(view, owner.note(0)), owner.log(), owner.log()), remaining);
+        reply(gateway(view, owner.note(0)), remaining);
+        assertFalse(complete.isDone());
+        assertTrue(known.establishment(owner.id().getIdentifier()).isEmpty());
+
+        reply(withKeys(gateway(view, owner.note(0)), owner.log()), remaining);
+        assertEquals(true, complete.getNow(null));
+        assertTrue(known.establishment(owner.id().getIdentifier()).isPresent());
+    }
+
+    /** One of the two that name the view sends a successor that nobody else knows: it could be the one that lies */
+    @Test
+    public void theSuccessorsOfAnHonestGatewayAreWaitedFor() throws Exception {
+        var owner = owner();
+        keepingLogs();
+        var remaining = new AtomicInteger(4);
+        var view = diadem(owner.member());
+
+        reply(withKeys(gateway(view, note("stranger")), owner.log()), remaining);
+        reply(withKeys(gateway(view, owner.note(0)), owner.log()), remaining);
+        assertFalse(complete.isDone());
+        reply(withKeys(gateway(view, owner.note(0)), owner.log()), remaining);
+        assertEquals(true, complete.getNow(null));
+    }
+
+    /** The current keys have to be agreed on to verify the note */
+    @Test
+    public void aNoteWithLaterKeysIsNotEnough() throws Exception {
+        var owner = owner();
+        var before = owner.log();
+        owner.id().rotate();
+        keepingLogs();
+        var remaining = new AtomicInteger(4);
+        var view = diadem(owner.member());
+
+        reply(withKeys(gateway(view, owner.note(1)), before), remaining);
+        reply(withKeys(gateway(view, owner.note(1)), owner.log()), remaining);
+        assertFalse(complete.isDone());
+        reply(withKeys(gateway(view, owner.note(1)), owner.log()), remaining);
+        assertEquals(true, complete.getNow(null));
+    }
+
+    /** What follows the last keys could be made up by the gateway */
+    @Test
+    public void aLogThatDoesNotEndWithKeysIsNotRead() throws Exception {
+        var owner = owner();
+        owner.id().seal(InteractionSpecification.newBuilder());
+        var known = keepingLogs();
+        var remaining = new AtomicInteger(2);
+        var view = diadem(owner.member());
+
+        reply(withKeys(gateway(view, owner.note(0)), owner.log()), remaining);
+        reply(withKeys(gateway(view, owner.note(0)), owner.log()), remaining);
+        assertEquals(false, complete.getNow(null));
+        assertTrue(known.establishment(owner.id().getIdentifier()).isEmpty());
+    }
+
+    /** A rotation can follow an interaction that is not the one before it in the log */
+    @Test
+    public void aLogWithAnotherEventInItIsNotRead() throws Exception {
+        var owner = owner();
+        var other = owner();
+        owner.id().seal(InteractionSpecification.newBuilder());
+        other.id()
+             .seal(InteractionSpecification.newBuilder()
+                                           .addAllSeals(List.of(Seal.DigestSeal.construct(ALGO.digest("other")))));
+        owner.id().rotate();
+        var log = owner.log().toBuilder().setEvents(1, other.log().getEvents(1)).build();
+        assertNotEquals(owner.log(), log);
+        keepingLogs();
+        var view = diadem(owner.member());
+
+        var remaining = new AtomicInteger(2);
+        reply(withKeys(gateway(view, owner.note(2)), log), remaining);
+        reply(withKeys(gateway(view, owner.note(2)), log), remaining);
+        assertEquals(false, complete.getNow(null));
+    }
+
+    /** Else one that withholds the keys, or never answers, could keep the member out */
+    @Test
+    public void theLastAnswerDecidesWhateverItIs() throws Exception {
+        var owner = owner();
+        var known = keepingLogs();
+        var remaining = new AtomicInteger(3);
+        var view = diadem(owner.member());
+
+        reply(withKeys(gateway(view, owner.note(0)), owner.log()), remaining);
+        reply(withKeys(gateway(view, note("stranger")), owner.log()), remaining);
+        assertFalse(complete.isDone());
+        reply(Futures.immediateFailedFuture(new StatusRuntimeException(Status.DEADLINE_EXCEEDED)), remaining);
+        assertEquals(true, complete.getNow(null));
+        assertTrue(known.establishment(owner.id().getIdentifier()).isPresent());
+    }
+
+    /** A part of a log would end with keys that are replaced, and one that is too large does not keep out the others */
+    @Test
+    public void logsAreSentWhole() throws Exception {
+        var owner = owner();
+        for (int i = 0; i < 101; i++) {
+            owner.id().seal(InteractionSpecification.newBuilder());
+        }
+        owner.id().rotate();
+        var known = keepingLogs();
+        known.learn(owner.id().getIdentifier(), owner.log());
+        var other = new Owner(new StereotomyImpl(new MemKeyStore(), owner.kerl(), new SecureRandom()).newIdentifier(),
+                              owner.kerl());
+        known.learn(other.id().getIdentifier(), other.log());
+        var both = List.of(owner.id().getIdentifier(), other.id().getIdentifier());
+
+        assertEquals(List.of(owner.log(), other.log()), GatewayLogs.of(both, known, 1 << 21));
+        assertEquals(List.of(other.log()), GatewayLogs.of(both, known, owner.log().getSerializedSize() - 1));
+    }
+
+    /** One that sends no successors does not end the round with a view whose members cannot be verified */
+    @Test
+    public void aGatewayWithoutSuccessorsDoesNotDecide() throws Exception {
+        keepingLogs();
+        var remaining = new AtomicInteger(2);
+        var view = diadem(owner().member());
+        reply(gateway(view, owner().note(0)), remaining);
+        var none = gateway(view, owner().note(0)).toBuilder();
+        none.getTrustBuilder().clearSuccessors();
+        reply(none.build(), remaining);
+        assertEquals(false, complete.getNow(null));
+    }
+
+    private KnownKeys keepingLogs() {
+        var known = new KnownKeys(new MemKERL(ALGO));
+        logs = new GatewayLogs(known, 2, ALGO);
+        return known;
+    }
+
+    /** Always the same identifier with the same next keys */
+    private static Owner owner() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var kerl = new MemKERL(ALGO);
+        return new Owner(new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier(), kerl);
+    }
+
+    private record Owner(ControlledIdentifier<SelfAddressingIdentifier> id, MemKERL kerl) {
+        private KERL_ log() {
+            return KERL_.newBuilder()
+                        .addAllEvents(kerl.kerl(id.getIdentifier())
+                                          .stream()
+                                          .map(KERL.EventWithAttachments::toKeyEvente)
+                                          .toList())
+                        .build();
+        }
+
+        private Digest member() {
+            return id.getIdentifier().getDigest();
+        }
+
+        /** @param place - of the establishment event that it names */
+        private SignedNote note(int place) {
+            var note = GatewayReplyTest.note().toBuilder();
+            note.getNoteBuilder()
+                .setIdentifier(id.getIdentifier().toIdent())
+                .getEstablishmentBuilder()
+                .setSequenceNumber(place)
+                .setDigest(kerl.kerl(id.getIdentifier()).get(place).event().hash(ALGO).toDigeste());
+            return note.build();
+        }
+    }
+
+    private static Gateway withKeys(Gateway gateway, KERL_... keys) {
+        return gateway.toBuilder().addAllKeys(List.of(keys)).build();
+    }
+
     private void reply(Gateway reply, AtomicInteger remaining) {
-        binding.complete(new MockMember(ALGO.digest("gateway")), gateway, trusts, new HashSet<>(), VIEW, 2, complete,
-                         remaining, Futures.immediateFuture(reply), new AtomicInteger());
+        reply(Futures.immediateFuture(reply), remaining);
+    }
+
+    private void reply(ListenableFuture<Gateway> reply, AtomicInteger remaining) {
+        binding.complete(new MockMember(ALGO.digest("gateway")),
+                         new Binding.Round(VIEW, 2, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
+                                           logs), reply);
     }
 
     private static HexBloome diadem(String content) {
-        return HexBloom.construct(1, Stream.of(ALGO.digest(content)), ALGO.getOrigin(), 2).toHexBloome();
+        return diadem(ALGO.digest(content));
+    }
+
+    private static HexBloome diadem(Digest member) {
+        return HexBloom.construct(1, Stream.of(member), ALGO.getOrigin(), 2).toHexBloome();
     }
 
     private static Gateway gateway(HexBloome diadem, SignedNote successor) {

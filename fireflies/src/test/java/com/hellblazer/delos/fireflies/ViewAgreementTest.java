@@ -21,11 +21,15 @@ import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.proto.*;
 import com.hellblazer.delos.membership.RoundScheduler;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 import com.hellblazer.delos.stereotomy.EventValidation;
+import com.hellblazer.delos.stereotomy.FirstSight;
+import com.hellblazer.delos.stereotomy.KnownKeys;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
@@ -38,9 +42,11 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -54,6 +60,10 @@ public class ViewAgreementTest {
     private final List<View>      all    = new ArrayList<>();
     private final List<SignedNote> joining = new ArrayList<>();
     private final String          prefix = UUID.randomUUID().toString();
+    private final Map<Digest, ControlledIdentifierMember> members = new HashMap<>();
+    /** The logs that each view keeps, if they do not share one */
+    private final Map<View, KnownKeys> known  = new HashMap<>();
+    private       boolean         apart;
     private       ExecutorService executor;
     private       MemKERL         kerl;
     private       StereotomyImpl  stereotomy;
@@ -574,6 +584,36 @@ public class ViewAgreementTest {
         assertTrue(rebutted > 10);
     }
 
+    /** So that as many faulty watchers as there can be are shut out after one answer to each */
+    @Test
+    public void theRingsOfEarlierAccusersStayDisabled() {
+        var views = formed(20, 0.25);
+        var accused = views.getFirst();
+        var tolerance = accused.getContext().toleranceLevel();
+        assertTrue(tolerance > 1, "only one ring can be disabled");
+        for (int i = 0; i < 20; i++) {
+            var faulty = IntStream.range(0, accused.getContext().getRingCount()).boxed().collect(Collectors.toList());
+            Collections.shuffle(faulty);
+            var answers = 0;
+            while (true) {
+                var ring = faulty.subList(0, tolerance).stream().filter(r -> !accused.getNode().isDisabled(r)).findAny();
+                if (ring.isEmpty()) {
+                    break;
+                }
+                accuse(views, accused, ring.get());
+                assertTrue(++answers <= tolerance, "accused again on one of: " + faulty.subList(0, tolerance));
+            }
+            assertTrue(View.isValidMask(accused.getNode().getNote().getMask(), accused.getContext()));
+        }
+    }
+
+    private void accuse(List<View> views, View accused, int ring) {
+        var id = accused.getContext().predecessor(ring, accused.getNode(), _ -> true).getId();
+        var accuser = views.stream().filter(v -> v.getNode().getId().equals(id)).findFirst().orElseThrow();
+        accuser.addToView(accused.getNode().getNote());
+        accused.add(accuser.getNode().accuse(accuser.getContext().getMember(accused.getNode().getId()), ring));
+    }
+
     /** A member whose time was over in the moment it rebut has all of its time for the next accusation */
     @Test
     public void aTimerOfAnAccusationThatWasRebutDoesNotCountForTheNext() {
@@ -606,6 +646,238 @@ public class ViewAgreementTest {
 
         second.run();
         assertFalse(view.getContext().isActive(member));
+    }
+
+    /** The accused does not take it from those that hold it, so they must not wait for an answer */
+    @Test
+    public void anAccusationEndsWithTheKeysOfTheAccuser() throws Exception {
+        apart = true;
+        var timers = new ArrayList<Runnable>();
+        var views = formed(8, 0.1, () -> new RoundScheduler("test", 1) {
+            @Override
+            public Timer schedule(Runnable action, long delayRounds) {
+                timers.add(action);
+                return super.schedule(action, delayRounds);
+            }
+        });
+        var view = views.getFirst();
+        var accused = views.get(1);
+        var member = view.getContext().getMember(accused.getNode().getId());
+        accuse(views, view, member);
+        var timer = timers.getLast();
+        var before = member.getAccusations().findFirst().orElseThrow();
+        var ring = before.getRingNumber();
+        var accuser = views.stream()
+                           .filter(v -> v.getNode().getId().equals(before.getAccuser()))
+                           .findFirst()
+                           .orElseThrow();
+        var held = accuser.getContext().getMember(accused.getNode().getId());
+        accuser.accuse(held, ring, new IllegalStateException("test"));
+        assertTrue(held.isAccusedOn(ring));
+        var first = held.getAccusation(ring);
+        rotate(accuser, () -> held.getAccusation(ring) != first);
+        assertTrue(accuser.awaitsRebuttal(held));
+
+        // the accused knows of the rotation first
+        learn(accused, accuser);
+        var epoch = accused.getNode().getEpoch();
+        accused.add(before);
+        assertEquals(epoch, accused.getNode().getEpoch());
+
+        // then the view, by the note
+        assertFalse(view.add(held.getAccusation(ring)));
+        learn(view, accuser);
+        assertTrue(view.addToView(accuser.getNode().getNote()));
+        assertFalse(member.isAccused());
+        assertFalse(view.awaitsRebuttal(member));
+        timer.run();
+        assertTrue(view.getContext().isActive(member));
+
+        // what the accuser said again counts with both
+        assertTrue(view.add(held.getAccusation(ring)));
+        assertTrue(view.awaitsRebuttal(member));
+        accused.add(held.getAccusation(ring));
+        assertEquals(epoch + 1, accused.getNode().getEpoch());
+    }
+
+    /** The rotation can be known before there is a note with the new keys */
+    @Test
+    public void aMemberIsNotShunnedByAnAccusationWithReplacedKeys() throws Exception {
+        apart = true;
+        var timers = new ArrayList<Runnable>();
+        var views = formed(8, 0.1, () -> new RoundScheduler("test", 1) {
+            @Override
+            public Timer schedule(Runnable action, long delayRounds) {
+                timers.add(action);
+                return super.schedule(action, delayRounds);
+            }
+        });
+        var view = views.getFirst();
+        var member = view.getContext().getMember(views.get(1).getNode().getId());
+        accuse(views, view, member);
+        var timer = timers.getLast();
+        var by = member.getAccusations().findFirst().orElseThrow().getAccuser();
+        var accuser = views.stream().filter(v -> v.getNode().getId().equals(by)).findFirst().orElseThrow();
+        rotate(accuser, () -> true);
+        learn(view, accuser);
+        assertTrue(view.awaitsRebuttal(member));
+
+        timer.run();
+        assertTrue(view.getContext().isActive(member));
+        assertFalse(member.isAccused());
+        assertFalse(view.awaitsRebuttal(member));
+    }
+
+    /** The epochs start again with new keys, so the epoch does not tell the two notes apart */
+    @Test
+    public void anAccusationOfANoteWithOtherKeysIsNotTaken() throws Exception {
+        apart = true;
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var accused = views.get(1);
+        var member = view.getContext().getMember(accused.getNode().getId());
+        accuse(views, view, member);
+        var before = member.getAccusations().findFirst().orElseThrow();
+        rotate(accused, () -> true);
+        while (accused.getNode().getEpoch() < before.getEpoch()) {
+            accused.getNode().nextNote();
+        }
+        learn(view, accused);
+        assertTrue(view.addToView(accused.getNode().getNote()));
+        assertEquals(before.getEpoch(), member.getEpoch());
+        if (!member.isDisabled(before.getRingNumber())) {
+            assertFalse(view.add(before));
+        }
+        member.addAccusation(before); // the note came after the accusation was checked
+        assertFalse(member.isAccused());
+        var accuser = views.stream()
+                           .filter(v -> v.getNode().getId().equals(before.getAccuser()))
+                           .findFirst()
+                           .orElseThrow();
+        for (int ring = 0; ring < view.getContext().getRingCount(); ring++) {
+            // by the right accuser, but of the note that it still has
+            if (!member.isDisabled(ring) && view.getContext()
+                                                .predecessor(ring, member, _ -> true)
+                                                .equals(accuser.getNode())) {
+                assertFalse(view.add(accuser.getNode()
+                                            .accuse(accuser.getContext().getMember(member.getId()), ring)));
+            }
+        }
+        assertFalse(member.isAccused());
+    }
+
+    /** What was voted with the keys before stays until the observer has said it again, or something else */
+    @Test
+    public void anObserverVotesAgainWithItsNewKeys() throws Exception {
+        apart = true;
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        split(views, o);
+        var view = o.getFirst();
+        var observer = o.get(1);
+        var first = vote(observer);
+        var other = signed(observer, vote(o.get(3)).getChange()
+                                                   .toBuilder()
+                                                   .setObserver(first.getChange().getObserver())
+                                                   .build());
+        assertNotEquals(first.getChange(), other.getChange());
+        assertTrue(view.add(other), "the thief of the key was first here");
+        assertFalse(view.add(first));
+
+        rotate(observer, () -> !voteOf(observer).equals(first));
+        var again = voteOf(observer);
+        assertEquals(first.getChange(), again.getChange());
+        assertFalse(view.add(again), "the rotation is not known here");
+        learn(view, observer);
+        assertTrue(view.addToView(observer.getNode().getNote()));
+        assertEquals(other, view.observation(observer.getNode().getId()));
+        assertTrue(view.add(again));
+        assertEquals(again, view.observation(observer.getNode().getId()));
+
+        assertFalse(view.add(other));
+        assertFalse(view.add(first));
+        assertFalse(view.add(signed(observer, other.getChange())), "a second vote in one attempt");
+        assertEquals(again, view.observation(observer.getNode().getId()));
+    }
+
+    /** A member that has replaced its own keys is refused on the connections that it made before */
+    @Test
+    public void aMemberIsNotAccusedForRefusingReplacedKeys() {
+        apart = true;
+        var view = formed(8, 0.1).getFirst();
+        var ring = accusable(view);
+        var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(successor);
+        var refused = new io.grpc.StatusRuntimeException(io.grpc.Status.UNAUTHENTICATED);
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenThrow(refused);
+
+        view.gossip(link, ring, view.currentView());
+        view.handleSRE("update", ring, successor, view.currentView(), refused);
+        assertFalse(successor.isAccused());
+
+        view.handleSRE("update", ring, successor, view.currentView(),
+                       new io.grpc.StatusRuntimeException(io.grpc.Status.PERMISSION_DENIED));
+        assertTrue(successor.isAccused());
+    }
+
+    /** It is there, and this node is asking for the rest of its log */
+    @Test
+    public void aMemberThatIsNotProvenYetIsNotAccused() {
+        apart = true;
+        var view = formed(8, 0.1).getFirst();
+        var ring = accusable(view);
+        var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(successor);
+        var unproven = io.grpc.Status.UNAVAILABLE.withCause(new javax.net.ssl.SSLHandshakeException("refused").initCause(
+        new com.hellblazer.delos.cryptography.ssl.UnprovenException("not proven"))).asRuntimeException();
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenThrow(unproven);
+
+        view.gossip(link, ring, view.currentView());
+        view.handleSRE("update", ring, successor, view.currentView(), unproven);
+        assertFalse(successor.isAccused());
+
+        view.handleSRE("update", ring, successor, view.currentView(), io.grpc.Status.UNAVAILABLE.asRuntimeException());
+        assertTrue(successor.isAccused());
+    }
+
+    /** Whoever had the key can have made them */
+    @Test
+    public void aMemberSignsAgainOnlyWhatItHasSaidItself() throws Exception {
+        apart = true;
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        split(views, o);
+        var observer = o.get(1);
+        var other = vote(o.get(3)).getChange()
+                                  .toBuilder()
+                                  .setObserver(observer.getNode().getId().toDigeste())
+                                  .build();
+        observe(observer, o.get(0), o.get(2), o.get(3));
+        var own = vote(observer);
+        var foreign = signed(observer, other.toBuilder().setAttempt(1).build());
+        assertTrue(observer.add(foreign));
+        assertEquals(foreign, voteOf(observer));
+
+        var node = observer.getNode();
+        var member = observer.getContext().getMember(o.get(0).getNode().getId());
+        for (int ring = 0; ring < observer.getContext().getRingCount(); ring++) {
+            assertFalse(observer.add(node.accuse(member, ring)));
+        }
+        assertFalse(member.isAccused());
+
+        var lacking = Gossip.newBuilder()
+                            .setObservations(ViewChangeGossip.newBuilder()
+                                                             .setBff(new BloomFilter.DigestBloomFilter(1, 10,
+                                                                                                       0.01).toBff()))
+                            .build();
+        rotate(observer, () -> !observer.updatesForDigests(lacking).getObservationsList().contains(own));
+        assertEquals(foreign, voteOf(observer), "signed what it has not said");
+        assertTrue(observer.updatesForDigests(lacking)
+                           .getObservationsList()
+                           .stream()
+                           .anyMatch(v -> v.getChange().equals(own.getChange()) && !v.equals(own)));
     }
 
     /** One that calls again waits for the second call. The first may be of a connection that is gone */
@@ -990,10 +1262,19 @@ public class ViewAgreementTest {
         var late = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
         var joiner = member();
         var join = joinOf(joiner, views.getFirst()).getNote();
+        var before = late.currentView();
         views.stream().filter(v -> v != late).forEach(v -> assertTrue(v.addJoin(join)));
         views.stream().filter(v -> v != late).forEach(this::vote);
         deliver(observers, views);
         views.forEach(View::finalizeViewChange);
+        assertNull(late.getContext().getMember(joiner.getId()).getNote());
+
+        // one for the view before could have a later epoch than those that follow
+        late.new Service().rumors(SayWhat.newBuilder()
+                                   .setView(late.currentView().toDigeste())
+                                   .setNote(note(joiner, before, late))
+                                   .setRing(0)
+                                   .build(), joiner.getId());
         assertNull(late.getContext().getMember(joiner.getId()).getNote());
 
         late.new Service().rumors(SayWhat.newBuilder()
@@ -1080,10 +1361,13 @@ public class ViewAgreementTest {
     }
 
     private ControlledIdentifierMember member() {
-        return new ControlledIdentifierMember(stereotomy.newIdentifier());
+        var member = new ControlledIdentifierMember(stereotomy.newIdentifier());
+        members.put(member.getId(), member);
+        return member;
     }
 
     private Join joinOf(ControlledIdentifierMember joiner, View view) {
+        known.values().forEach(keys -> keys.learn(joiner.getIdentifier().getIdentifier(), joiner.kerl()));
         return Join.newBuilder()
                    .setView(view.currentView().toDigeste())
                    .setNote(note(joiner, view.currentView(), view))
@@ -1091,12 +1375,14 @@ public class ViewAgreementTest {
     }
 
     private static SignedNote note(ControlledIdentifierMember member, Digest in, View view) {
+        var keys = EstablishmentSeal.of(member.getEvent(), ALGO);
         var note = Note.newBuilder()
                        .setEpoch(1)
                        .setEndpoint("0")
                        .setIdentifier(member.getIdentifier().getIdentifier().toIdent())
                        .setMask(ByteString.copyFrom(Node.createInitialMask(view.getContext()).toByteArray()))
                        .setCurrentView(in.toDigeste())
+                       .setEstablishment(EstablishedBy.newBuilder().setDigest(keys.digest().toDigeste()))
                        .build();
         return SignedNote.newBuilder().setNote(note).setSignature(member.sign(note.toByteString()).toSig()).build();
     }
@@ -1128,12 +1414,17 @@ public class ViewAgreementTest {
             var member = member();
             DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(pByz).setCardinality(4).build();
             var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
-            var verifiers = Verifiers.from(kerl);
+            var keys = new KnownKeys(new MemKERL(ALGO), (_, _) -> FirstSight.Verdict.REFUSE);
+            var verifiers = apart ? keys : Verifiers.from(kerl);
             var parameters = Parameters.newBuilder().build();
             views.add(timers == null ? new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
                                                 ALGO, null)
                                      : new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
                                                 comms, ALGO, null, executor, timers.get()));
+            known.put(views.getLast(), keys);
+        }
+        if (apart) {
+            views.forEach(view -> views.forEach(other -> learn(view, other)));
         }
         all.addAll(views);
         for (var view : views) {
@@ -1156,6 +1447,31 @@ public class ViewAgreementTest {
         views.forEach(View::reset);
         exchange(views);
         return views;
+    }
+
+    /** The view learns the keys that the other has now */
+    private void learn(View view, View other) {
+        var member = members.get(other.getNode().getId());
+        known.get(view).learn(member.getIdentifier().getIdentifier(), member.kerl());
+    }
+
+    /** Replace the keys of the view's node, and wait until it has said again what it says */
+    private void rotate(View view, BooleanSupplier said) throws Exception {
+        var node = view.getNode();
+        members.get(node.getId()).getIdentifier().rotate();
+        node.followKeys();
+        assertTrue(Utils.waitForCondition(10_000, () -> node.getNote().getEstablishment().sequenceNumber() == 1
+        && said.getAsBoolean()));
+    }
+
+    /** @return a ring that the successor of the view's node has not disabled */
+    private static int accusable(View view) {
+        var context = view.getContext();
+        return java.util.stream.IntStream.range(0, context.getRingCount())
+                                         .filter(r -> !context.successor(r, view.getNode(), context::isActive)
+                                                              .isDisabled(r))
+                                         .findFirst()
+                                         .orElseThrow();
     }
 
     private static void exchange(List<View> views) {

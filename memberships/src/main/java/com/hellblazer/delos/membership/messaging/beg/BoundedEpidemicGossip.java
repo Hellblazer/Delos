@@ -34,6 +34,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.Executors;
 import java.util.OptionalInt;
 import java.util.function.BiFunction;
@@ -72,6 +74,9 @@ public class BoundedEpidemicGossip {
     /** An exchange in one of this many rounds past counts as recent */
     private static final int RECENT_ROUNDS             = 3;
 
+    /** A round waits so long for the slower half of the members before it goes on without them, an exchange is two calls */
+    private static final Duration FOR_THE_SLOWER = Duration.ofSeconds(2);
+
     private final MessageAdapter                                   adapter;
     private final MessageBuffer                                    buffer;
     private final Map<UUID, MessageHandler>                        channelHandlers = new ConcurrentHashMap<>();
@@ -87,11 +92,19 @@ public class BoundedEpidemicGossip {
     private final Map<UUID, AtomicInteger>                         handlerFailures = new ConcurrentHashMap<>();
     private final Set<UUID>                                        disabledHandlers = ConcurrentHashMap.newKeySet();
     // Health tracking
-    private volatile int                                           lastSuccessfulRound = -1;
+    private final AtomicInteger                                    lastSuccessfulRound = new AtomicInteger(-1);
     private final AtomicInteger                                    successfulGossips = new AtomicInteger();
     private final AtomicInteger                                    failedGossips = new AtomicInteger();
     /** The round of the last exchange with each member */
     private final Map<Digest, Integer>                             contacts      = new ConcurrentHashMap<>();
+    /** The exchanges that have not ended */
+    private final Map<Exchange, CompletableFuture<Void>>           underWay      = new ConcurrentHashMap<>();
+    /** The exchanges that took longer than a round waits */
+    private final Map<Exchange, Late>                              late          = new ConcurrentHashMap<>();
+    /** How long the last round would wait, in nanoseconds */
+    private volatile long                                          patience      = FOR_THE_SLOWER.toNanos();
+    /** Held to receive an answer, and by stop() so that none is received after it */
+    private final ReadWriteLock                                    receiving     = new ReentrantReadWriteLock();
     private volatile ContactListener                               contactListener = (_, _) -> {
     };
 
@@ -267,7 +280,7 @@ public class BoundedEpidemicGossip {
             params.bufferSize,
             successRate,
             buffer.round(),
-            lastSuccessfulRound,
+            lastSuccessfulRound.get(),
             disabledHandlers.size(),
             channelHandlers.size()
         );
@@ -282,7 +295,7 @@ public class BoundedEpidemicGossip {
         }
         // Healthy if: running, buffer not overflowing, and recent successful gossip
         int currentRound = buffer.round();
-        boolean recentSuccess = lastSuccessfulRound >= currentRound - RECENT_ROUNDS;
+        boolean recentSuccess = lastSuccessfulRound.get() >= currentRound - RECENT_ROUNDS;
         boolean bufferOk = buffer.size() < params.bufferSize;
         return recentSuccess && bufferOk;
     }
@@ -379,7 +392,20 @@ public class BoundedEpidemicGossip {
                 }
             }
         }
-        buffer.clear();
+        // one that hands messages to a handler may be the caller, so this does not wait for ever
+        var alone = false;
+        try {
+            alone = receiving.writeLock().tryLock(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        try {
+            buffer.clear();
+        } finally {
+            if (alone) {
+                receiving.writeLock().unlock();
+            }
+        }
         comm.deregister(context.getId());
     }
 
@@ -435,7 +461,15 @@ public class BoundedEpidemicGossip {
 
     private void handle(Reconcile gossip, Gossip link, int ring, long startNanos) {
         try {
-            buffer.receive(gossip.getUpdatesList(), link.getMember().getId());
+            receiving.readLock().lock();
+            try {
+                if (!started.get()) {
+                    return;
+                }
+                buffer.receive(gossip.getUpdatesList(), link.getMember().getId());
+            } finally {
+                receiving.readLock().unlock();
+            }
             var biff = gossip.getDigests();
             if (!Biff.getDefaultInstance().equals(biff)) {
                 link.update(ReconcileContext.newBuilder()
@@ -459,70 +493,119 @@ public class BoundedEpidemicGossip {
         }
     }
 
+    /**
+     * Gossip with the member on the ring, unless the last exchange with it there is still under way
+     *
+     * @return complete when the exchange has ended in whatever way
+     */
+    private CompletableFuture<Void> exchange(Member with, int ring) {
+        var exchange = new Exchange(with.getId(), ring);
+        var ended = new CompletableFuture<Void>();
+        var last = underWay.putIfAbsent(exchange, ended);
+        if (last != null) {
+            return last;
+        }
+        var began = System.nanoTime();
+        Thread.ofVirtual().start(Utils.wrapped(() -> {
+            var succeeded = false;
+            try {
+                succeeded = gossipWith(with, ring);
+            } finally {
+                (succeeded ? successfulGossips : failedGossips).incrementAndGet();
+                if (succeeded) {
+                    lastSuccessfulRound.accumulateAndGet(buffer.round(), Math::max);
+                    if (System.nanoTime() - began <= patience) {
+                        late.computeIfPresent(exchange, (_, l) -> l.inTime());
+                    }
+                }
+                underWay.remove(exchange);
+                ended.complete(null);
+            }
+        }, log));
+        return ended;
+    }
+
+    private boolean gossipWith(Member with, int ring) {
+        long startNanos = metrics != null ? System.nanoTime() : 0;
+        Gossip link = null;
+        Reconcile reconcile = null;
+        try {
+            link = comm.connect(with);
+            reconcile = link == null ? null : gossipRound(link, ring);
+        } catch (Throwable t) {
+            log.debug("Cannot gossip with: {} on: {}", with.getId(), member.getId(), t);
+        }
+        try {
+            // one that refuses the exchange answers without its digests
+            exchanged(with, reconcile != null && reconcile.hasDigests());
+            if (reconcile == null) {
+                return false;
+            }
+            if (started.get()) {
+                handle(reconcile, link, ring, startNanos);
+            }
+            return true;
+        } catch (Throwable t) {
+            log.debug("Failed to handle the answer of: {} on: {}", with.getId(), member.getId(), t);
+            return false;
+        } finally {
+            if (link != null) {
+                close(link);
+            }
+        }
+    }
+
+    /**
+     * Wait until half of the members have ended their exchanges, and then for the others: {@link #FOR_THE_SLOWER} in all,
+     * or twice what the half took if that is more. Messages age by rounds, so a round has to stand for progress: over a
+     * slow network it takes longer. One that takes too long is late, and is waited for again once it has answered in
+     * time, the more often the more often it was late. While it is late the rounds run ahead of it, and messages may be
+     * gone before it has asked for them. This goes for each ring apart, as one that answers on a ring can still be
+     * silent on another.
+     *
+     * @param exchanges those under way
+     */
+    private void await(Map<Exchange, CompletableFuture<Void>> exchanges) {
+        var began = System.nanoTime();
+        var byMember = new HashMap<Digest, CompletableFuture<Void>>();
+        exchanges.forEach((e, ended) -> byMember.merge(e.with(), ended, (a, b) -> CompletableFuture.allOf(a, b)));
+        var half = new CountDownLatch((byMember.size() + 1) / 2);
+        byMember.values().forEach(e -> e.thenRun(half::countDown));
+        try {
+            half.await();
+            var limit = Math.max(FOR_THE_SLOWER.toNanos(), 2 * (System.nanoTime() - began));
+            patience = limit;
+            var expected = exchanges.keySet().stream().filter(e -> !late.getOrDefault(e, Late.NEVER).isLate()).toList();
+            var others = new CountDownLatch(expected.size());
+            expected.forEach(e -> exchanges.get(e).thenRun(others::countDown));
+            if (!others.await(limit - (System.nanoTime() - began), TimeUnit.NANOSECONDS)) {
+                expected.stream()
+                        .filter(e -> !exchanges.get(e).isDone())
+                        .forEach(e -> late.merge(e, Late.NEVER.again(), (l, _) -> l.again()));
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private void oneRound(Duration duration, ScheduledExecutorService scheduler) {
         if (!started.get()) {
             return;
         }
         try {
-            long startNanos = metrics != null ? System.nanoTime() : 0;
             var successors = context.successors(member.getId(), m -> true, member);
             Collections.shuffle(successors);
-
-            // Parallel fan-out to all successors using virtual threads (Delos-d5un)
-            // O(duration + max(latency)) instead of O(n × duration)
-            record GossipResult(Reconcile reconcile, Gossip link, int ring) {}
-            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                var futures = successors.stream()
-                    .map(i -> CompletableFuture.supplyAsync(() -> {
-                        var link = comm.connect(i.m());
-                        if (link == null) return null;
-                        Reconcile g = null;
-                        try {
-                            g = gossipRound(link, i.ring());
-                        } finally {
-                            if (g == null) {
-                                close(link);
-                            }
-                        }
-                        return g != null ? new GossipResult(g, link, i.ring()) : null;
-                    }, executor))
-                    .toList();
-
-                // Wait for all gossips to complete. One that failed must not keep the others from being handled
-                CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).exceptionally(_ -> null).join();
-
-                // Handle all results and track health metrics (Delos-2xfp)
-                int successCount = 0;
-                int failCount = 0;
-                for (int i = 0; i < futures.size(); i++) {
-                    try {
-                        var result = futures.get(i).join();
-                        if (successors.get(i).m() != null) {
-                            // one that refuses the exchange answers without its digests
-                            exchanged(successors.get(i).m(), result != null && result.reconcile.hasDigests());
-                        }
-                        if (result != null) {
-                            try {
-                                handle(result.reconcile, result.link, result.ring, startNanos);
-                            } finally {
-                                close(result.link);
-                            }
-                            successCount++;
-                        } else {
-                            failCount++;
-                        }
-                    } catch (Exception e) {
-                        log.debug("Gossip future failed: {}", e.getMessage());
-                        failCount++;
-                    }
+            // One that does not answer holds up neither the others nor what they sent
+            var exchanges = new HashMap<Exchange, CompletableFuture<Void>>();
+            for (var successor : successors) {
+                if (successor.m() != null) {
+                    exchanges.put(new Exchange(successor.m().getId(), successor.ring()),
+                                  exchange(successor.m(), successor.ring()));
                 }
-                successfulGossips.addAndGet(successCount);
-                failedGossips.addAndGet(failCount);
-                if (successCount > 0) {
-                    lastSuccessfulRound = buffer.round();
-                }
-                contacts.values().removeIf(round -> round < buffer.round() - RECENT_ROUNDS);
             }
+            late.keySet().retainAll(exchanges.keySet());
+            await(exchanges);
+            contacts.values().removeIf(round -> round < buffer.round() - RECENT_ROUNDS);
 
             // Single delay after parallel gossips
             try {
@@ -563,6 +646,31 @@ public class BoundedEpidemicGossip {
         } catch (RejectedExecutionException e) {
             // Scheduler shut down, ignore
         }
+    }
+
+    /**
+     * How often an exchange took longer than a round waits, and how many have to end in time before it is waited for
+     * again: twice as many each time, or one that answers now and then could make every second round a long one.
+     */
+    record Late(int times, int owed) {
+        static final Late NEVER = new Late(0, 0);
+        private static final int MOST = 10;
+
+        Late again() {
+            var next = Math.min(times + 1, MOST);
+            return new Late(next, 1 << next - 1);
+        }
+
+        Late inTime() {
+            return new Late(times, Math.max(0, owed - 1));
+        }
+
+        boolean isLate() {
+            return owed > 0;
+        }
+    }
+
+    private record Exchange(Digest with, int ring) {
     }
 
     @FunctionalInterface
@@ -746,7 +854,14 @@ public class BoundedEpidemicGossip {
             if (!validatePredecessor(reconcile.getRing(), from, "update")) {
                 return;
             }
-            buffer.receive(reconcile.getUpdatesList(), from);
+            receiving.readLock().lock();
+            try {
+                if (started.get()) {
+                    buffer.receive(reconcile.getUpdatesList(), from);
+                }
+            } finally {
+                receiving.readLock().unlock();
+            }
         }
 
         /**

@@ -132,7 +132,8 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
      *
      * @param run events that {@link #run} has put together
      * @return those events, each verified, with the state after it. Empty if they are to be appended one by one, as they do
-     * not follow the last establishment event of this log or do not conflict with it, or no rotation follows them
+     * not go on from an event since the last establishment event of this log or do not conflict with it, or no rotation
+     * follows them
      * @throws InvalidKeyEventException if one of the events is not valid
      */
     public List<Recovered> recovery(List<KeyEvent> run) throws InvalidKeyEventException {
@@ -141,9 +142,6 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         }
         var first = run.getFirst();
         var current = kerl.getKeyState(first.getIdentifier());
-        if (current == null || !current.getLastEstablishmentEvent().equals(first.getPrevious())) {
-            return Collections.emptyList();
-        }
         var interactions = run.subList(0, run.size() - 1);
         if (interactions.stream().noneMatch(interaction -> {
             var stored = kerl.getKeyEvent(interaction.getCoordinates());
@@ -151,8 +149,13 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         })) {
             return Collections.emptyList();
         }
-        var recovered = new ArrayList<Recovered>();
+        // they may go on from interactions that this log has
         var state = kerl.getKeyState(first.getPrevious());
+        if (current == null || state == null || !state.getLastEstablishmentEvent()
+                                                      .equals(current.getLastEstablishmentEvent())) {
+            return Collections.emptyList();
+        }
+        var recovered = new ArrayList<Recovered>();
         for (var event : run) {
             // The signature does not cover the coordinates of the previous event, and the log is read by following them
             if (!state.getDigest().equals(event.getPriorEventDigest())
@@ -192,13 +195,11 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
             String.format("Event %s is chained to another identifier: %s", event.getCoordinates(),
                           previousState.getCoordinates()));
         }
-        // Conflicting events can share coordinates, so the coordinates do not show which of them an interaction follows.
-        // Rotations are exempt: a replica that holds the wrong one of two interactions must still accept a rotation that
-        // directly follows them, which retires the key. Where another interaction came between, that is refused here, and
-        // the replica takes the rotation with the interactions before it, see recovery.
-        if (event instanceof InteractionEvent && previousState != null && !previousState.getDigest()
-                                                                                        .equals(
-                                                                                        event.getPriorEventDigest())) {
+        // Conflicting events can share coordinates, so the coordinates do not show which of them an event follows. A log
+        // that holds the wrong one of two interactions takes the rotation with the interactions before it, see recovery.
+        if (!(event instanceof InceptionEvent) && previousState != null && !previousState.getDigest()
+                                                                                         .equals(
+                                                                                         event.getPriorEventDigest())) {
             throw new InvalidKeyEventException(
             String.format("Event %s does not follow the stored event at %s", event.getCoordinates(),
                           previousState.getCoordinates()));

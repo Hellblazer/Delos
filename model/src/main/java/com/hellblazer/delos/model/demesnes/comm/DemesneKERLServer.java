@@ -12,7 +12,9 @@ import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.*;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.KERLServiceGrpc.KERLServiceImplBase;
 import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
+import com.hellblazer.delos.stereotomy.services.grpc.kerl.Refusal;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLService;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 
 import java.util.List;
@@ -36,7 +38,13 @@ public class DemesneKERLServer extends KERLServiceImplBase {
             metrics.recordInboundBandwidth(request.getSerializedSize());
             metrics.recordInboundAppendEventsRequest(request.getSerializedSize());
         }
-        var result = service.append(request.getKeyEventList());
+        List<KeyState_> result;
+        try {
+            result = Refusal.sent(() -> service.append(request.getKeyEventList()));
+        } catch (StatusRuntimeException e) {
+            responseObserver.onError(e);
+            return;
+        }
         if (result == null) {
             responseObserver.onNext(KeyStates.getDefaultInstance());
             responseObserver.onCompleted();
@@ -83,7 +91,13 @@ public class DemesneKERLServer extends KERLServiceImplBase {
             metrics.recordInboundBandwidth(request.getSerializedSize());
             metrics.recordInboundAppendKERLRequest(request.getSerializedSize());
         }
-        var result = service.append(request.getKerl());
+        List<KeyState_> result;
+        try {
+            result = Refusal.sent(() -> service.append(request.getKerl()));
+        } catch (StatusRuntimeException e) {
+            responseObserver.onError(e);
+            return;
+        }
         if (result == null) {
             responseObserver.onNext(KeyStates.getDefaultInstance());
             responseObserver.onCompleted();
@@ -131,7 +145,13 @@ public class DemesneKERLServer extends KERLServiceImplBase {
             metrics.recordInboundBandwidth(request.getSerializedSize());
             metrics.recordInboundAppendWithAttachmentsRequest(request.getSerializedSize());
         }
-        List<KeyState_> result = service.append(request.getEventsList(), request.getAttachmentsList());
+        List<KeyState_> result;
+        try {
+            result = Refusal.sent(() -> service.append(request.getEventsList(), request.getAttachmentsList()));
+        } catch (StatusRuntimeException e) {
+            responseObserver.onError(e);
+            return;
+        }
         if (result == null) {
             responseObserver.onNext(KeyStates.getDefaultInstance());
             responseObserver.onCompleted();
@@ -278,13 +298,6 @@ public class DemesneKERLServer extends KERLServiceImplBase {
             metrics.recordInboundGetKeyStateCoordsRequest(serializedSize);
         }
         var response = service.getKeyState(request);
-        if (response == null) {
-            if (metrics != null) {
-                metrics.recordGetKeyStateCoordsServiceDuration(System.nanoTime() - startTime);
-            }
-            responseObserver.onNext(KeyState_.getDefaultInstance());
-            responseObserver.onCompleted();
-        }
         if (metrics != null) {
             metrics.recordGetKeyStateCoordsServiceDuration(System.nanoTime() - startTime);
         }

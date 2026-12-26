@@ -14,6 +14,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentSkipListMap;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
@@ -84,7 +86,9 @@ public class OperationTimeoutTest extends AbstractDhtTest {
 
         // what reads through the cache is told that it was not answered, not that there is nothing
         var cached = dht.asKERL();
-        ends("read a key event through the cache", () -> cached.getKeyEvent(event.getCoordinates()));
+        // all can have been asked before the millisecond is up, without a majority for one answer
+        assertInstanceOf(Unanswered.class, assertTimeoutPreemptively(Duration.ofSeconds(20), () -> assertThrows(
+        RuntimeException.class, () -> cached.getKeyEvent(event.getCoordinates()))));
         ends("read a key state through the cache", () -> cached.getKeyState(identifier.getIdentifier()));
         ends("read validations through the cache", () -> cached.getValidations(event.getCoordinates()));
         // and what cannot be read in time is not verified

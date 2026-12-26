@@ -203,6 +203,11 @@ public class VegasLimit extends AbstractLimit {
     protected int _update(long startTime, long rtt, int inflight, boolean didDrop) {
         Preconditions.checkArgument(rtt > 0, "rtt must be >0 but got " + rtt);
 
+        if (didDrop) {
+            // A call that was refused, or given up, does not tell how long an answer takes
+            return updateEstimatedLimit(rtt, inflight, true);
+        }
+
         probeCount++;
         if (shouldProbe()) {
             LOG.debug("Probe MinRTT {}", TimeUnit.NANOSECONDS.toMicros(rtt) / 1000.0);

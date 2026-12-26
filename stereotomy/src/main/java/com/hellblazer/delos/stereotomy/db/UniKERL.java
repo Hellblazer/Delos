@@ -23,6 +23,8 @@ import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.proto.EventCoords;
 import com.hellblazer.delos.stereotomy.event.proto.Sealed;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
+import com.hellblazer.delos.stereotomy.services.grpc.proto.KeyEventsContext;
+import com.hellblazer.delos.stereotomy.services.grpc.proto.KeyStates;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
@@ -290,7 +292,10 @@ abstract public class UniKERL implements DigestKERL {
                    .execute();
         } catch (DataAccessException e) {
             var stored = context.select(EVENT.DIGEST).from(EVENT).where(EVENT.COORDINATES.eq(id)).fetchOne();
-            if (stored == null || !stored.value1().equals(b64(digest.getBytes()))) {
+            if (stored == null) {
+                throw e; // the database failed, and there is nothing wrong with the event
+            }
+            if (!stored.value1().equals(b64(digest.getBytes()))) {
                 // the state would be that of an event which is not in the log
                 throw new InvalidKeyEventException(
                 "Another event is stored at: %s".formatted(event.getCoordinates()));
@@ -354,6 +359,28 @@ abstract public class UniKERL implements DigestKERL {
         var result = uni.append(DSL.using(connection, SQLDialect.H2), keyEvent);
 
         return result == null ? null : result.getBytes();
+    }
+
+    /**
+     * The {@code stereotomy.appendEvents} SQL alias, for events that go into the log together
+     *
+     * @param serialized the bytes of a {@code KeyEventsContext} message
+     * @return the bytes of a {@code KeyStates} message with the state after each event
+     */
+    public static byte[] appendEvents(Connection connection, byte[] serialized, int digestCode)
+    throws InvalidProtocolBufferException {
+        var uni = new UniKERLDirect(connection, DigestAlgorithm.fromDigestCode(digestCode));
+        var events = KeyEventsContext.parseFrom(serialized)
+                                     .getKeyEventList()
+                                     .stream()
+                                     .map(ProtobufEventFactory::from)
+                                     .toList();
+        // in the transaction of whoever calls the alias: one of its own would commit that
+        var states = uni.append(DSL.using(connection, SQLDialect.H2), events, List.of());
+        return KeyStates.newBuilder()
+                        .addAllKeyStates(states.stream().map(KeyState::toKeyState_).toList())
+                        .build()
+                        .toByteArray();
     }
 
     /**

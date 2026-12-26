@@ -249,12 +249,12 @@ public class Maat extends DelegatedKERL {
                           r.validating.getIdentifier());
             }
         }
-        var ctxMajority = context.size() == 1 ? 1 : context.majority();
+        var ctxMajority = context.quorum();
         var verified = signers.size();
         var validated = verified >= ctxMajority;
 
         log.trace("Validated: {} valid: {} out of: {} required: {} for: {}  ", validated, verified, mapped.size(),
-                  ctx.majority(), event.getCoordinates());
+                  ctxMajority, event.getCoordinates());
         return validated;
     }
 }

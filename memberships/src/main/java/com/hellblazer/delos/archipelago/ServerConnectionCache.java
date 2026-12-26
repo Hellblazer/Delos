@@ -61,6 +61,11 @@ public class ServerConnectionCache {
     private final ConcurrentHashMap<Member, Attempt>             connecting = new ConcurrentHashMap<>();
     private final ExecutorService                                  connectionExecutor;
     private final Duration                                         connectionTimeout;
+    /** Not used again, but still lent. Closed when the last call on them is over. Guarded by the lock */
+    private final Set<ReleasableManagedChannel>                    retired = new HashSet<>();
+    /** What this member shows, and what it showed before. Guarded by the lock */
+    private       Object                                           shown;
+    private       Object                                           shownBefore;
 
     public ServerConnectionCache(Digest member, CallCredentials credentials, ServerConnectionFactory factory,
                                  int target, Duration minIdle, Clock clock, ServerConnectionCacheMetrics metrics,
@@ -115,13 +120,26 @@ public class ServerConnectionCache {
         // Lock scope: HashMap.get() + ConcurrentHashMap.computeIfAbsent()
         // Duration: ~1 microsecond (no I/O, no blocking)
         var endpoint = endpointOf(to);
+        var now = identity();
+        var distrusted = distrusted(to);
         Attempt attempt;
         lock.lock();
         try {
+            var identity = latest(now);
             // Fast path: cache hit
             var cached = cache.get(to);
             if (cached != null && endpoint != null && cached.endpoint != null && !endpoint.equals(cached.endpoint)) {
                 log.info("Moved: {} from: {} to: {} on: {}", to.getId(), cached.endpoint, endpoint, member);
+                retire(cached);
+                cached = null;
+            }
+            if (cached != null && identity != null && !identity.equals(cached.identity)) {
+                log.info("Other keys, so a new connection to: {} on: {}", to.getId(), member);
+                retire(cached);
+                cached = null;
+            }
+            if (cached != null && cached == distrusted) {
+                log.info("The keys were replaced of: {} so a new connection on: {}", to.getId(), member);
                 retire(cached);
                 cached = null;
             }
@@ -149,7 +167,7 @@ public class ServerConnectionCache {
             // The lambda is non-blocking: it only schedules work on the virtual
             // thread executor. The actual factory.connectTo() runs asynchronously
             // AFTER the lock is released.
-            attempt = connecting.computeIfAbsent(to, _ -> new Attempt(endpoint, connect(to)));
+            attempt = connecting.computeIfAbsent(to, _ -> new Attempt(endpoint, identity, connect(to)));
         } finally {
             lock.unlock();
         }
@@ -221,7 +239,7 @@ public class ServerConnectionCache {
                 // ManagedChannel object. No duplicate to shut down.
                 // (If channels differ due to a rare race with eviction+reconnect,
                 // shut down the newer one to avoid leaks.)
-                if (existing.channel != channel) {
+                if (existing.channel != channel && !isRetired(channel)) {
                     channel.shutdown();
                 }
                 if (existing.incrementBorrow()) {
@@ -236,8 +254,9 @@ public class ServerConnectionCache {
 
             // We are the first thread to register this connection, unless another waiter on this attempt cached the
             // channel and it has since been closed. Such a channel is not cached again.
-            if (!channel.isShutdown()) {
-                var conn = new ReleasableManagedChannel(to, channel, member, attempt.endpoint);
+            // Nor one that is retired.
+            if (!channel.isShutdown() && !isRetired(channel)) {
+                var conn = new ReleasableManagedChannel(to, channel, member, attempt.endpoint, attempt.identity);
                 cache.put(to, conn);
                 conn.incrementBorrow();
                 connecting.remove(to, attempt); // Cleanup pending entry
@@ -268,6 +287,43 @@ public class ServerConnectionCache {
         }
     }
 
+    /** @return the connection to the member, if its peer is not trusted any more */
+    private ReleasableManagedChannel distrusted(Member to) {
+        var cached = lock(() -> cache.get(to));
+        try {
+            return cached != null && factory.isDistrusted(cached.channel) ? cached : null;
+        } catch (Throwable t) {
+            log.debug("Cannot tell whether to trust the connection to: {} on: {}", to.getId(), member, t);
+            return null;
+        }
+    }
+
+    /** @return the identity, or the one that came after it if another thread has seen that already */
+    private Object latest(Object identity) {
+        if (identity == null || identity.equals(shownBefore)) {
+            return shown;
+        }
+        if (!identity.equals(shown)) {
+            shownBefore = shown;
+            shown = identity;
+        }
+        return identity;
+    }
+
+    private Object identity() {
+        try {
+            return factory.identity();
+        } catch (Throwable t) {
+            log.debug("Cannot tell the identity on: {}", member, t);
+            return null;
+        }
+    }
+
+    /** @return whether the channel is replaced, but still lent. It is closed when it is given back */
+    private boolean isRetired(ManagedChannel channel) {
+        return retired.stream().anyMatch(connection -> connection.channel == channel);
+    }
+
     private boolean isNowhere(Member to) {
         try {
             return factory.isNowhere(to);
@@ -277,11 +333,18 @@ public class ServerConnectionCache {
         }
     }
 
-    /** Those that have borrowed the channel end their calls on it */
+    /**
+     * The next one to borrow gets a new connection. Those that have borrowed this one go on with it until they release
+     * it: a call that fails between two of an exchange would tell them that the member is gone.
+     */
     private void retire(ReleasableManagedChannel connection) {
         cache.remove(connection.member);
         queue.remove(connection);
-        connection.channel.shutdown();
+        if (connection.isLent()) {
+            retired.add(connection);
+        } else {
+            connection.channel.shutdown();
+        }
         if (metrics != null) {
             metrics.decrementOpenConnections();
             metrics.recordCloseConnection();
@@ -357,6 +420,8 @@ public class ServerConnectionCache {
                     log.debug("Error closing connection to: {} on: {}", conn.member.getId(), member);
                 }
             }
+            retired.forEach(connection -> connection.channel.shutdown());
+            retired.clear();
             cache.clear();
             queue.clear();
             return null;
@@ -372,6 +437,8 @@ public class ServerConnectionCache {
                 log.debug("Releasing connection to: {} on: {}", connection.member.getId(), member);
                 if (cache.get(connection.member) == connection) { // and has not been retired
                     queue.add(connection);
+                } else if (retired.remove(connection)) {
+                    connection.channel.shutdown();
                 }
                 if (metrics != null) {
                     metrics.recordRelease();
@@ -459,6 +526,23 @@ public class ServerConnectionCache {
             return null;
         }
 
+        /**
+         * What this member shows of itself when it connects. A connection made with another one is not used again
+         *
+         * @return null if that does not change
+         */
+        default Object identity() {
+            return null;
+        }
+
+        /**
+         * @param channel - from {@link #connectTo(Member)}
+         * @return whether its peer is not who it should be any more. Then it is not used again
+         */
+        default boolean isDistrusted(ManagedChannel channel) {
+            return false;
+        }
+
         /** @return whether the member has not said yet where it is. That does not count as a failure to connect */
         default boolean isNowhere(Member to) {
             return false;
@@ -468,7 +552,7 @@ public class ServerConnectionCache {
     /**
      * @param endpoint where the member was when the attempt began, or null
      */
-    private record Attempt(String endpoint, CompletableFuture<ManagedChannel> channel) {
+    private record Attempt(String endpoint, Object identity, CompletableFuture<ManagedChannel> channel) {
     }
 
     public static class Builder implements Cloneable {
@@ -586,15 +670,18 @@ public class ServerConnectionCache {
         private final    Member         member;
         private final    Digest         from;
         private final    String         endpoint;
+        private final    Object         identity;
         private volatile Instant        lastUsed;
 
-        public ReleasableManagedChannel(Member member, ManagedChannel channel, Digest from, String endpoint) {
+        public ReleasableManagedChannel(Member member, ManagedChannel channel, Digest from, String endpoint,
+                                        Object identity) {
             this.member = member;
             this.channel = channel;
             created = Instant.now(clock);
             lastUsed = Instant.now(clock);
             this.from = from;
             this.endpoint = endpoint;
+            this.identity = identity;
         }
 
         @Override
@@ -639,6 +726,10 @@ public class ServerConnectionCache {
             log.warn("shutdownNow() called on pooled channel - delegating to release()");
             release();
             return channel;
+        }
+
+        private boolean isLent() {
+            return borrowed.get() > 0;
         }
 
         private boolean decrementBorrow() {

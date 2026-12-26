@@ -8,6 +8,7 @@ package com.hellblazer.delos.stereotomy.mem;
 
 import com.hellblazer.delos.stereotomy.KeyCoordinates;
 import com.hellblazer.delos.stereotomy.StereotomyKeyStore;
+import com.hellblazer.delos.stereotomy.event.InteractionEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,9 +16,12 @@ import org.slf4j.LoggerFactory;
 import javax.security.auth.DestroyFailedException;
 import javax.security.auth.Destroyable;
 import java.security.KeyPair;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * @author hal.hildebrand
@@ -29,6 +33,7 @@ public class MemKeyStore implements StereotomyKeyStore {
     private final Map<KeyCoordinates, KeyPair> nextKeys    = new ConcurrentHashMap<>();
     private final Map<String, KeyPair>         aliasedKeys = new ConcurrentHashMap<>();
     private final Map<Identifier, UnconfirmedRotation> unconfirmed = new ConcurrentHashMap<>();
+    private final Map<Identifier, List<InteractionEvent>> interactions = new ConcurrentHashMap<>();
 
     @Override
     public Optional<KeyPair> getKey(String alias) {
@@ -115,6 +120,26 @@ public class MemKeyStore implements StereotomyKeyStore {
     @Override
     public void storeNextKey(KeyCoordinates coordinates, KeyPair keyPair) {
         this.nextKeys.put(coordinates, keyPair);
+    }
+
+    @Override
+    public List<InteractionEvent> getInteractions(Identifier identifier) {
+        return interactions.getOrDefault(identifier, List.of());
+    }
+
+    @Override
+    public void removeInteractions(Identifier identifier, List<InteractionEvent> removed) {
+        var events = removed.stream().map(InteractionEvent::toKeyEvent_).collect(Collectors.toSet());
+        interactions.computeIfPresent(identifier, (_, kept) -> {
+            var others = kept.stream().filter(e -> !events.contains(e.toKeyEvent_())).toList();
+            return others.isEmpty() ? null : others;
+        });
+    }
+
+    @Override
+    public void storeInteraction(InteractionEvent interaction) {
+        interactions.merge(interaction.getIdentifier(), List.of(interaction),
+                           (kept, added) -> Stream.concat(kept.stream(), added.stream()).toList());
     }
 
     @Override

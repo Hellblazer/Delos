@@ -7,6 +7,7 @@
 package com.hellblazer.delos.stereotomy;
 
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.InteractionEvent;
 import com.hellblazer.delos.stereotomy.event.RotationEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 
@@ -29,6 +30,11 @@ public interface StereotomyKeyStore {
     Optional<KeyPair> getNextKey(KeyCoordinates keyCoordinates);
 
     /**
+     * @return the interactions that were made with the current key of the identifier, the first one first
+     */
+    List<InteractionEvent> getInteractions(Identifier identifier);
+
+    /**
      * @return the rotation of the identifier that was not confirmed, if there is one
      */
     Optional<UnconfirmedRotation> getUnconfirmed(Identifier identifier);
@@ -39,7 +45,17 @@ public interface StereotomyKeyStore {
 
     void removeNextKey(KeyCoordinates keyCoordinates);
 
+    void removeInteractions(Identifier identifier, List<InteractionEvent> interactions);
+
     void removeUnconfirmed(Identifier identifier);
+
+    /**
+     * Keep an interaction that was made with the current key, after those kept before. The log can not tell which they
+     * are: whoever gets hold of the key can write others there. So a store that does not have all of them, because it is
+     * an older copy or was not saved after the last one, has the controller take its own for those of someone else, and
+     * its next rotation removes them from the log.
+     */
+    void storeInteraction(InteractionEvent interaction);
 
     void storeKey(String alias, KeyPair keyPair);
 

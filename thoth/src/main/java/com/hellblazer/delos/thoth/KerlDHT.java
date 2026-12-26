@@ -27,6 +27,8 @@ import com.hellblazer.delos.membership.byzantine.ByzantineStateProvider;
 import com.hellblazer.delos.membership.byzantine.IntelligenceConfig;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
+import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
@@ -41,7 +43,6 @@ import com.hellblazer.delos.stereotomy.services.grpc.kerl.KERLAdapter;
 import com.hellblazer.delos.stereotomy.services.grpc.proto.KeyStates;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLService;
-import com.hellblazer.delos.thoth.LoggingOutputStream.LogLevel;
 import com.hellblazer.delos.thoth.grpc.dht.DhtClient;
 import com.hellblazer.delos.thoth.grpc.dht.DhtServer;
 import com.hellblazer.delos.thoth.grpc.dht.DhtService;
@@ -55,14 +56,6 @@ import com.hellblazer.delos.thoth.exception.DhtResourceException;
 import com.hellblazer.delos.thoth.exception.DhtTimeoutException;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
 import com.hellblazer.delos.thoth.proto.Update;
-import liquibase.Liquibase;
-import liquibase.Scope;
-import liquibase.Scope.Attr;
-import liquibase.database.core.H2Database;
-import liquibase.exception.LiquibaseException;
-import liquibase.resource.ClassLoaderResourceAccessor;
-import liquibase.ui.ConsoleUIService;
-import liquibase.ui.UIService;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.h2.jdbcx.JdbcConnectionPool;
@@ -70,8 +63,6 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.PrintStream;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -123,6 +114,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private final ExecutorService                                             validationExecutor;
     private final Service                                                     service        = new Service();
     private final AtomicBoolean                                               started        = new AtomicBoolean();
+    private volatile Digest                                                   registered; // the context may change
     private final Duration                                                    operationTimeout;
     private final Duration                                                    lastAnswers;
     private final Duration                                                    shutdownTimeout;
@@ -185,7 +177,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         kerl = new CachingKERL(f -> {
             try (var k = kerlPool.create()) {
                 return f.apply(wrap.apply(this, k));
-            } catch (InvalidKeyEventException e) {
+            } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
                 throw e;
             } catch (Exception e) {
                 log.error("KERL operation failed on: {}", member.getId(), e);
@@ -287,7 +279,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         } catch (ExecutionException e) {
             if (e.getCause() instanceof CompletionException ce) {
                 log.info("error appending event: {} on: {}", ce.getMessage(), member.getId());
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "append(AttachmentEvent)");
             }
@@ -352,7 +344,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error appending KERL: {} on: {}", ce.getMessage(), member.getId());
                 dhtMetrics.incrementQuorumFailure("appendKERL");
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "append(KERL_)");
             }
@@ -372,7 +364,17 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             log.debug("Operation rejected - DHT stopped: {} on: {}", "append(KeyEvent_)", member.getId());
             return null;
         }
+        var states = appendTogether(Collections.singletonList(event));
+        return states.isEmpty() ? KeyState_.getDefaultInstance() : states.getFirst();
+    }
+
+    /**
+     * The events of one identifier go to its replicas together. A replica with other interactions in their place takes
+     * them only with the rotation that follows.
+     */
+    private List<KeyState_> appendTogether(List<KeyEvent_> events) {
         var startNanos = System.nanoTime();
+        var event = events.getFirst();
         Digest identifier = digestOf(event, digestAlgorithm());
         if (identifier == null) {
             throw new IllegalArgumentException("append(KeyEvent_) requires event with valid identifier");
@@ -380,7 +382,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
 
         // Phase 2: Lightweight pre-quorum structural validation (Hybrid Validation)
         // Check basic event structure without cryptographic validation
-        if (!DhtValidationPipeline.validateEventStructure(event)) {
+        if (!events.stream().allMatch(DhtValidationPipeline::validateEventStructure)) {
             var reason = "STRUCTURAL_VALIDATION_FAILURE: Event has invalid structure (missing identifier, signatures, or type)";
             log.warn("Pre-quorum structural validation failed: {} for identifier: {}", reason, identifier);
             byzantineProvider.recordValidationFailure(identifier, reason);
@@ -398,7 +400,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var slice = context.bftSubset(identifier);
         var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         try {
-            iterator.iterate(unlessRefused(result, link -> link.append(Collections.singletonList(event))),
+            iterator.iterate(unlessRefused(result, link -> link.append(events)),
                              (futureSailor, tally, link, respondingMember) -> mutate(gathered, futureSailor, respondingMember,
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl", () -> completeIt(result, gathered, "appendEvent")),
@@ -406,7 +408,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             var ks = await(result, gathered, "append");
             dhtMetrics.recordWriteLatency("appendEvent", System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess("appendEvent");
-            return ks.getKeyStatesCount() == 0 ? KeyState_.getDefaultInstance() : ks.getKeyStatesList().getFirst();
+            return ks.getKeyStatesList();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             dhtMetrics.recordWriteLatency("appendEvent", System.nanoTime() - startNanos);
@@ -417,7 +419,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error appending Key Event: {} on: {}", ce.getMessage(), member.getId());
                 dhtMetrics.incrementQuorumFailure("appendEvent");
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "append(KeyEvent_)");
             }
@@ -427,6 +429,22 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             }
             throw new DhtResourceException("Append key event failed", e.getCause());
         }
+    }
+
+    private List<KeyState_> appendAll(List<KeyEvent_> events) {
+        var states = new ArrayList<KeyState_>();
+        for (int from = 0, to; from < events.size(); from = to) {
+            var identifier = digestOf(events.get(from), digestAlgorithm());
+            to = from + 1;
+            while (to < events.size() && Objects.equals(identifier, digestOf(events.get(to), digestAlgorithm()))) {
+                to++;
+            }
+            var appended = appendTogether(events.subList(from, to));
+            // one for each event, as those after them are found by their place
+            states.addAll(appended.size() == to - from ? appended : Collections.nCopies(to - from,
+                                                                                        KeyState_.getDefaultInstance()));
+        }
+        return states;
     }
 
     @Override
@@ -441,9 +459,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         if (events.isEmpty()) {
             return Collections.emptyList();
         }
-        List<KeyState_> states = new ArrayList<>();
-        events.stream().map(this::append).forEach(states::add);
-        return states;
+        return appendAll(events);
     }
 
     @Override
@@ -455,9 +471,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             log.debug("Operation rejected - DHT stopped: {} on: {}", "append(List<KeyEvent_>, List<AttachmentEvent>)", member.getId());
             return Collections.emptyList();
         }
-        List<KeyState_> states = new ArrayList<>();
-        events.stream().map(this::append).forEach(states::add);
-
+        var states = appendAll(events);
         if (attachments != null) {
             attachments.forEach(this::append);
         }
@@ -500,7 +514,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         } catch (ExecutionException e) {
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error appending attachments: {} on: {}", ce.getMessage(), member.getId());
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "appendAttachments");
             }
@@ -551,7 +565,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error appending validations: {} on: {}", ce.getMessage(), member.getId());
                 dhtMetrics.incrementQuorumFailure("appendValidations");
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "appendValidations");
             }
@@ -624,7 +638,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             dhtMetrics.incrementQuorumFailure("getAttachment");
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error {} : {} on: {}", operation, ce.getMessage(), member.getId());
-                throw new DhtQuorumException(context.size() == 1 ? 1 : context.majority(), gathered.maxCount(), operation);
+                throw new DhtQuorumException(context.quorum(), gathered.maxCount(), operation);
             }
             throw new DhtResourceException("Get attachment failed", e.getCause());
         }
@@ -671,7 +685,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             dhtMetrics.incrementQuorumFailure("getKerl");
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error {} : {} on: {}", operation, ce.getMessage(), member.getId());
-                throw new DhtQuorumException(context.size() == 1 ? 1 : context.majority(), gathered.maxCount(), operation);
+                throw new DhtQuorumException(context.quorum(), gathered.maxCount(), operation);
             }
             throw new DhtResourceException("Get KERL failed", e.getCause());
         }
@@ -702,7 +716,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var slice = context.bftSubset(digest);
         var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         result = iter.voteAsync(link -> link.getKeyEvent(coordinates), event -> nameOf(event, digestAlgorithm()),
-                                context.size() == 1 ? 1 : context.majority(), operationsFrequency, operationTimeout);
+                                context.quorum(), operationsFrequency, operationTimeout);
         return awaitQuorumRead(result, gathered, startNanos, "getKeyEvent", operation,
                                "Get key event failed");
     }
@@ -844,7 +858,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                    "Get key state by identifier failed");
         } catch (DhtQuorumException e) {
             // With a bias below 3 one faulty replica and one that lags are a majority
-            if (gathered.size() < quorum() || context.getBias() < 3) {
+            if (gathered.size() < context.quorum() || context.getBias() < 3) {
                 throw e;
             }
             // enough have answered, but not the same
@@ -1017,8 +1031,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         if (!started.compareAndSet(false, true)) {
             return;
         }
-        dhtComms.register(context.getId(), service, validator);
-        reconcileComms.register(context.getId(), reconciliation, validator);
+        registered = context.getId();
+        dhtComms.register(registered, service, validator);
+        reconcileComms.register(registered, reconciliation, validator);
 
         // Register Byzantine provider with coordinator (Phase 5)
         if (byzantineCoordinator != null) {
@@ -1052,8 +1067,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
 
         // 3. Deregister communications (prevents new inbound)
-        dhtComms.deregister(context.getId());
-        reconcileComms.deregister(context.getId());
+        dhtComms.deregister(registered);
+        reconcileComms.deregister(registered);
 
         // a round of reconciliation uses the pool, which is about to go
         reconciliation.stop(shutdownTimeout.dividedBy(2));
@@ -1101,7 +1116,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private <T> T complete(Function<ProtoKERLAdapter, T> func) {
         try {
             return func.apply(new ProtoKERLAdapter(kerl));
-        } catch (InvalidKeyEventException e) {
+        } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
             log.info("Event refused: {} on: {}", e.getMessage(), member.getId());
             throw REFUSED.withDescription(e.getMessage()).asRuntimeException();
         } catch (Exception e) {
@@ -1116,12 +1131,59 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
      * @return the current state, or empty if the answers did not tell it in time
      */
     private Optional<KeyState> readLogs(Ident identifier, Digest digest, Instant deadline) {
-        var id = Identifier.from(identifier);
-        var operation = "readLogs(%s)".formatted(id);
-        var logs = new KeyLogs(id, quorum(), context.toleranceLevel(), digestAlgorithm());
-        var result = new CompletableFuture<Optional<KeyState>>();
-        var iter = new SliceIterator<>(context.getId().toString(), member, context.bftSubset(digest), dhtComms,
-                                       scheduler).atOnce();
+        var replicas = context.bftSubset(digest);
+        var logs = new KeyLogs(Identifier.from(identifier), context.quorum(), tolerance(replicas.size()),
+                               digestAlgorithm());
+        return askForLogs(identifier, digest, replicas, deadline, logs::add);
+    }
+
+    /**
+     * The check for one that is met for the first time, see {@link LogComparison}. It asks the replicas of the
+     * identifier. It says RETRY while this DHT is not started, or knows no replicas.
+     *
+     * @param limit - the time to wait for the replicas. The one that is met waits as long
+     * @throws IllegalStateException if the bias of the context is less than 3: of 2t + 1 replicas only one honest one may
+     *                               have an event that is stored, and the others cannot tell it from a faulty one
+     */
+    public FirstSight firstSight(Duration limit) {
+        if (context.getBias() < 3) {
+            throw new IllegalStateException("Logs cannot be compared with a bias of: " + context.getBias());
+        }
+        return (identifier, log) -> {
+            var ident = identifier.toIdent();
+            var digest = digestAlgorithm().digest(ident.toByteString());
+            var replicas = context.bftSubset(digest);
+            if (!started.get() || replicas.isEmpty()) {
+                return FirstSight.Verdict.RETRY;
+            }
+            var comparison = new LogComparison(identifier, log, replicas.size(), tolerance(replicas.size()),
+                                               digestAlgorithm());
+            if (comparison.verdict() == FirstSight.Verdict.REFUSE) {
+                return FirstSight.Verdict.REFUSE; // not valid
+            }
+            try {
+                return askForLogs(ident, digest, replicas, Instant.now().plus(limit),
+                                  answer -> Optional.of(comparison.add(answer))
+                                                    .filter(v -> v != FirstSight.Verdict.RETRY)).orElse(
+                FirstSight.Verdict.RETRY);
+            } catch (DhtResourceException e) {
+                KerlDHT.log.info("Cannot compare the log of: {} on: {}", identifier, member.getId(), e);
+                return FirstSight.Verdict.RETRY;
+            }
+        };
+    }
+
+    /**
+     * Ask the replicas for the log of an identifier, until their answers are enough
+     *
+     * @param enough - is given each answer, one after another, and returns the result once there is one
+     * @return the result, or empty if there was none in time
+     */
+    private <T> Optional<T> askForLogs(Ident identifier, Digest digest, Collection<? extends Member> replicas,
+                                       Instant deadline, Function<KERL_, Optional<T>> enough) {
+        var operation = "readLogs(%s)".formatted(Identifier.from(identifier));
+        var result = new CompletableFuture<Optional<T>>();
+        var iter = new SliceIterator<>(context.getId().toString(), member, replicas, dhtComms, scheduler).atOnce();
         iter.iterate(link -> link.getKERL(identifier), (answer, tally, destination, respondingMember) -> {
             if (answer.isEmpty()) {
                 logFailure(operation, digest, tally, destination);
@@ -1129,9 +1191,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 byzantineProvider.recordSignatureFailure(respondingMember.getId(),
                                                          "Response signature verification failed");
             } else {
-                var current = logs.add(answer.get());
-                if (current.isPresent()) {
-                    result.complete(current);
+                var told = enough.apply(answer.get());
+                if (told.isPresent()) {
+                    result.complete(told);
                     return false;
                 }
             }
@@ -1149,8 +1211,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
     }
 
-    private int quorum() {
-        return context.size() == 1 ? 1 : context.majority();
+    /** How many of the replicas can be faulty. A group with fewer members than rings has fewer replicas */
+    private int tolerance(int replicas) {
+        return Math.max(0, replicas - 1) / context.getBias();
     }
 
     /**
@@ -1174,7 +1237,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
 
     private <T> T timeUp(CompletableFuture<T> result, QuorumResponseTracker<T> gathered, String operation) {
         var max = gathered.maxEntry();
-        if (max != null && max.getCount() >= (context.size() == 1 ? 1 : context.majority())) {
+        if (max != null && max.getCount() >= context.quorum()) {
             result.complete(max.getElement());
             return max.getElement();
         }
@@ -1223,7 +1286,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 if (e.getStatus().getCode() != REFUSED.getCode()) {
                     throw e;
                 }
-                if (refusals.incrementAndGet() >= (context.size() == 1 ? 1 : context.majority())) {
+                if (refusals.incrementAndGet() >= context.quorum()) {
                     result.completeExceptionally(new InvalidKeyEventException(
                     "Refused by a majority: %s".formatted(e.getStatus().getDescription())));
                 }
@@ -1237,7 +1300,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             return;
         }
         var max = gathered.maxEntry();
-        var majority = context.size() == 1 ? 1 : context.majority();
+        var majority = context.quorum();
         if (max != null) {
             if (max.getCount() >= majority) {
                 var element = max.getElement();
@@ -1271,7 +1334,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     }
 
     private boolean failedMajority(CompletableFuture<?> result, int maxAgree, String operation) {
-        var majority = context.size() == 1 ? 1 : context.majority();
+        var majority = context.quorum();
         log.debug("Unable to achieve majority read: {}, max agree: {} required: {} on: {}", operation, maxAgree,
                   majority, member.getId());
         return result.completeExceptionally(new DhtQuorumException(
@@ -1279,23 +1342,11 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     }
 
     private void initializeSchema() {
-        ConsoleUIService service = (ConsoleUIService) Scope.getCurrentScope().get(Attr.ui, UIService.class);
-        service.setOutputStream(
-        new PrintStream(new LoggingOutputStream(LoggerFactory.getLogger("liquibase"), LogLevel.INFO)));
-        try (var connection = connectionPool.getConnection()) {
-            var database = new H2Database();
-            database.setConnection(new liquibase.database.jvm.JdbcConnection(connection));
-            try (Liquibase liquibase = new Liquibase("/initialize-thoth.xml", new ClassLoaderResourceAccessor(),
-                                                     database)) {
-                liquibase.update((String) null);
-            } catch (LiquibaseException e) {
-                log.error("Unable to initialize schema on: {}", member.getId(), e);
-                throw new IllegalStateException(e);
-            }
-            // Note: Don't close database object - try-with-resources handles connection cleanup
-        } catch (SQLException e) {
+        try {
+            PooledLogs.initialize(connectionPool, "/initialize-thoth.xml");
+        } catch (IllegalStateException e) {
             log.error("Unable to initialize schema on: {}", member.getId(), e);
-            throw new IllegalStateException(e);
+            throw e;
         }
     }
 
@@ -1323,7 +1374,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
 
         gathered.add(content, respondingMember, byzantineProvider);
-        var majority = context.size() == 1 ? 1 : context.majority();
+        var majority = context.quorum();
         var agreed = gathered.maxCount();
         if (tally.getAndSet(agreed) < majority && agreed >= majority) {
             // The write holds. The others usually answer right away, and have the write before the next one if they are
@@ -1379,7 +1430,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var max = gathered.maxEntry();
         if (max != null) {
             tally.set(max.getCount());
-            var ctxMajority = context.size() == 1 ? 1 : context.majority();
+            var ctxMajority = context.quorum();
             final var majority = tally.get() >= ctxMajority;
             if (majority) {
                 var element = max.getElement();

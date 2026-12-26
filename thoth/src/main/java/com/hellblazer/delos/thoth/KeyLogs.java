@@ -62,7 +62,7 @@ final class KeyLogs {
      * @return the current state, or empty as long as the answers do not tell it
      */
     synchronized Optional<KeyState> add(KERL_ answer) {
-        read.computeIfAbsent(answer, this::read).ifPresent(answers::add);
+        read.computeIfAbsent(answer, a -> read(identifier, a, algorithm)).ifPresent(answers::add);
         Log furthest = null;
         for (var l : answers) {
             if (l.events.isEmpty() || answers.stream().filter(a -> a.precedes(l)).count() < majority
@@ -80,7 +80,7 @@ final class KeyLogs {
     }
 
     /** @return the log, if it is one of the identifier and every event in it is valid */
-    private Optional<Log> read(KERL_ answer) {
+    static Optional<Log> read(Identifier identifier, KERL_ answer, DigestAlgorithm algorithm) {
         var kerl = new MemKERL(algorithm);
         var events = new ArrayList<Digest>();
         var establishments = new ArrayList<Digest>();
@@ -114,8 +114,8 @@ final class KeyLogs {
      * @param establishments - of these, the establishment events
      * @param state          - after the last event, null if there is none
      */
-    private record Log(List<Digest> events, List<Digest> establishments, KeyState state) {
-        private static boolean begins(List<Digest> beginning, List<Digest> all) {
+    record Log(List<Digest> events, List<Digest> establishments, KeyState state) {
+        static boolean begins(List<Digest> beginning, List<Digest> all) {
             return beginning.size() <= all.size() && beginning.equals(all.subList(0, beginning.size()));
         }
 

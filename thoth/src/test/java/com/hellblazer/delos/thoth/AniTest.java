@@ -73,4 +73,26 @@ public class AniTest extends AbstractDhtTest {
         assertFalse(validation.validate(identifier.getIdentifier()));
         assertFalse(validation.validate(identifier.getLastEstablishingEvent()));
     }
+
+    /** The coordinates of an event name the one before, so two events can have the same */
+    @Test
+    public void anotherEventInTheSamePlaceIsNotValid() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 8, 8, 8 });
+        var specification = IdentifierSpecification.newBuilder();
+        var algorithm = specification.getSignatureAlgorithm();
+        var next = algorithm.generateKeyPair(entropy);
+        var inception = inception(specification, algorithm.generateKeyPair(entropy), factory, next);
+        var digest = inception.hash(DigestAlgorithm.DEFAULT);
+        var stored = rotation(next, digest, inception, algorithm.generateKeyPair(entropy), factory);
+        var other = rotation(next, digest, inception, algorithm.generateKeyPair(entropy), factory);
+        assertEquals(stored.getCoordinates(), other.getCoordinates());
+
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        kerl.append(inception);
+        kerl.append(stored);
+        var validation = new Ani(DigestAlgorithm.DEFAULT.getOrigin(), kerl).eventValidation(Duration.ofSeconds(10));
+        assertTrue(validation.validate(stored));
+        assertFalse(validation.validate(other));
+    }
 }

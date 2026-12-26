@@ -7,6 +7,7 @@
 package com.hellblazer.delos.stereotomy.jks;
 
 import com.hellblazer.delos.stereotomy.KeyCoordinates;
+import com.hellblazer.delos.stereotomy.event.InteractionEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,9 +26,12 @@ import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateException;
+import java.util.List;
 import java.util.function.Supplier;
 
 /**
+ * Each change writes the whole file, so there may be only one of these for a file at a time.
+ *
  * @author hal.hildebrand
  */
 public class FileKeyStore extends JksKeyStore {
@@ -58,6 +62,18 @@ public class FileKeyStore extends JksKeyStore {
     @Override
     public void removeNextKey(KeyCoordinates keyCoordinates) {
         super.removeNextKey(keyCoordinates);
+        save();
+    }
+
+    @Override
+    public synchronized void removeInteractions(Identifier identifier, List<InteractionEvent> interactions) {
+        super.removeInteractions(identifier, interactions);
+        save();
+    }
+
+    @Override
+    public synchronized void storeInteraction(InteractionEvent interaction) {
+        super.storeInteraction(interaction);
         save();
     }
 

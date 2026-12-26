@@ -268,7 +268,9 @@ public class DomainTest {
                                                                      "jdbc:h2:mem:%s-state;DB_CLOSE_DELAY=-1".formatted(
                                                                      d), checkpointDirBase, Duration.ofMillis(10),
                                                                      0.00125, txTimeout, 3,
-                                                                     Duration.ofMillis(100), 10, 0.1);
+                                                                     Duration.ofMillis(100), 10, 0.1,
+                                                                     "jdbc:h2:mem:keys-%s;DB_CLOSE_DELAY=-1".formatted(
+                                                                     UUID.randomUUID()));
             var domain = new ProcessDomain(group, member, pdParams, params.clone(), RuntimeParameters.newBuilder()
                                                                                                      .setFoundation(
                                                                                                      sealed)

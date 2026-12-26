@@ -20,9 +20,11 @@ import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EventValidation;
+import com.hellblazer.delos.stereotomy.KnownKeys;
 import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
 import com.hellblazer.delos.thoth.KerlDHT;
+import com.hellblazer.delos.thoth.PooledLogs;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,6 +36,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -48,17 +51,27 @@ import java.util.function.Consumer;
 public class ProcessDomain extends Domain {
     private final static Logger log = LoggerFactory.getLogger(ProcessDomain.class);
 
+    /** How often to see whether the keys of this member have changed */
+    private static final Duration PUBLISH = Duration.ofSeconds(1);
+
     protected final KerlDHT                             dht;
     protected final View                                foundation;
     private final   EventValidation.DelegatedValidation validations;
-    private final   Verifiers.DelegatedVerifiers        verifiers;
+    private final   KnownKeys                           verifiers;
     private final   ProcessDomainParameters             parameters;
     private final   JdbcConnectionPool                  connectionPool;
+    private final   JdbcConnectionPool                  keysPool;
     private final   List<BiConsumer<Context, Digest>>   lifecycleListeners = new CopyOnWriteArrayList<>();
     private final   Consumer<ViewChange>                listener           = listener();
 
+    private final AtomicInteger views = new AtomicInteger();
+    private       Thread        publisher; // guarded by this
+
     private volatile boolean stopped;
 
+    /**
+     * @param runtime - the bias of its context has to be 3 or more, see {@link KerlDHT#firstSight}
+     */
     public ProcessDomain(Digest group, ControlledIdentifierMember member, ProcessDomainParameters pdParams,
                          Builder builder, Parameters.RuntimeParameters.Builder runtime, String endpoint,
                          com.hellblazer.delos.fireflies.Parameters.Builder ff, StereotomyMetrics stereotomyMetrics) {
@@ -67,13 +80,19 @@ public class ProcessDomain extends Domain {
         var b = DynamicContext.<Participant>newBuilder();
         b.setBias(parameters.dhtBias).setpByz(parameters.dhtPbyz).setId(group);
         var base = b.build();
+        if (params.context().getBias() < 3) {
+            throw new IllegalStateException("Logs cannot be compared with a bias of: " + params.context().getBias());
+        }
         this.connectionPool = JdbcConnectionPool.create(parameters.dhtDbUrl, "", "");
         this.connectionPool.setMaxConnections(parameters.jdbcMaxConnections());
         dht = new KerlDHT(parameters.dhtOpsFrequency, params.context(), member, this.connectionPool,
                           params.digestAlgorithm(), params.communications(), parameters.dhtOperationsTimeout,
                           parameters.dhtFpr, stereotomyMetrics);
         validations = new EventValidation.DelegatedValidation(EventValidation.NONE);
-        verifiers = new Verifiers.DelegatedVerifiers(Verifiers.NONE);
+        this.keysPool = JdbcConnectionPool.create(parameters.keysDbUrl, "", "");
+        this.keysPool.setMaxConnections(parameters.jdbcMaxConnections());
+        verifiers = new KnownKeys(PooledLogs.open(keysPool, params.digestAlgorithm()),
+                                  dht.firstSight(parameters.dhtEventValidTO));
         this.foundation = new View(base, getMember(), endpoint, validations, verifiers, params.communications(),
                                    ff.build(), DigestAlgorithm.DEFAULT, null);
         foundation.register("ProcessDomain[%s]".formatted(member.getId()), listener);
@@ -87,6 +106,15 @@ public class ProcessDomain extends Domain {
         return foundation;
     }
 
+    /**
+     * The keys of the members, as this node knows them. Connections have to go by the same ones, but the router is there
+     * before the domain. So give the server of the router a {@link Verifiers.DelegatedVerifiers}, and set its delegate to
+     * these before the router is started.
+     */
+    public Verifiers getVerifiers() {
+        return verifiers;
+    }
+
     public CertificateWithPrivateKey provision(Duration duration, SignatureAlgorithm signatureAlgorithm) {
         return member.getIdentifier().provision(Instant.now(), duration, signatureAlgorithm);
     }
@@ -95,16 +123,8 @@ public class ProcessDomain extends Domain {
         validations.setDelegate(dht.getAni().eventValidation(parameters.dhtEventValidTO));
     }
 
-    public void setDhtVerifiers() {
-        verifiers.setDelegate(dht.getVerifiers());
-    }
-
     public void setValidationsNONE() {
         validations.setDelegate(EventValidation.NONE);
-    }
-
-    public void setVerifiersNONE() {
-        verifiers.setDelegate(Verifiers.NONE);
     }
 
     /**
@@ -128,7 +148,9 @@ public class ProcessDomain extends Domain {
      */
     @Override
     public void stop() {
-        stopped = true;
+        synchronized (this) {
+            stopped = true;
+        }
         try {
             super.stop();
         } finally {
@@ -146,7 +168,11 @@ public class ProcessDomain extends Domain {
             log.info("Start view change: {} for: {} cardinality: {} on: {}", viewChange.diadem(),
                      params.context().getId(), viewChange.context().size(), params.member().getId());
             choam.rotateViewKeys(viewChange);
+            // Whoever joins next is compared with what the members of this view have of it, so the DHT has to answer
+            // from the first view on, which may come before the domain is started
+            startDht();
             dht.nextView(viewChange);
+            views.incrementAndGet();
 
             log.info("Finished view change: {} for: {} cardinality: {} on: {}", viewChange.diadem(),
                      params.context().getId(), viewChange.context().size(), params.member().getId());
@@ -154,10 +180,53 @@ public class ProcessDomain extends Domain {
     }
 
     protected void startServices() {
-        dht.start(parameters.kerlSpaceDuration);
+        startDht();
+    }
+
+    private synchronized void startDht() {
+        if (!stopped) {
+            dht.start(parameters.kerlSpaceDuration);
+            if (publisher == null) {
+                publisher = Thread.ofVirtual().name("Key log publisher: " + member.getId()).start(this::publish);
+            }
+        }
+    }
+
+    /**
+     * Give the log of this member to its replicas, after each change of its keys and each view. A node that meets this
+     * member for the first time compares the log it is shown with theirs.
+     */
+    private void publish() {
+        Digest published = null;
+        var publishedIn = 0;
+        while (!stopped) {
+            try {
+                var view = views.get();
+                var current = member.getEvent().hash(params.digestAlgorithm());
+                if (!current.equals(published) || view != publishedIn) { // the replicas may be others in another view
+                    if (!dht.append(member.kerl()).isEmpty()) {
+                        published = current;
+                        publishedIn = view;
+                        log.debug("Published the key event log of: {}", member.getId());
+                    }
+                }
+            } catch (RuntimeException e) {
+                log.warn("Cannot publish the key event log of: {}, trying again", member.getId(), e);
+            }
+            try {
+                Thread.sleep(PUBLISH);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
     }
 
     protected void stopServices() {
+        synchronized (this) {
+            if (publisher != null) {
+                publisher.interrupt();
+            }
+        }
         dht.stop();
         foundation.stop();
 
@@ -165,11 +234,25 @@ public class ProcessDomain extends Domain {
         if (connectionPool != null) {
             connectionPool.dispose();
         }
+        if (keysPool != null) {
+            keysPool.dispose();
+        }
     }
 
+    /**
+     * @param dhtEventValidTO - how long a node asks others for the log of a member that it does not know
+     * @param keysDbUrl       - the database with the key event logs of the members, as this node saw them first. To last
+     *                        beyond a restart it has to be on disk. No other node and nothing else may write to it, the
+     *                        database of the DHT least of all
+     */
     public record ProcessDomainParameters(String dbURL, Duration dhtOperationsTimeout, String dhtDbUrl,
                                           Path checkpointBaseDir, Duration dhtOpsFrequency, double dhtFpr,
                                           Duration dhtEventValidTO, int dhtBias, Duration kerlSpaceDuration,
-                                          int jdbcMaxConnections, double dhtPbyz) {
+                                          int jdbcMaxConnections, double dhtPbyz, String keysDbUrl) {
+        public ProcessDomainParameters {
+            if (keysDbUrl.equals(dhtDbUrl)) {
+                throw new IllegalArgumentException("The logs of the members cannot be in the database of the DHT");
+            }
+        }
     }
 }

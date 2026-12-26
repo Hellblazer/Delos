@@ -62,6 +62,7 @@ public class RoutableService<Service> {
                     responseObserver.onError(sre);
                 } catch (RejectedExecutionException e) {
                     log.debug("Rejected execution context: {} on: {}", context, c);
+                    responseObserver.onError(new StatusRuntimeException(Status.UNAVAILABLE));
                 } catch (Throwable t) {
                     log.error("Uncaught exception in service evaluation for context: {}", context, t);
                     responseObserver.onError(
@@ -93,6 +94,12 @@ public class RoutableService<Service> {
                         }
                     }
                     c.accept(binding.service, FernetServerInterceptor.AccessTokenContextKey.get());
+                } catch (StatusRuntimeException sre) {
+                    log.debug("Uncaught SRE in service evaluation: {} for context: {}", sre.getStatus(), context);
+                    responseObserver.onError(sre);
+                } catch (RejectedExecutionException e) {
+                    log.debug("Rejected execution context: {} on: {}", context, c);
+                    responseObserver.onError(new StatusRuntimeException(Status.UNAVAILABLE));
                 } catch (Throwable t) {
                     log.error("Uncaught exception in service evaluation for context: {}", context, t);
                     responseObserver.onError(

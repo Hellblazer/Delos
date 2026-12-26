@@ -170,7 +170,8 @@ public class ViewListenerTest {
             var view = views.getLast();
             var stopped = new AtomicBoolean();
             view.register("test", viewChange -> {
-                if (stopped.get()) {
+                // One for the view announced before the stop may have been under way, and stop does not wait for it
+                if (stopped.get() && !viewChange.diadem().equals(view.getCurrentViewId())) {
                     late.incrementAndGet();
                 }
             });
@@ -813,7 +814,7 @@ public class ViewListenerTest {
         var note = joiner.getNode().getNote();
         var installed = new AtomicReference<ViewManagement.InstallResult>();
         view.viewChange(() -> {
-            view.viewManagement.addJoin(joiner.getNodeId(), note);
+            view.viewManagement.addJoin(note);
             installed.set(view.viewManagement.installCore(
             new ViewManagement.Ballot(view.currentView(), List.of(), List.of(joiner.getNodeId()),
                                       DigestAlgorithm.DEFAULT)));

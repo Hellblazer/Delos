@@ -7,7 +7,7 @@
 package com.hellblazer.delos.archipelago;
 
 import com.netflix.concurrency.limits.Limit;
-import com.netflix.concurrency.limits.limit.AIMDLimit;
+import com.netflix.concurrency.limits.limit.FixedLimit;
 import com.hellblazer.delos.archipelago.ServerConnectionCache.CreateClientCommunications;
 import com.hellblazer.delos.archipelago.server.FernetServerInterceptor;
 import com.hellblazer.delos.cryptography.Digest;
@@ -38,6 +38,9 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
  * @author hal.hildebrand
  */
 public class RouterImpl implements Router {
+    /** The most calls that a member has under way to another at a time */
+    static final int MAX_CALLS = 1000;
+
 
     private final static Logger log = LoggerFactory.getLogger(RouterImpl.class);
 
@@ -90,8 +93,13 @@ public class RouterImpl implements Router {
         };
     }
 
+    /**
+     * The limit of one caller. It does not fall with slow answers. Over the network the client of a member keeps below it
+     * by itself, see {@link MtlsClient}. A call that the client gave up can keep its place while the server still works on
+     * it. In process, and in an enclave, the client has no limit, so this is the only one.
+     */
     public static Limit defaultServerLimit() {
-        return AIMDLimit.newBuilder().initialLimit(100).maxLimit(1000).timeout(500, TimeUnit.MILLISECONDS).build();
+        return FixedLimit.of(MAX_CALLS);
     }
 
     public static ServerInterceptor serverInterceptor() {

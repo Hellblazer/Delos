@@ -8,8 +8,6 @@ package com.hellblazer.delos.archipelago;
 
 import com.netflix.concurrency.limits.Limit;
 import com.netflix.concurrency.limits.MetricRegistry;
-import com.netflix.concurrency.limits.grpc.server.ConcurrencyLimitServerInterceptor;
-import com.netflix.concurrency.limits.grpc.server.GrpcServerLimiterBuilder;
 import com.hellblazer.delos.archipelago.server.FernetServerInterceptor;
 import com.hellblazer.delos.comm.grpc.DomainSocketServerInterceptor;
 import com.hellblazer.delos.cryptography.Digest;
@@ -85,10 +83,6 @@ public class Enclave implements RouterSupplier {
         if (executor == null) {
             executor = Executors.newVirtualThreadPerTaskExecutor();
         }
-        var limitsBuilder = new GrpcServerLimiterBuilder().limit(serverLimit.get());
-        if (limitsRegistry != null) {
-            limitsBuilder.metricRegistry(limitsRegistry);
-        }
         ServerBuilder<?> serverBuilder = NettyServerBuilder.forAddress(endpoint)
                                                            .executor(executor)
                                                            .protocolNegotiator(new DomainSocketNegotiator())
@@ -97,12 +91,8 @@ public class Enclave implements RouterSupplier {
                                                            .workerEventLoopGroup(eventLoopGroup)
                                                            .bossEventLoopGroup(eventLoopGroup)
                                                            .intercept(new DomainSocketServerInterceptor())
-                                                           .intercept(ConcurrencyLimitServerInterceptor.newBuilder(
-                                                                                                       limitsBuilder.build())
-                                                                                                       .statusSupplier(
-                                                                                                       () -> Status.RESOURCE_EXHAUSTED.withDescription(
-                                                                                                       "Enclave server concurrency limit reached"))
-                                                                                                       .build())
+                                                           .intercept(CallerLimits.interceptor(_ -> Constants.SERVER_CLIENT_ID_KEY.get(),
+                                                                                               serverLimit, limitsRegistry))
                                                            .intercept(serverInterceptor());
         interceptors.forEach(i -> {
             serverBuilder.intercept(i);

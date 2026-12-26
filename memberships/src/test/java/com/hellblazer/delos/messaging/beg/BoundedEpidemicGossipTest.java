@@ -8,6 +8,7 @@
 package com.hellblazer.delos.messaging.beg;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.archipelago.*;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -20,6 +21,12 @@ import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Messa
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Msg;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Parameters;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.membership.messaging.beg.comms.BegClient;
+import com.hellblazer.delos.membership.messaging.beg.comms.BegServer;
+import com.hellblazer.delos.membership.messaging.beg.comms.Gossip;
+import com.hellblazer.delos.messaging.proto.MessageBff;
+import com.hellblazer.delos.messaging.proto.Reconcile;
+import com.hellblazer.delos.messaging.proto.ReconcileContext;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
@@ -31,12 +38,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.IOException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
+import java.util.function.IntPredicate;
+import java.util.function.ToIntFunction;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -165,6 +176,183 @@ class BoundedEpidemicGossipUnitTest {
         broadcasters.forEach(BoundedEpidemicGossip::stop);
         assertTrue(Utils.waitForCondition(10_000, () -> borrowed.get() == released.get()),
                    "borrowed: " + borrowed + " released: " + released);
+    }
+
+    /** Messages age by rounds, so rounds must not run ahead of the calls that carry them */
+    @Test
+    @Timeout(60)
+    void slowCallsLoseNoMessages() throws Exception {
+        var random = new Random(17);
+        losesNoMessages(_ -> _ -> 300 + random.nextInt(600));
+    }
+
+    /** The others are done at once, and a round has to wait for the one */
+    @Test
+    void oneSlowMemberLosesNoMessages() throws Exception {
+        var slow = members.getFirst();
+        losesNoMessages(from -> to -> from.equals(slow) || to.equals(slow) ? 600 : 0);
+    }
+
+    /** @param latency - of each call from the one member to the other, in milliseconds */
+    private void losesNoMessages(Function<Member, ToIntFunction<Member>> latency) throws Exception {
+        var received = new ConcurrentSkipListSet<String>();
+        var prefix = UUID.randomUUID().toString();
+        for (int i = 0; i < members.size(); i++) {
+            var router = new LocalServer(prefix, members.get(i)).router(ServerConnectionCache.newBuilder(), executor);
+            routers.add(router);
+            router.start();
+            var gossip = new BoundedEpidemicGossip(context, members.get(i), Parameters.newBuilder().build(),
+                                                   slow(router, latency.apply(members.get(i))), null,
+                                                   BoundedEpidemicGossip.defaultMessageAdapter(context,
+                                                                                               DigestAlgorithm.DEFAULT));
+            var to = i;
+            gossip.registerHandler((_, messages) -> messages.forEach(m -> {
+                try {
+                    received.add(to + "<" + ByteMessage.parseFrom(m.content()).getContents().toStringUtf8());
+                } catch (InvalidProtocolBufferException e) {
+                    throw new IllegalStateException(e);
+                }
+            }));
+            broadcasters.add(gossip);
+        }
+        broadcasters.forEach(b -> b.start(Duration.ofMillis(5)));
+        var expected = new TreeSet<String>();
+        for (int k = 0; k < 20; k++) {
+            for (int from = 0; from < members.size(); from++) {
+                var message = from + "/" + k;
+                broadcasters.get(from)
+                            .publish(ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8(message)).build());
+                for (int to = 0; to < members.size(); to++) {
+                    if (to != from) {
+                        expected.add(to + "<" + message);
+                    }
+                }
+            }
+            Thread.sleep(150);
+        }
+        Utils.waitForCondition(20_000, () -> received.containsAll(expected));
+        expected.removeAll(received);
+        assertThat(expected).as("lost").isEmpty();
+    }
+
+    /** @return the router, but calls to other members take that many milliseconds */
+    private static Router slow(Router router, ToIntFunction<Member> latency) {
+        return (Router) java.lang.reflect.Proxy.newProxyInstance(Router.class.getClassLoader(),
+                                                                 new Class<?>[] { Router.class }, (_, method, args) -> {
+            for (int i = 0; args != null && i < args.length; i++) {
+                if (args[i] instanceof ServerConnectionCache.CreateClientCommunications<?> create) {
+                    args[i] = (ServerConnectionCache.CreateClientCommunications<Object>) channel -> {
+                        var client = (Gossip) create.create(channel);
+                        return new Gossip() {
+                            @Override
+                            public void close() throws IOException {
+                                client.close();
+                            }
+
+                            @Override
+                            public Member getMember() {
+                                return client.getMember();
+                            }
+
+                            @Override
+                            public Reconcile gossip(MessageBff bff) {
+                                var answer = client.gossip(bff);
+                                pause();
+                                return answer;
+                            }
+
+                            @Override
+                            public void update(ReconcileContext update) {
+                                pause();
+                                client.update(update);
+                            }
+
+                            private void pause() {
+                                try {
+                                    Thread.sleep(latency.applyAsInt(client.getMember()));
+                                } catch (InterruptedException e) {
+                                    throw new IllegalStateException(e);
+                                }
+                            }
+                        };
+                    };
+                }
+            }
+            return method.invoke(router, args);
+        });
+    }
+
+    /** It takes the call and does not answer, until the call has run out of time */
+    @Test
+    @Timeout(60)
+    void aSilentMemberHoldsUpNobody() throws Exception {
+        silentOn(_ -> true);
+    }
+
+    /** It answers on the other rings, and that must not have the rounds wait for this one again */
+    @Test
+    void aMemberSilentOnOneRingHoldsUpNobody() throws Exception {
+        var silent = members.getLast();
+        var ring = members.stream()
+                          .filter(m -> !m.equals(silent))
+                          .map(m -> context.successors(m.getId(), _ -> true, m)
+                                           .stream()
+                                           .filter(s -> silent.equals(s.m()))
+                                           .toList())
+                          .filter(rings -> rings.size() > 1)
+                          .findFirst()
+                          .orElseThrow()
+                          .getFirst()
+                          .ring();
+        silentOn(r -> r == ring);
+    }
+
+    private void silentOn(IntPredicate rings) throws Exception {
+        var silence = new CountDownLatch(1);
+        var asked = new AtomicInteger();
+        var silent = members.getLast();
+        var prefix = UUID.randomUUID().toString();
+        for (var member : members) {
+            var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
+            routers.add(router);
+            router.start();
+            var gossip = new BoundedEpidemicGossip(context, member, Parameters.newBuilder().build(), router, null,
+                                                   BoundedEpidemicGossip.defaultMessageAdapter(context,
+                                                                                               DigestAlgorithm.DEFAULT));
+            broadcasters.add(gossip);
+            if (member.equals(silent)) {
+                var comm = router.create(member, context.getId(), gossip.new Service(),
+                                         r -> new BegServer(router.getClientIdentityProvider(), null, r),
+                                         BegClient.getCreate(null), Gossip.getLocalLoopback(member));
+                comm.register(context.getId(), gossip.new Service() {
+                    @Override
+                    public Reconcile gossip(MessageBff request, Digest from) {
+                        if (!rings.test(request.getRing())) {
+                            return super.gossip(request, from);
+                        }
+                        asked.incrementAndGet();
+                        try {
+                            silence.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return Reconcile.getDefaultInstance();
+                    }
+                }, null);
+            }
+        }
+        try {
+            var honest = broadcasters.subList(0, members.size() - 1);
+            honest.forEach(b -> b.start(Duration.ofMillis(10)));
+            assertTrue(Utils.waitForCondition(10_000, () -> asked.get() > 0), "the silent one was not asked");
+            var before = honest.stream().mapToInt(BoundedEpidemicGossip::getRound).toArray();
+            Thread.sleep(4_000); // less than the time that a call may take
+            for (int i = 0; i < before.length; i++) {
+                assertThat(honest.get(i).getRound() - before[i]).as("rounds of " + i).isGreaterThan(60);
+            }
+        } finally {
+            silence.countDown();
+        }
     }
 
     // === Parameter Validation Tests ===
