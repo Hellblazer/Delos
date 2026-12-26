@@ -15,9 +15,14 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import org.h2.mvstore.MVStore;
+import org.joou.ULong;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
+import java.nio.file.Files;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -48,6 +53,43 @@ public class CheckpointSizeTest {
         }
         var size = accumulator.build().toHexBloome().getSerializedSize();
         assertTrue(size < 3 * MB, "size: " + size);
+    }
+
+    /** A later checkpoint is certified while a member that joins still reads this one */
+    @Test
+    public void aCheckpointRemovedWhileItIsRead(@TempDir File directory) throws Exception {
+        int count = 2_000;
+        var file = new File(directory, "state");
+        Files.write(file.toPath(), new byte[count * 1024]);
+        var checkpoint = Checkpoint.newBuilder().setCount(count).setSegmentSize(1024).build();
+        for (int removedAt : List.of(0, 1, 50)) {
+            // no cache, so that the pages are read from the file
+            var opened = new MVStore.Builder().fileName(new File(directory, "store" + removedAt).getAbsolutePath())
+                                              .cacheSize(0)
+                                              .autoCommitDisabled()
+                                              .open();
+            var store = new MVBlockStore(DigestAlgorithm.DEFAULT, opened);
+            try {
+                var state = new CheckpointState(checkpoint, store.putCheckpoint(ULong.valueOf(10), file, checkpoint));
+                var have = new BloomFilter.IntBloomFilter(0x1638, 100, 0.0001) {
+                    @Override
+                    public boolean contains(Integer index) {
+                        if (index == removedAt) {
+                            store.removeCheckpointsBefore(ULong.valueOf(20));
+                            opened.compactFile(1_000);
+                        }
+                        return super.contains(index);
+                    }
+                };
+                var reply = state.fetchSegments(have, 200);
+                assertEquals(IntStream.range(0, reply.size()).boxed().toList(),
+                             reply.stream().map(Slice::getIndex).toList());
+                assertTrue(reply.size() >= removedAt && reply.size() <= 200, "segments: " + reply.size());
+                assertTrue(reply.stream().allMatch(slice -> slice.getBlock().size() == 1024));
+            } finally {
+                store.close();
+            }
+        }
     }
 
     @Test
