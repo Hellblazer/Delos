@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class E2ETest {
 
-    private static final int                                                         BIAS       = 2;
+    private static final int                                                         BIAS       = 3;
     private static final int                                                         CARDINALITY;
     private static final double                                                      P_BYZ      = 0.1;
     private static final boolean                                                     largeTests = Boolean.getBoolean(

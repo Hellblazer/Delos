@@ -180,7 +180,7 @@ public class BallotConsensusTest {
                             .map(identity -> new ControlledIdentifierMember(identity))
                             .collect(Collectors.toMap(m -> m.getId(), m -> m));
 
-        var ctxBuilder = DynamicContext.<Participant>newBuilder().setpByz(P_BYZ).setCardinality(CARDINALITY);
+        var ctxBuilder = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(P_BYZ).setCardinality(CARDINALITY);
 
         AtomicBoolean first = new AtomicBoolean(true);
         final var prefix = UUID.randomUUID().toString();

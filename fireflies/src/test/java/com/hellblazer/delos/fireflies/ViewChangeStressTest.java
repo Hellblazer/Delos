@@ -41,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class ViewChangeStressTest {
 
-    private static final int                                                         BIAS       = 2;
+    private static final int                                                         BIAS       = 3;
     private static final int                                                         INITIAL_CARDINALITY;
     private static final int                                                         TOTAL_CARDINALITY;
     private static final double                                                      P_BYZ      = 0.1;

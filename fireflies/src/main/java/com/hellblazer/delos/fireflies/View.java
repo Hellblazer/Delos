@@ -90,6 +90,8 @@ public class View {
 
     /** Rounds of the timers to wait for the votes that are missing, when they may decide the view change */
     static final int MAX_UNDECIDED = 10;
+    /** The observers of a view agree on the next one if fewer than one in three of them are faulty */
+    public static final int MINIMUM_BIAS = 3;
     /** The bytes of votes that one message carries. A server takes 4 MiB in all by default */
     static final int MAX_VOTE_BYTES = 1 << 20;
 
@@ -140,6 +142,7 @@ public class View {
     private final    Map<Exchange, CompletableFuture<Void>>      exchanges           = new ConcurrentHashMap<>();
     private volatile Digest                                      announcedViewId;
 
+    /** @throws IllegalArgumentException if the bias of the context is less than {@link #MINIMUM_BIAS} */
     public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
                 EventValidation validation, Verifiers verifiers, Router communications, Parameters params,
                 DigestAlgorithm digestAlgo, FireflyMetrics metrics) {
@@ -147,6 +150,7 @@ public class View {
              metrics);
     }
 
+    /** @throws IllegalArgumentException if the bias of the context is less than {@link #MINIMUM_BIAS} */
     public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
                 EventValidation validation, Verifiers verifiers, Router communications, Parameters params,
                 Router gateway, DigestAlgorithm digestAlgo, FireflyMetrics metrics) {
@@ -163,6 +167,10 @@ public class View {
     View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
          EventValidation validation, Verifiers verifiers, Router communications, Parameters params, Router gateway,
          DigestAlgorithm digestAlgo, FireflyMetrics metrics, Executor delivery, RoundScheduler roundTimers) {
+        if (context.getBias() < MINIMUM_BIAS) {
+            throw new IllegalArgumentException(
+            "The bias of the context of a View must be at least %s: %s".formatted(MINIMUM_BIAS, context.getBias()));
+        }
         this.delivery = delivery;
         scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         this.metrics = metrics;

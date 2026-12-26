@@ -113,11 +113,11 @@ public class MtlsTest {
         var node0Registry = new SimpleMeterRegistry();
 
         var members = identities.values().stream().map(identity -> new ControlledIdentifierMember(identity)).toList();
-        var ctxBuilder = DynamicContext.<Participant>newBuilder().setCardinality(CARDINALITY);
+        var ctxBuilder = DynamicContext.<Participant>newBuilder().setBias(3).setCardinality(CARDINALITY);
 
         var seeds = members.stream()
                            .map(m -> new Seed(m.getIdentifier().getIdentifier(), endpoints.get(m.getId())))
-                           .limit(LARGE_TESTS ? 24 : 3)
+                           .limit(LARGE_TESTS ? 24 : 4)  // as many as there are rings
                            .toList();
 
         var builder = ServerConnectionCache.newBuilder().setTarget(30);

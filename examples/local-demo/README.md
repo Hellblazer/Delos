@@ -138,7 +138,7 @@ Environment variables for node configuration:
 | `DELOS_METRICS_PORT` | 9090 | Prometheus metrics port |
 | `DELOS_FOUNDERS` | bootstrap-0,kernel-1,kernel-2,kernel-3 | Ids of the nodes that form the genesis block, the same on every node. 4, 5, 7, 8, ... of them |
 | `DELOS_CARDINALITY` | 10 | Expected cluster size |
-| `DELOS_BIAS` | 3 | Fireflies ring bias |
+| `DELOS_BIAS` | 3 | Fireflies ring bias, 3 or more |
 | `DELOS_PBYZ` | 0.1 | Byzantine fault probability |
 | `DELOS_GOSSIP_DURATION_MS` | 100 | Gossip interval (ms) |
 | `DELOS_SEEDING_TIMEOUT_S` | 30 | Join timeout (seconds) |
