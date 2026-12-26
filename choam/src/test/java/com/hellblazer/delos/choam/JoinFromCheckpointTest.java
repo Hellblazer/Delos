@@ -1092,7 +1092,7 @@ public class JoinFromCheckpointTest {
         IntStream.range(0, committee.size()).forEach(this::gossipFrom);
         joinAt(LATEST + 1);
         assertReplayedFrom(LATEST);
-        var refused = joiner.getSession().submit(StringValue.of("refused"), Duration.ofMinutes(1));
+        var refused = joiner.getSession().submit(StringValue.of("refused"), Duration.ofSeconds(1));
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, refused::isCompletedExceptionally));
         var log = new StallLog();
         try {

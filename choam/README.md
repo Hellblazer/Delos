@@ -385,10 +385,10 @@ Client session for transaction submission.
 
 **What is and is not promised**:
 - Replicas apply committed transactions in one order, which is not the order of submission
-- A submission refused by a committee member is sent again with backoff until the timeout. An accepted one is not, and
-  can be lost
-- Submissions still pending from an earlier view are cancelled at a view change
-- A transaction may be applied once, not at all, or more than once. See
+- A transaction is applied once or not at all. The session offers it to one committee member after another until its
+  result is there or the timeout is over
+- What a view did not execute is submitted in the next
+- With `retries`, a failed attempt can be applied as well as the next one. See
   [What a submitted transaction is promised](../docs/API_REFERENCE.md#what-a-submitted-transaction-is-promised)
 
 #### `Block` (Replicated State)

@@ -9,6 +9,7 @@ package com.hellblazer.delos.state;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.sql.Array;
 import java.sql.CallableStatement;
 import java.sql.Date;
 import java.sql.ResultSet;
@@ -38,6 +39,9 @@ final class LocalTimes {
 
     static Object object(CallableStatement call, int i) throws SQLException {
         var x = call.getObject(i);
+        if (isLazy(x)) {
+            readAll(call.getObject(i));
+        }
         return switch (x) {
             case Date date -> Date.valueOf(call.getObject(i, LocalDate.class));
             case Time time -> time(call.getObject(i, LocalTime.class));
@@ -55,6 +59,9 @@ final class LocalTimes {
                     return x;
                 }
                 var column = args[0] instanceof Integer i ? i : rows.findColumn((String) args[0]);
+                if (isLazy(x)) {
+                    readAll(rows.getObject(column));
+                }
                 return switch (x) {
                     case Date date -> Date.valueOf(rows.getObject(column, LocalDate.class));
                     case Time time -> time(rows.getObject(column, LocalTime.class));
@@ -64,6 +71,32 @@ final class LocalTimes {
                 throw e.getTargetException();
             }
         });
+    }
+
+    /** What is in an array or a row is read when it is asked for, which may be long after the transaction */
+    private static boolean isLazy(Object x) {
+        return x instanceof Array || x instanceof ResultSet;
+    }
+
+    /** Read all there is in an array or a row, at any depth, so that what the transaction must not read is refused in it */
+    private static void readAll(Object x) throws SQLException {
+        switch (x) {
+            case Array array -> readAll(array.getArray());
+            case Object[] elements -> {
+                for (var element : elements) {
+                    readAll(element);
+                }
+            }
+            case ResultSet row -> {
+                while (row.next()) {
+                    for (int i = 1; i <= row.getMetaData().getColumnCount(); i++) {
+                        readAll(row.getObject(i));
+                    }
+                }
+            }
+            case null, default -> {
+            }
+        }
     }
 
     private static Time time(LocalTime time) {

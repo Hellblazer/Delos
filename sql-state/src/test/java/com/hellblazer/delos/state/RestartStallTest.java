@@ -188,7 +188,7 @@ public class RestartStallTest {
             var next = rest.stream().map(views(committee)::get).max(Comparator.naturalOrder()).orElseThrow();
             assertViewsPass(committee, rest, next);
             var inserted = "";
-            for (int i = 0; i < 5 && !inserted.equals("ok"); i++) { // a view change cancels what waits
+            for (int i = 0; i < 5 && !inserted.equals("ok"); i++) { // a member that has skipped blocks cancels what waits
                 inserted = committee.ask("execute merge into t values (1)");
             }
             assertEquals("ok", inserted);
@@ -208,7 +208,7 @@ public class RestartStallTest {
         assertEquals("started", committee.ask("start"));
         assertTrue(Utils.waitForCondition(60_000, 100, () -> ask(committee, "active").equals("true")), "not active");
         var created = "";
-        for (int i = 0; i < 5 && !created.equals("ok"); i++) { // a view change cancels what waits
+        for (int i = 0; i < 5 && !created.equals("ok"); i++) { // a member that has skipped blocks cancels what waits
             created = committee.ask("execute create table if not exists t (id int primary key)");
         }
         assertEquals("ok", created);

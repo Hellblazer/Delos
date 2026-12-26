@@ -45,7 +45,9 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
 import static org.junit.jupiter.api.Assertions.*;
@@ -624,6 +626,35 @@ public class GenesisExchangeTest {
         assertNull(late.genesis());
         late.exchange.adopt(members.get(2).getId(), FoundingAnswer.newBuilder().setAccepted(genesis).build(), System.nanoTime());
         assertNotNull(late.genesis());
+    }
+
+    /** The first to report it can be the faulty one. Those that know the founders can then still check what the other said */
+    @Test
+    public void keepsTheCertificationsOfAllThatReportAGenesis() throws Exception {
+        start(4);
+        assertFounded(nodes.values());
+        var genesis = nodes.get(0).genesis().certifiedBlock;
+        nodes.values().forEach(Node::stop);
+
+        // this member can verify neither
+        var one = genesis.toBuilder().clearCertifications();
+        var two = genesis.toBuilder().clearCertifications();
+        for (var founder : founding(4).founders()) {
+            one.addCertifications(Certification.newBuilder().setId(founder.toDigeste()).setSignature(
+            members.get(1).sign("one").toSig()));
+            two.addCertifications(Certification.newBuilder().setId(founder.toDigeste()).setSignature(
+            members.get(2).sign("two").toSig()));
+        }
+        var expected = Stream.concat(one.getCertificationsList().stream(), two.getCertificationsList().stream())
+                             .collect(Collectors.toSet());
+        one.addCertifications(one.getCertifications(0).toBuilder().setSignature(members.get(1).sign("again").toSig()));
+        two.addCertifications(two.getCertifications(0).toBuilder().setId(ALGO.getLast().toDigeste()));
+
+        var late = new Node(0, 4, new File(directory.toFile(), "late"), Integer.MAX_VALUE, true);
+        late.start();
+        late.exchange.adopt(members.get(1).getId(), FoundingAnswer.newBuilder().setAccepted(one).build(), System.nanoTime());
+        late.exchange.adopt(members.get(2).getId(), FoundingAnswer.newBuilder().setAccepted(two).build(), System.nanoTime());
+        assertEquals(expected, Set.copyOf(late.genesis().certifiedBlock.getCertificationsList()));
     }
 
     @Test

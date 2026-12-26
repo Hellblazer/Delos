@@ -115,6 +115,7 @@ message Transaction {
   int32 nonce = 2;
   bytes content = 3;
   crypto.Sig signature = 4;
+  crypto.Digeste view = 5; // the hash of the block that began the view it is submitted in. Those of the genesis have none
 }
 
 message UnitData {

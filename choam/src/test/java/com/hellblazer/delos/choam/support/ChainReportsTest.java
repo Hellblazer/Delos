@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -80,6 +81,15 @@ public class ChainReportsTest {
         assertTrue(report(1, genesis(members.subList(0, founding.quorum()))));
     }
 
+    /** Anyone who passes a block on can add to its certifications */
+    @Test
+    public void aCertificationOfNobodyDoesNotVoidTheOthers() {
+        var id = DIGEST.getOrigin().toDigeste().toBuilder().clearHash().addHash(1);
+        var genesis = genesis(members).toBuilder();
+        genesis.addCertifications(0, genesis.getCertifications(0).toBuilder().setId(id));
+        assertTrue(report(1, genesis.build()));
+    }
+
     /** A founder signs as often as it likes */
     @Test
     public void oneMemberCannotMakeUpAChain() {
@@ -105,11 +115,11 @@ public class ChainReportsTest {
         for (int i = 1; i <= tolerance + 1; i++) {
             assertFalse(reports.isPastGenesis());
             // the genesis stands in for a checkpoint until there is one
-            reports.add(members.get(i).getId(), Initial.newBuilder().setGenesis(genesis).setCheckpoint(genesis).build());
+            reports.add(members.get(i).getId(), Initial.newBuilder().setGenesis(genesis).setCheckpoint(genesis).build(), System.nanoTime());
             assertFalse(reports.isPastGenesis());
             checkpoint.getBlockBuilder().getHeaderBuilder().setHeight(4);
             reports.add(members.get(i).getId(),
-                        Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build());
+                        Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build(), System.nanoTime());
         }
         assertTrue(reports.isPastGenesis());
         assertTrue(reports.isPastFirstCheckpoint());
@@ -123,7 +133,7 @@ public class ChainReportsTest {
         checkpoint.getBlockBuilder().getHeaderBuilder().setHeight(1);
         for (int i = 1; i <= tolerance + 1; i++) {
             reports.add(members.get(i).getId(),
-                        Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build());
+                        Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build(), System.nanoTime());
         }
         assertTrue(reports.isPastGenesis());
         assertFalse(reports.isPastFirstCheckpoint());
@@ -142,6 +152,29 @@ public class ChainReportsTest {
         assertTrue(reports.isAtStart());
         reportCheckpoint(5, genesis, 7);
         assertFalse(reports.isAtStart(), "too few are at the start");
+    }
+
+    /** A founder can have made more checkpoints since. It takes long to ask all members of a large group */
+    @Test
+    public void anOldAnswerSaysNothingOfTheStart() {
+        var genesis = genesis(members);
+        var longAgo = System.nanoTime() - Duration.ofMinutes(10).toNanos();
+        for (int i = 1; i < founding.quorum(); i++) {
+            reportCheckpoint(i, genesis, 1);
+        }
+        reports.add(members.get(6).getId(), Initial.newBuilder().setGenesis(genesis).build(), longAgo);
+        assertFalse(reports.isAtStart());
+        reportCheckpoint(6, genesis, 1);
+        assertTrue(reports.isAtStart());
+    }
+
+    @Test
+    public void nobodyElseNeedsToBeAskedOncePastTheFirstCheckpoint() {
+        for (int i = 1; i <= tolerance + 1; i++) {
+            assertFalse(reports.isSettled());
+            reportCheckpoint(i, genesis(members), 7);
+        }
+        assertTrue(reports.isSettled());
     }
 
     /** Those that have joined late do not tell how far the founders are */
@@ -163,7 +196,7 @@ public class ChainReportsTest {
         var checkpoint = CertifiedBlock.newBuilder();
         checkpoint.getBlockBuilder().getHeaderBuilder().setHeight(height);
         reports.add(members.get(member).getId(),
-                    Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build());
+                    Initial.newBuilder().setGenesis(genesis).setCheckpoint(checkpoint).build(), System.nanoTime());
     }
 
     /** The founders have left, or have new keys */
@@ -204,15 +237,15 @@ public class ChainReportsTest {
 
     @Test
     public void countsWhoAnswers() {
-        reports.add(members.get(1).getId(), Initial.getDefaultInstance());
-        reports.add(members.get(1).getId(), Initial.getDefaultInstance());
-        reports.add(members.get(2).getId(), Initial.getDefaultInstance());
+        reports.add(members.get(1).getId(), Initial.getDefaultInstance(), System.nanoTime());
+        reports.add(members.get(1).getId(), Initial.getDefaultInstance(), System.nanoTime());
+        reports.add(members.get(2).getId(), Initial.getDefaultInstance(), System.nanoTime());
         assertEquals(2, reports.answered());
         assertTrue(reports.genesis().isEmpty());
     }
 
     private boolean report(int member, CertifiedBlock genesis) {
-        reports.add(members.get(member).getId(), Initial.newBuilder().setGenesis(genesis).build());
+        reports.add(members.get(member).getId(), Initial.newBuilder().setGenesis(genesis).build(), System.nanoTime());
         return reports.genesis().isPresent();
     }
 

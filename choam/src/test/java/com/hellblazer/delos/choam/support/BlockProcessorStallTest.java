@@ -43,6 +43,7 @@ public class BlockProcessorStallTest {
     private       BlockChainStateHolder                 state;
     private       BlockProcessorImpl                    processor;
     private       MVBlockStore                          store;
+    private volatile boolean                            accepting = true;
 
     @BeforeEach
     public void before() {
@@ -65,7 +66,9 @@ public class BlockProcessorStallTest {
         processor = new BlockProcessorImpl(state.getPendingQueue(), started, params, state.getHeadRef(), next -> {
             var expected = state.getHead().height().add(1);
             if (next.height().equals(expected)) {
-                state.setHead(next);
+                if (accepting) {
+                    state.setHead(next);
+                }
             } else if (next.height().compareTo(expected) > 0) {
                 state.addPending(next);
             }
@@ -136,6 +139,71 @@ public class BlockProcessorStallTest {
         processor.start();
 
         assertEquals(ULong.valueOf(1), stalled.get(60, TimeUnit.SECONDS).lastProcessedHeight());
+    }
+
+    /** Whoever keeps sending blocks of no use must not keep this node from noticing that it has missed one */
+    @Test
+    public void reportsAStallWhateverIsSent() throws Exception {
+        assertStallWhileSent(() -> state.addPending(block(1)));
+    }
+
+    /** As the last, with blocks that claim to be the next and are refused */
+    @Test
+    public void reportsAStallThoughFalseBlocksArrive() throws Exception {
+        accepting = false;
+        assertStallWhileSent(() -> state.addPending(block(2)));
+    }
+
+    @Test
+    public void saysThatItIsIdleWhateverIsSent() throws Exception {
+        var asLong = new CompletableFuture<Void>();
+        processor.setIdleCheck(() -> true, () -> asLong.complete(null));
+        whileSent(() -> state.addPending(block(1)), asLong);
+        assertFalse(stalled.isDone());
+    }
+
+    /** A block ends the time that a node was idle, and it is counted from the beginning */
+    @Test
+    public void aBlockEndsTheTimeIdle() throws Exception {
+        var checks = new AtomicInteger();
+        var asLong = new AtomicInteger();
+        processor.setIdleCheck(() -> {
+            checks.incrementAndGet();
+            return true;
+        }, asLong::incrementAndGet);
+        processor.start();
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> checks.get() == 7));
+        state.addPending(block(2));
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> checks.get() == 15));
+        assertEquals(0, asLong.get());
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> asLong.get() == 1));
+        assertTrue(checks.get() >= 17, "checks: " + checks.get());
+    }
+
+    private void assertStallWhileSent(Runnable send) throws Exception {
+        whileSent(send, stalled);
+        assertEquals(ULong.valueOf(1), stalled.get().lastProcessedHeight());
+    }
+
+    private void whileSent(Runnable send, CompletableFuture<?> expected) throws Exception {
+        var sending = new AtomicBoolean(true);
+        var sender = Thread.ofVirtual().start(() -> {
+            while (sending.get()) {
+                send.run();
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        });
+        try {
+            processor.start();
+            expected.get(30, TimeUnit.SECONDS);
+        } finally {
+            sending.set(false);
+            sender.join();
+        }
     }
 
     private HashedCertifiedBlock block(int height) {

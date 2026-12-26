@@ -147,7 +147,7 @@ public class GrownGroupTest {
             submit(session, i);
         }
 
-        // a transaction submitted again after a view change may have been executed twice
+        // a transaction submitted again after a timeout may have been executed twice
         assertTrue(Utils.waitForCondition(60_000, 100, () -> {
             var counts = executed.values().stream().map(ConcurrentLinkedQueue::size).distinct().toList();
             return counts.size() == 1 && counts.getFirst() >= TRANSACTIONS;
@@ -168,7 +168,7 @@ public class GrownGroupTest {
         };
     }
 
-    /** Submits a transaction until it is executed. A view change cancels those that wait */
+    /** Submits a transaction until it is executed */
     private void submit(Session session, int i) throws Exception {
         var transaction = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("transaction: " + i)).build();
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);

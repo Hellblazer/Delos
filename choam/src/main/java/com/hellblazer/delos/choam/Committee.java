@@ -149,7 +149,12 @@ public interface Committee {
         return SubmitResult.newBuilder().setResult(Result.INACTIVE).build();
     }
 
-    default SubmitResult submitTxn(Transaction transaction) {
+    /**
+     * Pass a transaction of this member on to a member of the committee
+     *
+     * @param refusedBy is added the member, if that answers that the transaction is not valid
+     */
+    default SubmitResult submitTxn(Transaction transaction, Set<Digest> refusedBy) {
         log().debug("Cannot process txn, inactive committee: {} on: {}", getClass().getSimpleName(),
                     params().member().getId());
         return SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build();
@@ -197,9 +202,7 @@ public interface Committee {
                                      Parameters params, Logger log) {
         var certifications = hb.certifiedBlock.getCertificationsList();
         log.trace("Validating block: {} hash: {} height: {} certs: {} on: {}", hb.block.getBodyCase(), hb.hash,
-                    hb.height(),
-                    certifications.stream().map(c -> new Digest(c.getId())).toList(),
-                    params.member().getId());
+                    hb.height(), certifications.size(), params.member().getId());
 
         // The certifications sign the header, so they vouch for the body only through the hash of it the header names
         if (!HashedBlock.hasOwnBody(hb.block, params.digestAlgorithm())) {

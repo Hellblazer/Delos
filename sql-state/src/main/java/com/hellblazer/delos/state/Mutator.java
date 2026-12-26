@@ -49,8 +49,8 @@ import java.util.zip.ZipOutputStream;
 /**
  * The mutation API for the materialized view
  * <p>
- * The execute methods without a retries argument submit again once if the first attempt fails for any reason: a view
- * change, a timeout, or a failure of the statement. The retry is a new transaction, and the first attempt can still
+ * The execute methods without a retries argument submit again once if the first attempt fails for any reason: a
+ * timeout, or a failure of the statement. The retry is a new transaction, and the first attempt can still
  * commit, so both can be applied. Pass 0 retries to submit one transaction; if its future is then cancelled or times
  * out, the outcome is unknown. See {@link Session#submit(com.google.protobuf.Message, int, java.time.Duration)}.
  *

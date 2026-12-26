@@ -18,11 +18,13 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVStore;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
@@ -309,43 +311,31 @@ public class BackgroundCheckpointTest {
      * Test 7: Background checkpoint doesn't block transaction processing.
      * Simulates transaction processing during checkpoint creation.
      * <p>
-     * This test verifies that async mode allows the caller to return immediately,
-     * even if the checkpoint completes quickly. The key is that createCheckpoint()
-     * returns without blocking, not how long the checkpoint takes.
+     * The store does not take the checkpoint until createCheckpoint() has returned, so a call that waited for it would not.
      */
     @Test
+    @Timeout(60)
     public void testNonBlockingTransactionProcessing() throws Exception {
-        var syncParams = buildParameters(false);
-        var asyncParams = buildParameters(true);
+        var release = new CountDownLatch(1);
+        var slow = new MVBlockStore(digestAlgorithm, store) {
+            @Override
+            public MVMap<Integer, byte[]> putCheckpoint(ULong height, File state, Checkpoint checkpoint) {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                return super.putCheckpoint(height, state, checkpoint);
+            }
+        };
+        var manager = new CheckpointManagerImpl(slow, buildParameters(true));
+        var height = ULong.valueOf(1);
 
-        var syncManager = new CheckpointManagerImpl(blockStore, syncParams);
-        var asyncManager = new CheckpointManagerImpl(blockStore, asyncParams);
+        manager.createCheckpoint(height, createTestStateFile(50 * 1024));
+        assertNull(manager.getCheckpoint(height));
 
-        // Measure synchronous blocking time
-        var syncState = createTestStateFile(50 * 1024); // 50KB
-        var syncStart = System.nanoTime();
-        syncManager.createCheckpoint(ULong.valueOf(1), syncState);
-        var syncDuration = Duration.ofNanos(System.nanoTime() - syncStart);
-
-        // Measure asynchronous call return time (should be much faster)
-        var asyncState = createTestStateFile(50 * 1024); // 50KB
-        var asyncStart = System.nanoTime();
-        asyncManager.createCheckpoint(ULong.valueOf(1), asyncState);
-        var asyncCallDuration = Duration.ofNanos(System.nanoTime() - asyncStart);
-
-        // Wait for async checkpoint to complete
-        var asyncCompleted = awaitCheckpointCreation(asyncManager, ULong.valueOf(1), Duration.ofSeconds(5));
-        assertTrue(asyncCompleted, "Async checkpoint should complete");
-
-        System.out.printf("Sync blocking time: %d ms%n", syncDuration.toMillis());
-        System.out.printf("Async call return time: %d ms%n", asyncCallDuration.toMillis());
-        System.out.printf("Non-blocking improvement: %.1f%%%n",
-            (1 - asyncCallDuration.toNanos() / (double) syncDuration.toNanos()) * 100);
-
-        // Async call should return much faster than synchronous (at least 50% faster)
-        assertTrue(asyncCallDuration.toNanos() < syncDuration.toNanos() * 0.5,
-            String.format("Async should return faster: sync=%dms async=%dms",
-                syncDuration.toMillis(), asyncCallDuration.toMillis()));
+        release.countDown();
+        assertTrue(awaitCheckpointCreation(manager, height, Duration.ofSeconds(30)), "Async checkpoint should complete");
     }
 
     // Helper methods

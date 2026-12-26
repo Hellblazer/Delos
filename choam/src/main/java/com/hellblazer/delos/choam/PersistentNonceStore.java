@@ -22,7 +22,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <p>
  * Features:
  * - Persists (source, nonce) pairs to disk, so the counter survives a restart
- * - validateNonce accepts only the next expected nonce; nothing calls it, so no replayed transaction is rejected
+ * - validateNonce accepts only the next expected nonce; nothing calls it, see NonceTracker
  * - Block height-based expiration: entries expire after 10,000 blocks
  * - Thread-safe for concurrent access
  * - Automatic cleanup of expired entries

@@ -35,6 +35,8 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -91,6 +93,17 @@ public class BootstrapperTest {
 
     @Test
     public void smoke() throws Exception {
+        synchronize(to -> true);
+    }
+
+    /** At most one member of each pass answers, with one block. The chain takes many more passes than may bring nothing */
+    @Test
+    public void aLongChainIsJoinedAsLongAsEachPassBringsABlock() throws Exception {
+        var asked = new AtomicInteger();
+        synchronize(_ -> asked.incrementAndGet() % CARDINALITY == 0);
+    }
+
+    private void synchronize(Predicate<Member> answers) throws Exception {
 
         BlockStore bootstrapStore = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
         var entropy = SecureRandom.getInstance("SHA1PRNG");
@@ -137,7 +150,7 @@ public class BootstrapperTest {
         CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
         when(comms.connect(any())).thenAnswer(invoke -> {
             Member to = invoke.getArgument(0, Member.class);
-            return mockClient(to, bootstrapStore, testChain);
+            return mockClient(to, bootstrapStore, testChain, answers);
         });
         BlockStore store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
 
@@ -154,7 +167,7 @@ public class BootstrapperTest {
                                              comms, Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
 
         CompletableFuture<SynchronizedState> syncFuture = boot.synchronize();
-        SynchronizedState state = syncFuture.get(10, TimeUnit.SECONDS);
+        SynchronizedState state = syncFuture.get(60, TimeUnit.SECONDS);
         assertNotNull(state);
         assertNotNull(state.genesis());
         assertNotNull(state.checkpoint());
@@ -162,7 +175,8 @@ public class BootstrapperTest {
         assertNotNull(state.lastView());
     }
 
-    private Terminal mockClient(Member to, BlockStore bootstrapStore, TestChain testChain) {
+    private Terminal mockClient(Member to, BlockStore bootstrapStore, TestChain testChain,
+                                Predicate<Member> answers) {
         Terminal client = mock(Terminal.class);
         when(client.getMember()).thenReturn(to);
 
@@ -174,6 +188,9 @@ public class BootstrapperTest {
             return initial.build();
         });
         when(client.fetchViewChain(any())).then(invocation -> {
+            if (!answers.test(to)) {
+                return Blocks.getDefaultInstance();
+            }
             BlockReplication rep = invocation.getArgument(0, BlockReplication.class);
             BloomFilter<ULong> bff = BloomFilter.from(rep.getBlocksBff());
             Blocks.Builder blocks = Blocks.newBuilder();
@@ -181,10 +198,13 @@ public class BootstrapperTest {
             return blocks.build();
         });
         when(client.fetchBlocks(any())).then(invocation -> {
+            if (!answers.test(to)) {
+                return Blocks.getDefaultInstance();
+            }
             BlockReplication rep = invocation.getArgument(0, BlockReplication.class);
             BloomFilter<ULong> bff = BloomFilter.from(rep.getBlocksBff());
             Blocks.Builder blocks = Blocks.newBuilder();
-            bootstrapStore.fetchBlocks(bff, blocks, 5, ULong.valueOf(rep.getFrom()), ULong.valueOf(rep.getTo()), rep.getLowestFirst());
+            bootstrapStore.fetchBlocks(bff, blocks, 1, ULong.valueOf(rep.getFrom()), ULong.valueOf(rep.getTo()), rep.getLowestFirst());
             return blocks.build();
         });
         return client;

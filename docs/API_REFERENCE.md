@@ -138,22 +138,21 @@ choam.start();
     // A null timeout means the configured submit timeout
 <T> CompletableFuture<T> submit(Message transaction, int retries, Duration timeout) throws InvalidTransaction
     // On any failure, a timeout included, submit again up to retries times, each time as a new
-    // transaction with a new nonce. The timeout applies to each attempt, and an earlier attempt may
-    // still commit. A submission that cannot be built (no view yet) throws IllegalStateException here,
+    // transaction. The timeout applies to each attempt, and an earlier attempt may still commit.
+    // A submission that cannot be built (no view yet) throws IllegalStateException here,
     // not InvalidTransaction
 int submitted()
     // Number of transactions still waiting for completion
 void cancelAll()
-    // Cancel every pending transaction
+    // Cancel every pending transaction. The session takes no more after it
 ```
 
 **Properties**:
 - **Async**: Returns CompletableFuture (non-blocking)
 - **One order**: every replica applies the committed transactions in the same order
 
-**Limit - replay**: a member cannot replay the transaction of another member. The source itself can, and so can a
-Byzantine committee member through its own units: a committed transaction that is submitted again is executed again, on
-every member. Make a transaction safe to execute twice where that matters.
+**Once at most**: a transaction names the view it is submitted in, and its committee puts it into a block once at most,
+whoever offers it. No other view takes it. See [ADR-0022](adr/0022-a-transaction-executes-once.md).
 
 **Integration Notes**:
 - Obtained from `CHOAM.getSession()`
@@ -161,7 +160,7 @@ every member. Make a transaction safe to execute twice where that matters.
 - There is no transaction id to supply; the Session derives it from the signed transaction
 - While a committee member refuses a submission (rate limited, buffer full, no committee, unreachable), the Session
   sends the same signed transaction again with backoff, until the timeout. Once a member has accepted it, the Session
-  does not send it again
+  gives it to the next one as well if there is no result after 3 seconds, and again after 6, 12 and then every 24
 
 **Example** (low-level):
 <!-- example: session -->
@@ -179,21 +178,20 @@ int[] updateCounts = result.get(15, TimeUnit.SECONDS);
 
 ### What a submitted transaction is promised
 
-Every replica applies the certified blocks in height order. A submitter is promised much less than that: a transaction
-may be applied once, not at all, or more than once.
+Every replica applies the certified blocks in height order. A transaction is applied once or not at all.
 
-- An accepted transaction can be dropped, with no signal to the submitter, when the producer starts a new consensus
-  epoch, reconfigures or stops (`TxDataSource.reset` and `drain`). Its future then times out, or is cancelled when the
-  view changes.
+- The session offers a transaction to one committee member after another until its result is there or the timeout is
+  over. A member that takes it and then stops, or falls out of consensus, does not lose it.
+- A transaction that its view did not execute never is. The session submits its content in the next view, as another
+  transaction, and the future stays the same. View changes are routine: a view ends after `numberOfEpochs` epochs of
+  `epochLength` consensus levels (`ProducerParameters.ethereal()`), by default 3 of 11, which with short batch intervals
+  is a few seconds.
+- A future that ends with the timeout does not say whether the transaction was applied, or still will be. Nor does one
+  that is cancelled, as when the member stops, or takes up the state of a later checkpoint without the blocks before it.
+- With `retries`, each attempt is another transaction. An attempt that timed out can be applied as well as the retry, in
+  either order.
 - A submitter's transactions are not applied in the order it submitted them. Each goes to the next committee member in
   turn.
-- A retry is a new transaction. The first attempt can be applied as well as the retry, in either order.
-- A failed or cancelled future does not mean that the transaction will not be committed. Every submission still
-  pending from an earlier view is cancelled at a view change, whether or not anything went wrong. View changes are
-  routine: a view ends after `numberOfEpochs` epochs of `epochLength` consensus levels
-  (`ProducerParameters.ethereal()`), by default 3 of 11, which with short batch intervals is a few seconds.
-- A committed transaction can be applied again. Submission does not verify the transaction's signature, and nothing
-  remembers which transactions have been applied, so any member of the Context can submit one it has received.
 
 An application that needs an effect exactly once has to arrange it: put its own identifier for the operation under a
 unique key in the same batch, so that a second application fails as a whole (DDL is the exception: H2 commits it as it
@@ -240,7 +238,7 @@ CompletableFuture<Boolean> execute(Migration migration, Duration timeout)   // M
 ```
 
 `execute(x, timeout)` is `execute(x, 1, timeout)`. If the first attempt fails for any reason, a timeout included, `x` is
-submitted again as a new transaction with a new nonce. The timeout applies to each attempt, and the first attempt may
+submitted again as a new transaction. The timeout applies to each attempt, and the first attempt may
 still commit. Submit a statement that is not safe to run twice, such as `create table` or a keyed insert, with
 `execute(x, 0, timeout)`; a submission that times out may still commit. A submission that cannot be built, for example
 before CHOAM has a view, throws an unchecked `IllegalStateException` from `execute` itself. A call that was cancelled
@@ -1002,10 +1000,10 @@ try (Connection conn = state.newConnection();
 |-----------|-------|----------|
 | `IllegalStateException`, thrown by the call (cause `InvalidTransaction`) | `Mutator.execute`, or `Session.submit` with retries, could not build the submission, e.g. no view yet | Wait until CHOAM is active, then retry |
 | `InvalidTransaction`, thrown by the call | The same, from the two-argument `Session.submit` | As above |
-| `CancellationException` from `get` | A view change (any, not only after a fault), or `cancelAll()`, with no retries | It may still be applied, and a retry can apply it twice: check first |
+| `CancellationException` from `get` | `cancelAll()`, as when the member stops, or a checkpoint taken up without the blocks before it, with no retries | It may still be applied, and a retry can apply it twice: check first |
 | `ExecutionException` of `CancellationException` | The same, when the call had retries | Check whether it was applied before retrying |
-| `ExecutionException` of `TransactionFailed` | Submission refused, or not accepted within the timeout | Retry later. An attempt whose reply was lost may have been accepted |
-| `ExecutionException` of `TimeoutException` | Submitted but not completed within the timeout | It may still commit: check before retrying, check cluster health |
+| `ExecutionException` of `TransactionFailed` | More members than can be faulty refused it as invalid, or every member asked within the timeout refused it | Correct the submission, or retry later. A faulty member can refuse it and have it applied all the same |
+| `ExecutionException` of `TimeoutException` | Not completed within the timeout, and a member may have taken it: it said so, its answer was lost, or it was unavailable or could not be reached | It may still commit: check before retrying, check cluster health |
 | `ExecutionException` of `RuntimeException` | The statement failed when executed. The message is H2's, normalized; the cause is not an `SQLException` | Fix the statement |
 
 With retries, the exception reported is the last attempt's, and an earlier attempt may have committed. See
@@ -1019,7 +1017,7 @@ try {
     var insert = Mutator.batch("insert into users values (20, 'Dan')");
     mutator.execute(insert, 0, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
 } catch (CancellationException e) {                   // first: it is an IllegalStateException
-    log.warn("Cancelled: a later view, or cancelAll()", e);
+    log.warn("Cancelled: this member stopped, or skipped blocks", e);
 } catch (InvalidTransaction | IllegalStateException e) {
     log.warn("Not submitted", e);                       // e.g. CHOAM has no view yet
 } catch (ExecutionException e) {

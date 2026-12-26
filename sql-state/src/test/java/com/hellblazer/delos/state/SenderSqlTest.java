@@ -147,8 +147,27 @@ public class SenderSqlTest {
         // the bytes can be stored and read
         execute(batch("insert into o values (1, x'" + object + "')"));
         refused(call("select v from o"));
+        refused(call("select array[v] from o"));
+        refused(call("select array[array[v]] from o"));
+        refused(call("select array[array[array[v]]] from o"));
+        refused(call("select row(1, v) from o"));
+        refused(call("select array[row(1, row(2, v))] from o"));
         execute(call("select cast(v as varbinary) from o"));
         goesOn();
+    }
+
+    @Test
+    public void arraysAndRowsAreAnswered() throws Exception {
+        found();
+        var result = (SqlStateMachine.CallResult) execute(call("select array[array[1, 2], array[3]], row(4, array[5])"));
+        var rows = result.results.getFirst();
+        assertTrue(rows.next());
+        var arrays = (Object[]) rows.getArray(1).getArray();
+        assertArrayEquals(new Object[] { 1, 2 }, (Object[]) ((java.sql.Array) arrays[0]).getArray());
+        var row = (java.sql.ResultSet) rows.getObject(2);
+        assertTrue(row.next());
+        assertEquals(4, row.getInt(1));
+        assertArrayEquals(new Object[] { 5 }, (Object[]) row.getArray(2).getArray());
     }
 
     /** The members execute everything in one session. A query is refused in a batch as it is */
@@ -171,6 +190,7 @@ public class SenderSqlTest {
                              "call file_write('x', '%s')", "call file_read('%s')", "call csvwrite('%s', 'select 1')",
                              "select * from csvread('%s')", "create table n as select * from csvread('%s')",
                              "set trace_level_file 3", "set trace_level_system_out 3", "set trace_max_file_size 1",
+                             "set authenticator true", "set authenticator false",
                              "backup to '%s'", "script to '%s'", "runscript from '%s'" })
     public void nothingOutsideAfterTheGenesis(String form) throws Exception {
         found();

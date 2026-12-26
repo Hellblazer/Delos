@@ -119,17 +119,17 @@ abstract class Administration implements Committee {
     }
 
     @Override
-    public SubmitResult submitTxn(Transaction transaction) {
+    public SubmitResult submitTxn(Transaction transaction, Set<Digest> refusedBy) {
         if (!choam.controlState().isStarted()) {
             log.trace("Failed submitting txn: {} no servers available in: {} on: {}",
                       hashOf(transaction, choam.params().digestAlgorithm()), viewId, choam.params().member().getId());
-            return SubmitResult.newBuilder().setResult(SubmitResult.Result.ERROR_SUBMITTING).setErrorMsg("Shutdown").build();
+            return SubmitResult.newBuilder().setResult(SubmitResult.Result.NO_COMMITTEE).setErrorMsg("Shutdown").build();
         }
         if (!servers.hasNext()) {
             log.trace("Failed submitting txn: {} no servers available in: {} on: {}",
                       hashOf(transaction, choam.params().digestAlgorithm()), viewId, choam.params().member().getId());
             return SubmitResult.newBuilder()
-                               .setResult(SubmitResult.Result.ERROR_SUBMITTING)
+                               .setResult(SubmitResult.Result.NO_COMMITTEE)
                                .setErrorMsg("no servers available")
                                .build();
         }
@@ -145,6 +145,7 @@ abstract class Administration implements Committee {
             var result = link.submit(transaction);
             switch (result.getResult()) {
             case NO_COMMITTEE, INACTIVE -> servers.avoid(target);
+            case INVALID_SUBMIT, ERROR_SUBMITTING, INVALID_RESULT, UNRECOGNIZED -> refusedBy.add(target.getId());
             default -> {
             }
             }
@@ -155,15 +156,15 @@ abstract class Administration implements Committee {
                       hashOf(transaction, choam.params().digestAlgorithm()), e.getStatus(), target.getId(), viewId,
                       choam.params().member().getId());
             return SubmitResult.newBuilder()
-                               .setResult(SubmitResult.Result.ERROR_SUBMITTING)
-                               .setErrorMsg("%s, the transaction may have been accepted".formatted(e.getStatus()))
+                               .setResult(SubmitResult.Result.UNAVAILABLE) // the member may have taken it all the same
+                               .setErrorMsg(e.getStatus().toString())
                                .build();
         } catch (Throwable e) {
             servers.avoid(target);
             log.debug("Failed submitting txn: {} to: {} in: {} on: {}",
                       hashOf(transaction, choam.params().digestAlgorithm()), target.getId(), viewId,
                       choam.params().member().getId(), e);
-            return SubmitResult.newBuilder().setResult(SubmitResult.Result.ERROR_SUBMITTING).setErrorMsg(e.toString()).build();
+            return SubmitResult.newBuilder().setResult(SubmitResult.Result.UNAVAILABLE).setErrorMsg(e.toString()).build();
         }
     }
 
