@@ -23,6 +23,8 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -46,6 +48,7 @@ public class SliceIterator<Comm extends Link> {
     private volatile boolean                       majoritySucceed = false;
     private volatile boolean                       majorityFailed;
     private volatile int                           maxRetriesPerMember = Integer.MAX_VALUE;
+    private volatile boolean                       atOnce;
 
     public SliceIterator(String label, SigningMember member, Collection<? extends Member> slice,
                          CommonCommunications<Comm, ?> comm) {
@@ -73,6 +76,18 @@ public class SliceIterator<Comm extends Link> {
         log.debug("Slice for: <{}> is: {} on: {}", label, slice.stream().map(Member::getId).toList(), member.getId());
     }
 
+    /**
+     * Ask all members of the slice at the same time instead of one after another, each of them once. A member that does
+     * not answer then takes no time from the others. The answers are still handled one after another, in the order they
+     * come in. The frequency of the iteration has no meaning in this case.
+     *
+     * @return the receiver
+     */
+    public SliceIterator<Comm> atOnce() {
+        atOnce = true;
+        return this;
+    }
+
     public <T> void iterate(Function<Comm, T> round, SlicePredicateHandler<T, Comm> handler, Runnable onComplete,
                             Duration frequency) {
         iterate(null, round, handler, onComplete, frequency, null);
@@ -82,6 +97,10 @@ public class SliceIterator<Comm extends Link> {
                             Runnable onComplete, Duration frequency, Runnable failedMajority) {
         log.trace("Starting iteration of: <{}> on: {}", label, member.getId());
         var tally = new AtomicInteger(0);
+        if (atOnce) {
+            askAll(onMajority, round, handler, onComplete, tally, failedMajority);
+            return;
+        }
         Thread.ofVirtual()
               .start(Utils.wrapped(
               () -> internalIterate(round, onMajority, handler, onComplete, tally, failedMajority, frequency), log));
@@ -354,6 +373,31 @@ public class SliceIterator<Comm extends Link> {
         }
     }
 
+    private <T> void askAll(Runnable onMajority, Function<Comm, T> round, SlicePredicateHandler<T, Comm> handler,
+                            Runnable onComplete, AtomicInteger tally, Runnable failedMajority) {
+        var answers = new Answers<>(onMajority, handler, onComplete, tally, failedMajority);
+        for (var m : slice) {
+            Thread.ofVirtual().start(Utils.wrapped(() -> {
+                try (Comm link = linkFor(m)) {
+                    T result = null;
+                    if (link != null && link.getMember() != null) {
+                        try {
+                            result = round.apply(link);
+                        } catch (Throwable e) {
+                            log.debug("Unhandled: {} applying: <{}> slice to: {} on: {}", e, label, m.getId(),
+                                      member.getId());
+                        }
+                        answers.add(Optional.ofNullable(result), link, m);
+                    } else {
+                        answers.add(Optional.empty(), null, null);
+                    }
+                } catch (IOException e) {
+                    log.debug("Error closing", e);
+                }
+            }, log));
+        }
+    }
+
     private Comm linkFor(Member m) {
         try {
             return comm.connect(m);
@@ -450,6 +494,62 @@ public class SliceIterator<Comm extends Link> {
             }
         } else {
             log.trace("Termination for: <{}> on: {}", label, member.getId());
+        }
+    }
+
+    /** Handles the answers of members that are asked at the same time, one after another */
+    private class Answers<T> {
+        private final SlicePredicateHandler<T, Comm> handler;
+        private final Lock                           lock      = new ReentrantLock();
+        private final Runnable                       onComplete;
+        private final Runnable                       onMajority;
+        private final Runnable                       onFailedMajority;
+        private final AtomicInteger                  tally;
+        private       int                            remaining = slice.size();
+        private       boolean                        stopped;
+
+        private Answers(Runnable onMajority, SlicePredicateHandler<T, Comm> handler, Runnable onComplete,
+                        AtomicInteger tally, Runnable onFailedMajority) {
+            this.onMajority = onMajority;
+            this.handler = handler;
+            this.onComplete = onComplete;
+            this.tally = tally;
+            this.onFailedMajority = onFailedMajority;
+        }
+
+        private void add(Optional<T> answer, Comm link, Member from) {
+            lock.lock();
+            try {
+                remaining--;
+                if (stopped) {
+                    return;
+                }
+                boolean allow = true;
+                try {
+                    allow = handler.handle(answer, tally, link, from);
+                } catch (Throwable e) {
+                    log.error("Unable to handle an answer to: <{}> on: {}", label, member.getId(), e);
+                }
+                if (!allow) {
+                    stopped = true;
+                    return;
+                }
+                if (onMajority != null && !majoritySucceed && tally.get() >= majority) {
+                    majoritySucceed = true;
+                    onMajority.run();
+                }
+                if (remaining == 0) {
+                    if (onFailedMajority != null && tally.get() < majority) {
+                        majorityFailed = true;
+                        onFailedMajority.run();
+                    }
+                    if (onComplete != null) {
+                        onComplete.run();
+                    }
+                }
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
