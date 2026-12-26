@@ -198,15 +198,24 @@ public class ShownKeysTest {
         assertFalse(refused instanceof UnprovenException);
     }
 
+    /** Only the log of its delegator tells which rotations are those of a delegate, so a certificate does not */
     @Test
-    public void aDelegatedIdentifierShowsItsRotations() throws Exception {
+    public void theRotationsOfADelegateAreNotTakenFromItsCertificate() throws Exception {
         var delegated = owner.id.newIdentifier(IdentifierSpecification.newBuilder());
-        var shown = ShownKeys.in(certificate(delegated));
-        assertEquals(1, shown.size());
-        validator.validate(certificate(delegated));
+        var before = certificate(delegated);
+        assertThrows(CertificateException.class, () -> validator.validate(before)); // nothing is known of it
+        var knowing = new StereotomyValidator(new Verifiers.DelegatedVerifiers(new KnownKeys(owner.kerl)));
+        knowing.validate(before);
+
+        var inception = (EstablishmentEvent) owner.kerl.getKeyEvent(delegated.getCoordinates());
+        var rotation = delegated.delegateRotate(RotationSpecification.newBuilder());
+        assertTrue(ShownKeys.last(delegated.getIdentifier(), List.of(inception, (EstablishmentEvent) rotation),
+                                  EstablishmentSeal.of(inception, DigestAlgorithm.DEFAULT), DigestAlgorithm.DEFAULT)
+                            .isEmpty());
+
         StereotomyTests.rotate(owner.id, delegated, RotationSpecification.newBuilder());
-        validator.validate(certificate(delegated));
-        assertEquals(2, ShownKeys.in(certificate(delegated)).size());
+        knowing.validate(certificate(delegated));
+        assertThrows(CertificateException.class, () -> knowing.validate(before));
     }
 
     /** The connections stay open, and each call asks */

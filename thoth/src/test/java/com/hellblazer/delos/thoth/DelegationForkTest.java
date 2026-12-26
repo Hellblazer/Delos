@@ -1,0 +1,378 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.thoth;
+
+import java.util.Optional;
+import java.util.concurrent.Executors;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachments;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import java.util.function.Supplier;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndValidations_;
+import java.time.Duration;
+import java.time.Instant;
+import static org.junit.jupiter.api.Assertions.*;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.stereotomy.ControlledIdentifier;
+import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.KeyCoordinates;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.StereotomyKeyStore;
+import com.hellblazer.delos.stereotomy.caching.CachingKERL;
+import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
+import com.hellblazer.delos.stereotomy.event.DelegatedRotationEvent;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.Seal;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
+import com.hellblazer.delos.thoth.proto.Position;
+import liquibase.Liquibase;
+import liquibase.database.core.H2Database;
+import liquibase.database.jvm.JdbcConnection;
+import liquibase.resource.ClassLoaderResourceAccessor;
+import org.h2.jdbcx.JdbcConnectionPool;
+import org.joou.ULong;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+import java.util.stream.Stream;
+
+public class DelegationForkTest {
+    private static final DigestAlgorithm ALGORITHM = DigestAlgorithm.DEFAULT;
+
+    private static SecureRandom entropy(int seed) throws Exception {
+        var e = SecureRandom.getInstance("SHA1PRNG");
+        e.setSeed(new byte[] { (byte) seed });
+        return e;
+    }
+
+    private record Node(CachingKERL kerl, KerlSpace space) {
+    }
+
+    private static Node node() throws Exception {
+        var pool = JdbcConnectionPool.create("jdbc:h2:mem:%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID()), "", "");
+        try (var c = pool.getConnection()) {
+            var database = new H2Database();
+            database.setConnection(new JdbcConnection(c));
+            try (var l = new Liquibase("/initialize-thoth.xml", new ClassLoaderResourceAccessor(), database)) {
+                l.update((String) null);
+            }
+        }
+        var direct = new UniKERLDirectPooled(pool, ALGORITHM, Delegations.SAME_LOG);
+        var kerl = new CachingKERL(f -> {
+            try (var k = direct.create()) {
+                return f.apply(k);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        return new Node(kerl, new KerlSpace(pool, ALGORITHM.getOrigin(), ALGORITHM));
+    }
+
+    private static InteractionSpecification.Builder seals(KeyEvent e) {
+        return InteractionSpecification.newBuilder()
+                                       .addAllSeals(List.of((Seal) Seal.EventSeal.construct(e.getIdentifier(),
+                                                                                            e.hash(ALGORITHM),
+                                                                                            e.getSequenceNumber()
+                                                                                             .longValue())));
+    }
+
+    private static List<KeyEvent> events(KERL kerl, Identifier identifier) {
+        var events = new ArrayList<KeyEvent>();
+        for (long s = 0; kerl.getKeyState(identifier, ULong.valueOf(s)) != null; s++) {
+            events.add(kerl.getKeyEvent(kerl.getKeyState(identifier, ULong.valueOf(s)).getCoordinates()));
+        }
+        return events;
+    }
+
+    private static void copy(KERL from, KERL.AppendKERL to, Identifier identifier) {
+        var events = events(from, identifier);
+        var has = 0;
+        while (has < events.size()) {
+            var state = to.getKeyState(identifier, ULong.valueOf(has));
+            if (state == null || !state.getDigest().equals(events.get(has).hash(ALGORITHM))) {
+                break;
+            }
+            has++;
+        }
+        if (has < events.size()) {
+            to.append(events.subList(has, events.size()), Collections.emptyList());
+        }
+    }
+
+    private static MemKeyStore stolen(StereotomyKeyStore keys, KERL log, Identifier identifier) {
+        var establishment = (EstablishmentEvent) log.getKeyEvent(
+        log.getKeyState(identifier).getLastEstablishmentEvent());
+        var at = KeyCoordinates.of(establishment, 0);
+        var stolen = new MemKeyStore();
+        stolen.storeKey(at, keys.getKey(at).orElseThrow());
+        stolen.storeNextKey(at, keys.getNextKey(at).orElseThrow());
+        keys.getInteractions(identifier).forEach(stolen::storeInteraction);
+        return stolen;
+    }
+
+    private static DelegatedRotationEvent falseRotation(StereotomyKeyStore keys, KERL log,
+                                                        ControlledIdentifier<?> delegator,
+                                                        ControlledIdentifier<?> delegate, int seed) throws Exception {
+        var thiefLog = new MemKERL(ALGORITHM);
+        copy(log, thiefLog, delegator.getIdentifier());
+        copy(log, thiefLog, delegate.getIdentifier());
+        var thief = new StereotomyImpl(stolen(keys, log, delegate.getIdentifier()), thiefLog, entropy(seed)).controlOf(
+        (SelfAddressingIdentifier) delegate.getIdentifier());
+        return thief.delegateRotate(RotationSpecification.newBuilder());
+    }
+
+    private static void gossip(Node from, Node to) {
+        for (int round = 0; round < 5; round++) {
+            var holdings = to.space().populate(round * 7919L + 1, Position.getDefaultInstance(), _ -> true, 0.00125);
+            var update = from.space().reconcile(holdings, _ -> true);
+            if (update.getEventsCount() > 0) {
+                to.space().update(update.getEventsList(), to.kerl());
+            }
+        }
+    }
+
+    /**
+     * The delegator seals two false rotations of its delegate; the sender has one, the receiver the other. Then it seals
+     * the owner's own, which is sealed last and so must win everywhere.
+     */
+    private void probe(boolean senderHadTheFirst) throws Exception {
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
+        var delegator = new StereotomyImpl(keys, log, entropy(1)).newIdentifier();
+        var delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
+        var sender = node();
+        var receiver = node();
+        for (var n : List.of(sender, receiver)) {
+            copy(log, n.kerl(), delegator.getIdentifier());
+            copy(log, n.kerl(), delegate.getIdentifier());
+        }
+        var x = falseRotation(keys, log, delegator, delegate, 3);
+        var y = falseRotation(keys, log, delegator, delegate, 4);
+        assertNotEquals(x.hash(ALGORITHM), y.hash(ALGORITHM));
+        delegator.seal(seals(x));
+        delegator.seal(seals(y));
+        for (var n : List.of(sender, receiver)) {
+            copy(log, n.kerl(), delegator.getIdentifier());
+        }
+        if (senderHadTheFirst) {
+            sender.kerl().append(x);
+        }
+        receiver.kerl().append(y);
+
+        delegate.seal(InteractionSpecification.newBuilder());
+        var own = delegate.delegateRotate(RotationSpecification.newBuilder());
+        delegator.seal(seals(own));
+        for (var n : List.of(sender, receiver)) {
+            copy(log, n.kerl(), delegator.getIdentifier());
+        }
+        var brought = events(log, delegate.getIdentifier());
+        brought.removeFirst();
+        brought.add(own);
+        sender.kerl().append(brought, Collections.emptyList());
+        assertEquals(own.hash(ALGORITHM), sender.kerl()
+                                                                                 .getKeyState(delegate.getIdentifier())
+                                                                                 .getDigest());
+        gossip(sender, receiver);
+        assertEquals(own.hash(ALGORITHM), receiver.kerl()
+                                                                                   .getKeyState(
+                                                                                   delegate.getIdentifier())
+                                                                                   .getDigest());
+    }
+
+    /**
+     * A thief of the delegator's key seals two false rotations; each replica has one. The delegator rotates, so both
+     * seals are gone, and seals the owner's rotation. This is the recovery that the change is for.
+     */
+    @Test
+    public void afterTheDelegatorTookTheSealsOut() throws Exception {
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
+        var delegator = new StereotomyImpl(keys, log, entropy(1)).newIdentifier();
+        var delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
+        var sender = node();
+        var receiver = node();
+        for (var n : List.of(sender, receiver)) {
+            copy(log, n.kerl(), delegator.getIdentifier());
+            copy(log, n.kerl(), delegate.getIdentifier());
+        }
+        var x = falseRotation(keys, log, delegator, delegate, 3);
+        var y = falseRotation(keys, log, delegator, delegate, 4);
+        var forgerLog = new MemKERL(ALGORITHM);
+        copy(log, forgerLog, delegator.getIdentifier());
+        var forger = new StereotomyImpl(stolen(keys, log, delegator.getIdentifier()), forgerLog, entropy(5)).controlOf(
+        (SelfAddressingIdentifier) delegator.getIdentifier());
+        forger.seal(seals(x));
+        forger.seal(seals(y));
+        for (var n : List.of(sender, receiver)) {
+            copy(forgerLog, n.kerl(), delegator.getIdentifier());
+        }
+        sender.kerl().append(x);
+        receiver.kerl().append(y);
+
+        delegate.seal(InteractionSpecification.newBuilder());
+        var own = delegate.delegateRotate(RotationSpecification.newBuilder());
+        delegator.rotate();
+        delegator.seal(seals(own));
+        for (var n : List.of(sender, receiver)) {
+            copy(log, n.kerl(), delegator.getIdentifier());
+        }
+        var brought = events(log, delegate.getIdentifier());
+        brought.removeFirst();
+        brought.add(own);
+        sender.kerl().append(brought, Collections.emptyList());
+        gossip(sender, receiver);
+        var converged = own.hash(ALGORITHM)
+                           .equals(receiver.kerl().getKeyState(delegate.getIdentifier()).getDigest());
+        assertTrue(converged);
+    }
+
+    /**
+     * The delegator seals the owner's two rotations, and a false one beside the first. One replica has the owner's when
+     * the false one comes, and the other has the false one when they come. The order of the seals decides in both.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    public void theOrderOfTheSealsDecides(int falseOneAt) throws Exception {
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
+        var delegator = new StereotomyImpl(keys, log, entropy(1)).newIdentifier();
+        var delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
+        var a = node();
+        var b = node();
+        for (var n : List.of(a, b)) {
+            copy(log, n.kerl(), delegator.getIdentifier());
+            copy(log, n.kerl(), delegate.getIdentifier());
+        }
+        var y = falseRotation(keys, log, delegator, delegate, 4);
+        var first = delegate.delegateRotate(RotationSpecification.newBuilder());
+        var sealing = delegator.seal(seals(first));
+        delegate.commit(first, ProtobufEventFactory.INSTANCE.attachment(first, new AttachmentImpl(
+        Seal.EventSeal.construct(sealing.getIdentifier(), sealing.getDigest(),
+                                 sealing.getSequenceNumber().longValue()))));
+        if (falseOneAt == 1) {
+            delegator.seal(seals(y));
+        }
+        var interaction = delegate.seal(InteractionSpecification.newBuilder());
+        var second = delegate.delegateRotate(RotationSpecification.newBuilder());
+        delegator.seal(seals(second));
+        if (falseOneAt == 2) {
+            delegator.seal(seals(y));
+        }
+        for (var n : List.of(a, b)) {
+            copy(log, n.kerl(), delegator.getIdentifier());
+        }
+        a.kerl().append(List.of(first, log.getKeyEvent(interaction), second), Collections.emptyList());
+        b.kerl().append(y);
+        for (int i = 0; i < 3; i++) {
+            gossip(a, b);
+            gossip(b, a);
+        }
+        // a rotation that was followed before the other one was sealed is not undone
+        var counts = (falseOneAt == 1 ? y : second).hash(ALGORITHM);
+        assertEquals(counts, a.kerl().getKeyState(delegate.getIdentifier()).getDigest());
+        assertEquals(counts, b.kerl().getKeyState(delegate.getIdentifier()).getDigest());
+    }
+
+    @Test
+    public void theOwnRotationReachesTheOthers() throws Exception {
+        probe(false);
+    }
+
+    @Test
+    public void senderKeepsASupersededRotation() throws Exception {
+        probe(true);
+    }
+
+    /** Each names another delegator, which has sealed none of them */
+    @Test
+    public void falseDelegatesDoNotKeepOthersOut() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 9 });
+        var truth = new MemKERL(ALGORITHM); // what the replicas of the delegators have
+        var other = new MemKERL(ALGORITHM); // used to make claims only
+
+        var pool = JdbcConnectionPool.create("jdbc:h2:mem:%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID()), "", "");
+        try (var c = pool.getConnection()) {
+            var database = new H2Database();
+            database.setConnection(new JdbcConnection(c));
+            try (var l = new Liquibase("/initialize-thoth.xml", new ClassLoaderResourceAccessor(), database)) {
+                l.update((String) null);
+            }
+        }
+        SealedLogs.Logs reader = (Identifier id, Instant deadline) -> {
+            var builder = KERL_.newBuilder();
+            for (long s = 0; truth.getKeyState(id, ULong.valueOf(s)) != null; s++) {
+                var event = truth.getKeyEvent(truth.getKeyState(id, ULong.valueOf(s)).getCoordinates());
+                try {
+                    builder.addEvents(KeyEventWithAttachments.parseFrom(event.toKeyEvent_().toByteString()));
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            return KeyLogs.read(id, builder.build(), ALGORITHM).filter(x -> !x.events().isEmpty());
+        };
+        var seals = new SealedLogs(reader, Executors.newVirtualThreadPerTaskExecutor());
+        var direct = new UniKERLDirectPooled(pool, ALGORITHM, seals);
+        KERL.AppendKERL receiver = new CachingKERL(f -> {
+            try (var k = direct.create()) {
+                return f.apply(k);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        var space = new KerlSpace(pool, ALGORITHM.getOrigin(), ALGORITHM,
+                                  new KerlSpace.Appending() {
+                                      @Override
+                                      public <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append) {
+                                          return seals.with(events, kerl, Duration.ofSeconds(5), append);
+                                      }
+                                  });
+
+        var batch = new ArrayList<KeyEventWithAttachmentAndValidations_>();
+        // delegated inceptions with no seal now, each of another delegator
+        for (int i = 0; i < 3 * SealedLogs.MAX_DELEGATORS; i++) {
+            var d = new StereotomyImpl(new MemKeyStore(), truth, entropy).newIdentifier();
+            var claim = new StereotomyImpl(new MemKeyStore(), other, entropy).newDelegatedIdentifier(
+            d.getIdentifier(), IdentifierSpecification.newBuilder());
+            receiver.append((KeyEvent) truth.getKeyEvent(d.getCoordinates()));
+            batch.add(item(claim));
+        }
+        // one sound delegation
+        var delegator = new StereotomyImpl(new MemKeyStore(), truth, entropy).newIdentifier();
+        receiver.append((KeyEvent) truth.getKeyEvent(delegator.getCoordinates()));
+        var delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
+        batch.add(item(truth.getKeyEvent(delegate.getCoordinates())));
+        var sealing = truth.getKeyEvent(delegator.getCoordinates());
+        batch.add(item(sealing));
+
+        // others are asked each time, so it does not take long
+        for (int round = 0; round < 200 && receiver.getKeyState(delegate.getIdentifier()) == null; round++) {
+            space.update(batch, receiver);
+        }
+        assertNotNull(receiver.getKeyState(delegate.getIdentifier()));
+    }
+
+    private static KeyEventWithAttachmentAndValidations_ item(KeyEvent event) {
+        return KeyEventWithAttachmentAndValidations_.newBuilder().setEvent(event.toKeyEvent_()).build();
+    }
+}

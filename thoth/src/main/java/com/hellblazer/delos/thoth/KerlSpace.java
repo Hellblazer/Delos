@@ -55,8 +55,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BiConsumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -107,19 +107,18 @@ public class KerlSpace {
     private final        JdbcConnectionPool connectionPool;
     private final        Digest             member;
     private final        DigestAlgorithm    algorithm;
-    private final        BiConsumer<List<KeyEvent>, KERL> before;
+    private final        Appending          appending;
     // one batch at a time: batches often have the same identifiers
     private final        ReentrantLock      updating = new ReentrantLock();
 
     public KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm) {
-        this(connectionPool, member, algorithm, (_, _) -> {
-        });
+        this(connectionPool, member, algorithm, Appending.AT_ONCE);
     }
 
-    /** @param before - is given the events that have come, and the log, before they are appended to it */
+    /** @param appending - what has come is appended through this */
     KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm,
-              BiConsumer<List<KeyEvent>, KERL> before) {
-        this.before = before;
+              Appending appending) {
+        this.appending = appending;
         this.connectionPool = connectionPool;
         this.member = member;
         this.algorithm = algorithm;
@@ -341,7 +340,10 @@ public class KerlSpace {
                              .filter(Objects::nonNull)
                              .sorted(Comparator.comparing(a -> a.event().getSequenceNumber()))
                              .toList();
-        before.accept(arrivals.stream().map(Arrival::event).toList(), kerl);
+        return appending.append(arrivals.stream().map(Arrival::event).toList(), kerl, () -> takeAll(arrivals, kerl));
+    }
+
+    private Set<Identifier> takeAll(List<Arrival> arrivals, KERL.AppendKERL kerl) {
         updating.lock();
         try {
             arrivals.forEach(arrival -> take(arrival, kerl));
@@ -375,7 +377,9 @@ public class KerlSpace {
 
     /**
      * Take rotations together with the interactions that they follow, up to the first that cannot be taken. Later ones
-     * follow it, and what one member sends must not be checked over and over
+     * follow it, and what one member sends must not be checked over and over. That of a delegate need not be followed by
+     * them: the other member may have kept one that another has replaced. No more of them are checked than the delegator
+     * has sealed
      *
      * @param arrivals what has come of one identifier, in order
      */
@@ -389,13 +393,16 @@ public class KerlSpace {
             }
             try {
                 var chain = chain(rotation, byDigest, kerl);
-                if (chain.size() > 1) {
+                if (chain.size() > 1 || !chain.isEmpty() && rotation instanceof DelegatedRotationEvent) {
                     kerl.append(chain, Collections.emptyList());
                 }
             } catch (RuntimeException e) {
                 log.warn("Discarding: {} on: {}", rotation.getCoordinates(), member, e);
             }
             if (!holds(rotation, kerl)) {
+                if (rotation instanceof DelegatedRotationEvent) {
+                    continue;
+                }
                 return;
             }
             // what is attached to them, and what follows
@@ -405,16 +412,18 @@ public class KerlSpace {
 
     /**
      * @return the rotation and the interactions before it, from the last establishment event of the log on, or empty if
-     * one of them is not there
+     * one of them is not there. For a delegate from the last one that both have, with the rotations in between, as they
+     * can take the place of others
      */
     private List<KeyEvent> chain(KeyEvent rotation, Map<Digest, KeyEvent> byDigest, KERL.AppendKERL kerl) {
         var current = kerl.getKeyState(rotation.getIdentifier());
         if (current == null) {
             return Collections.emptyList();
         }
+        var delegated = rotation instanceof DelegatedRotationEvent;
         var chain = new LinkedList<KeyEvent>();
         chain.add(rotation);
-        while (!chain.getFirst().getPrevious().equals(current.getLastEstablishmentEvent())) {
+        while (delegated || !chain.getFirst().getPrevious().equals(current.getLastEstablishmentEvent())) {
             var digest = chain.getFirst().getPriorEventDigest();
             var previous = byDigest.get(digest);
             if (previous == null) {
@@ -424,11 +433,10 @@ public class KerlSpace {
             if (previous == null || !previous.hash(algorithm).equals(digest)) {
                 return Collections.emptyList();
             }
-            if (rotation instanceof DelegatedRotationEvent && previous instanceof EstablishmentEvent && holds(previous,
-                                                                                                              kerl)) {
-                return chain; // which may take the place of another rotation
+            if (delegated && previous instanceof EstablishmentEvent && holds(previous, kerl)) {
+                return chain;
             }
-            if (!(previous instanceof InteractionEvent)) {
+            if (!(previous instanceof InteractionEvent || delegated && previous instanceof DelegatedRotationEvent)) {
                 return Collections.emptyList();
             }
             chain.addFirst(previous);
@@ -636,5 +644,17 @@ public class KerlSpace {
 
     /** An item and its event */
     private record Arrival(KeyEventWithAttachmentAndValidations_ item, KeyEvent event) {
+    }
+
+    /** Runs what appends events to a log */
+    interface Appending {
+        Appending AT_ONCE = new Appending() {
+            @Override
+            public <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append) {
+                return append.get();
+            }
+        };
+
+        <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append);
     }
 }

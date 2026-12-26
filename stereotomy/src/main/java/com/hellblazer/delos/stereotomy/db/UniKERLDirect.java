@@ -91,8 +91,9 @@ public class UniKERLDirect extends UniKERL {
               .sorted()
               .forEach(prefix -> lock(context, prefix, digestAlgorithm));
         while (states.size() < events.size()) {
-            var run = KeyEventProcessor.run(events.subList(states.size(), events.size()));
-            var recovered = processor.recovery(run);
+            var left = events.subList(states.size(), events.size());
+            var run = KeyEventProcessor.run(left);
+            var recovered = processor.recovery(run, left.subList(run.size(), left.size()));
             if (recovered.isEmpty()) {
                 run.forEach(event -> states.add(append(context, event)));
             }

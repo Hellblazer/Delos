@@ -566,7 +566,7 @@ public class KnownKeys implements Verifiers {
         if (Long.compareUnsigned(named.sequenceNumber(), current.get().sequenceNumber()) > 0) {
             return Standing.LATER;
         }
-        // establishment events are never superseded, so another one at that place is never taken here
+        // another one takes that place only for a delegated identifier, by the word of its delegator
         return named.equals(current.get()) ? Standing.CURRENT : Standing.REPLACED;
     }
 
@@ -621,7 +621,10 @@ public class KnownKeys implements Verifiers {
         return event.getSequenceNumber().longValue() == 0 ? null : kerl.getKeyEvent(event.getPrevious());
     }
 
-    /** The log of an identifier that is not kept yet. Every event in it is valid and follows the one before */
+    /**
+     * The log of an identifier that is not kept yet. Every event in it is valid and follows the one before. It has no
+     * events of a delegator, so it takes none of a delegate
+     */
     private class Stranger {
         private final Identifier    identifier;
         private final MemKERL       kerl = new MemKERL(KnownKeys.this.kerl.getDigestAlgorithm());

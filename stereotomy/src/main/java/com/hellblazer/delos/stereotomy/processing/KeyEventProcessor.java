@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 /**
  * @author hal.hildebrand
@@ -122,8 +123,9 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
             log.info("Rotation: {} supersedes the interactions up to: {}", coordinates, current.getCoordinates());
             return Optional.empty();
         }
-        if (event instanceof DelegatedRotationEvent rotation && previous.getDigest().equals(event.getPriorEventDigest())
-        && givesWay(current, previous, rotation)) {
+        if (event instanceof DelegatedRotationEvent rotation && previous.getCoordinates().equals(event.getPrevious())
+        && previous.getDigest().equals(event.getPriorEventDigest()) && givesWay(current, previous, rotation,
+                                                                                Optional::empty)) {
             log.info("Rotation: {} supersedes the log up to: {}", coordinates, current.getCoordinates());
             return Optional.empty();
         }
@@ -134,12 +136,18 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
     /**
      * Whether what the log has after an event gives way to a rotation of a delegated identifier. A rotation without a seal
      * is no event of the delegate. It can have had one: a rotation of the delegator takes out the interactions of whoever
-     * had its key, and the seals in them. So the log goes back to before the first such rotation, however many follow. Of
-     * two rotations that are both sealed the one that was sealed later counts, and only the last one can be replaced.
+     * had its key, and the seals in them. So the log goes back to before the first such rotation, however many follow.
+     * <p>
+     * Of two rotations that are both sealed the one that was sealed later counts, unless the other one had been followed
+     * by then: a rotation that the delegator has seen followed cannot be replaced, or else whoever has an old key could
+     * do so. That is the rule of KERI, but by the order of the seals. KERI goes by what a log has when the later one
+     * arrives, and logs that are told in different orders would stay different.
      *
      * @param previous the state that the rotation, or the interactions that come with it, go on from
+     * @param follower where the rotation that follows the new one is sealed, if there is one
      */
-    private boolean givesWay(KeyState current, KeyState previous, DelegatedRotationEvent rotation) {
+    private boolean givesWay(KeyState current, KeyState previous, DelegatedRotationEvent rotation,
+                             Supplier<Optional<Delegations.Place>> follower) {
         var stored = kerl.getKeyState(previous.getIdentifier(), previous.getSequenceNumber());
         if (stored == null || !stored.getDigest().equals(previous.getDigest())) {
             return false; // superseded itself
@@ -168,8 +176,12 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         if (first.isEmpty()) {
             return true;
         }
-        var last = later.isEmpty() || delegations.seal(kerl, delegator, later.getFirst()).isEmpty();
-        return last && sealed.compareTo(first.get()) > 0;
+        if (sealed.compareTo(first.get()) > 0) {
+            var next = later.isEmpty() ? Optional.<Delegations.Place>empty()
+                                       : delegations.seal(kerl, delegator, later.getFirst());
+            return next.isEmpty() || next.get().compareTo(sealed) > 0;
+        }
+        return follower.get().filter(place -> place.compareTo(first.get()) < 0).isPresent();
     }
 
     /**
@@ -195,14 +207,16 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
      * follows the other. Only the controller has the pre-committed next key, so the interactions that its rotation follows
      * are those that count, whoever signed them. So they are taken together, or not at all.
      *
-     * @param run events that {@link #run} has put together
+     * @param run  events that {@link #run} has put together
+     * @param rest what comes after them. The next rotation can decide which of two rotations of a delegate counts
      * @return those events, each verified, with the state after it. Empty if they are to be appended one by one, as they do
      * not go on from an event since the last establishment event of this log or do not conflict with it, or no rotation
      * follows them
      * @throws InvalidKeyEventException if one of the events is not valid
      */
-    public List<Recovered> recovery(List<KeyEvent> run) throws InvalidKeyEventException {
-        if (run.size() < 2 || !(run.getLast() instanceof RotationEvent rotation)) {
+    public List<Recovered> recovery(List<KeyEvent> run, List<KeyEvent> rest) throws InvalidKeyEventException {
+        if (!(run.getLast() instanceof RotationEvent rotation)
+        || run.size() < 2 && !(rotation instanceof DelegatedRotationEvent)) {
             return Collections.emptyList();
         }
         var first = run.getFirst();
@@ -210,12 +224,10 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         var interactions = run.subList(0, run.size() - 1);
         // they may go on from interactions that this log has
         var state = kerl.getKeyState(first.getPrevious());
-        var replaces = current != null && state != null && !(first instanceof RotationEvent)
-                       && rotation instanceof DelegatedRotationEvent delegated && !state.getLastEstablishmentEvent()
-                                                                                       .equals(
-                                                                                       current.getLastEstablishmentEvent())
-                       && !isCurrent(rotation)
-                       && state.getDigest().equals(first.getPriorEventDigest()) && givesWay(current, state, delegated);
+        var replaces = current != null && state != null && rotation instanceof DelegatedRotationEvent delegated
+                       && !state.getLastEstablishmentEvent().equals(current.getLastEstablishmentEvent())
+                       && !isCurrent(rotation) && state.getDigest().equals(first.getPriorEventDigest())
+                       && givesWay(current, state, delegated, () -> follower(state, run, rest));
         if (!replaces && interactions.stream().noneMatch(interaction -> {
             var stored = kerl.getKeyEvent(interaction.getCoordinates());
             return stored != null && !same(stored, interaction);
@@ -226,8 +238,31 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
                                                       .equals(current.getLastEstablishmentEvent())) {
             return Collections.emptyList();
         }
-        var recovered = new ArrayList<Recovered>();
-        for (var event : run) {
+        var recovered = verified(state, run);
+        log.info("Rotation: {} supersedes the interactions up to: {}, and brings: {} of its own",
+                 rotation.getCoordinates(), current.getCoordinates(), interactions.size());
+        return recovered;
+    }
+
+    /** @return where the rotation that follows the one at the end of the run is sealed, if it comes with it and is valid */
+    private Optional<Delegations.Place> follower(KeyState state, List<KeyEvent> run, List<KeyEvent> rest) {
+        var next = rest.isEmpty() ? Collections.<KeyEvent>emptyList() : run(rest);
+        if (next.isEmpty() || !(next.getLast() instanceof DelegatedRotationEvent follower)) {
+            return Optional.empty();
+        }
+        try {
+            verified(verified(state, run).getLast().state(), next);
+        } catch (KeyEventProcessingException e) {
+            log.debug("Not followed by: {}", follower.getCoordinates(), e);
+            return Optional.empty();
+        }
+        return state.getDelegatingIdentifier().flatMap(delegator -> delegations.seal(kerl, delegator, follower));
+    }
+
+    /** @return the events, each with the state after it, if each is valid and follows the one before */
+    private List<Recovered> verified(KeyState state, List<KeyEvent> events) {
+        var verified = new ArrayList<Recovered>();
+        for (var event : events) {
             // The signature does not cover the coordinates of the previous event, and the log is read by following them
             if (!state.getDigest().equals(event.getPriorEventDigest())
             || !state.getCoordinates().equals(event.getPrevious())) {
@@ -235,11 +270,9 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
                 "Event %s does not follow: %s".formatted(event.getCoordinates(), state.getCoordinates()));
             }
             state = process(state, event);
-            recovered.add(new Recovered(event, state));
+            verified.add(new Recovered(event, state));
         }
-        log.info("Rotation: {} supersedes the interactions up to: {}, and brings: {} of its own",
-                 rotation.getCoordinates(), current.getCoordinates(), interactions.size());
-        return recovered;
+        return verified;
     }
 
     /** Whether the event is in the log and nothing has taken its place. A log can keep what was superseded */

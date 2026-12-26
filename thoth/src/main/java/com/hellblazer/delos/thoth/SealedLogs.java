@@ -26,15 +26,17 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 /**
  * What counts of the logs of delegated identifiers. The log of a delegator has replicas of its own, so a replica of the
- * delegate has to ask them for the seals. It does so before it opens its own log for the append: {@link #prepare}. The
- * append then goes by what was read, and an event without a seal comes again.
+ * delegate has to ask them for the seals. It does so before it opens its own log for the append: {@link #with}. An event
+ * without a seal comes again.
  * <p>
  * A seal can go, when a rotation of the delegator takes out the interactions of whoever had its key. So whoever reads
  * the log of a delegate looks for the seals once more: {@link #counted}.
@@ -46,19 +48,13 @@ final class SealedLogs implements Delegations {
     static final int MAX_DELEGATORS = 16;
     /** A delegator can be delegated itself. Longer chains than this are not followed, and their events do not count */
     static final int MAX_DEPTH      = 4;
-    /** The delegators whose seals are kept from {@link #prepare} to the append, at most */
-    static final int MAX_KEPT       = 256;
 
     private static final Logger log = LoggerFactory.getLogger(SealedLogs.class);
 
     private final Executor                             executor;
     private final Logs                                 logs;
-    private final Map<Identifier, Map<Sealed, Place>> kept = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<Identifier, Map<Sealed, Place>> eldest) {
-            return size() > MAX_KEPT;
-        }
-    };
+    /** The seals that were read for the append that this thread makes, by their delegator */
+    private final ScopedValue<Map<Identifier, Map<Sealed, Place>>> read = ScopedValue.newInstance();
 
     /** @param executor - for the questions about several delegators, which wait for the answers */
     SealedLogs(Logs logs, Executor executor) {
@@ -67,14 +63,19 @@ final class SealedLogs implements Delegations {
     }
 
     /**
-     * Read the seals that these events need before they can be appended. This asks other members, so no lock and no
-     * connection is to be held.
+     * Read the seals that these events need, and then append them. The append goes by what was read for it, from its
+     * beginning to its end. Reading asks other members, so no lock and no connection is to be held.
      *
-     * @param kerl - the log that they are to be appended to
+     * @param kerl   - the log that they are to be appended to
+     * @param append - it has to look for the seals on the thread that it is called on
      */
-    void prepare(Collection<KeyEvent> events, KERL kerl, Duration limit) {
+    <T> T with(Collection<KeyEvent> events, KERL kerl, Duration limit, Supplier<T> append) {
+        return ScopedValue.where(read, read(events, kerl, limit)).call(append::get);
+    }
+
+    private Map<Identifier, Map<Sealed, Place>> read(Collection<KeyEvent> events, KERL kerl, Duration limit) {
         var inceptions = new HashMap<Identifier, Identifier>();
-        var delegators = new LinkedHashSet<Identifier>();
+        var delegators = new HashSet<Identifier>();
         for (var event : events) {
             if (event instanceof DelegatedInceptionEvent inception) {
                 inceptions.put(event.getIdentifier(), inception.getDelegatingPrefix());
@@ -87,13 +88,18 @@ final class SealedLogs implements Delegations {
             }
         }
         if (delegators.isEmpty()) {
-            return;
+            return Map.of();
         }
+        // Others each time, or else whoever fills the first places with false delegates keeps the rest out
+        var asked = new ArrayList<>(delegators);
+        Collections.shuffle(asked);
         var deadline = Instant.now().plus(limit);
-        var reads = delegators.stream()
-                              .limit(MAX_DELEGATORS)
-                              .map(d -> CompletableFuture.runAsync(() -> keep(d, deadline), executor))
-                              .toArray(CompletableFuture[]::new);
+        var seals = new ConcurrentHashMap<Identifier, Map<Sealed, Place>>();
+        var reads = asked.stream()
+                         .limit(MAX_DELEGATORS)
+                         .map(d -> CompletableFuture.runAsync(
+                         () -> seals(d, deadline, 1).ifPresent(found -> seals.put(d, found)), executor))
+                         .toArray(CompletableFuture[]::new);
         try {
             CompletableFuture.allOf(reads).get(limit.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
@@ -101,26 +107,12 @@ final class SealedLogs implements Delegations {
         } catch (ExecutionException | TimeoutException e) {
             log.debug("Not all seals were read: {}", e.toString());
         }
-    }
-
-    private void keep(Identifier delegator, Instant deadline) {
-        var seals = Optional.<Map<Sealed, Place>>empty();
-        try {
-            seals = seals(delegator, deadline, 1);
-        } finally {
-            synchronized (kept) {
-                // Not the ones that were read before: they can be gone
-                kept.remove(delegator);
-                seals.ifPresent(s -> kept.put(delegator, s));
-            }
-        }
+        return Map.copyOf(seals); // not those that come later
     }
 
     @Override
     public Optional<Place> seal(KERL kerl, Identifier delegator, KeyEvent event) {
-        synchronized (kept) {
-            return Optional.ofNullable(kept.getOrDefault(delegator, Map.of()).get(sealed(event, kerl)));
-        }
+        return Optional.ofNullable(read.orElse(Map.of()).getOrDefault(delegator, Map.of()).get(sealed(event, kerl)));
     }
 
     /**
@@ -138,7 +130,10 @@ final class SealedLogs implements Delegations {
         if (depth == MAX_DEPTH) {
             return Optional.of(all.first(0));
         }
-        var delegator = ((DelegatedInceptionEvent) all.keyEvents().getFirst()).getDelegatingPrefix();
+        if (!(all.keyEvents().getFirst() instanceof DelegatedInceptionEvent inception)) {
+            return Optional.of(all.first(0));
+        }
+        var delegator = inception.getDelegatingPrefix();
         return seals(delegator, deadline, depth + 1).map(seals -> {
             for (int i = 0; i < all.keyEvents().size(); i++) {
                 var event = all.keyEvents().get(i);

@@ -90,6 +90,8 @@ import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactor
 public class KerlDHT implements ProtoKERLService, AutoCloseable {
     /** What a replica answers that refuses an event, as opposed to one that is unable to take it now */
     private static final Status   REFUSED      = Status.FAILED_PRECONDITION;
+    /** The replica has not found the seal of the delegator. It takes the event once it has */
+    private static final Status   NOT_SEALED   = Status.ABORTED;
     /** How long a write that a majority has taken waits for the answers of the other replicas */
     private static final Duration LAST_ANSWERS = Duration.ofMillis(250);
 
@@ -162,7 +164,12 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         this.seals = new SealedLogs(this::readLog, validationExecutor);
         kerlPool = new UniKERLDirectPooled(connectionPool, digestAlgorithm, seals);
         this.kerlSpace = new KerlSpace(connectionPool, member.getId(), digestAlgorithm,
-                                       (events, kerl) -> seals.prepare(events, kerl, sealTime));
+                                       new KerlSpace.Appending() {
+                                           @Override
+                                           public <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append) {
+                                               return seals.with(events, kerl, sealTime, append);
+                                           }
+                                       });
 
         initializeSchema();
         var kerlAdapter = new KERLAdapter(this, digestAlgorithm);
@@ -1153,8 +1160,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             log.info("Event refused: {} on: {}", e.getMessage(), member.getId());
             throw REFUSED.withDescription(e.getMessage()).asRuntimeException();
         } catch (MissingSealException e) {
-            // Neither a refusal nor an answer: it is taken once the seal is there
-            throw Status.UNAVAILABLE.withDescription(e.getMessage()).asRuntimeException();
+            log.info("Not taken yet: {} on: {}", e.getMessage(), member.getId());
+            throw NOT_SEALED.withDescription(e.getMessage()).asRuntimeException();
         } catch (Exception e) {
             log.error("Error completing on: {}", member.getId(), e);
             throw new DhtResourceException("Completion operation failed", e);
@@ -1222,16 +1229,17 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         state.getDelegatingIdentifier());
     }
 
-    /** Read the seals that the events need, before the log is opened for them */
-    private void prepare(Stream<KeyEvent> events) {
+    /** Append after the seals that the events need have been read, see {@link SealedLogs#with} */
+    private List<KeyState_> appendSealed(Stream<KeyEvent> events,
+                                          Function<ProtoKERLAdapter, List<KeyState_>> append) {
         List<KeyEvent> read;
         try {
             read = events.toList();
         } catch (RuntimeException e) {
             log.debug("Unreadable event on: {}", member.getId(), e); // the append says so
-            return;
+            read = List.of();
         }
-        seals.prepare(read, kerl, sealTime);
+        return seals.with(read, kerl, sealTime, () -> complete(append));
     }
 
     /**
@@ -1376,16 +1384,23 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private Function<DhtService, KeyStates> unlessRefused(CompletableFuture<KeyStates> result,
                                                           Function<DhtService, KeyStates> append) {
         var refusals = new AtomicInteger();
+        var notTaken = new AtomicInteger();
         return link -> {
             try {
                 return append.apply(link);
             } catch (StatusRuntimeException e) {
-                if (e.getStatus().getCode() != REFUSED.getCode()) {
+                var refused = e.getStatus().getCode() == REFUSED.getCode();
+                if (!refused && e.getStatus().getCode() != NOT_SEALED.getCode()) {
                     throw e;
                 }
-                if (refusals.incrementAndGet() >= context.quorum()) {
+                // The replica has answered, so this is no failure of it
+                if (refused && refusals.incrementAndGet() >= context.quorum()) {
                     result.completeExceptionally(new InvalidKeyEventException(
                     "Refused by a majority: %s".formatted(e.getStatus().getDescription())));
+                }
+                if (notTaken.incrementAndGet() >= context.quorum()) {
+                    result.completeExceptionally(
+                    new DhtResourceException("Not taken by a majority: %s".formatted(e.getStatus().getDescription())));
                 }
                 return KeyStates.getDefaultInstance();
             }
@@ -1633,22 +1648,19 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         @Override
         public List<KeyState_> append(KERL_ kerl_) {
             log.debug("appending kerl on: {}", member.getId());
-            prepare(kerl_.getEventsList().stream().map(e -> ProtobufEventFactory.from(e).event()));
-            return complete(k -> k.append(kerl_));
+            return appendSealed(kerl_.getEventsList().stream().map(e -> ProtobufEventFactory.from(e).event()), k -> k.append(kerl_));
         }
 
         @Override
         public List<KeyState_> append(List<KeyEvent_> events) {
             log.debug("appending events on: {}", member.getId());
-            prepare(events.stream().map(ProtobufEventFactory::from));
-            return complete(k -> k.append(events));
+            return appendSealed(events.stream().map(ProtobufEventFactory::from), k -> k.append(events));
         }
 
         @Override
         public List<KeyState_> append(List<KeyEvent_> events, List<AttachmentEvent> attachments) {
             log.debug("appending events and attachments on: {}", member.getId());
-            prepare(events.stream().map(ProtobufEventFactory::from));
-            return complete(k -> k.append(events, attachments));
+            return appendSealed(events.stream().map(ProtobufEventFactory::from), k -> k.append(events, attachments));
         }
 
         @Override

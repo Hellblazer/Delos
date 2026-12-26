@@ -114,10 +114,10 @@ final class ShownKeys {
                 } else if (known != null) {
                     last = known.equals(EstablishmentSeal.of(event, algorithm)) ? event : null;
                 } else {
-                    if (!(event instanceof InceptionEvent)) {
+                    if (!(event instanceof InceptionEvent) || event instanceof DelegatedInceptionEvent) {
                         return Optional.empty();
                     }
-                    new KeyEventProcessor(new MemKERL(algorithm), Delegations.NOT_CHECKED).process(event);
+                    new KeyEventProcessor(new MemKERL(algorithm)).process(event);
                     last = event;
                 }
             }
@@ -152,9 +152,9 @@ final class ShownKeys {
     }
 
     private static boolean follows(EstablishmentEvent event, EstablishmentEvent last) {
-        var delegated = last instanceof DelegatedInceptionEvent || last instanceof DelegatedRotationEvent;
         var signature = event.getAuthentication();
-        return event instanceof RotationEvent && delegated == event instanceof DelegatedRotationEvent
+        // Only the log of its delegator shows whether a delegate has made the event, and no certificate has that
+        return event instanceof RotationEvent && !(event instanceof DelegatedRotationEvent)
         && event.getSequenceNumber().compareTo(last.getSequenceNumber()) > 0 && last.getNextKeysDigest().isPresent()
         && KeyConfigurationDigester.matches(event.getSigningThreshold(), event.getKeys(), last.getNextKeysDigest().get())
         && signature.signatureCount() <= event.getKeys().size()
