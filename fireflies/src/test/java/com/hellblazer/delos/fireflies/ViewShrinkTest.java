@@ -55,6 +55,20 @@ public class ViewShrinkTest {
 
     @Test
     public void aViewSmallerThanItsRingsAdmitsMembers() throws Exception {
+        aViewSmallerThanItsRingsAdmitsMembers(3);
+    }
+
+    @Test
+    public void aViewSmallerThanItsRingsAdmitsMembersWithABiasOfFour() throws Exception {
+        aViewSmallerThanItsRingsAdmitsMembers(4);
+    }
+
+    @Test
+    public void aViewSmallerThanItsRingsAdmitsMembersWithABiasOfFive() throws Exception {
+        aViewSmallerThanItsRingsAdmitsMembers(5);
+    }
+
+    private void aViewSmallerThanItsRingsAdmitsMembers(int bias) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 9, 9, 9 });
         var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
@@ -62,7 +76,7 @@ public class ViewShrinkTest {
         executor = Executors.newVirtualThreadPerTaskExecutor();
         var prefix = UUID.randomUUID().toString();
         var gatewayPrefix = UUID.randomUUID().toString();
-        var rings = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(0.1).setCardinality(4).build()
+        var rings = DynamicContext.<Participant>newBuilder().setBias(bias).setpByz(0.1).setCardinality(4).build()
                                   .getRingCount();
         var members = new ArrayList<ControlledIdentifierMember>();
         var stops = new ArrayList<Runnable>();
@@ -74,7 +88,7 @@ public class ViewShrinkTest {
             comms.start();
             gateway.start();
             DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
-                                                                .setBias(3)
+                                                                .setBias(bias)
                                                                 .setpByz(0.1)
                                                                 .setCardinality(4)
                                                                 .build();
