@@ -11,6 +11,7 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.cryptography.cert.CertExtension;
+import com.hellblazer.delos.stereotomy.event.DelegatedEstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.DelegatedInceptionEvent;
 import com.hellblazer.delos.stereotomy.event.DelegatedRotationEvent;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
@@ -21,6 +22,7 @@ import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.KeyConfigurationDigester;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1OctetString;
@@ -113,7 +115,7 @@ final class ShownKeys {
                 } else if (known != null) {
                     last = known.equals(EstablishmentSeal.of(event, algorithm)) ? event : null;
                 } else {
-                    if (!(event instanceof InceptionEvent)) {
+                    if (!(event instanceof InceptionEvent) || event instanceof DelegatedInceptionEvent) {
                         return Optional.empty();
                     }
                     new KeyEventProcessor(new MemKERL(algorithm)).process(event);
@@ -151,9 +153,11 @@ final class ShownKeys {
     }
 
     private static boolean follows(EstablishmentEvent event, EstablishmentEvent last) {
-        var delegated = last instanceof DelegatedInceptionEvent || last instanceof DelegatedRotationEvent;
         var signature = event.getAuthentication();
-        return event instanceof RotationEvent && delegated == event instanceof DelegatedRotationEvent
+        // Only the log of its delegator shows whether a delegate has made the event, and no certificate has that. A log
+        // refuses a rotation of a delegate that is not marked as one, so the event before tells too
+        return event instanceof RotationEvent && !(event instanceof DelegatedRotationEvent)
+        && !(last instanceof DelegatedEstablishmentEvent)
         && event.getSequenceNumber().compareTo(last.getSequenceNumber()) > 0 && last.getNextKeysDigest().isPresent()
         && KeyConfigurationDigester.matches(event.getSigningThreshold(), event.getKeys(), last.getNextKeysDigest().get())
         && signature.signatureCount() <= event.getKeys().size()

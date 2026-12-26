@@ -18,6 +18,7 @@ import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
 import com.hellblazer.delos.stereotomy.processing.ReceivedSignatures;
 import org.joou.ULong;
@@ -44,8 +45,7 @@ public class MemKERL implements KERL.AppendKERL {
     private final Map<String, String>                                       keyStateByIdentifier     = new ConcurrentHashMap<>();
     private final Map<String, Digest>                                       locationToHash           = new ConcurrentHashMap<>();
     private final Map<String, String>                                       sequenceNumberToLocation = new ConcurrentHashMap<>();
-    private final KeyEventProcessor                                         processor                = new KeyEventProcessor(
-    this);
+    private final KeyEventProcessor                                         processor;
     // Order by <receiptOrdering>
     private final Map<String, Attachment>                                   receipts                 = new ConcurrentHashMap<>();
     // Order by <coordinateOrdering>
@@ -53,8 +53,14 @@ public class MemKERL implements KERL.AppendKERL {
     // Per-identifier locks to serialize append operations
     private final Map<String, ReentrantLock>                                identifierLocks          = new ConcurrentHashMap<>();
 
+    /** A log that takes the events of a delegate once it has the seals of the delegator */
     public MemKERL(DigestAlgorithm digestAlgorithm) {
+        this(digestAlgorithm, Delegations.SAME_LOG);
+    }
+
+    public MemKERL(DigestAlgorithm digestAlgorithm, Delegations delegations) {
         this.digestAlgorithm = digestAlgorithm;
+        this.processor = new KeyEventProcessor(this, delegations);
     }
 
     /**
@@ -133,18 +139,17 @@ public class MemKERL implements KERL.AppendKERL {
     public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
         var states = new ArrayList<KeyState>();
         while (states.size() < events.size()) {
-            var run = KeyEventProcessor.run(events.subList(states.size(), events.size()));
+            var left = events.subList(states.size(), events.size());
+            var run = KeyEventProcessor.run(left);
             var lock = lockFor(run.getFirst().getIdentifier());
             lock.lock();
             try {
-                var recovered = processor.recovery(run);
+                var recovered = processor.recovery(run, left.subList(run.size(), left.size()));
                 if (recovered.isEmpty()) {
                     run.forEach(event -> states.add(append(event)));
                 }
                 for (var r : recovered) {
-                    if (!r.state().getDigest().equals(locationToHash.get(coordinateOrdering(r.event().getCoordinates())))) {
-                        append(r.event(), r.state());
-                    }
+                    append(r.event(), r.state()); // also one that is stored, as it may have been superseded
                     states.add(r.state());
                 }
             } finally {
@@ -224,7 +229,9 @@ public class MemKERL implements KERL.AppendKERL {
     private void append(KeyEvent event, KeyState newState) {
         // Lock is already held by public append(KeyEvent) caller
         String coordinates = coordinateOrdering(event.getCoordinates());
-        if (events.put(coordinates, event) != null) {
+        events.put(coordinates, event);
+        var before = locationToHash.get(coordinates);
+        if (before != null && !before.equals(newState.getDigest())) {
             // A superseded event with the same ordering; its attachments and validations do not speak for this one
             receipts.remove(coordinates);
             validations.remove(event.getCoordinates());

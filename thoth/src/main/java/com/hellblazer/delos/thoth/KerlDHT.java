@@ -26,7 +26,9 @@ import com.hellblazer.delos.membership.byzantine.ByzantineIntelligenceCoordinato
 import com.hellblazer.delos.membership.byzantine.ByzantineStateProvider;
 import com.hellblazer.delos.membership.byzantine.IntelligenceConfig;
 import com.hellblazer.delos.ring.SliceIterator;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.MissingSealException;
 import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
 import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import com.hellblazer.delos.utils.Utils;
@@ -73,6 +75,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
 
@@ -88,6 +91,8 @@ import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactor
 public class KerlDHT implements ProtoKERLService, AutoCloseable {
     /** What a replica answers that refuses an event, as opposed to one that is unable to take it now */
     private static final Status   REFUSED      = Status.FAILED_PRECONDITION;
+    /** The replica has not found the seal of the delegator. It takes the event once it has */
+    private static final Status   NOT_SEALED   = Status.ABORTED;
     /** How long a write that a majority has taken waits for the answers of the other replicas */
     private static final Duration LAST_ANSWERS = Duration.ofMillis(250);
 
@@ -108,6 +113,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private final CachingKERL                                                 kerl;
     private final UniKERLDirectPooled                                         kerlPool;
     private final KerlSpace                                                   kerlSpace;
+    private final SealedLogs                                                  seals;
+    private final Duration                                                    sealTime;
     private final SigningMember                                               member;
     private final CommonCommunications<ReconciliationService, Reconciliation> reconcileComms;
     private final ScheduledExecutorService                                    scheduler;
@@ -153,8 +160,22 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             .factory());
         this.validationExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.connectionPool = connectionPool;
-        kerlPool = new UniKERLDirectPooled(connectionPool, digestAlgorithm);
-        this.kerlSpace = new KerlSpace(connectionPool, member.getId(), digestAlgorithm);
+        // An append waits for less than the one that asks for it does
+        this.sealTime = operationTimeout.dividedBy(3);
+        this.seals = new SealedLogs(this::readLog, validationExecutor);
+        kerlPool = new UniKERLDirectPooled(connectionPool, digestAlgorithm, seals);
+        this.kerlSpace = new KerlSpace(connectionPool, member.getId(), digestAlgorithm,
+                                       new KerlSpace.Appending() {
+                                           @Override
+                                           public <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append) {
+                                               return seals.with(events, kerl, sealTime, append);
+                                           }
+
+                                           @Override
+                                           public Delegations delegations() {
+                                               return seals;
+                                           }
+                                       });
 
         initializeSchema();
         var kerlAdapter = new KERLAdapter(this, digestAlgorithm);
@@ -178,6 +199,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             try (var k = kerlPool.create()) {
                 return f.apply(wrap.apply(this, k));
             } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
+                throw e;
+            } catch (MissingSealException e) {
+                log.info("Not taken yet: {} on: {}", e.getMessage(), member.getId());
                 throw e;
             } catch (Exception e) {
                 log.error("KERL operation failed on: {}", member.getId(), e);
@@ -644,8 +668,26 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
     }
 
+    /** @return the log, without what follows an event that the delegator has not sealed */
     @Override
     public KERL_ getKERL(Ident identifier) {
+        var log = getStored(identifier);
+        if (log == null || log.getEventsList().stream().noneMatch(KerlDHT::isDelegated)) {
+            return log;
+        }
+        var counted = KeyLogs.read(Identifier.from(identifier), log, digestAlgorithm())
+                             .flatMap(l -> seals.counted(l, Instant.now().plus(sealTime)))
+                             .orElseThrow(() -> notTold(Identifier.from(identifier)));
+        return KERL_.newBuilder().addAllEvents(log.getEventsList().subList(0, counted.events().size())).build();
+    }
+
+    private static boolean isDelegated(KeyEventWithAttachments event) {
+        // By the signed statement. Nothing covers the field of the event that names the delegator too
+        return KeyEvent.DELEGATED_INCEPTION_TYPE.equals(event.getInception().getSpecification().getHeader().getIlk());
+    }
+
+    /** @return the log as the replicas have it, whether its seals are there or not */
+    private KERL_ getStored(Ident identifier) {
         if (identifier == null) {
             throw new IllegalArgumentException("getKERL requires non-null identifier");
         }
@@ -783,8 +825,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                                       futureSailor, digest, isTimedOut,
                                                                                       destination, operation, requestId),
                          () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-            return awaitQuorumRead(result, gathered, startNanos, "getKeyStateCoords", operation,
-                                   "Get key state failed");
+            return counted(awaitQuorumRead(result, gathered, startNanos, "getKeyStateCoords", operation,
+                                           "Get key state failed"));
         } finally {
             // Clean up request context after operation completes
             validationPipeline.removeRequestContext(requestId);
@@ -822,8 +864,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, gathered, startNanos, "getKeyStateSeq", operation,
-                               "Get key state by sequence failed");
+        return counted(awaitQuorumRead(result, gathered, startNanos, "getKeyStateSeq", operation,
+                                       "Get key state by sequence failed"));
     }
 
     @Override
@@ -854,15 +896,17 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
         try {
-            return awaitQuorumRead(result, gathered, startNanos, "getKeyState", operation,
-                                   "Get key state by identifier failed");
+            var state = awaitQuorumRead(result, gathered, startNanos, "getKeyState", operation,
+                                        "Get key state by identifier failed");
+            return isDelegated(state) ? current(countedLog(identifier)) : state;
         } catch (DhtQuorumException e) {
             // With a bias below 3 one faulty replica and one that lags are a majority
             if (gathered.size() < context.quorum() || context.getBias() < 3) {
                 throw e;
             }
             // enough have answered, but not the same
-            return readLogs(identifier, digest, timedOut).orElseThrow(() -> e).toKeyState_();
+            var told = readLogs(identifier, digest, timedOut).orElseThrow(() -> e);
+            return told.state().isDelegated() ? current(countedLog(identifier)) : told.state().toKeyState_();
         }
     }
 
@@ -899,8 +943,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, gathered, startNanos, "getKeyStateSeqNum", operation,
-                               "Get key state by sequence number failed");
+        return counted(awaitQuorumRead(result, gathered, startNanos, "getKeyStateSeqNum", operation,
+                                       "Get key state by sequence number failed"));
     }
 
     @Override
@@ -930,8 +974,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, gathered, startNanos, "getKeyStateWithAttachments", operation,
-                               "Get key state with attachments failed");
+        var state = awaitQuorumRead(result, gathered, startNanos, "getKeyStateWithAttachments", operation,
+                                    "Get key state with attachments failed");
+        return counts(state.getState()) ? state : KeyStateWithAttachments_.getDefaultInstance();
     }
 
     @Override
@@ -961,8 +1006,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, gathered, startNanos, "getKeyStateWithEndorsementsAndValidations", operation,
-                               "Get key state with endorsements and validations failed");
+        var state = awaitQuorumRead(result, gathered, startNanos, "getKeyStateWithEndorsementsAndValidations",
+                                    operation, "Get key state with endorsements and validations failed");
+        return counts(state.getState()) ? state : KeyStateWithEndorsementsAndValidations_.getDefaultInstance();
     }
 
     @Override
@@ -1119,6 +1165,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
             log.info("Event refused: {} on: {}", e.getMessage(), member.getId());
             throw REFUSED.withDescription(e.getMessage()).asRuntimeException();
+        } catch (MissingSealException e) {
+            log.info("Not taken yet: {} on: {}", e.getMessage(), member.getId());
+            throw NOT_SEALED.withDescription(e.getMessage()).asRuntimeException();
         } catch (Exception e) {
             log.error("Error completing on: {}", member.getId(), e);
             throw new DhtResourceException("Completion operation failed", e);
@@ -1130,11 +1179,73 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
      *
      * @return the current state, or empty if the answers did not tell it in time
      */
-    private Optional<KeyState> readLogs(Ident identifier, Digest digest, Instant deadline) {
+    private Optional<KeyLogs.Log> readLogs(Ident identifier, Digest digest, Instant deadline) {
         var replicas = context.bftSubset(digest);
         var logs = new KeyLogs(Identifier.from(identifier), context.quorum(), tolerance(replicas.size()),
                                digestAlgorithm());
-        return askForLogs(identifier, digest, replicas, deadline, logs::add);
+        return askForLogs(identifier, digest, replicas, deadline, logs::told);
+    }
+
+    /** @return the log as the replicas have it, whether its seals are there or not, or empty if they did not tell */
+    private Optional<KeyLogs.Log> readLog(Identifier identifier, Instant deadline) {
+        if (!started.get()) {
+            return Optional.empty();
+        }
+        var ident = identifier.toIdent();
+        try {
+            // With a bias below 3 one faulty replica and one that lags are a majority, so they have to answer the same
+            var log = context.getBias() < 3 ? Optional.ofNullable(getStored(ident))
+                                                      .flatMap(l -> KeyLogs.read(identifier, l, digestAlgorithm()))
+                                            : readLogs(ident, digestAlgorithm().digest(ident.toByteString()), deadline);
+            return log.filter(l -> !l.events().isEmpty());
+        } catch (DhtException e) {
+            log.info("Cannot read the log of: {} on: {}", identifier, member.getId(), e);
+            return Optional.empty();
+        }
+    }
+
+    /** @return what counts of the log of a delegated identifier, see {@link SealedLogs} */
+    private KeyLogs.Log countedLog(Ident identifier) {
+        var id = Identifier.from(identifier);
+        var deadline = Instant.now().plus(operationTimeout);
+        return readLog(id, deadline).flatMap(l -> seals.counted(l, deadline)).orElseThrow(() -> notTold(id));
+    }
+
+    private DhtException notTold(Identifier identifier) {
+        return new DhtResourceException("Cannot tell what is sealed of: %s on: %s".formatted(identifier, member.getId()));
+    }
+
+    private static KeyState_ current(KeyLogs.Log log) {
+        return log.state() == null ? KeyState_.getDefaultInstance() : log.state().toKeyState_();
+    }
+
+    /** @return the state, or the default instance if it is one that the delegator has not sealed */
+    private KeyState_ counted(KeyState_ state) {
+        return counts(state) ? state : KeyState_.getDefaultInstance();
+    }
+
+    private boolean counts(KeyState_ state) {
+        return !isDelegated(state) || countedLog(state.getCoordinates().getIdentifier()).events()
+                                                                                       .contains(Digest.from(
+                                                                                       state.getDigest()));
+    }
+
+    private static boolean isDelegated(KeyState_ state) {
+        return state != null && state.hasDelegatingIdentifier() && !Identifier.NONE_IDENT.equals(
+        state.getDelegatingIdentifier());
+    }
+
+    /** Append after the seals that the events need have been read, see {@link SealedLogs#with} */
+    private List<KeyState_> appendSealed(Stream<KeyEvent> events,
+                                          Function<ProtoKERLAdapter, List<KeyState_>> append) {
+        List<KeyEvent> read;
+        try {
+            read = events.toList();
+        } catch (RuntimeException e) {
+            log.debug("Unreadable event on: {}", member.getId(), e); // the append says so
+            read = List.of();
+        }
+        return seals.with(read, kerl, sealTime, () -> complete(append));
     }
 
     /**
@@ -1278,16 +1389,23 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private Function<DhtService, KeyStates> unlessRefused(CompletableFuture<KeyStates> result,
                                                           Function<DhtService, KeyStates> append) {
         var refusals = new AtomicInteger();
+        var notTaken = new AtomicInteger();
         return link -> {
             try {
                 return append.apply(link);
             } catch (StatusRuntimeException e) {
-                if (e.getStatus().getCode() != REFUSED.getCode()) {
+                var refused = e.getStatus().getCode() == REFUSED.getCode();
+                if (!refused && e.getStatus().getCode() != NOT_SEALED.getCode()) {
                     throw e;
                 }
-                if (refusals.incrementAndGet() >= context.quorum()) {
+                // The replica has answered, so this is no failure of it
+                if (refused && refusals.incrementAndGet() >= context.quorum()) {
                     result.completeExceptionally(new InvalidKeyEventException(
                     "Refused by a majority: %s".formatted(e.getStatus().getDescription())));
+                }
+                if (notTaken.incrementAndGet() >= context.quorum()) {
+                    result.completeExceptionally(
+                    new DhtResourceException("Not taken by a majority: %s".formatted(e.getStatus().getDescription())));
                 }
                 return KeyStates.getDefaultInstance();
             }
@@ -1544,19 +1662,20 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         @Override
         public List<KeyState_> append(KERL_ kerl_) {
             log.debug("appending kerl on: {}", member.getId());
-            return complete(k -> k.append(kerl_));
+            return appendSealed(kerl_.getEventsList().stream().map(e -> ProtobufEventFactory.from(e).event()),
+                                k -> k.append(kerl_));
         }
 
         @Override
         public List<KeyState_> append(List<KeyEvent_> events) {
             log.debug("appending events on: {}", member.getId());
-            return complete(k -> k.append(events));
+            return appendSealed(events.stream().map(ProtobufEventFactory::from), k -> k.append(events));
         }
 
         @Override
         public List<KeyState_> append(List<KeyEvent_> events, List<AttachmentEvent> attachments) {
             log.debug("appending events and attachments on: {}", member.getId());
-            return complete(k -> k.append(events, attachments));
+            return appendSealed(events.stream().map(ProtobufEventFactory::from), k -> k.append(events, attachments));
         }
 
         @Override
