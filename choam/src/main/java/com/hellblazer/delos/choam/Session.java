@@ -328,11 +328,15 @@ public class Session {
 
     /** The transaction is about to be executed. From now on it is not offered again */
     SubmittedTransaction complete(Digest hash) {
-        var submission = submitted.remove(hash);
+        var submission = submitted.get(hash);
         if (submission == null) {
             return null;
         }
-        executing.add(submission);
+        executing.add(submission); // first, so that cancelAll finds it in one or the other
+        if (!submitted.remove(hash, submission)) {
+            executing.remove(submission);
+            return null;
+        }
         submission.result.whenComplete((_, _) -> executing.remove(submission));
         log.trace("Completed: {} on: {}", hash, params.member().getId());
         return submission.signed;

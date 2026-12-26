@@ -291,9 +291,6 @@ public class CHOAM implements ConsensusEngine {
      * <p>
      * Any member of the context counts, and not only those on the committee. Every member passes blocks on, and the
      * neighbors that a node gossips with are picked without regard to the committee.
-     * <p>
-     * A member that keeps sending blocks which are dropped can put off the report of a stall. It lasts until a genuine
-     * later block waits in the queue.
      */
     private boolean noBlockIsDue() {
         return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy()

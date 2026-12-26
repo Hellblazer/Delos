@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.hellblazer.delos.choam.support.TransactionFailed;
 import com.hellblazer.delos.choam.support.TxDataSource;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
@@ -242,8 +243,11 @@ public class FoundingClusterTest {
         var height = left.getFirst().choam.currentHeight();
         var message = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("too few")).build();
         for (var n : nodes.values()) {
-            assertThrows(ExecutionException.class,
-                         () -> n.choam.getSession().submit(message, Duration.ofSeconds(3)).get(60, TimeUnit.SECONDS));
+            var failure = assertThrows(ExecutionException.class, () -> n.choam.getSession()
+                                                                              .submit(message, Duration.ofSeconds(3))
+                                                                              .get(60, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof TimeoutException || failure.getCause() instanceof TransactionFailed,
+                       () -> failure.getCause().toString());
         }
         nodes.values().forEach(n -> assertEquals(height, n.choam.currentHeight(), states()));
         back.forEach(n -> assertNull(producer(n)));
