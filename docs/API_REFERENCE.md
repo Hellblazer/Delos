@@ -1002,7 +1002,7 @@ try (Connection conn = state.newConnection();
 | `InvalidTransaction`, thrown by the call | The same, from the two-argument `Session.submit` | As above |
 | `CancellationException` from `get` | `cancelAll()`, as when the member stops, or a checkpoint taken up without the blocks before it, with no retries | It may still be applied, and a retry can apply it twice: check first |
 | `ExecutionException` of `CancellationException` | The same, when the call had retries | Check whether it was applied before retrying |
-| `ExecutionException` of `TransactionFailed` | Submission refused, or no member said within the timeout that it took it | Retry later. A member whose reply was lost may have taken it |
+| `ExecutionException` of `TransactionFailed` | More members than can be faulty refused it, or no member took it within the timeout | Correct the submission, or retry later. A member whose reply was lost may have taken it |
 | `ExecutionException` of `TimeoutException` | Submitted but not completed within the timeout | It may still commit: check before retrying, check cluster health |
 | `ExecutionException` of `RuntimeException` | The statement failed when executed. The message is H2's, normalized; the cause is not an `SQLException` | Fix the statement |
 
@@ -1017,7 +1017,7 @@ try {
     var insert = Mutator.batch("insert into users values (20, 'Dan')");
     mutator.execute(insert, 0, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
 } catch (CancellationException e) {                   // first: it is an IllegalStateException
-    log.warn("Cancelled: a later view, or cancelAll()", e);
+    log.warn("Cancelled: this member stopped, or skipped blocks", e);
 } catch (InvalidTransaction | IllegalStateException e) {
     log.warn("Not submitted", e);                       // e.g. CHOAM has no view yet
 } catch (ExecutionException e) {
