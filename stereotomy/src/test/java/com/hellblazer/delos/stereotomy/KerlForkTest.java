@@ -657,6 +657,30 @@ public class KerlForkTest {
         assertEquals(1_002, log.kerl(owner.getIdentifier()).size());
     }
 
+    /** A batch is not compared with the log again for each of its events */
+    @Test
+    public void aLongBatchIsComparedOnce() throws Exception {
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(new MemKeyStore(), source, entropy).newIdentifier();
+        for (int i = 0; i < 100; i++) {
+            owner.seal(InteractionSpecification.newBuilder());
+        }
+        owner.rotate();
+        var events = source.kerl(owner.getIdentifier()).stream().map(KERL.EventWithAttachments::event).toList();
+        var lookups = new java.util.concurrent.atomic.AtomicInteger();
+        var log = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyEvent getKeyEvent(EventCoordinates coordinates) {
+                lookups.incrementAndGet();
+                return super.getKeyEvent(coordinates);
+            }
+        };
+        log.append(events, List.of());
+        log.append(events, List.of());
+        assertEquals(102, log.kerl(owner.getIdentifier()).size());
+        assertTrue(lookups.get() < 10 * events.size(), "lookups: " + lookups);
+    }
+
     /** Only what differs is sent, however long the log is */
     @ParameterizedTest
     @ValueSource(strings = { "memory", "database" })
@@ -698,32 +722,78 @@ public class KerlForkTest {
                      events.subList(0, 5).stream().map(KeyEvent::toKeyEvent_).toList());
     }
 
-    /** Some replicas have the owner's interaction, and others that of someone else or none */
-    @Test
-    public void aRotationComesWhereTheReplicasDisagree() throws Exception {
+    /** Some replicas have the owner's interactions, and others those of someone else or none */
+    @ParameterizedTest
+    @CsvSource({ "true,1", "false,1", "true,40" })
+    public void aRotationComesWhereTheReplicasDisagree(boolean head, int interactions) throws Exception {
         var disagree = new AtomicBoolean();
-        var disputed = new java.util.concurrent.atomic.AtomicReference<EventCoordinates>();
+        var unanswered = new java.util.concurrent.atomic.AtomicInteger();
         var log = new MemKERL(DigestAlgorithm.DEFAULT);
         // the replicas themselves know what they have
-        var read = (KERL.AppendKERL) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
-                                                                              new Class<?>[] { KERL.AppendKERL.class },
-                                                                              (_, method, args) -> {
-                                                                                  if (disagree.get() && method.getName()
-                                                                                                              .equals(
-                                                                                                              "getKeyState")
-                                                                                  && args[0].equals(disputed.get())) {
-                                                                                      throw new NoMajority();
-                                                                                  }
-                                                                                  return method.invoke(log, args);
-                                                                              });
+        var read = reading(log, asked -> {
+            if (disagree.get() && (asked instanceof EventCoordinates c ? c.getIlk().equals("ixn") : head)) {
+                unanswered.incrementAndGet();
+                throw new NoMajority();
+            }
+        });
         var owner = new StereotomyImpl(new MemKeyStore(), read, entropy).newIdentifier();
-        owner.seal(InteractionSpecification.newBuilder());
-        owner.seal(InteractionSpecification.newBuilder());
-        disputed.set(owner.getCoordinates());
+        for (int i = 0; i < interactions; i++) {
+            owner.seal(InteractionSpecification.newBuilder());
+        }
         disagree.set(true);
         owner.rotate();
+        assertTrue(unanswered.get() <= 8, "asked: " + unanswered);
         disagree.set(false);
-        assertEquals(List.of("icp", "ixn", "ixn", "rot"), ilks(log, owner.getIdentifier()));
+        assertEquals(interactions + 2, log.kerl(owner.getIdentifier()).size());
+        assertEquals("rot", log.getKeyState(owner.getIdentifier()).getCoordinates().getIlk());
+    }
+
+    /** What the log has after an establishment event that it does not find may be of someone else */
+    @Test
+    public void nothingIsBuiltOnAHeadThatIsNotKnown() throws Exception {
+        var keyStore = new MemKeyStore();
+        var log = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(keyStore, log, entropy).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var inception = log.getKeyEvent(owner.getCoordinates());
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        log.append(interaction(identifier, inception.getCoordinates(), inception.hash(DigestAlgorithm.DEFAULT), key,
+                               EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("thief"), 0)));
+        var lost = (KERL.AppendKERL) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                                                                              new Class<?>[] { KERL.AppendKERL.class },
+                                                                              (_, method, args) ->
+                                                                              method.getName().equals("getKeyState")
+                                                                              && args[0].equals(
+                                                                              inception.getCoordinates()) ? null
+                                                                                                          : method.invoke(
+                                                                                                          log, args));
+        var again = new StereotomyImpl(keyStore, lost, entropy).controlOf(identifier);
+        assertThrows(IllegalStateException.class, () -> again.seal(InteractionSpecification.newBuilder()));
+        assertEquals(2, log.kerl(identifier).size());
+    }
+
+    @Test
+    public void anInteractionThatIsTooLargeIsNotKept() throws Exception {
+        var keyStore = new MemKeyStore();
+        var owner = new StereotomyImpl(keyStore, new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier();
+        Seal seal = EventSeal.construct(owner.getIdentifier(), DigestAlgorithm.DEFAULT.digest("one"), 0);
+        var large = InteractionSpecification.newBuilder().addAllSeals(Collections.nCopies(20_000, seal));
+        assertThrows(IllegalStateException.class, () -> owner.seal(large));
+        assertTrue(keyStore.getInteractions(owner.getIdentifier()).isEmpty());
+        owner.rotate();
+    }
+
+    /** A log that is asked before each read of a key state */
+    private static KERL.AppendKERL reading(KERL.AppendKERL log, java.util.function.Consumer<Object> asked) {
+        return (KERL.AppendKERL) java.lang.reflect.Proxy.newProxyInstance(KerlForkTest.class.getClassLoader(),
+                                                                          new Class<?>[] { KERL.AppendKERL.class },
+                                                                          (_, method, args) -> {
+                                                                              if (method.getName()
+                                                                                        .equals("getKeyState")) {
+                                                                                  asked.accept(args[0]);
+                                                                              }
+                                                                              return method.invoke(log, args);
+                                                                          });
     }
 
     private static class NoMajority extends RuntimeException implements Unanswered {
@@ -758,6 +828,15 @@ public class KerlForkTest {
         assertEquals(1, keyStore.getInteractions(delegated.getIdentifier()).size());
         delegated.seal(InteractionSpecification.newBuilder());
         assertEquals(List.of("dip", "ixn", "drt", "ixn", "ixn"), ilks(log, delegated.getIdentifier()));
+
+        // nor what follows a later rotation
+        var later = delegated.delegateRotate(RotationSpecification.newBuilder());
+        delegated.commit(later, ProtobufEventFactory.INSTANCE.attachment(later, new AttachmentImpl(seal)));
+        delegated.seal(InteractionSpecification.newBuilder());
+        delegated.commit(rotation, commitment);
+        assertEquals(1, keyStore.getInteractions(delegated.getIdentifier()).size());
+        delegated.seal(InteractionSpecification.newBuilder());
+        assertEquals(8, log.kerl(delegated.getIdentifier()).size());
     }
 
     private static List<String> ilks(KERL kerl, Identifier identifier) {

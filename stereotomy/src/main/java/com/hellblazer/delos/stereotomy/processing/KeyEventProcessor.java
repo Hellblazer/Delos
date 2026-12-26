@@ -116,29 +116,32 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
      * @param events events in the order of their log. Those that count here are the first ones up to a rotation, if the
      *               first is an interaction that follows the last establishment event of this log or an interaction after it
      * @return those events, each verified, with the state after it. Empty if the first event is to be appended as any
-     * other, as the interactions do not conflict with the log, or no rotation follows them
+     * other, as it does not conflict with the log, or no rotation follows
      * @throws InvalidKeyEventException if one of the events is not valid
      */
     public List<Recovered> recovery(List<KeyEvent> events) throws InvalidKeyEventException {
         if (events.size() < 2 || !(events.getFirst() instanceof InteractionEvent first)) {
             return Collections.emptyList();
         }
+        // One lookup for most events, as this is asked for each of a batch. If the log does not have the first one, it
+        // has nothing in the place of those after it either, as coordinates carry the digest of the event before
+        var stored = kerl.getKeyEvent(first.getCoordinates());
+        if (stored == null || same(stored, first)) {
+            return Collections.emptyList();
+        }
+        var length = 1;
+        while (length < events.size() && events.get(length) instanceof InteractionEvent interaction
+        && interaction.getIdentifier().equals(first.getIdentifier())) {
+            length++;
+        }
+        if (length == events.size() || !(events.get(length) instanceof RotationEvent rotation)
+        || !rotation.getIdentifier().equals(first.getIdentifier())) {
+            return Collections.emptyList();
+        }
         var current = kerl.getKeyState(first.getIdentifier());
         var start = kerl.getKeyState(first.getPrevious());
         if (current == null || start == null || !start.getDigest().equals(first.getPriorEventDigest())
         || !start.getLastEstablishmentEvent().equals(current.getLastEstablishmentEvent())) {
-            return Collections.emptyList();
-        }
-        var length = 0;
-        var conflict = false;
-        while (length < events.size() && events.get(length) instanceof InteractionEvent interaction
-        && interaction.getIdentifier().equals(first.getIdentifier())) {
-            var stored = kerl.getKeyEvent(interaction.getCoordinates());
-            conflict |= stored != null && !same(stored, interaction);
-            length++;
-        }
-        if (!conflict || length == events.size() || !(events.get(length) instanceof RotationEvent rotation)
-        || !rotation.getIdentifier().equals(first.getIdentifier())) {
             return Collections.emptyList();
         }
         var recovered = new ArrayList<Recovered>();

@@ -239,7 +239,7 @@ public class StereotomyImpl implements Stereotomy {
      * key. To go on from these would make them the controller's own.
      */
     private KeyState latest(KeyState state) {
-        var stored = kerl.getKeyState(state.getIdentifier());
+        var stored = head(state.getIdentifier());
         var kept = keyStore.getInteractions(state.getIdentifier());
         if (stored != null && !kept.isEmpty() && stored.getDigest()
                                                        .equals(kept.getLast().hash(kerl.getDigestAlgorithm()))) {
@@ -272,6 +272,22 @@ public class StereotomyImpl implements Stereotomy {
                      state.getIdentifier(), stored.getCoordinates());
         }
         return latest;
+    }
+
+    /**
+     * @return the state of the identifier in the log, or null if it has none or its replicas do not agree on one. Whoever
+     * has the current key can bring that about, and it must not stop the rotation that ends it
+     */
+    private KeyState head(Identifier identifier) {
+        try {
+            return kerl.getKeyState(identifier);
+        } catch (RuntimeException e) {
+            if (!(e instanceof Unanswered)) {
+                throw e;
+            }
+            log.warn("The log does not tell the state of: {}", identifier, e);
+            return null;
+        }
     }
 
     /** @return the interactions made here that lead to the event with the digest, the first one first */
@@ -349,42 +365,38 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     /**
-     * @return whether the log has the event that this one follows. It does not if its replicas do not agree on that: to
+     * @return whether the log has the event that this one follows, or empty if its replicas do not agree on that. To
      * bring an event that they have does no harm, and a rotation is what makes them agree
      */
-    private boolean precedes(KeyEvent event) {
+    private Optional<Boolean> precedes(KeyEvent event) {
         try {
             var previous = kerl.getKeyState(event.getPrevious());
-            return previous != null && previous.getDigest().equals(event.getPriorEventDigest());
+            return Optional.of(previous != null && previous.getDigest().equals(event.getPriorEventDigest()));
         } catch (RuntimeException e) {
             if (!(e instanceof Unanswered)) {
                 throw e;
             }
             log.info("The log does not tell what it has at: {}", event.getPrevious(), e);
-            return false;
+            return Optional.empty();
         }
     }
 
-    /** @return the interactions kept here that do not follow the rotation */
+    /** @return the interactions kept here that were made with the keys that the rotation replaces, or earlier ones */
     private List<InteractionEvent> replacedWith(RotationEvent rotation) {
-        var replaced = new ArrayList<InteractionEvent>();
-        var digest = rotation.hash(kerl.getDigestAlgorithm());
-        for (var own : keyStore.getInteractions(rotation.getIdentifier())) {
-            if (own.getPriorEventDigest().equals(digest)) {
-                digest = own.hash(kerl.getDigestAlgorithm());
-            } else {
-                replaced.add(own);
-            }
-        }
-        return replaced;
+        return keyStore.getInteractions(rotation.getIdentifier())
+                       .stream()
+                       .filter(own -> own.getSequenceNumber().compareTo(rotation.getSequenceNumber()) <= 0)
+                       .toList();
     }
 
     /** @return the interactions made here that lead to the event and that the log does not have, the first one first */
     private List<InteractionEvent> before(KeyEvent event) {
         var lacking = new ArrayDeque<InteractionEvent>();
         List<InteractionEvent> own = null;
+        var step = 1;
         for (var next = event; ; next = lacking.getFirst()) {
-            if (precedes(next)) {
+            var precedes = precedes(next);
+            if (precedes.orElse(false)) {
                 break;
             }
             if (own == null) {
@@ -393,7 +405,11 @@ public class StereotomyImpl implements Stereotomy {
             if (lacking.size() == own.size()) {
                 break;
             }
-            lacking.addFirst(own.get(own.size() - 1 - lacking.size()));
+            // each question without an answer can take as long as the log may take to give one
+            step = precedes.isPresent() ? 1 : step * 2;
+            for (int i = 0; i < step && lacking.size() < own.size(); i++) {
+                lacking.addFirst(own.get(own.size() - 1 - lacking.size()));
+            }
         }
         return List.copyOf(lacking);
     }
