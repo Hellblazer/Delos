@@ -37,9 +37,9 @@ On its own an interaction supersedes nothing, and a rotation never supersedes a 
 
 A replica can hold false interactions, signed with the current key by somebody else, where the controller has made its own. Rule 6 refuses the controller's, and then the rotation after them lacks its previous event. The replica would never get the rotation that retires the key.
 
-So events that are appended together are first looked at together (`KeyEventProcessor.recovery`). They take the place of all that the log has after its last establishment event if
+So events that are appended together are first looked at together (`KeyEventProcessor.recovery`). They take the place of all that the log has after the event that the first of them follows if
 
-- the first is an interaction that follows that establishment event,
+- the first is an interaction that follows the last establishment event of the log, or an interaction after it that the log has,
 - one of the interactions conflicts with the log, and
 - they are interactions, each following the one before, and then a rotation.
 
@@ -112,7 +112,7 @@ The digest of an event differs from that of earlier builds, so logs stored by th
 
 Naming an event by its whole encoding, as before. Rejected, because the encoding is not covered by the signature.
 
-Comparing the prior digest of a rotation as well. Rejected for the reason given above: it would keep a replica from learning that a key is retired.
+Taking a rotation that names the coordinates of the last event here but the digest of another. Rejected. The log would then hold a rotation that does not follow what is before it. A replica with the wrong interaction takes the rotation together with the interactions it follows, as described above.
 
 Checking a presented chain against the receiver's log while replaying it. Rejected. The receiver need not know the identifier, and a member's log need not hold the presented events, so a good chain could be refused.
 

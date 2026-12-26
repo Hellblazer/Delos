@@ -717,6 +717,8 @@ public class ViewAgreementTest {
         if (!member.isDisabled(before.getRingNumber())) {
             assertFalse(view.add(before));
         }
+        member.addAccusation(before); // the note came after the accusation was checked
+        assertFalse(member.isAccused());
         var accuser = views.stream()
                            .filter(v -> v.getNode().getId().equals(before.getAccuser()))
                            .findFirst()
@@ -765,6 +767,44 @@ public class ViewAgreementTest {
         assertFalse(view.add(first));
         assertFalse(view.add(signed(observer, other.getChange())), "a second vote in one attempt");
         assertEquals(again, view.observation(observer.getNode().getId()));
+    }
+
+    /** Whoever had the key can have made them */
+    @Test
+    public void aMemberSignsAgainOnlyWhatItHasSaidItself() throws Exception {
+        apart = true;
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        split(views, o);
+        var observer = o.get(1);
+        var other = vote(o.get(3)).getChange()
+                                  .toBuilder()
+                                  .setObserver(observer.getNode().getId().toDigeste())
+                                  .build();
+        observe(observer, o.get(0), o.get(2), o.get(3));
+        var own = vote(observer);
+        var foreign = signed(observer, other.toBuilder().setAttempt(1).build());
+        assertTrue(observer.add(foreign));
+        assertEquals(foreign, voteOf(observer));
+
+        var node = observer.getNode();
+        var member = observer.getContext().getMember(o.get(0).getNode().getId());
+        for (int ring = 0; ring < observer.getContext().getRingCount(); ring++) {
+            assertFalse(observer.add(node.accuse(member, ring)));
+        }
+        assertFalse(member.isAccused());
+
+        var lacking = Gossip.newBuilder()
+                            .setObservations(ViewChangeGossip.newBuilder()
+                                                             .setBff(new BloomFilter.DigestBloomFilter(1, 10,
+                                                                                                       0.01).toBff()))
+                            .build();
+        rotate(observer, () -> !observer.updatesForDigests(lacking).getObservationsList().contains(own));
+        assertEquals(foreign, voteOf(observer), "signed what it has not said");
+        assertTrue(observer.updatesForDigests(lacking)
+                           .getObservationsList()
+                           .stream()
+                           .anyMatch(v -> v.getChange().equals(own.getChange()) && !v.equals(own)));
     }
 
     /** One that calls again waits for the second call. The first may be of a connection that is gone */

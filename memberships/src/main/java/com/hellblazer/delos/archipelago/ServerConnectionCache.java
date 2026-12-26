@@ -254,7 +254,9 @@ public class ServerConnectionCache {
 
             // We are the first thread to register this connection, unless another waiter on this attempt cached the
             // channel and it has since been closed. Such a channel is not cached again.
-            if (!channel.isShutdown()) {
+            // Nor one that is retired, and closed once it is given back.
+            final var made = channel;
+            if (!channel.isShutdown() && retired.stream().noneMatch(connection -> connection.channel == made)) {
                 var conn = new ReleasableManagedChannel(to, channel, member, attempt.endpoint, attempt.identity);
                 cache.put(to, conn);
                 conn.incrementBorrow();

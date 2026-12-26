@@ -132,6 +132,8 @@ public class View {
     private final    Node                                        node;
     /** The votes on the next view, by observer and attempt. All are kept until it is installed, for those that are behind */
     private final    Map<Digest, NavigableMap<Integer, SVU>>     observations        = new ConcurrentSkipListMap<>();
+    /** The votes that this node has made itself on the present view, by attempt */
+    private final    Map<Integer, SVU>                           cast                = new ConcurrentHashMap<>();
     /** Whether the next vote waits for longer than it usually does, as many attempts have failed */
     private volatile boolean                                     holdingBack         = false;
     /** The attempts with votes that have not been counted */
@@ -526,7 +528,15 @@ public class View {
             });
             var votes = observations.get(node.getId());
             if (votes != null) {
-                votes.replaceAll((_, vote) -> isSigned(vote) ? vote : new SVU(node.signAgain(vote.viewChange), digestAlgo));
+                // Not one that came by gossip in the name of this node: whoever had the key can have made that
+                cast.replaceAll((attempt, vote) -> {
+                    if (isSigned(vote)) {
+                        return vote;
+                    }
+                    var again = new SVU(node.signAgain(vote.viewChange), digestAlgo);
+                    votes.replace(attempt, vote, again);
+                    return again;
+                });
             }
         });
     }
@@ -538,12 +548,12 @@ public class View {
      */
     private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer) {
         stable(() -> {
+            if (context.getMember(accused.getId()) != accused) {
+                return;
+            }
             // The accused may know of keys replaced since, and then has nothing to rebut
             dropReplaced(accused, _ -> true);
             synchronized (accused) {
-                if (context.getMember(accused.getId()) != accused) {
-                    return;
-                }
                 if (pendingRebuttals.get(accused.getId()) != timer.get()) {
                     return; // it has rebut meanwhile, and has its time for any accusation since
                 }
@@ -689,6 +699,7 @@ public class View {
 
     private void clearObservations() {
         observations.clear();
+        cast.clear();
         uncounted.clear();
     }
 
@@ -944,6 +955,7 @@ public class View {
 
     void initiate(SignedViewChange viewChange) {
         var svu = new SVU(viewChange, digestAlgo);
+        cast.put(svu.attempt, svu);
         observations.computeIfAbsent(node.getId(), _ -> new ConcurrentSkipListMap<>()).put(svu.attempt, svu);
         uncounted.add(svu.attempt);
     }
@@ -1318,6 +1330,11 @@ public class View {
         if (accuser == null || accused == null) {
             log.trace("Accusation discarded, accused: {} or accuser: {} do not exist in view on: {}",
                       accusation.getAccused(), accusation.getAccuser(), node.getId());
+            return false;
+        }
+        if (accuser.equals(node)) {
+            // Those that it makes are held as they are made. Whoever had its key can have made this one
+            log.trace("Accusation discarded, of: {} in the name of this node: {}", accused.getId(), node.getId());
             return false;
         }
         if (!context.validRing(accusation.getRingNumber())) {
@@ -2842,6 +2859,11 @@ public class View {
             NoteWrapper n = getNote();
             if (n == null) {
                 validAccusations[ringNumber] = accusation;
+                return;
+            }
+            if (!n.getEstablishment().equals(accusation.getEstablishment())) {
+                log.trace("Other keys, discarding accusation from: {} context: {} ring {} on: {}",
+                          accusation.getAccuser(), getId(), ringNumber, node.getId());
                 return;
             }
             if (n.getEpoch() != accusation.getEpoch()) {
