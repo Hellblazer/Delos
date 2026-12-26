@@ -454,6 +454,26 @@ public class KerlSpaceReconcileTest {
         assertTrue(silent(source, replica) && silent(replica, source), "they still have things to tell each other");
     }
 
+    /** Nothing signs the number of a signature, so whoever passes it on can change that */
+    @Test
+    public void aSignatureWithAnotherNumberIsTheSame() throws Exception {
+        var source = node();
+        var replica = node();
+        var event = log(1).getFirst();
+        var validator = validator();
+        var signature = signature();
+        for (var node : List.of(source, replica)) {
+            var received = new JohnHancock(signature.getAlgorithm(), signature.getBytes(),
+                                           ULong.valueOf(node == source ? 1 : 2));
+            node.hold(List.of(event));
+            node.kerl.appendValidations(event.getCoordinates(), Map.of(validator, received));
+            node.endorse((EstablishmentEvent) event, received);
+        }
+
+        assertSame(source, replica, List.of(event));
+        assertTrue(silent(source, replica) && silent(replica, source), "they still have things to tell each other");
+    }
+
     /** Each has validations that the other lacks, and they stop when both have all */
     @Test
     public void validatorsThatTwoMembersHoldInPartAreBrought() throws Exception {

@@ -25,6 +25,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 import static com.hellblazer.delos.choam.support.HashedBlock.height;
 
@@ -596,14 +597,28 @@ public class MVBlockStore implements BlockStore {
             hashes.clear();
             hashToHeight.clear();
             viewChain.clear();
-            checkpoints.clear();
-            var prefix = CHECKPOINT_TEMPLATE.substring(0, CHECKPOINT_TEMPLATE.indexOf('%'));
-            for (var name : List.copyOf(blocks.store.getMapNames())) {
-                if (name.startsWith(prefix)) {
-                    blocks.store.removeMap(name);
-                }
-            }
+            removeCheckpoints(_ -> true);
         });
+    }
+
+    @Override
+    public void removeCheckpointsBefore(ULong height) {
+        transactionally(() -> removeCheckpoints(stored -> stored.compareTo(height) < 0));
+    }
+
+    private void removeCheckpoints(Predicate<ULong> which) {
+        checkpoints.keySet().removeIf(which);
+        var prefix = CHECKPOINT_TEMPLATE.substring(0, CHECKPOINT_TEMPLATE.indexOf('%'));
+        for (var name : List.copyOf(blocks.store.getMapNames())) {
+            if (name.startsWith(prefix) && which.test(ULong.valueOf(name.substring(prefix.length())))) {
+                blocks.store.removeMap(name);
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        blocks.getStore().close();
     }
 
     @Override

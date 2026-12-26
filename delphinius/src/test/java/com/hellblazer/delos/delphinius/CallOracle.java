@@ -132,9 +132,9 @@ public class CallOracle extends AbstractOracle {
 
     @Override
     public boolean check(Assertion assertion, ULong valid) throws SQLException {
-        // Cannot query the future
-        if (valid.compareTo(clock.get()) > 0) {
-            return false;
+        var now = clock.get();
+        if (valid.compareTo(now) > 0) {
+            throw new FutureCheckRefusedException(valid, now);
         }
         // Use temporal check at the specified timestamp
         return checkAt(assertion, valid.longValue());

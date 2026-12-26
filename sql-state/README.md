@@ -138,9 +138,8 @@ the method again is a new write.
 The overloads that take an `IdempotencyKey` (`(x, key)` and `(x, retries, key)` on `ShardedOracle`;
 `append(event, key)`, `append(attachments, key)` and `append(events, attachments, key)` on `ShardedKERL`) also protect
 the caller's own repeats, from another process too, for as long as the key is remembered. A repeat answers as the first
-application did: the height it was applied at, or, for adding and deleting an assertion, the time it wrote, although the
-repeat reads the clock again. The clock given to `ShardedOracle` must count block heights, as `Domain`'s does, since the
-other writes return the height that applied them.
+application did: with the height it was applied at, which is also the time that write recorded. The clock given to
+`ShardedOracle` must be the height of the last block executed here, as `Domain`'s is.
 
 ### Enabling, and the upgrade condition
 
@@ -185,6 +184,12 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `ALTER USER` and `DROP USER`, as the members connect with the one user there is
 - `ABORT_SESSION` and `CANCEL_SESSION`, as the members execute everything in one session
 - `SET ALLOW_LITERALS`, `SET CLUSTER` and `SET EXCLUSIVE`, after which the members cannot go on
+- a query in a default, `ON UPDATE`, generated value or check. After a table or view that it reads was renamed or replaced,
+  the database could not be opened again
+- `_ROWID_` of a table whose primary key is not an integer, or was added after rows. A member that restores a checkpoint
+  numbers the rows of such a table again. Where the row id is the primary key, it can be used
+- dropping a primary key while a unique or foreign key constraint of the same table uses its index. Drop that constraint
+  first, and add it again after
 
 **Refused after the genesis**, unless the group allows it, as this is Java code that runs in the process of every member,
 or reaches what is outside of the database and not the same on all members:
@@ -196,6 +201,13 @@ or reaches what is outside of the database and not the same on all members:
 - a result with a Java object, also one inside of an array or a row, as reading it runs the code of its class. The bytes can be stored, and selected with
   `CAST(v AS VARBINARY)`. An application that reads such a column with `getObject` runs that code itself
 - the settings `TRACE_LEVEL_FILE`, `TRACE_LEVEL_SYSTEM_OUT` and `TRACE_MAX_FILE_SIZE`
+- of `INFORMATION_SCHEMA`, what is not the same on all members: the tables `SESSIONS`, `SESSION_STATE`, `SETTINGS`, `LOCKS`,
+  `IN_DOUBT`, `QUERY_STATISTICS` and `COLLATIONS`, and in the others the name of the database (`TABLE_CATALOG` and the like),
+  `STORAGE_TYPE` and `LAST_MODIFICATION`. `SELECT *` from a table with such a column is refused too
+- functions of the process, the files or the session of a member, or of the name and the numbers its database has:
+  `CURRENT_CATALOG`, `DATABASE`, `DATABASE_PATH`, `MEMORY_FREE`, `MEMORY_USED`, `SESSION_ID`, `TRANSACTION_ID`, `LOCK_MODE`,
+  `LOCK_TIMEOUT`, `AUTOCOMMIT`, `READONLY`, `DISK_SPACE_USED`, `ESTIMATED_ENVELOPE`, `DB_OBJECT_ID` and `DB_OBJECT_SQL`, and
+  in the modes of other databases `FROM_UNIXTIME` and `PG_GET_INDEXDEF` and its kind
 - `SET AUTHENTICATOR`, whose settings each member reads from its own files
 - files: `FILE_READ`, `FILE_WRITE`, `CSVREAD`, `CSVWRITE`, `BACKUP TO`, `SCRIPT TO` and `RUNSCRIPT`
 
@@ -485,23 +497,19 @@ sqlStateMachine.execute(migration);  // Replicated across all nodes
 ### 1. Initialize SQL State Machine
 
 ```java
-// Create H2 database connection
-JdbcConnection conn = new JdbcConnection(
-    DriverManager.getConnection("jdbc:h2:mem:state")
-);
-
-// Create state machine
 SqlStateMachine stateMachine = new SqlStateMachine(
-    session,              // CHOAM session
-    conn,
-    executors,
-    params
+    member.getId(),
+    context.getId(),      // of the group: the same on all members
+    "jdbc:h2:mem:state",
+    new Properties(),
+    checkpointDirectory
 );
 
-// Initialize internal schema
-stateMachine.initialize();
-
-// State machine ready for transactions
+// CHOAM executes the blocks with it, and checkpoints and restores it
+RuntimeParameters.Builder runtime = RuntimeParameters.newBuilder()
+    .setProcessor(stateMachine.getExecutor())
+    .setCheckpointer(stateMachine.getCheckpointer())
+    .setRestorer(stateMachine.getBootstrapper());
 ```
 
 ### 2. Execute Basic CRUD Operations

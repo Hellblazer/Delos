@@ -12,7 +12,7 @@ package com.hellblazer.delos.witness.aggregation.recursive;
  * <p>
  * <strong>Implementation Status</strong>:
  * <ul>
- *   <li>{@link #SIGNATURE_INCONSISTENCY}: ✅ Phase 3.2 - Cross-epoch signature changes</li>
+ *   <li>{@link #SIGNATURE_INCONSISTENCY}: not reported, see there</li>
  *   <li>{@link #ABSTINENCE}: ✅ Phase 3.2 - Missing participation in epochs</li>
  *   <li>{@link #TIMING_ATTACK}: ⏳ Phase 3.3 - Suspiciously timed signatures</li>
  *   <li>{@link #FORK_ATTACK}: ⏳ Phase 3.3 - Different aggregate chains</li>
@@ -21,11 +21,6 @@ package com.hellblazer.delos.witness.aggregation.recursive;
  * <p>
  * <strong>Detection Patterns</strong>:
  * <ul>
- *   <li><strong>SIGNATURE_INCONSISTENCY</strong>: Member's signatures change across epochs.
- *       This detects cross-epoch signature changes which may indicate legitimate state transitions
- *       or Byzantine behavior. True intra-epoch equivocation (same member signs two different
- *       aggregates for the same epoch) is reserved for Phase 3.3.
- *       Example: Member M signs epoch 1 with signature S1, epoch 2 with signature S2.</li>
  *   <li><strong>ABSTINENCE</strong>: Member fails to sign when they should participate (missing from signer set).
  *       Example: Member M present in epochs 1,2,4,5 but missing in epoch 3 without rotation.</li>
  *   <li><strong>TIMING_ATTACK</strong>: Member signs at suspicious times relative to others.
@@ -43,16 +38,10 @@ package com.hellblazer.delos.witness.aggregation.recursive;
  */
 public enum ByzantineIndicatorType {
     /**
-     * Cross-epoch signature inconsistency. May indicate state transitions or Byzantine behavior.
+     * Two signatures of one member that contradict each other.
      * <p>
-     * Phase 3.2: Detects when member's signatures change across epochs. This may be a legitimate
-     * state transition or indicate Byzantine behavior. May produce false positives during normal
-     * operation.
-     * <p>
-     * Phase 3.3: Will be enhanced to detect true intra-epoch equivocation (same member signs
-     * two different aggregates for the same epoch).
-     * <p>
-     * Severity: MODERATE - requires additional context to determine if malicious.
+     * No detector reports it. Signatures of different epochs are over different messages, so they always differ, and an
+     * aggregate does not show what a single member signed.
      */
     SIGNATURE_INCONSISTENCY,
 

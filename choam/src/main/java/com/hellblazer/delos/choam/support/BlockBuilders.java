@@ -40,6 +40,9 @@ import static com.hellblazer.delos.choam.support.HashedBlock.buildHeader;
  * @author hal.hildebrand
  */
 public class BlockBuilders {
+    /** The block of a checkpoint has about 4 bytes for each segment, and has to fit in one message of the transport */
+    static final int MAX_SEGMENTS = 500_000;
+
     private static final Logger log = LoggerFactory.getLogger(BlockBuilders.class);
 
     /**
@@ -71,25 +74,38 @@ public class BlockBuilders {
     }
 
     /**
+     * The size of the segments of a state: as configured, or doubled until there are no more than {@link #MAX_SEGMENTS}.
+     * It follows from the length, so that every member makes the same checkpoint.
+     */
+    static int segmentSize(long length, int configured) {
+        long size = configured;
+        while (length > size * MAX_SEGMENTS) {
+            size *= 2;
+        }
+        return Math.toIntExact(size);
+    }
+
+    /**
      * Creates checkpoint metadata by segmenting and hashing a state file. This is a static utility
      * that can be used by components (e.g., CheckpointManager) outside the main CHOAM orchestration
      * that need to create checkpoint metadata without a full CHOAM instance.
      *
      * @param algo        the digest algorithm
      * @param state       the state file to checkpoint
-     * @param segmentSize the size of each checkpoint segment
+     * @param configuredSegmentSize the size of each checkpoint segment, see {@link #segmentSize(long, int)}
      * @param initial     the initial digest for the HexBloom
      * @param crowns      the number of crowns in the HexBloom
      * @param id          the member ID (for logging)
      * @return the checkpoint protobuf, or null if creation fails
      */
-    public static Checkpoint checkpoint(DigestAlgorithm algo, File state, int segmentSize, Digest initial, int crowns,
-                                        Digest id) {
-        assert segmentSize > 0 : "segment size must be > 0 : " + segmentSize;
+    public static Checkpoint checkpoint(DigestAlgorithm algo, File state, int configuredSegmentSize, Digest initial,
+                                        int crowns, Digest id) {
+        assert configuredSegmentSize > 0 : "segment size must be > 0 : " + configuredSegmentSize;
         long length = 0;
         if (state != null) {
             length = state.length();
         }
+        int segmentSize = segmentSize(length, configuredSegmentSize);
         int count = (int) (length / segmentSize);
         if (length != 0 && (long) count * segmentSize < length) {
             count++;

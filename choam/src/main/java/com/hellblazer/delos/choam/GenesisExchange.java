@@ -19,6 +19,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import org.slf4j.Logger;
@@ -45,7 +46,8 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.signature;
  * Each founder offers one join. Each countersigns, for every founder, the first valid join it is given. A join that a
  * quorum has countersigned is fixed, since no other of that founder can have as many. Once the joins of all founders are
  * fixed, each makes the block for itself, from those and its own configuration, and certifies it. No founder certifies a
- * block that it was sent.
+ * block that it was sent. A founder that comes late knows the present keys of the others only. What one of them has signed
+ * before it replaced its keys counts there once that founder has signed it again, so it has to be reachable for that.
  * <p>
  * All that a founder says is kept first, and is said again after a restart. Nothing is sent of its own accord: a founder
  * asks the others over and over until it has a genesis that is certified, and answers for as long as it runs. An answer
@@ -352,6 +354,7 @@ public class GenesisExchange {
                 return;
             }
             if (accepted == null) {
+                signAgain();
                 offer();
             }
             var ask = FoundingQuery.newBuilder()
@@ -378,7 +381,7 @@ public class GenesisExchange {
         if (!asking.add(founder)) {
             return;
         }
-        Thread.ofVirtual().start(() -> {
+        Threads.start(scheduler, () -> {
             try {
                 var askedAt = System.nanoTime();
                 var answer = answerOf(to, query);
@@ -419,7 +422,7 @@ public class GenesisExchange {
 
     private void schedule(long delay) {
         try {
-            scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+            scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> {
                 try {
                     round();
                 } catch (UnkeptException e) {
@@ -435,13 +438,35 @@ public class GenesisExchange {
         }
     }
 
+    /**
+     * Those that have not heard this member yet verify it with the keys it has now, and it may have replaced those that it
+     * had. So it signs what it has said once more. It says nothing else, and its join stays as it is: another one would be
+     * a second one.
+     */
+    private void signAgain() {
+        if (!signs) {
+            return;
+        }
+        var before = record();
+        offers.values()
+              .stream()
+              .flatMap(joins -> joins.values().stream())
+              .filter(o -> o.countersigned.containsKey(member))
+              .toList()
+              .forEach(this::countersign);
+        if (vote != null) {
+            voted(certifiedBy(vote.block));
+        }
+        keepSince(before);
+    }
+
     /** This member's own join. It makes one, and only if it has none */
     private void offer() {
         if (!signs || offers.containsKey(member)) {
             return;
         }
         var before = record();
-        var vm = ViewMember.newBuilder(key.get().member()).setView(id.toDigeste()).build();
+        var vm = ViewMember.newBuilder(key.get().signedBy(params.member())).setView(id.toDigeste()).build();
         var svm = SignedViewMember.newBuilder()
                                   .setVm(vm)
                                   .setSignature(params.member().sign(vm.toByteString()).toSig());
@@ -477,24 +502,23 @@ public class GenesisExchange {
         offer = joins.getOrDefault(offer.digest, offer);
         // What the founder has countersigned is all of the join. Its signature of the member in it leaves out the events of
         // its key, so anyone could send it with others
-        var own = offer.countersigned.get(founder);
-        if (own == null) {
-            var signed = toSign(offer);
-            own = from.getCountersignaturesList()
+        var held = offer.countersigned.get(founder);
+        var signed = toSign(offer);
+        var own = from.getCountersignaturesList()
                       .stream()
-                      .filter(c -> c.getId().equals(founder.toDigeste()) && verified(founder, c, signed))
+                      .filter(c -> c.getId().equals(founder.toDigeste()))
+                      .filter(c -> c.equals(held) || verified(founder, c, signed))
                       .findFirst()
-                      .orElse(null);
-            if (own == null) {
-                log.debug("A join that founder: {} has not countersigned on: {}", founder, member);
-                return;
-            }
+                      .orElse(held); // it may have signed with new keys since
+        if (own == null) {
+            log.debug("A join that founder: {} has not countersigned on: {}", founder, member);
+            return;
         }
         var digest = offer.digest;
         var by = new TreeMap<>(offer.countersigned);
         for (var c : from.getCountersignaturesList()) {
             var signer = Digest.from(c.getId());
-            if (!by.containsKey(signer) && verified(signer, c, toSign(offer))) {
+            if (!by.containsKey(signer) && verified(signer, c, signed)) {
                 by.put(signer, c);
             }
         }
@@ -514,7 +538,7 @@ public class GenesisExchange {
                                                                                         .stream()
                                                                                         .noneMatch(
                                                                                         o -> o.countersigned.containsKey(
-                                                                                        member)) && isValid(join,
+                                                                                        member)) && isValid(offer,
                                                                                                             founder)) {
             countersign(offer);
             log.info("Countersigned join: {} of founder: {} on: {}", offer.digest, founder, member);
@@ -524,18 +548,14 @@ public class GenesisExchange {
         }
     }
 
-    /** Whether the founder has signed the join and its key, and the key can be used */
-    private boolean isValid(Join join, Digest founder) {
-        var from = known(founder);
-        if (from == null) {
-            log.debug("Founder: {} is not known yet on: {}", founder, member);
-            return false;
-        }
-        var svm = join.getMember();
-        var vm = svm.getVm();
-        if (!from.verify(signature(svm.getSignature()), vm.toByteString()) || !from.verify(
-        signature(vm.getSignature()), vm.getConsensusKey().toByteString())) {
-            warnOnce(founder, "has a join that it has not signed");
+    /**
+     * Whether the founder has countersigned the join with the keys it has now, and its key can be used. That covers the
+     * signatures in the join. They are not looked at, as the founder may have replaced its keys since it made them
+     */
+    private boolean isValid(Offer offer, Digest founder) {
+        var vm = offer.join.getMember().getVm();
+        if (!verified(founder, offer.countersigned.get(founder), toSign(offer))) {
+            log.debug("Founder: {} has replaced the keys that it has countersigned its join with on: {}", founder, member);
             return false;
         }
         if (publicKey(vm.getConsensusKey()) == null || ValueKeys.of(vm) == null) {
@@ -573,17 +593,24 @@ public class GenesisExchange {
         }
         var none = new NullBlock(algorithm);
         var block = CHOAM.genesis(id, joins, none, none, params, none, params.genesisData().apply(joins));
-        var certification = Certification.newBuilder()
-                                         .setId(member.toDigeste())
-                                         .setSignature(
-                                         params.member().sign(block.getHeader().toByteString()).toSig())
-                                         .build();
-        var made = CertifiedBlock.newBuilder().setBlock(block).addCertifications(certification).build();
+        var made = certifiedBy(block);
         keep(record().toBuilder().setVote(made).build());
         voted(made);
         log.info("Certifying genesis: {} transactions: {} founding: {} on: {}", vote.hash,
                  block.getGenesis().getInitializeCount(), id, member);
         answers.forEach((from, answer) -> vouch(vote, answer.getVote(), from));
+    }
+
+    /** The block with the certification of this member only */
+    private CertifiedBlock certifiedBy(Block block) {
+        return CertifiedBlock.newBuilder()
+                             .setBlock(block)
+                             .addCertifications(Certification.newBuilder()
+                                                             .setId(member.toDigeste())
+                                                             .setSignature(params.member()
+                                                                                 .sign(block.getHeader().toByteString())
+                                                                                 .toSig()))
+                             .build();
     }
 
     private void voted(CertifiedBlock made) {
@@ -643,7 +670,7 @@ public class GenesisExchange {
             log.error("The genesis: {} is not the one that this member has certified: {} on: {}", accepted.hash, vote.hash,
                       member);
         }
-        Thread.ofVirtual().start(Utils.wrapped(found, log));
+        Threads.start(scheduler, Utils.wrapped(found, log));
     }
 
     /**
@@ -685,6 +712,11 @@ public class GenesisExchange {
     private boolean verified(Digest founder, Certification c, ByteString signed) {
         if (c.getSerializedSize() > MAX_CERTIFICATION) {
             return false;
+        }
+        if (founder.equals(member)) {
+            // Its verifier also takes the keys that it has replaced, and whoever has one of them can write what this member has
+            // not said. It would sign that again. What it has said itself with its present keys it can only have lost
+            return c.getSignature().equals(params.member().sign(signed).toSig());
         }
         Verifier from = founding.founders().contains(founder) ? known(founder) : null;
         return from != null && from.verify(signature(c.getSignature()), signed);

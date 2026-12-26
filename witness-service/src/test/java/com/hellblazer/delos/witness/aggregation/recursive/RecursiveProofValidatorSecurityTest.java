@@ -23,10 +23,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Method;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -237,16 +239,145 @@ class RecursiveProofValidatorSecurityTest {
         assertThat(msg1).isNotEqualTo(msg2);
     }
 
-    // ---- Helper: access private constructEpochMessage via reflection ----
-
     private byte[] invokeConstructEpochMessage(long epochNumber, Digest previousRootHash) {
-        try {
-            var method = RecursiveProofValidator.class.getDeclaredMethod(
-                "constructEpochMessage", long.class, Digest.class);
-            method.setAccessible(true);
-            return (byte[]) method.invoke(validator, epochNumber, previousRootHash);
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to invoke constructEpochMessage via reflection", e);
+        return RecursiveProofValidator.epochMessage(event, epochNumber, previousRootHash);
+    }
+
+    private static final Digest BASE_ROOT = DigestAlgorithm.DEFAULT.getOrigin();
+
+    /** A committee of four signs epoch 0, and the next committee, of four others, epoch 1 */
+    private class Receipts {
+        final Map<Long, List<BLSKeyPair>> committees = new HashMap<>();
+
+        Receipts() {
+            var entropy = new Random(0x666);
+            for (long epoch = 0; epoch < 3; epoch++) {
+                committees.put(epoch, IntStream.range(0, 4).mapToObj(_ -> BLSOperations.generateKeyPair(entropy)).toList());
+            }
         }
+
+        HierarchicalAggregate signed(EventCoordinates of, EventCoordinates claimed, long epoch, int signers) {
+            var message = RecursiveProofValidator.epochMessage(of, epoch, BASE_ROOT);
+            var leaf = leaf(epoch, message, signers, 1);
+            return new HierarchicalAggregate(leaf, TreeConfiguration.create(1, 8), claimed, signers, 1);
+        }
+
+        TreeNode.LeafNode leaf(long epoch, byte[] message, int signers, int depth) {
+            var indices = IntStream.range(0, signers).boxed().toList();
+            var signatures = committees.get(epoch).subList(0, signers).stream()
+                                       .map(k -> BLSOperations.sign(k, message)).toList();
+            var sum = BLSOperations.aggregateSignatures(signatures, indices);
+            return new TreeNode.LeafNode(epoch, sum.aggregatedSignature(), signers, sum.signerBitmap(), depth, 0,
+                                         Optional.empty());
+        }
+
+        RecursiveKeyResolver keys() {
+            return new RecursiveKeyResolver() {
+                @Override
+                public List<BLSPublicKey> getCommitteeKeys(long epoch, int committee) {
+                    return committees.getOrDefault(epoch, List.of()).stream().map(BLSKeyPair::publicKey).toList();
+                }
+
+                @Override
+                public List<BLSPublicKey> getDeprecatedKeys(long epoch, int committee) {
+                    return List.of();
+                }
+
+                @Override
+                public boolean isKeyValid(BLSPublicKey key, long epoch) {
+                    return true;
+                }
+            };
+        }
+
+        ValidationResult verify(HierarchicalAggregate base, HierarchicalAggregate next) {
+            return validator.verifyReceiptBLS(new EpochAggregateChain(event, base).appendEpoch(next, true)
+                                                                                 .createRecursiveReceipt(), keys(),
+                                              _ -> BASE_ROOT, (_, _) -> List.of());
+        }
+    }
+
+    @Test
+    @DisplayName("a receipt over a change of the committee verifies, and none that was not signed as it says")
+    void receiptsAreSignedForTheirEventEpochAndCommittee() {
+        var receipts = new Receipts();
+        var base = receipts.signed(event, event, 0, 3);
+        var next = receipts.signed(event, event, 1, 3);
+        assertThat(receipts.verify(base, next)).isInstanceOf(ValidationResult.Valid.class);
+
+        var other = new EventCoordinates(event.getIdentifier(), ULong.valueOf(2), event.getDigest(), "test");
+        assertThat(receipts.verify(receipts.signed(other, event, 0, 3), next).isValid()).as("another event").isFalse();
+        assertThat(receipts.verify(receipts.signed(other, other, 0, 3), next).isValid()).as("another event").isFalse();
+        assertThat(receipts.verify(base, receipts.signed(other, event, 1, 3)).isValid()).as("another event").isFalse();
+        assertThat(receipts.verify(base, receipts.signed(event, event, 0, 3)).isValid()).as("another epoch").isFalse();
+        assertThat(receipts.verify(receipts.signed(event, event, 0, 2), next).isValid()).as("two of four").isFalse();
+        assertThat(receipts.verify(base, receipts.signed(event, event, 1, 1)).isValid()).as("one of four").isFalse();
+    }
+
+    @Test
+    @DisplayName("a tree of committees verifies when each has signed and each node is the sum of its children")
+    void treesOfCommittees() {
+        var receipts = new Receipts();
+        var one = receipts.leaf(0, RecursiveProofValidator.epochMessage(event, 0, BASE_ROOT), 3, 2);
+        var two = receipts.leaf(1, RecursiveProofValidator.epochMessage(event, 1, BASE_ROOT), 4, 2);
+        assertThat(verify(receipts, one, two).isValid()).isTrue();
+        assertThat(verify(receipts, one, one).isValid()).as("a committee that is there twice").isFalse();
+        var forged = receipts.leaf(2, RecursiveProofValidator.epochMessage(event, 1, BASE_ROOT), 4, 2);
+        assertThat(verify(receipts, one, forged).isValid()).as("signed for another epoch").isFalse();
+
+        var root = new TreeNode.IntermediateNode(List.of(one, two), one.aggregatedSignature(), 7, 1, 0,
+                                                 Optional.empty());
+        assertThat(verify(receipts, root).isValid()).as("not the sum").isFalse();
+    }
+
+    @Test
+    @DisplayName("a bitmap with signers the committee does not have is refused, and does not throw")
+    void signersTheCommitteeDoesNotHave() {
+        var receipts = new Receipts();
+        var leaf = receipts.leaf(0, RecursiveProofValidator.epochMessage(event, 0, BASE_ROOT), 4, 1);
+        var more = new TreeNode.LeafNode(0, leaf.aggregatedSignature(), 5, new byte[] { 0x1F }, 1, 0,
+                                         Optional.empty());
+        assertThat(receipts.verify(new HierarchicalAggregate(more, TreeConfiguration.create(1, 8), event, 5, 1),
+                                   receipts.signed(event, event, 1, 4)).isValid()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a path verifies when it leads from its root to a committee that has signed")
+    void paths() {
+        var receipts = new Receipts();
+        var message = "signed at epoch 1".getBytes();
+        var leaf = receipts.leaf(1, message, 3, 2);
+        var committee = new ProofPathNode.CommitteeNode(0, leaf.aggregatedSignature(), leaf.signerBitmap(), 1);
+        var rootSignature = receipts.leaf(2, message, 3, 1).aggregatedSignature();
+        var root = new ProofPathNode.IntermediateAggregation(List.of(hash(leaf.aggregatedSignature())), rootSignature, 0,
+                                                             0);
+        assertThat(verify(receipts, message, hash(rootSignature), root, committee).isValid()).isTrue();
+        assertThat(verify(receipts, "another".getBytes(), hash(rootSignature), root, committee).isValid()).isFalse();
+        assertThat(verify(receipts, message, BASE_ROOT, root, committee).isValid()).as("another root").isFalse();
+        var unrelated = new ProofPathNode.IntermediateAggregation(List.of(BASE_ROOT), rootSignature, 0, 0);
+        assertThat(verify(receipts, message, hash(rootSignature), unrelated, committee).isValid()).isFalse();
+        assertThat(verify(receipts, message, hash(rootSignature), root).isValid()).as("no committee").isFalse();
+    }
+
+    private static Digest hash(BLSSignature signature) {
+        return DigestAlgorithm.DEFAULT.digest(signature.toBytes());
+    }
+
+    private ValidationResult verify(Receipts receipts, byte[] message, Digest root, ProofPathNode... nodes) {
+        return validator.verifyPathBLS(new HistoricalProofPath(1, List.of(nodes), root, CompressionCodec.NONE),
+                                       receipts.keys(), message, (_, _) -> List.of());
+    }
+
+    private ValidationResult verify(Receipts receipts, TreeNode.LeafNode one, TreeNode.LeafNode two) {
+        var sum = BLSOperations.aggregateSignatures(List.of(one.aggregatedSignature(), two.aggregatedSignature()));
+        return verify(receipts, new TreeNode.IntermediateNode(List.of(one, two), sum.aggregatedSignature(),
+                                                              one.signerCount() + two.signerCount(), 1, 0,
+                                                              Optional.empty()));
+    }
+
+    private ValidationResult verify(Receipts receipts, TreeNode.IntermediateNode root) {
+        return validator.verifyHierarchicalAggregateBLS(
+        new HierarchicalAggregate(root, TreeConfiguration.create(2, 8), event, root.totalSignerCount(), 2),
+        receipts.keys(), _ -> BASE_ROOT, (_, _) -> List.of());
     }
 }

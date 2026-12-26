@@ -1,0 +1,79 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.utils;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * @author hal.hildebrand
+ */
+@Timeout(60)
+public class ThreadsTest {
+    private static final Duration LONG  = Duration.ofSeconds(30);
+    private static final Duration SHORT = Duration.ofMillis(50);
+
+    @Test
+    public void nothingToWaitFor() throws Exception {
+        assertTrue(new Threads().awaitTermination(Duration.ZERO));
+    }
+
+    /** What is scheduled starts a thread, and that another one before it ends */
+    @Test
+    public void waitsForWhatAThreadStarts() throws Exception {
+        var threads = new Threads();
+        var scheduler = threads.scheduler();
+        var running = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        var ended = new AtomicBoolean();
+        scheduler.schedule(() -> Threads.start(scheduler, () -> Threads.start(scheduler, () -> {
+            running.countDown();
+            try {
+                go.await();
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            ended.set(true);
+        })), 1, TimeUnit.MILLISECONDS);
+        running.await();
+        scheduler.shutdownNow();
+        assertFalse(threads.awaitTermination(SHORT));
+        go.countDown();
+        assertTrue(threads.awaitTermination(LONG));
+        assertTrue(ended.get());
+    }
+
+    @Test
+    public void theSchedulerIsWaitedFor() throws Exception {
+        var threads = new Threads();
+        threads.scheduler().submit(() -> {}).get();
+        assertFalse(threads.awaitTermination(SHORT));
+        threads.scheduler().shutdown();
+        assertTrue(threads.awaitTermination(LONG));
+    }
+
+    @Test
+    public void aThreadThatFailsHasEnded() throws Exception {
+        var threads = new Threads();
+        var thread = threads.named("failing").newThread(() -> {
+            throw new IllegalStateException("expected by the test");
+        });
+        assertFalse(threads.awaitTermination(SHORT));
+        thread.start();
+        assertTrue(threads.awaitTermination(LONG));
+    }
+}

@@ -198,6 +198,7 @@ public class SqlStateMachine {
     private volatile JdbcConnection             connection;
     // of the session when it was opened
     private volatile SessionLocal.Settings      settings;
+    private volatile boolean sessionIsReset; // since the database was opened or restored
     private final AtomicReference<Current>      currentBlock   = new AtomicReference<>();
     private final AtomicReference<Current>      executingBlock = new AtomicReference<>();
     private final TxnExec                       executor       = new TxnExec();
@@ -238,6 +239,7 @@ public class SqlStateMachine {
     /** null if the database does not outlive the process */
     private final StateFiles                    files;
     private final Digest                        id;
+    private final Digest                        group;
     private final Object                        lifecycle      = new Object();
     /** the database holds what was not closed cleanly, and no chain has replaced it yet */
     private volatile boolean                    unclean;
@@ -348,12 +350,24 @@ public class SqlStateMachine {
         this(DigestAlgorithm.DEFAULT.getOrigin(), url, info, cpDir);
     }
 
+    /** As a member of no group in particular: the salt of its database user is that of every other such state */
     public SqlStateMachine(Digest id, String url, Properties info, File cpDir) {
+        this(id, DigestAlgorithm.DEFAULT.getOrigin(), url, info, cpDir);
+    }
+
+    /**
+     * @param id    who this is, for the log
+     * @param group the id of the group that has this state. The salt of the database user is made from it, so it has to be
+     *              the same on all members, and should not be that of another group
+     * @param info  the settings of the database, and its USER and PASSWORD if it has them
+     */
+    public SqlStateMachine(Digest id, Digest group, String url, Properties info, File cpDir) {
         // Validate JVM compatibility before any initialization
         validateJvmCompatibility();
         ThreadLocalFactories.require();
 
         this.id = id;
+        this.group = group;
         this.url = url;
         this.checkpointDirectory = cpDir;
         if (checkpointDirectory.exists()) {
@@ -464,10 +478,10 @@ public class SqlStateMachine {
     private JdbcConnection connect() {
         // There is no block yet to take the entropy from. H2 needs some for the salt of a password, which is part of the
         // state and so has to be the same on all members, and after a failed login to any database of this process
-        return withContext(seededWith(DigestAlgorithm.DEFAULT.getOrigin()), () -> {
+        return withContext(seededWith(group), () -> {
             JdbcConnection c;
             try {
-                c = new JdbcConnection(url, info, "", "", false);
+                c = new JdbcConnection(url, info, null, null, false); // the user and password in the properties, if any
             } catch (SQLException e) {
                 throw new IllegalStateException("Unable to create connection using " + url, e);
             }
@@ -477,6 +491,7 @@ public class SqlStateMachine {
                 log.error("Unable to set autocommit to false on: {}", id, e);
             }
             settings = ((SessionLocal) c.getSession()).getSettings();
+            sessionIsReset = false;
             ((SessionLocal) c.getSession()).setServices(new SessionServices() {
                 @Override
                 public <T> T call(String serviceName, Object... parameters) throws ServiceNotFoundException {
@@ -609,6 +624,7 @@ public class SqlStateMachine {
                     statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath()));
                     log.info("Restored from checkpoint: {}", block.height());
                     initializeStatements();
+                    sessionIsReset = false;
                     // the script has the block the checkpoint was made of
                     updateCurrent(block.height(), block.hash, -1, Digest.NONE);
                     commit();
@@ -1264,6 +1280,9 @@ public class SqlStateMachine {
                 log.debug("key already recorded: {} hash: {} on: {}", tx.getExecutionCase(), txnHash, id);
                 refusal = recorded.refusal(tx, content);
             } else {
+                if (!sessionIsReset) {
+                    resetSession(); // the others did, after the transaction before
+                }
                 results = switch (tx.getExecutionCase()) {
                     case IDEMPOTENCY -> acceptIdempotencyConfig(tx.getIdempotency());
                     case SENDERS -> acceptSenderRules(tx.getSenders());
@@ -1408,6 +1427,7 @@ public class SqlStateMachine {
     private void resetSession() {
         try {
             getSession().reset(settings);
+            sessionIsReset = true;
         } catch (DbException e) {
             throw new IllegalStateException("Unable to reset the session on: " + id, e);
         }

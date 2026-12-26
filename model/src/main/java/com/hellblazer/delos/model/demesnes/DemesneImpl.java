@@ -281,6 +281,6 @@ public class DemesneImpl implements Demesne {
         final var interval = gossipInterval.getSeconds() != 0 || gossipInterval.getNanos() != 0 ? Duration.ofSeconds(
         gossipInterval.getSeconds(), gossipInterval.getNanos()) : DEFAULT_GOSSIP_INTERVAL;
         return new DelegatedDomain(member, Parameters.newBuilder(), runtimeParameters(parameters, member, context),
-                             parameters.getMaxTransfer(), interval, parameters.getFalsePositiveRate());
+                             parameters.getMaxTransfer(), interval, parameters.getFalsePositiveRate(), kerl);
     }
 }

@@ -124,7 +124,7 @@ public class RuntimeByzantineValidator {
     private final ByzantineWitnessDetector byzantineDetector;
     private final ByzantineDetectorCoordinator detectorCoordinator;  // nullable
     private final Config config;
-    private final ConcurrentHashMap<String, EventValidationState> eventStates;
+    private final ConcurrentHashMap<EventCoordinates, EventValidationState> eventStates;
 
     // Metrics
     private final java.util.concurrent.atomic.AtomicLong acceptedCount = new java.util.concurrent.atomic.AtomicLong();
@@ -202,8 +202,7 @@ public class RuntimeByzantineValidator {
         }
 
         // Get or create event state
-        var eventKey = eventKey(event);
-        var state = eventStates.computeIfAbsent(eventKey, k -> new EventValidationState());
+        var state = eventStates.computeIfAbsent(event, k -> new EventValidationState());
 
         // 3. Check if quorum already met (if late rejection enabled)
         if (config.rejectAfterQuorum() && state.isQuorumMet()) {
@@ -234,8 +233,7 @@ public class RuntimeByzantineValidator {
      * @param member Member who signed
      */
     public void recordAccepted(EventCoordinates event, Identifier member) {
-        var eventKey = eventKey(event);
-        var state = eventStates.computeIfAbsent(eventKey, k -> new EventValidationState());
+        var state = eventStates.computeIfAbsent(event, k -> new EventValidationState());
         state.recordAccepted(member);
     }
 
@@ -249,8 +247,7 @@ public class RuntimeByzantineValidator {
      * @param event Event coordinates
      */
     public void recordQuorumMet(EventCoordinates event) {
-        var eventKey = eventKey(event);
-        var state = eventStates.computeIfAbsent(eventKey, k -> new EventValidationState());
+        var state = eventStates.computeIfAbsent(event, k -> new EventValidationState());
         state.markQuorumMet();
         log.debug("Quorum met for event {}", event);
     }
@@ -264,8 +261,7 @@ public class RuntimeByzantineValidator {
      * @param event Event coordinates
      */
     public void clearEventState(EventCoordinates event) {
-        var eventKey = eventKey(event);
-        eventStates.remove(eventKey);
+        eventStates.remove(event);
     }
 
     /**
@@ -308,13 +304,6 @@ public class RuntimeByzantineValidator {
         }
 
         return null;  // Not Byzantine
-    }
-
-    /**
-     * Generate unique key for event tracking.
-     */
-    private String eventKey(EventCoordinates event) {
-        return event.getDigest().toString() + ":" + event.getSequenceNumber();
     }
 
     /**

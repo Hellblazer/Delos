@@ -284,6 +284,23 @@ public class PastCheckTest {
         assertTrue(oracle.checkContentChange(team.assertion(doc), ULong.valueOf(3)).authorized());
     }
 
+    /** "No" would be taken for the answer, though the grant may be in what this member has not applied yet */
+    @Test
+    public void aTimeStillToComeIsRefusedUntilItHasCome() throws Exception {
+        at(4);
+        var grant = team.assertion(doc);
+        var refusal = assertThrows(FutureCheckRefusedException.class, () -> check(grant, 5));
+        assertEquals(ULong.valueOf(5), refusal.time());
+        assertEquals(ULong.valueOf(4), refusal.now());
+        assertThrows(FutureCheckRefusedException.class, () -> oracle.batchCheck(List.of(grant), ULong.valueOf(5)));
+        assertFalse(check(grant, 4));
+
+        at(5);
+        oracle.add(grant).get();
+        assertTrue(check(grant, 5));
+        assertEquals(List.of(true), oracle.batchCheck(List.of(grant), ULong.valueOf(5)));
+    }
+
     private void at(long time) {
         now.set(time);
     }

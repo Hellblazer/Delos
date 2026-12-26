@@ -200,7 +200,9 @@ public interface Oracle {
      *
      * @param valid - the time stamp at which the assertion is valid
      * @return true if the assertion is made, false if not
-     * @throws PastCheckRefusedException if the answer needs history that is not kept
+     * @throws PastCheckRefusedException   if the answer needs history that is not kept
+     * @throws FutureCheckRefusedException if the time is ahead of that of this oracle, as that of a write that this member
+     *                                     has not applied yet. Ask again later, or ask another member
      */
     boolean check(Assertion assertion, ULong valid) throws SQLException;
 

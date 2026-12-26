@@ -10,6 +10,7 @@ package com.hellblazer.delos.witness;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.stereotomy.KeyState;
+import com.hellblazer.delos.stereotomy.KeyStateVerifier;
 import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import org.slf4j.Logger;
@@ -18,6 +19,7 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayInputStream;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -240,7 +242,7 @@ public class WitnessKerlIntegration {
      *
      * @param candidates Candidate committee members
      * @param minSize    Minimum required committee size (k parameter)
-     * @return Filtered set of valid members
+     * @return All valid members, in the order of the candidates
      * @throws InsufficientCommitteeException if valid members < minSize
      */
     public Set<Identifier> filterValidMembers(Set<Identifier> candidates, int minSize) {
@@ -249,7 +251,7 @@ public class WitnessKerlIntegration {
                 var result = verifyKeyState(id);
                 return result == VerificationResult.VALID || result == VerificationResult.DEGRADED;
             })
-            .collect(Collectors.toSet());
+            .collect(Collectors.toCollection(LinkedHashSet::new));
 
         if (validMembers.size() < minSize) {
             log.warn("Insufficient valid committee members: {} < {} (candidates: {})",
@@ -293,6 +295,12 @@ public class WitnessKerlIntegration {
             var verifier = verifiers.verifierFor(identifier);
             if (verifier.isEmpty()) {
                 log.debug("No verifier found for identifier: {}", identifier);
+                return VerificationResult.UNKNOWN;
+            }
+
+            // One that asks a log is there for any identifier, and has no keys for one the log does not know
+            if (verifier.get() instanceof KeyStateVerifier<?> state && state.getKeys().isEmpty()) {
+                log.debug("No key state found for identifier: {}", identifier);
                 return VerificationResult.UNKNOWN;
             }
 

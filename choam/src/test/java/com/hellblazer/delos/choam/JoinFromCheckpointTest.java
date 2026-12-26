@@ -1811,7 +1811,7 @@ public class JoinFromCheckpointTest {
             this.params = params;
             reached = new CheckpointManagerImpl(store, params);
             recovery = new RecoveryCoordinator(chainState, reached, store, params.runtime(), null, null, null,
-                                               LoggerFactory.getLogger(JoinFromCheckpointTest.class), ALGO, null);
+                                               LoggerFactory.getLogger(JoinFromCheckpointTest.class), ALGO, null, Runnable::run);
         }
 
         private void reached(int checkpoint) {

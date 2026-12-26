@@ -14,6 +14,8 @@ import com.hellblazer.delos.demesne.proto.DelegationUpdate;
 import com.hellblazer.delos.membership.Member;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author hal.hildebrand
@@ -22,8 +24,13 @@ public class DelegationClient implements Delegation {
     private final ManagedServerChannel                  channel;
     private final DelegationGrpc.DelegationBlockingStub client;
     private final OuterServerMetrics                    metrics;
+    private final Duration                              timeout;
 
-    public DelegationClient(ManagedServerChannel channel, OuterServerMetrics metrics) {
+    /**
+     * @param timeout how long a call waits for the member, which may never answer
+     */
+    public DelegationClient(ManagedServerChannel channel, Duration timeout, OuterServerMetrics metrics) {
+        this.timeout = timeout;
         this.metrics = metrics;
         client = channel.wrap(DelegationGrpc.newBlockingStub(channel));
         this.channel = channel;
@@ -47,7 +54,7 @@ public class DelegationClient implements Delegation {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundGossip(serializedSize);
         }
-        var update = client.gossip(identifiers);
+        var update = client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).gossip(identifiers);
         if (metrics != null) {
             metrics.recordGossipDuration(System.nanoTime() - start);
             final var serializedSize = update.getSerializedSize();
@@ -65,7 +72,7 @@ public class DelegationClient implements Delegation {
             metrics.recordOutboundBandwidth(serializedSize);
             metrics.recordOutboundUpdate(serializedSize);
         }
-        var ret = client.update(update);
+        client.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS).update(update);
         if (metrics != null) {
             metrics.recordUpdateOutboundDuration(System.nanoTime() - start);
         }

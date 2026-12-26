@@ -49,7 +49,6 @@ public class FireflyByzantineStateProvider implements ByzantineStateProvider {
     private static final Logger log = LoggerFactory.getLogger(FireflyByzantineStateProvider.class);
 
     private final View view;
-    private final short ringCount;
 
     // Cache of member states for efficiency - refreshed on each poll
     private final Map<Digest, LayerAnomalyState> stateCache = new ConcurrentHashMap<>();
@@ -61,8 +60,6 @@ public class FireflyByzantineStateProvider implements ByzantineStateProvider {
      */
     public FireflyByzantineStateProvider(View view) {
         this.view = Objects.requireNonNull(view, "view cannot be null");
-        this.ringCount = view.getContext().getRingCount();
-        log.debug("Created FireflyByzantineStateProvider with {} rings", ringCount);
     }
 
     @Override
@@ -157,6 +154,8 @@ public class FireflyByzantineStateProvider implements ByzantineStateProvider {
      */
     private LayerAnomalyState createAccusedState(Participant participant, Instant timestamp) {
         int accusations = participant.getAccusationCount();
+        // As it is now, it follows the number of members
+        var ringCount = Math.max(1, view.getContext().getRingCount());
         // Score proportional to accusations across rings
         // More accusations = higher anomaly score
         double score = Math.min(1.0, (double) accusations / ringCount);

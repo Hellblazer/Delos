@@ -940,6 +940,27 @@ public class Gorgoneion implements Closeable {
     }
 
     private boolean validateCredentials(Credentials credentials, Digest from) {
+        if (!isAuthentic(credentials, from, parameters.maxDuration())) {
+            return false;
+        }
+        // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
+        var nonce = credentials.getNonce().getNonce();
+        var nonceKey = new ReplayCache.NonceKey(Digest.from(nonce.getNoise()), Digest.from(nonce.getIssuer()),
+                                                nonce.getTimestamp());
+        if (!replayCache.tryAdmit(nonceKey)) {
+            log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Whether the applicant has made these credentials: a majority has endorsed the nonce, and the present keys of the
+     * applicant have signed it and the attestation. The key log alone does not show that, as anyone can have it.
+     *
+     * @param maxAge how old the nonce and the attestation can be
+     */
+    private boolean isAuthentic(Credentials credentials, Digest from, Duration maxAge) {
         var sn = credentials.getNonce();
         final var issuer = Digest.from(sn.getNonce().getIssuer());
         if (!credentialValidator.isMember(issuer)) {
@@ -959,7 +980,7 @@ public class Gorgoneion implements Closeable {
         }
         var nonceTimestamp = sn.getNonce().getTimestamp();
         var nInstant = CredentialValidator.toInstant(nonceTimestamp);
-        if (!credentialValidator.isTimestampValid(nonceTimestamp)) {
+        if (!credentialValidator.isTimestampValid(nInstant, maxAge)) {
             log.warn("Invalid credential nonce, invalid timestamp: {} (tolerance: {}ms) from: {} on: {}", nInstant,
                      parameters.clockSkewTolerance().toMillis(), from, member.getId());
             return false;
@@ -1018,7 +1039,7 @@ public class Gorgoneion implements Closeable {
         var attestationTimestamp = sa.getAttestation().getTimestamp();
         var aInstant = CredentialValidator.toInstant(attestationTimestamp);
         // Validate attestation timestamp and ensure it's not before the nonce timestamp
-        if (!credentialValidator.isTimestampValid(attestationTimestamp) ||
+        if (!credentialValidator.isTimestampValid(aInstant, maxAge) ||
             !credentialValidator.isTimestampAtOrAfter(attestationTimestamp, nonceTimestamp)) {
             log.warn("Invalid credential attestation, invalid timestamp: {} (tolerance: {}ms) for: {} from: {} on: {}",
                      aInstant, parameters.clockSkewTolerance().toMillis(), identifier, from, member.getId());
@@ -1052,13 +1073,6 @@ public class Gorgoneion implements Closeable {
         } else {
             log.warn("Invalid credential attestation, no establishment event in validated state for: {} from: {} on: {}",
                      identifier, from, member.getId());
-            return false;
-        }
-
-        // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
-        var nonceKey = new ReplayCache.NonceKey(Digest.from(sn.getNonce().getNoise()), issuer, nonceTimestamp);
-        if (!replayCache.tryAdmit(nonceKey)) {
-            log.warn("Replay attack detected: duplicate credential nonce from: {} on: {}", from, member.getId());
             return false;
         }
 
@@ -1202,7 +1216,13 @@ public class Gorgoneion implements Closeable {
         public void enroll(Notarization request, Digest from) {
             var kerl = request.getKerl();
             var identifier = identifier(kerl);
-            if (!validate(request, identifier, kerl, from)) {
+            final boolean valid;
+            try {
+                valid = validate(request, identifier, kerl, from);
+            } catch (RuntimeException e) {
+                throw refusal(e);
+            }
+            if (!valid) {
                 log.warn("Invalid notarization for: {} from: {} on: {}", identifier, from, member.getId());
                 throw new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid notarization"));
             }
@@ -1212,24 +1232,21 @@ public class Gorgoneion implements Closeable {
 
         @Override
         public Validation_ validate(Credentials credentials, Digest from) {
-            // During BFT endorsement (collectinging validations), we only need to:
-            // 1. Validate the KERL chain (cryptographic proof)
-            // 2. Sign the establishment event
-            // We explicitly DO NOT check the nonce replay cache here because:
-            // - The nonce was already validated in Admit.register()
-            // - Multiple members validating the same credential is LEGITIMATE in BFT
-            // - The replay cache only needs to prevent THE SAME CLIENT from submitting twice via Admit.register()
+            // The member that asks may lie, so this is not left to it. The replay cache is: all members are asked about the
+            // same nonce, and one can be asked again. They are asked one after the other, for as long as a registration can
+            // take, so what the first member found recent enough is older here
+            var maxAge = parameters.maxDuration().plus(parameters.registrationTimeout());
             try {
-                KeyState validatedState = validateChain(credentials.getAttestation().getAttestation().getKerl());
-                if (validatedState == null) {
-                    log.warn("Invalid credentials from: {} on: {}", from, member.getId());
+                if (!isAuthentic(credentials, from, maxAge)) {
                     throw new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid credentials"));
                 }
+                return verificationOf(credentials);
             } catch (StatusRuntimeException e) {
-                log.warn("KERL validation failed from: {} on: {} - {}", from, member.getId(), e.getStatus().getDescription());
+                log.warn("Invalid credentials from: {} on: {} - {}", from, member.getId(), e.getStatus().getDescription());
                 throw e;
+            } catch (RuntimeException e) {
+                throw refusal(e);
             }
-            return verificationOf(credentials);
         }
 
         private boolean validate(Nonce request, Digest from) {
@@ -1277,18 +1294,30 @@ public class Gorgoneion implements Closeable {
                 // 3. The enrollment phase will separately collect signatures from enrollment BFT members
                 // 4. What matters is: are these validators members with valid signatures? Do we have majority?
                 var validators = new HashSet<Digest>();
+                var unread = new HashSet<Digest>();
+                RuntimeException unanswered = null;
                 for (var validation : request.getValidations().getValidationsList()) {
                     try {
                         var validator = validatorOf(validation, establishment);
                         if (validator != null) {
                             validators.add(validator);
                         }
-                    } catch (Exception e) {
+                    } catch (RuntimeException e) {
                         log.warn("Error verifying notarization signature for: {} from: {} on: {}", identifier, from,
                                  member.getId(), e);
+                        if (e instanceof Unanswered) { // the validator is a member
+                            unanswered = e;
+                            unread.add(((SelfAddressingIdentifier) Identifier.from(
+                            validation.getValidator().getIdentifier())).getDigest());
+                        }
                     }
                 }
                 var count = validators.size();
+                unread.removeAll(validators);
+                if (unanswered != null && !credentialValidator.hasMajority(count) && credentialValidator.hasMajority(
+                count + unread.size())) {
+                    throw unanswered;
+                }
                 // Use CredentialValidator for consistent majority calculation
                 if (!credentialValidator.hasMajority(count)) {
                     log.warn("Invalid notarization, no majority: {} required: {} for: {} from: {} on: {}", count,

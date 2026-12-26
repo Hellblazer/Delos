@@ -211,8 +211,12 @@ runs), and resubmit until the effect is there to read.
 
 **Key Methods**:
 ```java
-SqlStateMachine(Digest id, String url, Properties info, File checkpointDirectory)
+SqlStateMachine(Digest id, Digest group, String url, Properties info, File checkpointDirectory)
+    // id: who this is, for the log
+    // group: the id of the group. The salt of the database user is made from it, so all members give the same
     // url: the H2 JDBC URL of this node's database
+SqlStateMachine(Digest id, String url, Properties info, File checkpointDirectory)
+    // The same salt as every other state made this way
 
 // For CHOAM's RuntimeParameters
 TxnExec getExecutor()                                       // a TransactionExecutor
@@ -704,7 +708,9 @@ boolean check(Assertion assertion) throws SQLException
 boolean check(Assertion assertion, ULong timestamp) throws SQLException
     // No history of mappings is kept: unless a grant to exactly this subject on exactly this object was open then,
     // this throws PastCheckRefusedException when a mapping, or the grants of a deleted subject or object, were
-    // overwritten after the timestamp. batchCheck and checkContentChange refuse the same way
+    // overwritten after the timestamp. batchCheck and checkContentChange refuse the same way.
+    // A timestamp this member has not come to, as that of a write it has not applied yet, throws
+    // FutureCheckRefusedException, from batchCheck too: ask again later. checkContentChange denies with INVALID_ZOOKIE
 List<Subject> expand(Object object) throws SQLException
     // Every subject that check accepts for the object, asserted directly or through a mapping
 List<Subject> read(Object... objects) throws SQLException

@@ -81,6 +81,14 @@ public interface Member extends Comparable<Member>, Verifier {
     @Override
     int hashCode();
 
+    /**
+     * @return false if the member made the signature with keys that are not the ones known here, by what the signature
+     * says. One that does not verify is then no proof against the member
+     */
+    default boolean isMadeWithKnownKeys(JohnHancock signature) {
+        return true;
+    }
+
     boolean verify(JohnHancock signature, InputStream message);
 
 }

@@ -22,10 +22,13 @@ import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.file.Files;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -227,31 +230,6 @@ public class CheckpointRestoreTest {
         checkpointsAreEqual(before, after);
     }
 
-    @Test
-    public void aTableComesAfterTheViewsItReads() throws Exception {
-        checkpointsAreEqual(List.of("create table b(x int)", "insert into b values (5)",
-                                    "create view v as select x from b",
-                                    "create table t(a int default (select max(x) from v), n int)",
-                                    "create table g(a int as (select max(x) from v), n int)", "create table c(id int)",
-                                    "create table d(x int)", "insert into d values (7)",
-                                    "create or replace view v as select x from d"),
-                            List.of("insert into t values (6, 1)", "insert into c select x from v"));
-    }
-
-    /** What reads a view reads the one of now, also if it was there before the view was replaced */
-    @Test
-    public void storedExpressionsReadTheViewOfNow() throws Exception {
-        checkpointsAreEqual(List.of("create table b(x int)", "insert into b values (5)",
-                                    "create view v as select x from b",
-                                    "create table t(a int default (select max(x) from v), n int, k int)",
-                                    "create table g(a int as (n + (select max(x) from v)), n int)",
-                                    "alter table t add constraint most check (k < (select max(x) from v))",
-                                    "create table d(x int)", "insert into d values (7)",
-                                    "create or replace view v as select x from d"),
-                            List.of("insert into t(n, k) values (1, 6)", "insert into g(n) values (1)",
-                                    "update t set n = a"));
-    }
-
     /** A member that was restored does not have what the statements before set for the session */
     @Test
     public void aSettingEndsWithItsTransaction() throws Exception {
@@ -289,11 +267,246 @@ public class CheckpointRestoreTest {
                                     "insert into t values (1)", "create view status as select s from t",
                                     "create domain u as int", "create table b(x int)", "insert into b values (5)",
                                     "create view v as select cast(x as u) x from b",
-                                    "create table a(n int default (select max(x) from v))",
-                                    "create table u(n int default (select max(x) from v), k int primary key)",
+                                    "create table u(n int, k int primary key)",
                                     "alter table b add constraint f foreign key(x) references u nocheck"),
                             List.of("create table s as select * from status", "insert into s select x from v",
-                                    "insert into u(k) values (1)", "insert into s select n from u"));
+                                    "insert into u(k) values (1)", "insert into s select k from u"));
+    }
+
+    /**
+     * H2 makes them up when the constraint is added, from the name of the table and what is taken then. Statements can use
+     * them, and one that takes such a name fails where it is taken
+     */
+    @Test
+    public void theIndexesOfConstraintsKeepTheirNames() throws Exception {
+        var full = stateMachine();
+        full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+        execute(full, 1, "create table p(id int primary key, v int)", "create table \"q\"\"x\"(id int primary key, b int unique)",
+                "create table t(a int, b int, c int not null, constraint c primary key(c))",
+                "alter table t add constraint f foreign key(a) references p",
+                "alter table t add constraint f_index_u unique(b)", "alter table t add constraint r foreign key(b) references t",
+                "alter table p rename to pp", "alter table t rename constraint f_index_u to u",
+                "alter table t alter column b set data type bigint", "create table p(id int primary key)",
+                "alter table \"q\"\"x\" rename to q");
+        var restored = stateMachine();
+        restored.getBootstrapper()
+                .accept(block(1), checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
+
+        var names = indexNames(full);
+        assertEquals(8, names.size(), names.toString());
+        assertEquals(names, indexNames(restored));
+
+        var after = new ArrayList<String>();
+        for (var name : names) {
+            after.add("alter index \"" + name + "\" rename to \"renamed " + name + '"');
+        }
+        after.add("alter table p drop primary key");
+        after.add("alter table p add primary key(id)");
+        after.add("alter table t drop constraint u");
+        after.add("alter table t add constraint u unique(b)");
+        for (var state : List.of(full, restored)) {
+            execute(state, 2, after.toArray(String[]::new));
+        }
+        assertEquals(indexNames(full), indexNames(restored));
+        same(full, restored, 2, "after the indexes were renamed");
+    }
+
+    /** A hash map holds what is in it by when it came, and by how much the map has ever held */
+    @Test
+    public void theCatalogueIsInOneOrder() throws Exception {
+        var before = new ArrayList<String>();
+        for (int i = 99; i >= 0; i--) {
+            before.add("create table t%s(id int primary key, b int unique, check(id > 0))".formatted(i));
+            before.add("create sequence s%s".formatted(i));
+            before.add("create domain d%s as int check(value > 0)".formatted(i));
+        }
+        for (int i = 0; i < 90; i++) {
+            before.add("drop table t" + i);
+            before.add("drop sequence s" + i);
+            before.add("drop domain d" + i);
+        }
+        checkpointsAreEqual(before, List.of(
+        "create table n(id int auto_increment primary key, name varchar)",
+        "insert into n(name) select table_name from information_schema.tables",
+        "insert into n(name) select column_name from information_schema.columns",
+        "insert into n(name) select index_name from information_schema.indexes",
+        "insert into n(name) select constraint_name from information_schema.table_constraints",
+        "insert into n(name) select sequence_name from information_schema.sequences",
+        "insert into n(name) select domain_name from information_schema.domains"));
+    }
+
+    /** What a sender writes there is not in the checkpoint, so it has no effect */
+    @Test
+    public void theMarksOfAScriptAreNotForSenders() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int not null, b int) with \"DELOS_ROWS_AS_INSERTED\", "
+                                    + "\"DELOS_ROWS_AS_INSERTED\"", "create index other on t(b)",
+                                    "alter table t add constraint m comment 'DELOS_CONSTRAINT:0:5:0:OTHER:x' unique(b)",
+                                    "alter table t add constraint n comment 'DELOS_CONSTRAINT:' unique(b, id)"),
+                            List.of("alter table t add constraint u unique(b)", "alter table t add primary key(id)",
+                                    "insert into t values (3, 1), (1, 2)", "create table s(id int)",
+                                    "insert into s select id from t", "create index mine on t(id, b)"));
+    }
+
+    /**
+     * H2 picks the index of a constraint, and the constraint that a foreign key refers to, from what is there when it is
+     * added. That is something else for a member that opens its database again, or makes it of a checkpoint
+     */
+    @Test
+    public void constraintsKeepWhatTheyUse() throws Exception {
+        var name = "n".repeat(250);
+        var before = new String[] { "create table p(id int not null, v int, constraint pu unique(id))",
+                                    "create table own(pid int, x int, v int)", "alter table own add constraint f foreign key(pid) references p(id)",
+                                    "alter table own add constraint u unique(pid)",
+                                    "create table given(pid int, x int)", "create index a on given(pid)",
+                                    "alter table given add constraint g foreign key(pid) references p(id)",
+                                    "create index b on given(pid desc)", "alter table given add constraint gu unique(pid)",
+                                    "alter table p add primary key(id)",
+                                    "create table long(a int, b int, constraint \"%s\" unique(a))".formatted(name),
+                                    "create table two(pid int)", "alter table two add constraint t1 foreign key(pid) references p(id)",
+                                    "alter table two add constraint t2 foreign key(pid) references p(id)",
+                                    "alter table two drop constraint t1", "insert into p values (2, 1), (1, 2)",
+                                    "comment on constraint u is 'it''s'" };
+        var after = new String[] { "drop index b", "drop index a", "alter table own alter column v set data type bigint",
+                                   "alter table given alter column x set data type bigint",
+                                   "alter table own drop constraint u", "alter table given drop constraint gu",
+                                   "drop index a", "alter table p drop constraint pu", "alter table own drop constraint f",
+                                   "alter table given drop constraint g", "alter table two drop constraint t2",
+                                   "alter table p drop primary key", "drop index a",
+                                   "alter table long alter column b set data type bigint" };
+        var url = "jdbc:h2:file:%s/%s".formatted(checkpoints.getAbsolutePath(), UUID.randomUUID());
+        var full = stateMachine();
+        var stopped = new SqlStateMachine(url, new Properties(), checkpoints);
+        for (var state : List.of(full, stopped)) {
+            state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+            execute(state, 1, before);
+        }
+        stopped.close();
+        var reopened = new SqlStateMachine(url, new Properties(), checkpoints);
+        try {
+            var restored = stateMachine();
+            restored.getBootstrapper()
+                    .accept(block(1),
+                            checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
+            assertEquals(indexNames(full), indexNames(restored));
+            for (int i = 0; i < after.length; i++) {
+                var done = executes(full, 2 + i, after[i]);
+                assertEquals(done, executes(restored, 2 + i, after[i]), "restored: " + after[i]);
+                assertEquals(done, executes(reopened, 2 + i, after[i]), "reopened: " + after[i]);
+                assertEquals(indexNames(full), indexNames(restored), "restored: " + after[i]);
+                assertEquals(indexNames(full), indexNames(reopened), "reopened: " + after[i]);
+                same(full, restored, 2 + i, "restored: " + after[i]);
+                same(full, reopened, 2 + i, "reopened: " + after[i]);
+            }
+        } finally {
+            reopened.close();
+        }
+    }
+
+    /** A constraint can use the index of the primary key, which is not left to it when the key goes */
+    @Test
+    public void constraintsThatUseTheIndexOfTheKey() throws Exception {
+        for (var constraint : List.of("foreign key(x) references p(id)", "unique(x)")) {
+            for (var drop : List.of("drop constraint k", "drop constraint k cascade", "drop primary key")) {
+                var full = stateMachine();
+                full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+                execute(full, 1, "create table p(id varchar(5) primary key)", "create table c(x varchar(5) not null, v int)",
+                        "alter table c add constraint k primary key(x)", "alter table c add constraint o " + constraint,
+                        "insert into p values ('a')", "insert into c values ('a', 1)");
+                var what = constraint + ", " + drop;
+                assertFalse(executes(full, 2, "alter table c " + drop), what);
+                var restored = stateMachine();
+                restored.getBootstrapper()
+                        .accept(block(2),
+                                checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(2)).toPath())));
+                var statements = List.of("insert into c values ('a', 2)", "alter table c drop constraint o",
+                                         "alter table c " + drop, "insert into c values ('a', 3)");
+                for (int i = 0; i < statements.size(); i++) {
+                    var sql = statements.get(i);
+                    assertEquals(i > 0, executes(full, 3 + i, sql), what + ": " + sql);
+                    assertEquals(i > 0, executes(restored, 3 + i, sql), "restored, " + what + ": " + sql);
+                    assertEquals(indexNames(full), indexNames(restored), what + ": " + sql);
+                    same(full, restored, 3 + i, what + ": " + sql);
+                }
+            }
+        }
+    }
+
+    /** What a view reads can go away, and what depends on the view must not differ by when each member finds out */
+    @Test
+    public void viewsThatLoseWhatTheyRead() throws Exception {
+        var before = List.of("create table c(x int, z int, q int)", "create view w as select x, z from c",
+                             "create view ww as select z from w", "create domain d as int",
+                             "create view e as select cast(x as d) as n from c", "create schema a",
+                             "create table a.t(i int, j int)", "create view v as select i from a.t",
+                             "create force view early as select k from later", "insert into c values (1, 2, 3)");
+        for (var statements : List.of(List.of("alter table c alter column z rename to zz", "alter table c drop column q",
+                                              "alter table c alter column zz rename to z", "alter table c drop column q",
+                                              "alter table c drop column z", "drop table c"),
+                                      List.of("alter table c rename to cc", "alter table cc drop column z", "drop table cc"),
+                                      List.of("alter view w rename to w1", "drop view w1", "drop table c"),
+                                      List.of("alter domain d rename to dd", "alter table c drop column x", "drop table c"),
+                                      List.of("drop domain d", "drop view w cascade", "drop table c"),
+                                      List.of("alter schema a rename to b", "alter table b.t drop column i",
+                                              "drop schema b restrict", "drop table b.t"),
+                                      List.of("create table later(k int, l int)", "alter table later drop column k",
+                                              "drop table later"))) {
+            var url = "jdbc:h2:file:%s/%s".formatted(checkpoints.getAbsolutePath(), UUID.randomUUID());
+            var full = stateMachine();
+            var member = new SqlStateMachine(url, new Properties(), checkpoints);
+            try {
+                for (var state : List.of(full, member)) {
+                    state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+                    execute(state, 1, before.toArray(String[]::new));
+                }
+                for (int i = 0; i < statements.size(); i++) {
+                    var sql = statements.get(i);
+                    member.close();
+                    member = new SqlStateMachine(url, new Properties(), checkpoints);
+                    var restored = stateMachine();
+                    restored.getBootstrapper()
+                            .accept(block(1 + i),
+                                    checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1 + i)).toPath())));
+                    var done = executes(full, 2 + i, sql);
+                    assertEquals(done, executes(restored, 2 + i, sql), "restored: " + sql);
+                    assertEquals(done, executes(member, 2 + i, sql), "reopened: " + sql);
+                    same(full, restored, 2 + i, "restored: " + sql);
+                    same(full, member, 2 + i, "reopened: " + sql);
+                }
+            } finally {
+                member.close();
+            }
+        }
+    }
+
+    private static boolean executes(SqlStateMachine state, long height, String statement) throws Exception {
+        try {
+            execute(state, height, statement);
+            return true;
+        } catch (ExecutionException e) {
+            state.getExecutor().endBlock(ULong.valueOf(height), block(height).hash);
+            return false;
+        }
+    }
+
+    /** The first keeps the rows as they came, and the key numbers them */
+    @Test
+    public void aSenderCannotMarkTheOrderOfTheRows() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int not null, v int) with \"DELOS_ROWS_AS_INSERTED\", "
+                                    + "\"DELOS_ROWS_AS_INSERTED\"", "alter table t add primary key(id)",
+                                    "insert into t values (3, 0), (1, 0), (2, 0)"),
+                            List.of("insert into t values (0, 0)", "update t set v = 1 where _rowid_ = 2"));
+    }
+
+    private static List<String> indexNames(SqlStateMachine state) throws SQLException {
+        var names = new ArrayList<String>();
+        try (var connection = state.newConnection(); var statement = connection.createStatement();
+             var result = statement.executeQuery(
+             "select index_name from information_schema.indexes where table_schema = 'PUBLIC' order by 1")) {
+            while (result.next()) {
+                names.add(result.getString(1));
+            }
+        }
+        return names;
     }
 
     /** The mark for the order of the rows goes with those a table has */
@@ -301,7 +514,7 @@ public class CheckpointRestoreTest {
     public void aTableKeepsItsParameters() throws Exception {
         checkpointsAreEqual(List.of("create table t(id int not null) with \"x\"", "insert into t values (3), (1)",
                                     "alter table t add primary key(id)"),
-                            List.of("create table s as select _rowid_ r, id from t"));
+                            List.of("create table s as select id from t"));
     }
 
     /** A constraint without an index of its own takes one of the table, which can't be dropped then */
@@ -409,6 +622,78 @@ public class CheckpointRestoreTest {
         assertEquals(picked.getLast(), picked.getFirst());
     }
 
+    /** H2 wrote only the names of what is below the table or the domain, and did not open the database again */
+    @Test
+    public void whatHasTheNameOfARenamedOneIsWrittenToo() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int, k int)", "insert into t values (1, 2)",
+                                    "create domain m as int check (value > 0)", "create table u(id m)",
+                                    "create table d(n int, check (n > 0))", "create sequence q",
+                                    "create synonym y for t", "create schema s", "create table s.p(id int primary key)",
+                                    "create sequence s.q", "create table c(x int default next value for s.q)",
+                                    "alter schema s rename to s2", // this one writes all, so it is the first
+                                    "alter table t rename to tt", "alter table tt alter column id rename to idd",
+                                    "alter table d alter column n rename to m", "alter domain m rename to mm"),
+                            List.of("insert into d(m) values (3)", "insert into y values (4, 5)",
+                                    "insert into u values (1)", "insert into c values (default)"));
+    }
+
+    /** Such a view stays, and says so when it is read. Its statement is kept as it was written */
+    @Test
+    public void aViewWhoseTableHasAnotherNameNowIsRestored() throws Exception {
+        checkpointsAreEqual(List.of("create schema s", "create table s.t(id int, k int)", "create table t(id int, k int)",
+                                    "create view v as select id from t", "create view w as select id from v",
+                                    "create view x as select id from s.t", "create view y as select k from t",
+                                    "alter table t rename to tt", "alter schema s rename to s2"),
+                            List.of("create table n(id int)", "create view z as select id from tt"));
+    }
+
+    private static final List<String> TWO_WAYS = List.of("create table t(id int, k int)", "create table u(k int)",
+                                                          "create index t_k on t(k)", "create index u_k on u(k)",
+                                                          "insert into t values(1, 5000)");
+    private static final List<String> GROWN   = List.of("delete from t",
+                                                          "insert into t select x, 5001 - x from system_range(1, 5000)",
+                                                          "insert into u select 5001 - x from system_range(1, 3)");
+    private static final String       FIRST   = "select t.id from u, t where u.k = t.k fetch first 1 row only";
+
+    /** A restored member plans the statement that a trigger keeps for the tables of now, so the others must too */
+    @Test
+    public void whatATriggerKeepsIsPlannedForEachTransaction() throws Exception {
+        for (var from : List.of(FIRST, "select id from v fetch first 1 row only")) {
+            var before = new ArrayList<>(TWO_WAYS);
+            before.add("create view v as select t.id from u, t where u.k = t.k");
+            before.add("create table picked(id int)");
+            before.add("create table fires(id int primary key)");
+            before.add("create trigger g after insert on fires for each row call '%s'".formatted(
+            (from.equals(FIRST) ? KeepsTables.class : KeepsView.class).getName()));
+            before.add("insert into fires values (1)");
+            before.addAll(GROWN);
+            checkpointsAreEqual(before, List.of("insert into fires values (2)"));
+        }
+    }
+
+    public static class KeepsTables implements org.h2.api.Trigger {
+        private java.sql.PreparedStatement kept;
+
+        String query() {
+            return FIRST;
+        }
+
+        @Override
+        public void fire(java.sql.Connection connection, Object[] oldRow, Object[] newRow) throws SQLException {
+            if (kept == null) {
+                kept = connection.prepareStatement("insert into picked " + query());
+            }
+            kept.execute();
+        }
+    }
+
+    public static class KeepsView extends KeepsTables {
+        @Override
+        String query() {
+            return "select id from v fetch first 1 row only";
+        }
+    }
+
     /**
      * H2 keeps the queries of a WITH clause in a view as hidden views, and leaves them out of a script. It makes them while
      * it reads the statement, so they could stay behind when that is wrong. Nothing of a refused one may
@@ -432,6 +717,55 @@ public class CheckpointRestoreTest {
             var content = Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(3)).toPath());
             stateMachine().getBootstrapper().accept(block(3), checkpoint(content));
         }
+    }
+
+    /** The table or view that the query reads can have another name, or be another, by the time that a member restores it */
+    @ParameterizedTest
+    @ValueSource(strings = { "(with c as (select id from t) select max(id) from c)", "(select max(id) from t)",
+                             "(coalesce((select max(id) from t), 1))", "(array(select id from t)[1])",
+                             "(case when exists (select 1 from t) then 1 else 2 end)",
+                             "(case when 1 = any(array(select id from t)) then 1 else 2 end)",
+                             "(case when 1 = any(array(values (1), (2))) then 1 else 2 end)" })
+    public void aStoredExpressionWithAQueryIsRefused(String with) throws Exception {
+        var create = List.of("create table t(id int)", "insert into t values (1)", "create table u(id int, n int)",
+                             "create domain d as int");
+        var accepted = new ArrayList<String>();
+        for (var refused : List.of("create table x(id int check (id in (with c as (select 1) select * from c)))",
+                                   "create table x(id int check (id in (select id from t)))",
+                                   "create table x(id int, check (id < 9 + (select count(*) from x)))",
+                                   "create table x(id int, check (id > " + with + "))",
+                                   "create table x(id int default " + with + ")",
+                                   "create table x(id int, n int on update " + with + ")",
+                                   "create table x(id int, n int generated always as (id + " + with + "))",
+                                   "create domain x as int check (value in " + with + ")",
+                                   "create domain x as int default " + with,
+                                   "create domain x as int on update " + with,
+                                   "alter table u add check (id in " + with + ")",
+                                   "alter table u add column m int default " + with,
+                                   "alter table u alter column n set default " + with,
+                                   "alter table u alter column n set on update " + with,
+                                   "alter domain d add check (value in " + with + ")",
+                                   "alter domain d set default " + with, "alter domain d set on update " + with)) {
+            var full = stateMachine();
+            full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+            execute(full, 1, create.toArray(String[]::new));
+            try {
+                execute(full, 2, refused);
+                accepted.add(refused);
+            } catch (ExecutionException e) {
+                // as it should be, and nothing of it stays
+                execute(full, 3, "create table c(id int)", "create table x(id int)", "insert into u(id) values (7)",
+                        "update u set id = 8", "alter table t rename to t2", "create domain x as int");
+                var content = Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(3)).toPath());
+                var restored = stateMachine();
+                restored.getBootstrapper().accept(block(3), checkpoint(content));
+                for (var state : List.of(full, restored)) {
+                    execute(state, 4, "insert into u(id) values (9)");
+                }
+                same(full, restored, 4, refused);
+            }
+        }
+        assertEquals(List.of(), accepted);
     }
 
     /** It is only a stored view that can't have one */
@@ -536,6 +870,20 @@ public class CheckpointRestoreTest {
             execute(state, 2, after.toArray(String[]::new));
         }
         same(full, restored, 2, "after the next block");
+
+        // nor does a member differ that stopped and opened its database again
+        var url = "jdbc:h2:file:%s/%s".formatted(checkpoints.getAbsolutePath(), UUID.randomUUID());
+        var stopped = new SqlStateMachine(url, new Properties(), checkpoints);
+        stopped.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+        execute(stopped, 1, before.toArray(String[]::new));
+        stopped.close();
+        var reopened = new SqlStateMachine(url, new Properties(), checkpoints);
+        try {
+            execute(reopened, 2, after.toArray(String[]::new));
+            same(full, reopened, 2, "after a restart and the next block");
+        } finally {
+            reopened.close();
+        }
     }
 
     /**

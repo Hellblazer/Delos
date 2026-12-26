@@ -127,48 +127,37 @@ class TemporalByzantineIsolatorTest {
         assertThat(result.hasByzantineBehavior()).isFalse();
     }
 
+    /** Each epoch signs a message of its own, and every honest signer of two epochs was reported for it */
     @Test
-    @DisplayName("should detect signature inconsistency within same epoch")
-    void shouldIsolateByzantine_SignatureInconsistencySameEpoch_Detected() {
-        // Member1 signs with two different signatures in epoch 1
-        // This simulates cross-epoch signature changes, not true intra-epoch equivocation
-        var receipt = createReceiptWithSignatureInconsistencyInEpoch1();
+    @DisplayName("should not report a member for signing several epochs")
+    void shouldIsolateByzantine_SignedSeveralEpochs_Empty() {
+        var result = isolator.isolateByzantine(createReceiptWithASignatureForEachEpoch(), memberResolver);
 
-        var result = isolator.isolateByzantine(receipt, memberResolver);
-
-        assertThat(result.hasByzantineBehavior()).isTrue();
-        assertThat(result.indicators()).hasSize(1);
-
-        var indicator = result.indicators().get(0);
-        assertThat(indicator.member()).isEqualTo(member1);
-        assertThat(indicator.type()).isEqualTo(ByzantineIndicatorType.SIGNATURE_INCONSISTENCY);
-        assertThat(indicator.epochNumber()).isEqualTo(1L);
-        assertThat(indicator.description()).contains("contradictory");
-
-        assertThat(result.firstByzantineEpoch()).hasValue(1L);
-        assertThat(result.memberBehaviors()).containsKey(member1);
+        assertThat(result.indicators()).isEmpty();
+        assertThat(result.hasByzantineBehavior()).isFalse();
     }
 
+    /** An epoch without changes has no bitmap, and every signer was taken to be missing from it */
     @Test
-    @DisplayName("should detect signature inconsistency across epochs")
-    void shouldIsolateByzantine_SignatureInconsistencyCrossEpoch_Detected() {
-        // Member1 signs epoch 1 and epoch 2 with different signatures
-        // This detects cross-epoch signature changes, which may indicate Byzantine behavior
-        var receipt = createReceiptWithCrossEpochSignatureInconsistency();
+    @DisplayName("should not miss anybody in an epoch without changes")
+    void shouldIsolateByzantine_EpochWithoutChanges_Empty() {
+        var event = createTestEvent();
+        var all = new BLSAggregate(testSignature1, bitmap_AllMembers);
+        var origin = digestAlgorithm.getOrigin();
+        var receipt = RecursiveAggregateReceipt.builder()
+            .baseAggregate(createBaseAggregate(event, bitmap_AllMembers, testSignature1))
+            .epochChain(List.of(
+                EpochLink.changed(0, origin, all, bitmap_AllMembers, 4, Instant.now()),
+                EpochLink.unchanged(1, origin, 4, Instant.now()),
+                EpochLink.changed(2, origin, all, bitmap_AllMembers, 4, Instant.now())))
+            .epochs(0, 2)
+            .event(event)
+            .totalUniqueSigners(4)
+            .build();
 
-        var result = isolator.isolateByzantine(receipt, memberResolver);
-
-        assertThat(result.hasByzantineBehavior()).isTrue();
-        assertThat(result.indicators()).isNotEmpty();
-
-        // Should detect signature inconsistency for member1
-        var member1Indicators = result.indicators().stream()
-            .filter(i -> i.member().equals(member1))
-            .filter(i -> i.type() == ByzantineIndicatorType.SIGNATURE_INCONSISTENCY)
-            .toList();
-
-        assertThat(member1Indicators).isNotEmpty();
-        assertThat(result.firstByzantineEpoch()).isPresent();
+        assertThat(isolator.isolateByzantine(receipt, memberResolver).indicators()).isEmpty();
+        assertThat(isolator.getConsistentSigners(receipt, memberResolver))
+            .containsExactlyInAnyOrder(member1, member2, member3, member4);
     }
 
     @Test
@@ -248,8 +237,7 @@ class TemporalByzantineIsolatorTest {
     @Test
     @DisplayName("should detect Byzantine behavior from multiple members")
     void shouldIsolateByzantine_MultipleMembers_DetectAll() {
-        // Member1: equivocation in epoch 2
-        // Member2: abstinence in epoch 3
+        // Member1 is missing from epoch 1, member2 from epoch 2
         var receipt = createReceiptWithMultipleByzantineMembers();
 
         var result = isolator.isolateByzantine(receipt, memberResolver);
@@ -329,36 +317,11 @@ class TemporalByzantineIsolatorTest {
             .build();
     }
 
-    private RecursiveAggregateReceipt createReceiptWithSignatureInconsistencyInEpoch1() {
-        // Simplified: Can't truly simulate intra-epoch equivocation with current structure
-        // This would require two different aggregate trees for same epoch
-        // Instead, simulate as cross-epoch signature inconsistency with different signatures
-        var event = createTestEvent();
-        var baseAggregate = createBaseAggregate(event, bitmap_Member1Only, testSignature1);
-
-        // Member1 signs with signature1 in epoch 0, then signature2 in epoch 1 (signature inconsistency)
-        var chain = List.of(
-            EpochLink.changed(0, digestAlgorithm.getOrigin(),
-                new BLSAggregate(testSignature1, bitmap_Member1Only), bitmap_Member1Only, 1, Instant.now()),
-            EpochLink.changed(1, digestAlgorithm.digest(testSignature1.toBytes()),
-                new BLSAggregate(testSignature2, bitmap_Member1Only), bitmap_Member1Only, 1, Instant.now())
-        );
-
-        return RecursiveAggregateReceipt.builder()
-            .baseAggregate(baseAggregate)
-            .epochChain(chain)
-            .epochs(0, 1)
-            .event(event)
-            .totalUniqueSigners(1)
-            .build();
-    }
-
-    private RecursiveAggregateReceipt createReceiptWithCrossEpochSignatureInconsistency() {
+    private RecursiveAggregateReceipt createReceiptWithASignatureForEachEpoch() {
         var event = createTestEvent();
         var baseAggregate = createBaseAggregate(event, bitmap_Member1Only, testSignature1);
 
         // Member1 signs with signature1 in epoch 0, signature2 in epoch 1, signature3 in epoch 2
-        // Demonstrates cross-epoch signature inconsistency
         var chain = List.of(
             EpochLink.changed(0, digestAlgorithm.getOrigin(),
                 new BLSAggregate(testSignature1, bitmap_Member1Only), bitmap_Member1Only, 1, Instant.now()),
@@ -406,22 +369,22 @@ class TemporalByzantineIsolatorTest {
         var event = createTestEvent();
         var baseAggregate = createBaseAggregate(event, bitmap_Member1Only, testSignature1);
 
-        // Member1 behaves normally in epochs 0-1 (same signature), then equivocates in epoch 2 (different signature)
+        // Member1 signs epochs 0 and 1, is missing from epoch 2 and signs epoch 3 again
+        var both = new BLSAggregate(testSignature1, bitmap_Member1And2);
         var chain = List.of(
-            EpochLink.changed(0, digestAlgorithm.getOrigin(),
-                new BLSAggregate(testSignature1, bitmap_Member1Only), bitmap_Member1Only, 1, Instant.now()),
-            EpochLink.changed(1, digestAlgorithm.digest(testSignature1.toBytes()),
-                new BLSAggregate(testSignature1, bitmap_Member1Only), bitmap_Member1Only, 1, Instant.now()),
-            EpochLink.changed(2, digestAlgorithm.digest(testSignature1.toBytes()),
-                new BLSAggregate(testSignature2, bitmap_Member1Only), bitmap_Member1Only, 1, Instant.now())
+            EpochLink.changed(0, digestAlgorithm.getOrigin(), both, bitmap_Member1And2, 2, Instant.now()),
+            EpochLink.changed(1, digestAlgorithm.getOrigin(), both, bitmap_Member1And2, 2, Instant.now()),
+            EpochLink.changed(2, digestAlgorithm.getOrigin(),
+                new BLSAggregate(testSignature2, bitmap_Member2Only), bitmap_Member2Only, 1, Instant.now()),
+            EpochLink.changed(3, digestAlgorithm.getOrigin(), both, bitmap_Member1And2, 2, Instant.now())
         );
 
         return RecursiveAggregateReceipt.builder()
             .baseAggregate(baseAggregate)
             .epochChain(chain)
-            .epochs(0, 2)
+            .epochs(0, 3)
             .event(event)
-            .totalUniqueSigners(1)
+            .totalUniqueSigners(2)
             .build();
     }
 
@@ -454,22 +417,21 @@ class TemporalByzantineIsolatorTest {
         var event = createTestEvent();
         var baseAggregate = createBaseAggregate(event, bitmap_Member1And2, testSignature1);
 
-        // Epoch 0: Members 1,2 sign normally
-        // Epoch 1: Member1 shows signature inconsistency, Member2 signs normally
-        // Epoch 2: Member1 normal, Member2 absent (abstinence)
+        // Both sign epochs 0 and 3, member1 is missing from epoch 1 and member2 from epoch 2
+        var both = new BLSAggregate(testSignature1, bitmap_Member1And2);
         var chain = List.of(
-            EpochLink.changed(0, digestAlgorithm.getOrigin(),
-                new BLSAggregate(testSignature1, bitmap_Member1And2), bitmap_Member1And2, 2, Instant.now()),
-            EpochLink.changed(1, digestAlgorithm.digest(testSignature1.toBytes()),
-                new BLSAggregate(testSignature2, bitmap_Member1And2), bitmap_Member1And2, 2, Instant.now()),
-            EpochLink.changed(2, digestAlgorithm.digest(testSignature2.toBytes()),
-                new BLSAggregate(testSignature1, bitmap_Member1Only), bitmap_Member1Only, 1, Instant.now())
+            EpochLink.changed(0, digestAlgorithm.getOrigin(), both, bitmap_Member1And2, 2, Instant.now()),
+            EpochLink.changed(1, digestAlgorithm.getOrigin(),
+                new BLSAggregate(testSignature2, bitmap_Member2Only), bitmap_Member2Only, 1, Instant.now()),
+            EpochLink.changed(2, digestAlgorithm.getOrigin(),
+                new BLSAggregate(testSignature3, bitmap_Member1Only), bitmap_Member1Only, 1, Instant.now()),
+            EpochLink.changed(3, digestAlgorithm.getOrigin(), both, bitmap_Member1And2, 2, Instant.now())
         );
 
         return RecursiveAggregateReceipt.builder()
             .baseAggregate(baseAggregate)
             .epochChain(chain)
-            .epochs(0, 2)
+            .epochs(0, 3)
             .event(event)
             .totalUniqueSigners(2)
             .build();

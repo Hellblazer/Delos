@@ -11,6 +11,7 @@ import com.hellblazer.delos.choam.support.StallDetectedEvent;
 import org.joou.ULong;
 
 import java.util.function.BooleanSupplier;
+import java.util.concurrent.ThreadFactory;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -107,6 +108,9 @@ public interface BlockProcessor {
      * @param listener Consumer to handle stall events, or null to unregister
      */
     void setStallListener(Consumer<StallDetectedEvent> listener);
+
+    /** To be told before the start: what makes the thread of the consumer */
+    void setThreadFactory(ThreadFactory threads);
 
     /**
      * Say how to tell that no block is due. An empty queue is then a stall only while the check says otherwise, and a

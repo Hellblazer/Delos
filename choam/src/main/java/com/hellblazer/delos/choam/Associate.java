@@ -20,6 +20,7 @@ import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.MockMember;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.StatusRuntimeException;
 import org.joou.ULong;
@@ -89,7 +90,7 @@ class Associate extends Administration {
 
     /** Look up the keys of the members on a thread of its own, since this one is that which applies the blocks */
     private void keepKeys(Supplier<Stream<Member>> members) {
-        Thread.ofVirtual().start(Utils.wrapped(() -> producer.knows(members.get()), log));
+        Threads.start(choam.getScheduler(), Utils.wrapped(() -> producer.knows(members.get()), log));
     }
 
     @Override

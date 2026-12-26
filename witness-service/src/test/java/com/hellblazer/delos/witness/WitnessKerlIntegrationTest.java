@@ -7,10 +7,16 @@
  */
 package com.hellblazer.delos.witness;
 
+import com.hellblazer.delos.context.StaticContext;
+import com.hellblazer.delos.membership.MockMember;
+import com.hellblazer.delos.stereotomy.EventCoordinates;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import org.joou.ULong;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Verifier;
-import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
@@ -20,7 +26,10 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.io.InputStream;
+import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.List;
+import java.util.stream.IntStream;
 import java.util.Optional;
 import java.util.Set;
 
@@ -94,6 +103,45 @@ class WitnessKerlIntegrationTest {
         var result = kerlIntegration.verifyKeyState(testIdentifier1);
 
         assertEquals(WitnessKerlIntegration.VerificationResult.UNKNOWN, result);
+    }
+
+    /** The verifiers of a log give one for any identifier, so each was taken for a known one */
+    @Test
+    void testIdentifierTheLogDoesNotKnow() throws Exception {
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, SecureRandom.getInstance("SHA1PRNG"));
+        Identifier known = stereotomy.newIdentifier().getIdentifier();
+        var integration = new WitnessKerlIntegration(Verifiers.from(kerl));
+
+        assertEquals(WitnessKerlIntegration.VerificationResult.UNKNOWN, integration.verifyKeyState(testIdentifier1));
+        assertEquals(WitnessKerlIntegration.VerificationResult.VALID, integration.verifyKeyState(known));
+        assertEquals(Set.of(known), integration.filterValidMembers(Set.of(testIdentifier1, known), 1));
+    }
+
+    /** Twice as many candidates are asked for as there are seats, and all that are known were seated */
+    @Test
+    void testCommitteeHasOnlyItsSeats() {
+        var k = 4;
+        var pool = IntStream.range(0, 40)
+                            .mapToObj(i -> new MockMember(DigestAlgorithm.DEFAULT.digest("witness " + i)))
+                            .toList();
+        var rings = new StaticContext<>(DigestAlgorithm.DEFAULT.digest("committee"), 0.1, pool, 3);
+        var parameters = WitnessParameters.newBuilder().k(k).threshold(3).build();
+        var context = new WitnessContext(rings, parameters, DigestAlgorithm.DEFAULT);
+        var event = new EventCoordinates(testIdentifier1, ULong.valueOf(1), DigestAlgorithm.DEFAULT.digest("event"),
+                                         "icp");
+        var unfiltered = List.copyOf(context.selectCommittee(event));
+        assertEquals(k, unfiltered.size());
+
+        when(mockVerifiers.verifierFor(any(Identifier.class))).thenReturn(Optional.of(mockVerifier));
+        context.enableKerlVerification(kerlIntegration);
+        assertEquals(unfiltered, List.copyOf(context.selectCommittee(event)));
+
+        when(mockVerifiers.verifierFor(unfiltered.getFirst())).thenReturn(Optional.empty());
+        context.enableKerlVerification(new WitnessKerlIntegration(mockVerifiers));
+        var others = List.copyOf(context.selectCommittee(event));
+        assertEquals(k, others.size());
+        assertEquals(unfiltered.subList(1, k), others.subList(0, k - 1));
     }
 
     @Test

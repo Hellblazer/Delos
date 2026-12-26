@@ -28,12 +28,16 @@ import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Entropy;
 import deterministic.org.h2.jdbc.JdbcConnection;
 import org.h2.jdbcx.JdbcConnectionPool;
+import org.h2.mvstore.MVStore;
+import org.h2.mvstore.MVStoreException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.File;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -43,6 +47,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
@@ -53,6 +58,7 @@ import static org.mockito.Mockito.mock;
 @Timeout(value = 120, unit = TimeUnit.SECONDS)
 public class DomainStopTest {
 
+    private File            blocks;
     private ExecutorService executor;
     private Router          router;
     private ProcessDomain   domain;
@@ -74,7 +80,9 @@ public class DomainStopTest {
         Duration.ofSeconds(5), 3, Duration.ofMillis(100), 10, 0.1,
                                                                      "jdbc:h2:mem:keys-%s;DB_CLOSE_DELAY=-1".formatted(
                                                                      UUID.randomUUID()));
-        var choam = Parameters.newBuilder();
+        blocks = Files.createTempDirectory("stop").resolve("blocks").toFile();
+        var choam = Parameters.newBuilder()
+                              .setMvBuilder(new Parameters.MvStoreBuilder().setFileName(blocks));
         var runtime = RuntimeParameters.newBuilder()
                                        .setFoundation(FoundationSeal.getDefaultInstance())
                                        .setContext(context)
@@ -105,11 +113,19 @@ public class DomainStopTest {
         domain.stop(); // and stopping again is harmless
     }
 
+    /** A store that is still open keeps its file locked, also for the process that has it open */
+    @Test
+    public void stopClosesTheBlockStore() {
+        assertThrows(MVStoreException.class, () -> MVStore.open(blocks.getPath()));
+        domain.stop();
+        MVStore.open(blocks.getPath()).close();
+    }
+
     @Test
     public void theRestIsStoppedWhenChoamFailsToStop() throws Exception {
         var connection = stateConnection();
         var choam = mock(CHOAM.class);
-        doThrow(new IllegalStateException("choam will not stop")).when(choam).stop();
+        doThrow(new IllegalStateException("choam will not stop")).when(choam).close(any());
         set(Domain.class, "choam", choam);
         var pool = (JdbcConnectionPool) get(ProcessDomain.class, "connectionPool");
 

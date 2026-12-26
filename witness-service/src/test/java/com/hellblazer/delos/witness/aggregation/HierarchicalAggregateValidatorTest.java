@@ -15,7 +15,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.security.SecureRandom;
 import java.util.*;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -304,6 +306,64 @@ class HierarchicalAggregateValidatorTest {
         var validator = new HierarchicalAggregateValidator(mockProvider, publicKeysPerCommittee, testMessage);
 
         assertThat(validator.verifySubtree(intermediate)).isTrue();
+    }
+
+    /** With real signatures: a root that is the sum of its children says nothing about who signed */
+    @Test
+    @DisplayName("should reject committees that did not sign")
+    void shouldRejectCommitteesThatDidNotSign() throws Exception {
+        var provider = BLSProvider.getDefault();
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var committees = new HashMap<Long, List<BLSProvider.KeyPair>>();
+        var keys = new HashMap<Long, List<byte[]>>();
+        for (long epoch = 1; epoch <= 3; epoch++) {
+            var members = IntStream.range(0, 4).mapToObj(_ -> provider.generateKeyPair(entropy)).toList();
+            committees.put(epoch, members);
+            keys.put(epoch, members.stream().map(BLSProvider.KeyPair::publicKey).toList());
+        }
+        var validator = new HierarchicalAggregateValidator(provider, keys, testMessage);
+
+        assertThat(validator.verify(signed(provider, testMessage, committees, 1, 2, 3))).isTrue();
+        assertThat(validator.findByzantineNode(signed(provider, testMessage, committees, 1, 2, 3))).isEmpty();
+
+        var strangers = IntStream.range(0, 4).mapToObj(_ -> provider.generateKeyPair(entropy)).toList();
+        committees.put(2L, strangers);
+        var forged = signed(provider, testMessage, committees, 1, 2, 3);
+        assertThat(validator.verify(forged)).isFalse();
+        assertThat(validator.verifySubtree(forged.root())).isFalse();
+        assertThat(validator.findByzantineNode(forged)).get()
+                                                       .isInstanceOfSatisfying(TreeNode.LeafNode.class, leaf -> assertThat(
+                                                       leaf.committeeEpoch()).isEqualTo(2));
+
+        assertThat(validator.verify(signed(provider, "another".getBytes(), committees, 1, 3))).isFalse();
+        var one = new TreeNode.LeafNode(1L, signature(signed(provider, testMessage, committees, 1).root()), 4,
+                                         new byte[] { 0x0F }, 2, 0, Optional.empty());
+        var sum = new BLSSignature(provider.aggregateSignatures(
+        List.of(signature(one).compressedBytes(), signature(one).compressedBytes())));
+        var twice = new TreeNode.IntermediateNode(List.of(one, one), sum, 8, 1, 0, Optional.empty());
+        assertThat(validator.verifySubtree(twice)).as("a committee that is there twice").isFalse();
+    }
+
+    private static BLSSignature signature(TreeNode node) {
+        return switch (node) {
+            case TreeNode.LeafNode leaf -> leaf.aggregatedSignature();
+            case TreeNode.IntermediateNode intermediate -> intermediate.aggregatedSignature();
+        };
+    }
+
+    private HierarchicalAggregate signed(BLSProvider provider, byte[] message,
+                                         Map<Long, List<BLSProvider.KeyPair>> committees, long... epochs) {
+        var aggregator = new HierarchicalAggregator(createTestEvent(), provider,
+                                                    TreeConfiguration.create(epochs.length, 8));
+        for (var epoch : epochs) {
+            aggregator.addCommitteeSignatures(epoch, committees.get(epoch)
+                                                               .stream()
+                                                               .map(k -> new BLSSignature(
+                                                               provider.sign(k.secretKey(), message)))
+                                                               .toList(), new byte[] { 0x0F });
+        }
+        return aggregator.build();
     }
 
     // Helper methods

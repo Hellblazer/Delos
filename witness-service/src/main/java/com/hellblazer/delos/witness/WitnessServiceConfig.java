@@ -67,7 +67,8 @@ public record WitnessServiceConfig(
     }
 
     /**
-     * Get production configuration with MTLS enabled.
+     * Get production configuration with MTLS enabled. {@link WitnessBootstrap} does not have MTLS yet, and refuses
+     * this configuration.
      *
      * @param port gRPC service port
      * @param certPath Server certificate path

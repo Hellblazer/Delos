@@ -20,6 +20,7 @@ import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.slf4j.Logger;
 
+import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 
 
@@ -58,11 +59,15 @@ public class RecoveryCoordinator {
      * @param digestAlgorithm     digest algorithm for hashing blocks
      * @param restoreFromCallback callback to restore from checkpoint (delegates to CHOAM.restoreFrom)
      */
+    private final Executor threads;
+
     public RecoveryCoordinator(BlockChainStateHolder blockChainState, CheckpointManager checkpointManager,
                                BlockStore store, Parameters.RuntimeParameters params, Combine.Transitions transitions,
                                ControlStateHolder controlState, SynchronizedBlockValidator syncValidator, Logger log,
                                DigestAlgorithm digestAlgorithm,
-                               BiConsumer<HashedCertifiedBlock, CheckpointState> restoreFromCallback) {
+                               BiConsumer<HashedCertifiedBlock, CheckpointState> restoreFromCallback,
+                               Executor threads) {
+        this.threads = threads;
         this.blockChainState = blockChainState;
         this.checkpointManager = checkpointManager;
         this.store = store;
@@ -146,7 +151,7 @@ public class RecoveryCoordinator {
         log.info("Synchronized, resuming view: {} deferred blocks: {} on: {}",
                  state.lastCheckpoint() != null ? state.lastCheckpoint().hash : state.genesis().hash, blockChainState.getPendingSize(),
                  params.member().getId());
-        Thread.ofVirtual().start(Utils.wrapped(() -> {
+        threads.execute(Utils.wrapped(() -> {
             if (!controlState.isStarted()) {
                 return;
             }

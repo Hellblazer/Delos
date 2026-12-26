@@ -136,6 +136,16 @@ public class KeysOfMembersTest {
         assertEquals(Verdict.TAKE, compare.compare(rotated.getIdentifier().getIdentifier(), rotated.kerl()));
     }
 
+    /** The DHT of a domain can run before its first view, when there is no replica yet */
+    @Test
+    public void theLogIsPublishedAlsoIfTheDhtStartsBeforeTheFirstView() throws Exception {
+        domains.forEach(ProcessDomain::startServices);
+        Thread.sleep(500); // for the first attempt to publish
+        form();
+        assertTrue(Utils.waitForCondition(30_000, () -> members.stream().allMatch(this::isPublished)),
+                   "the logs of some are not published");
+    }
+
     private boolean isPublished(ControlledIdentifierMember member) {
         var dht = domains.getFirst().getDht();
         try {

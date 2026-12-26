@@ -32,6 +32,8 @@ See [RISKS.md](RISKS.md) for determinism guarantees, known limitations, and Byza
 `CREATE LINKED TABLE`, `CREATE TABLE`, `BACKUP`, `SCRIPT` and `RUNSCRIPT`, the functions `ABORT_SESSION`,
 `CANCEL_SESSION`, `LINK_SCHEMA`, `FILE_READ`, `FILE_WRITE`, `CSVREAD` and `CSVWRITE`, `Database` for changes to a
 schema, and `JdbcUtils` for reading Java objects, are copies of H2 2.2.224 that ask it.
+`JdbcConnection` is a copy because the driver itself asks for the name of the database, whether it is read only, and the
+query timeout. It takes them from the session, without SQL that a transaction may not use.
 See [What a Sender May Do](../sql-state/README.md#what-a-sender-may-do).
 
 ## Related Modules

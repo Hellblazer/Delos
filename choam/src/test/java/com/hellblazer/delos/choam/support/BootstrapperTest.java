@@ -93,17 +93,29 @@ public class BootstrapperTest {
 
     @Test
     public void smoke() throws Exception {
-        synchronize(to -> true);
+        synchronize(to -> true, to -> true, 0);
     }
 
     /** At most one member of each pass answers, with one block. The chain takes many more passes than may bring nothing */
     @Test
     public void aLongChainIsJoinedAsLongAsEachPassBringsABlock() throws Exception {
         var asked = new AtomicInteger();
-        synchronize(_ -> asked.incrementAndGet() % CARDINALITY == 0);
+        synchronize(_ -> asked.incrementAndGet() % CARDINALITY == 0, _ -> true, 0);
     }
 
-    private void synchronize(Predicate<Member> answers) throws Exception {
+    /** The same for the chain of views, down to the genesis */
+    @Test
+    public void aLongChainOfViewsIsJoinedAsLongAsEachPassBringsOne() throws Exception {
+        var asked = new AtomicInteger();
+        synchronize(_ -> true, _ -> asked.incrementAndGet() % CARDINALITY == 0, 20);
+    }
+
+    /**
+     * @param blocks whether a member answers a request for blocks
+     * @param views  whether it answers one for views
+     * @param more   the views there are before the ones the chain has anyway
+     */
+    private void synchronize(Predicate<Member> blocks, Predicate<Member> views, int more) throws Exception {
 
         BlockStore bootstrapStore = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
         var entropy = SecureRandom.getInstance("SHA1PRNG");
@@ -117,9 +129,11 @@ public class BootstrapperTest {
                                         .toList();
         var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2, members, 3);
         TestChain testChain = TestChain.certifiedBy(bootstrapStore, members, entropy);
-        testChain.genesis()
-                 .checkpoint()
-                 .userBlocks(10)
+        testChain.genesis().checkpoint();
+        for (int i = 0; i < more; i++) {
+            testChain.userBlocks(1).viewChange();
+        }
+        testChain.userBlocks(10)
                  .viewChange()
                  .userBlocks(10)
                  .viewChange()
@@ -150,7 +164,7 @@ public class BootstrapperTest {
         CommonCommunications<Terminal, Concierge> comms = mock(CommonCommunications.class);
         when(comms.connect(any())).thenAnswer(invoke -> {
             Member to = invoke.getArgument(0, Member.class);
-            return mockClient(to, bootstrapStore, testChain, answers);
+            return mockClient(to, bootstrapStore, testChain, blocks, views);
         });
         BlockStore store = new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open());
 
@@ -176,7 +190,7 @@ public class BootstrapperTest {
     }
 
     private Terminal mockClient(Member to, BlockStore bootstrapStore, TestChain testChain,
-                                Predicate<Member> answers) {
+                                Predicate<Member> answersBlocks, Predicate<Member> answersViews) {
         Terminal client = mock(Terminal.class);
         when(client.getMember()).thenReturn(to);
 
@@ -188,17 +202,19 @@ public class BootstrapperTest {
             return initial.build();
         });
         when(client.fetchViewChain(any())).then(invocation -> {
-            if (!answers.test(to)) {
+            if (!answersViews.test(to)) {
                 return Blocks.getDefaultInstance();
             }
             BlockReplication rep = invocation.getArgument(0, BlockReplication.class);
             BloomFilter<ULong> bff = BloomFilter.from(rep.getBlocksBff());
             Blocks.Builder blocks = Blocks.newBuilder();
             bootstrapStore.fetchViewChain(bff, blocks, 1, ULong.valueOf(rep.getFrom()), ULong.valueOf(rep.getTo()));
-            return blocks.build();
+            // the highest alone, as when a view fills a reply
+            return blocks.getBlocksCount() == 0 ? blocks.build()
+                                                : Blocks.newBuilder().addBlocks(blocks.getBlocks(0)).build();
         });
         when(client.fetchBlocks(any())).then(invocation -> {
-            if (!answers.test(to)) {
+            if (!answersBlocks.test(to)) {
                 return Blocks.getDefaultInstance();
             }
             BlockReplication rep = invocation.getArgument(0, BlockReplication.class);

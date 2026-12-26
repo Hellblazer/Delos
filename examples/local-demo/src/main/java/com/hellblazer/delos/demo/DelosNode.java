@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.demo;
 
+import com.google.protobuf.StringValue;
 import com.hellblazer.delos.archipelago.*;
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Founding;
@@ -15,6 +16,7 @@ import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.QualifiedBase64;
 import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.fireflies.MicrometerFireflyMetrics;
 import com.hellblazer.delos.fireflies.View;
@@ -33,6 +35,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheus.PrometheusConfig;
 import io.micrometer.prometheus.PrometheusMeterRegistry;
 import io.netty.handler.ssl.ClientAuth;
+import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -344,6 +347,9 @@ public class DelosNode {
 
         // Start CHOAM after Fireflies is active
         startCHOAM();
+        if (!config.transactionInterval().isZero()) {
+            executor.execute(this::submitTransactions);
+        }
 
         log.info("Node started successfully");
         logStatus();
@@ -377,6 +383,41 @@ public class DelosNode {
                 log.warn("CHOAM did not become active within timeout");
             }
         }
+    }
+
+    /**
+     * Keep the chain going. A transaction that fails is only counted, as some do around a view change.
+     */
+    private void submitTransactions() {
+        long submitted = 0;
+        while (running.get()) {
+            try {
+                Thread.sleep(config.transactionInterval());
+                if (choam.active()) {
+                    var transaction = StringValue.of(config.nodeId() + ":" + submitted++);
+                    choam.getSession().submit(transaction, Duration.ofSeconds(30)).whenComplete((_, failure) -> {
+                        if (failure != null) {
+                            log.info("Transaction failed: {}", failure.toString());
+                        }
+                    });
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception e) {
+                log.info("Transaction refused: {}", e.toString());
+            }
+        }
+    }
+
+    /**
+     * What this node has of the chain: its height, or -1, whether it goes on, and the hash of the block at a height
+     */
+    private String chainAt(long height) {
+        var head = choam.currentHeight();
+        var hash = choam.getBlockStore().hash(ULong.valueOf(height));
+        return "height=%s\nhalted=%s\nhash=%s\n".formatted(head == null ? -1 : head, choam.halted().isPresent(),
+                                                          hash == null ? "" : QualifiedBase64.qb64(hash));
     }
 
     /**
@@ -639,6 +680,24 @@ public class DelosNode {
             var bytes = (up ? "UP" : "DOWN").getBytes(StandardCharsets.UTF_8);
 
             exchange.sendResponseHeaders(up ? 200 : 503, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+
+        // GET /chain?height=n - the height of this node, and the hash of its block n
+        discoveryServer.createContext("/chain", exchange -> {
+            byte[] bytes;
+            int status = 200;
+            try {
+                var query = exchange.getRequestURI().getQuery();
+                var height = query == null ? 0 : Long.parseUnsignedLong(query.replaceFirst("^height=", ""));
+                bytes = chainAt(height).getBytes(StandardCharsets.UTF_8);
+            } catch (RuntimeException e) {
+                status = e instanceof NumberFormatException ? 400 : 500;
+                bytes = e.toString().getBytes(StandardCharsets.UTF_8);
+            }
+            exchange.sendResponseHeaders(status, bytes.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(bytes);
             }

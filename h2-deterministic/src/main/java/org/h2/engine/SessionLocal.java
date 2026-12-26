@@ -192,6 +192,9 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     private SmallLRUCache<String, Command> queryCache;
     private long modificationMetaID = -1;
     private int createViewLevel;
+    private boolean inStatement;
+    private boolean schemaChanged;
+    private boolean schemaLost;
     private volatile SmallLRUCache<Object, QueryExpressionIndex> viewIndexCache;
     private HashMap<Object, QueryExpressionIndex> derivedTableIndexCache;
     private boolean lazyQueryExecution;
@@ -265,9 +268,6 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      * Whether commands are executed in quirks mode to support scripts from older versions of H2.
      */
     private boolean quirksMode;
-
-    /** the state of the schema that the expressions it stores were compiled for */
-    private long compiledAt = -1;
 
     public SessionLocal(Database database, User user, int id) {
         this.database = database;
@@ -353,11 +353,8 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
         clearViewIndexCache();
         currentValueFor = null;
         lastIdentity = ValueNull.INSTANCE;
-        var modification = database.getModificationMetaId();
-        if (modification != compiledAt) {
-            StoredExpressions.compile(this);
-            compiledAt = database.getModificationMetaId();
-        }
+        // a trigger can keep a statement, which is compiled again when it is used the next time
+        database.getNextModificationMetaId();
     }
 
     public SessionServices getServices() {
@@ -386,6 +383,40 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      */
     public void setParsingCreateView(boolean parsingView) {
         createViewLevel += parsingView ? 1 : -1;
+    }
+
+    /**
+     * Delos: a statement starts
+     *
+     * @return true if it is not one that another statement executes
+     */
+    public boolean enterStatement() {
+        if (inStatement) {
+            return false;
+        }
+        inStatement = true;
+        return true;
+    }
+
+    /** Delos: the outermost statement has ended, and the views follow what it, and those it executed, changed */
+    public void leaveStatement() {
+        inStatement = false;
+        if (schemaChanged) {
+            boolean lost = schemaLost;
+            schemaChanged = false;
+            schemaLost = false;
+            database.followViews(lost);
+        }
+    }
+
+    /**
+     * Delos: the statement has changed the schema, or tried to
+     *
+     * @param lost whether it can have taken something away
+     */
+    public void changesSchema(boolean lost) {
+        schemaChanged = true;
+        schemaLost |= lost;
     }
 
     public boolean isParsingCreateView() {

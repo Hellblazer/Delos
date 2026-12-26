@@ -76,6 +76,8 @@ public class WitnessBootstrap implements AutoCloseable {
     private ViewChangeEscalation viewChangeEscalation;
     private EscalationCoordinator escalationCoordinator;
     private DefaultResponseOrchestrator responseOrchestrator;
+    /** As long as the aggregator keeps the signatures of a receipt */
+    private static final Duration UNFINISHED_KEPT = Duration.ofMinutes(10);
     private BLSKeyRotationLookup keyRotationLookup;
     private WitnessSignatureValidator signatureValidator;
 
@@ -91,8 +93,12 @@ public class WitnessBootstrap implements AutoCloseable {
      * Create bootstrap with configuration.
      *
      * @param config Service configuration
+     * @throws UnsupportedOperationException if the configuration asks for MTLS, which this server does not have
      */
     public WitnessBootstrap(WitnessServiceConfig config) {
+        if (config.mtlsEnabled()) {
+            throw new UnsupportedOperationException("MTLS is asked for, and the witness service does not have it");
+        }
         this.config = config;
         this.receiptConfig = WitnessReceiptConfiguration.DEFAULT; // Default to in-memory
     }
@@ -368,7 +374,7 @@ public class WitnessBootstrap implements AutoCloseable {
 
         // Schedule periodic cleanup
         scheduler.scheduleAtFixedRate(
-            witnessCHOAM::cleanupExpired,
+            () -> witnessService.cleanupExpired(UNFINISHED_KEPT),
             30, 30,  // Start after 30s, repeat every 30s
             TimeUnit.SECONDS
         );
@@ -431,7 +437,6 @@ public class WitnessBootstrap implements AutoCloseable {
 
     /**
      * Create gRPC server builder with configuration.
-     * Supports MTLS and port configuration.
      *
      * @return Configured ServerBuilder
      */
@@ -443,13 +448,6 @@ public class WitnessBootstrap implements AutoCloseable {
             builder = NettyServerBuilder.forPort(0);
         } else {
             builder = NettyServerBuilder.forPort(config.port());
-        }
-
-        // Configure MTLS if enabled
-        if (config.mtlsEnabled() && config.certPath() != null && config.keyPath() != null) {
-            // MTLS configuration would go here
-            // For now, plain-text only (will be enhanced in Phase 1B)
-            log.warn("MTLS requested but not yet implemented");
         }
 
         return builder;
@@ -499,6 +497,10 @@ public class WitnessBootstrap implements AutoCloseable {
             if (!scheduler.isTerminated()) {
                 scheduler.shutdownNow();
             }
+        }
+
+        if (byzantineCoordinator != null) {
+            byzantineCoordinator.shutdown();
         }
 
         // Shutdown Byzantine response orchestrator

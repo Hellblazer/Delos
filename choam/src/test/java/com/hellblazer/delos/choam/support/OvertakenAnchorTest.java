@@ -113,7 +113,7 @@ public class OvertakenAnchorTest {
         dispatcher = new BlockDispatcher(committee, chainState, params.runtime(), checkpoints, memberStore, log,
                                          () -> {}, () -> {}, (_, _) -> {}, (_, _) -> {}, _ -> {}, () -> {});
         recovery = new RecoveryCoordinator(chainState, checkpoints, memberStore, params.runtime(), null, null, null,
-                                           log, DigestAlgorithm.DEFAULT, null);
+                                           log, DigestAlgorithm.DEFAULT, null, Runnable::run);
         chainState.setGenesis(chain.genesis().getLastBlock());
         checkpoints.updateCheckpoint(chain.getGenesis());
     }
@@ -192,7 +192,7 @@ public class OvertakenAnchorTest {
         manager.updateCheckpoint(restored);
         var joined = new RecoveryCoordinator(chainState, manager, store, params.runtime(), null, null, null,
                                              LoggerFactory.getLogger(OvertakenAnchorTest.class),
-                                             DigestAlgorithm.DEFAULT, null);
+                                             DigestAlgorithm.DEFAULT, null, Runnable::run);
 
         var held = joined.buildSyncState(Synchronize.newBuilder().setHeight(6).build(), params.member().getId());
         assertEquals(restored.certifiedBlock, held.getCheckpoint());

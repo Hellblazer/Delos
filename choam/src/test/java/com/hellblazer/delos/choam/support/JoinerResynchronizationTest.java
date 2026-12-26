@@ -162,7 +162,7 @@ public class JoinerResynchronizationTest {
         dispatcher = new BlockDispatcher(committee, chainState, memberParams.runtime(), checkpoints, memberStore, log,
                                          () -> {}, () -> {}, (_, _) -> {}, (_, _) -> {}, _ -> {}, () -> {});
         recovery = new RecoveryCoordinator(chainState, checkpoints, memberStore, memberParams.runtime(), null, null,
-                                           null, log, DigestAlgorithm.DEFAULT, null);
+                                           null, log, DigestAlgorithm.DEFAULT, null, Runnable::run);
         chainState.setGenesis(chain.genesis().getLastBlock());
         checkpoints.updateCheckpoint(chain.getGenesis());
         // As in any chain, the block after the genesis is a checkpoint. While the members have no other, a joiner goes on

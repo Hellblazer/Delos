@@ -11,12 +11,14 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -129,6 +131,49 @@ public class ReceivedSignaturesTest {
         kerl.appendValidations(event.getCoordinates(), Map.of(by, junk));
         kerl.appendValidations(event.getCoordinates(), Map.of(by, good));
         assertEquals(Map.of(by, good), kerl.getValidations(event.getCoordinates()));
+    }
+
+    /** Anybody can change the number of a signature, and leave out those that the threshold does not need */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void ofTwoGoodOnesAllKeepTheSame(String kind) throws Exception {
+        var keys = List.of(SignatureAlgorithm.DEFAULT.generateKeyPair(entropy),
+                           SignatureAlgorithm.DEFAULT.generateKeyPair(entropy),
+                           SignatureAlgorithm.DEFAULT.generateKeyPair(entropy));
+        var specification = IdentifierSpecification.newBuilder();
+        specification.setKeys(keys.stream().map(KeyPair::getPublic).toList())
+                     .setSigningThreshold(SigningThreshold.unweighted(1))
+                     .setNextKeys(List.of(SignatureAlgorithm.DEFAULT.generateKeyPair(entropy).getPublic()))
+                     .setSigner(new SignerImpl(keys.stream().map(KeyPair::getPrivate).toList(), ULong.MIN));
+        var validator = ProtobufEventFactory.INSTANCE.inception(
+        Identifier.NONE, specification.build());
+        var event = source.getKeyEvent(stereotomy.newIdentifier().getCoordinates());
+        var coords = event.getCoordinates().toEventCoords();
+        var by = validator.getCoordinates();
+
+        var whole = new SignerImpl(keys.stream().map(KeyPair::getPrivate).toList(), ULong.MIN).sign(
+        event.getSignedBytes());
+        var first = new JohnHancock(whole.getAlgorithm(), new byte[][] { whole.getBytes()[0], {}, {} },
+                                    ULong.valueOf(7));
+        var second = new JohnHancock(whole.getAlgorithm(), new byte[][] { {}, whole.getBytes()[1],
+                                                                                 whole.getBytes()[2] }, ULong.MIN);
+        var numbered = new JohnHancock(whole.getAlgorithm(), whole.getBytes(), ULong.valueOf(9));
+
+        var one = kerl(kind);
+        var other = kerl(kind);
+        for (var kerl : List.of(one, other)) {
+            kerl.append(validator);
+            kerl.append(event);
+        }
+        List.of(first, second).forEach(s -> one.appendValidations(event.getCoordinates(), Map.of(by, s)));
+        List.of(second, first).forEach(s -> other.appendValidations(event.getCoordinates(), Map.of(by, s)));
+        assertEquals(Map.of(by, second), one.getValidations(event.getCoordinates()), "not the one with more signatures");
+        assertEquals(new ProtoKERLAdapter(one).getValidations(coords), new ProtoKERLAdapter(other).getValidations(coords));
+
+        List.of(whole, first).forEach(s -> one.appendValidations(event.getCoordinates(), Map.of(by, s)));
+        List.of(numbered, second).forEach(s -> other.appendValidations(event.getCoordinates(), Map.of(by, s)));
+        assertEquals(Map.of(by, whole), one.getValidations(event.getCoordinates()));
+        assertEquals(new ProtoKERLAdapter(one).getValidations(coords), new ProtoKERLAdapter(other).getValidations(coords));
     }
 
     /** Members answer a read alike, whatever order they got things in */

@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -187,6 +188,7 @@ public final class Database implements DataHandler, CastDataProvider {
     private final String cacheType;
     private boolean referentialIntegrity = true;
     private Mode mode = Mode.getRegular();
+    private Mode openedMode = Mode.getRegular();
     private DefaultNullOrdering defaultNullOrdering = DefaultNullOrdering.LOW;
     private int maxOperationMemory =
             Constants.DEFAULT_MAX_OPERATION_MEMORY;
@@ -362,6 +364,7 @@ public final class Database implements DataHandler, CastDataProvider {
             store.getTransactionStore().endLeftoverTransactions();
             store.removeTemporaryMaps(objectIds);
             recompileInvalidViews();
+            openedMode = mode;
             starting = false;
             if (!readOnly) {
                 // set CREATE_BUILD in a new database
@@ -697,6 +700,51 @@ public final class Database implements DataHandler, CastDataProvider {
             // try to close the database as well
             server = null;
             s.stop();
+        }
+    }
+
+    /**
+     * Delos: have each view as it would be were the database opened now. H2 lets a statement take away what a view
+     * reads, and finds out when the view is read, or when the database is opened: what depends on what differs until
+     * then. And it does not look again at a view that is invalid, before that.
+     *
+     * @param lost whether the statement can have taken something away
+     */
+    public void followViews(boolean lost) {
+        if (starting || closing) {
+            return;
+        }
+        ArrayList<TableView> views = new ArrayList<>();
+        for (Schema schema : schemas.values()) {
+            for (Table table : schema.getAllTablesAndViews(null)) {
+                if (table instanceof TableView view && !view.isTemporary()) {
+                    views.add(view);
+                }
+            }
+        }
+        if (views.isEmpty() || !lost && views.stream().noneMatch(TableView::isInvalid)) {
+            return;
+        }
+        SenderSql rules = SenderSql.CURRENT.get();
+        Mode sender = mode;
+        SenderSql.CURRENT.remove();
+        systemSession.lock();
+        mode = openedMode;
+        try {
+            if (lost) {
+                for (TableView view : views) {
+                    if (!view.isInvalid() && !view.compiles(systemSession)) {
+                        view.recompile(systemSession, true, false);
+                    }
+                }
+            }
+            recompileInvalidViews();
+        } finally {
+            mode = sender;
+            systemSession.unlock();
+            if (rules != null) {
+                SenderSql.CURRENT.set(rules);
+            }
         }
     }
 
@@ -1530,6 +1578,25 @@ public final class Database implements DataHandler, CastDataProvider {
                 }
             }
         }
+        updateMetaOfReaders(session);
+    }
+
+    /**
+     * Delos: a column of a domain, the default that is a value of a sequence, and a synonym have the name of something that
+     * is not their parent. H2 writes only what is below the one that is renamed, so the database could not be opened again.
+     */
+    private void updateMetaOfReaders(SessionLocal session) {
+        for (Schema schema : getAllSchemasNoMeta()) {
+            ArrayList<DbObject> readers = new ArrayList<>(schema.getAllDomains());
+            readers.addAll(schema.getAllTablesAndViews(null));
+            readers.addAll(schema.getAllConstraints());
+            readers.addAll(schema.getAllSynonyms());
+            for (DbObject reader : readers) {
+                if (!reader.isTemporary() && reader.getCreateSQL() != null) {
+                    updateMeta(session, reader);
+                }
+            }
+        }
     }
 
     /**
@@ -2333,7 +2400,20 @@ public final class Database implements DataHandler, CastDataProvider {
      */
     public <V> ConcurrentHashMap<String, V> newConcurrentStringMap() {
         return dbSettings.caseInsensitiveIdentifiers ? new CaseInsensitiveConcurrentMap<>()
-                : new ConcurrentHashMap<>();
+                : new ByName<>();
+    }
+
+    /**
+     * Delos: the order of a hash map depends on what it has ever held, and INFORMATION_SCHEMA and some statements go through
+     * the objects of a schema in the order of this one
+     */
+    private static final class ByName<V> extends ConcurrentHashMap<String, V> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public Collection<V> values() {
+            return Collections.unmodifiableCollection(new TreeMap<>(this).values());
+        }
     }
 
     /**

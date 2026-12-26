@@ -8,16 +8,23 @@
 package com.hellblazer.delos.gorgoneion;
 
 import com.google.protobuf.Any;
+import com.google.protobuf.Timestamp;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.gorgoneion.comm.endorsement.*;
+import com.hellblazer.delos.gorgoneion.proto.Credentials;
+import com.hellblazer.delos.gorgoneion.proto.MemberSignature;
+import com.hellblazer.delos.gorgoneion.proto.Nonce;
 import com.hellblazer.delos.gorgoneion.proto.Notarization;
+import com.hellblazer.delos.gorgoneion.proto.SignedNonce;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.InceptionEvent;
 import com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
@@ -25,9 +32,11 @@ import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
 import com.hellblazer.delos.stereotomy.event.proto.Validation_;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoEventObserver;
+import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,13 +44,20 @@ import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 /**
  * A notarization is accepted only when a majority of distinct members validated it
@@ -54,6 +70,7 @@ public class NotarizationMajorityTest {
     private final List<ControlledIdentifierMember> members   = new ArrayList<>();
     private final List<ControlledIdentifierMember> strangers = new ArrayList<>();
     private final AtomicInteger                    published = new AtomicInteger();
+    private final Set<Identifier>                  unread    = ConcurrentHashMap.newKeySet();
     private       ControlledIdentifierMember       client;
     private       Endorsement                      endorsement;
     private       Gorgoneion                       gorgoneion;
@@ -103,7 +120,7 @@ public class NotarizationMajorityTest {
             }
         };
         gorgoneion = new Gorgoneion(t -> true, (c, v) -> Any.getDefaultInstance(),
-                                    Parameters.newBuilder().setKerl(kerl).build(), server, context, observer,
+                                    Parameters.newBuilder().setKerl(readable(kerl)).build(), server, context, observer,
                                     serverRouter, null);
         EndorsementService none = null;
         var comms = clientRouter.create(client, context.getId(), none, ":endorsement",
@@ -121,6 +138,27 @@ public class NotarizationMajorityTest {
         assertEquals(1, published.get());
     }
 
+    /** That is no refusal: the member that asks can try again */
+    @Test
+    public void aLogThatCannotBeReadIsNoRefusal() {
+        var validators = members.subList(0, majority);
+        unread.add(members.getFirst().getIdentifier().getIdentifier());
+        var failure = assertThrows(StatusRuntimeException.class, () -> enroll(validators));
+        assertEquals(Status.Code.UNAVAILABLE, failure.getStatus().getCode());
+        assertEquals(0, published.get());
+
+        // it could not complete the majority, however often it is there
+        failure = assertThrows(StatusRuntimeException.class,
+                               () -> enroll(Collections.nCopies(majority, members.getFirst())));
+        assertEquals(Status.Code.UNAUTHENTICATED, failure.getStatus().getCode());
+
+        enroll(members.subList(1, majority + 1)); // the others are enough
+        assertEquals(1, published.get());
+        unread.clear();
+        enroll(validators);
+        assertEquals(2, published.get());
+    }
+
     @Test
     public void repeatedValidatorCountsOnce() {
         refused(Collections.nCopies(majority, members.getLast()));
@@ -129,6 +167,78 @@ public class NotarizationMajorityTest {
     @Test
     public void strangersDoNotCount() {
         refused(strangers.subList(0, majority));
+    }
+
+    /** The member that asks for it may lie, and anyone can have the key log of another */
+    @Test
+    public void aMemberVouchesOnlyForOneThatHasAsked() {
+        var nonce = nonce(client, members);
+        var timeout = Duration.ofSeconds(10);
+        var signer = client.getIdentifier().getSigner();
+        var other = strangers.getFirst();
+        var asked = GorgoneionHarness.credentials(nonce, client.kerl(), signer);
+        for (int i = 0; i < 2; i++) { // it can be asked again
+            assertTrue(endorsement.validate(asked, timeout).hasSignature());
+        }
+
+        for (var forged : List.of(Credentials.newBuilder().setAttestation(asked.getAttestation()).build(),
+                                  GorgoneionHarness.credentials(nonce, client.kerl(), other.getIdentifier().getSigner()),
+                                  GorgoneionHarness.credentials(nonce(client, members.subList(0, majority - 1)),
+                                                                client.kerl(), signer),
+                                  GorgoneionHarness.credentials(nonce(other, members), client.kerl(), signer))) {
+            assertThrows(StatusRuntimeException.class, () -> endorsement.validate(forged, timeout));
+        }
+    }
+
+    /** The members are asked one after the other, so the last is asked later than the first by up to the timeout */
+    @Test
+    public void aMemberVouchesForOneThatAskedInTime() {
+        var limits = Parameters.newBuilder().build();
+        var signer = client.getIdentifier().getSigner();
+        var longest = limits.maxDuration().plus(limits.registrationTimeout());
+        var slow = Instant.now().minus(longest).plusSeconds(15);
+        var stale = Instant.now().minus(longest).minusSeconds(5);
+        assertTrue(slow.plus(limits.maxDuration()).isBefore(Instant.now()));
+
+        var timeout = Duration.ofSeconds(10);
+        var asked = GorgoneionHarness.credentials(nonce(client, members, slow), client.kerl(), signer, slow);
+        assertTrue(endorsement.validate(asked, timeout).hasSignature());
+        var late = GorgoneionHarness.credentials(nonce(client, members, stale), client.kerl(), signer);
+        assertThrows(StatusRuntimeException.class, () -> endorsement.validate(late, timeout));
+    }
+
+    private SignedNonce nonce(ControlledIdentifierMember applicant, List<ControlledIdentifierMember> endorsers) {
+        return nonce(applicant, endorsers, Instant.now());
+    }
+
+    private SignedNonce nonce(ControlledIdentifierMember applicant, List<ControlledIdentifierMember> endorsers,
+                              Instant now) {
+        var nonce = Nonce.newBuilder()
+                         .setMember(applicant.getIdentifier().getIdentifier().toIdent())
+                         .setIssuer(members.getFirst().getId().toDigeste())
+                         .setNoise(DigestAlgorithm.DEFAULT.random().toDigeste())
+                         .setTimestamp(Timestamp.newBuilder().setSeconds(now.getEpochSecond()).setNanos(now.getNano()))
+                         .build();
+        var signed = SignedNonce.newBuilder().setNonce(nonce);
+        endorsers.forEach(m -> signed.addSignatures(MemberSignature.newBuilder()
+                                                                   .setId(m.getId().toDigeste())
+                                                                   .setSignature(m.sign(nonce.toByteString()).toSig())));
+        return signed.build();
+    }
+
+    /** The log, which gives no answer for those that are unread */
+    private KERL readable(KERL kerl) {
+        class NoAnswer extends RuntimeException implements Unanswered {
+        }
+        var view = mock(KERL.class, delegatesTo(kerl));
+        doAnswer(invocation -> {
+            Identifier identifier = invocation.getArgument(0);
+            if (unread.contains(identifier)) {
+                throw new NoAnswer();
+            }
+            return kerl.getKeyState(identifier);
+        }).when(view).getKeyState(any(Identifier.class));
+        return view;
     }
 
     private void enroll(List<ControlledIdentifierMember> validators) {

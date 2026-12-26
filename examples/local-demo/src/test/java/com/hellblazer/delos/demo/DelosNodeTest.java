@@ -51,7 +51,7 @@ public class DelosNodeTest {
             var node = new DelosNode(
             new NodeConfig(first ? NodeType.BOOTSTRAP : NodeType.KERNEL, id, "localhost", bootstrap,
                            first ? bootstrap : port(), 0, 0, 10, 3, 0.1, FOUNDERS, Duration.ofMillis(20),
-                           Duration.ofMillis(500), Duration.ofSeconds(30), data, data.resolve("checkpoints"), 512));
+                           Duration.ofMillis(500), Duration.ofSeconds(30), Duration.ZERO, data, data.resolve("checkpoints"), 512));
             nodes.add(node);
             node.initialize();
             Thread.ofVirtual().start(Utils.wrapped(() -> {

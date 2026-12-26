@@ -13,6 +13,7 @@ import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
@@ -101,8 +102,7 @@ public class SliceIterator<Comm extends Link> {
             askAll(onMajority, round, handler, onComplete, tally, failedMajority);
             return;
         }
-        Thread.ofVirtual()
-              .start(Utils.wrapped(
+        Threads.start(scheduler, Utils.wrapped(
               () -> internalIterate(round, onMajority, handler, onComplete, tally, failedMajority, frequency), log));
     }
 
@@ -377,7 +377,7 @@ public class SliceIterator<Comm extends Link> {
                             Runnable onComplete, AtomicInteger tally, Runnable failedMajority) {
         var answers = new Answers<>(onMajority, handler, onComplete, tally, failedMajority);
         for (var m : slice) {
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            Threads.start(scheduler, Utils.wrapped(() -> {
                 try (Comm link = linkFor(m)) {
                     T result = null;
                     if (link != null && link.getMember() != null) {
@@ -487,7 +487,7 @@ public class SliceIterator<Comm extends Link> {
         } else if (allow) {
             log.trace("Proceeding for: <{}> on: {}", label, member.getId());
             try {
-                scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(proceed, log)), frequency.toNanos(),
+                scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(proceed, log)), frequency.toNanos(),
                                    TimeUnit.NANOSECONDS);
             } catch (RejectedExecutionException e) {
                 // ignore

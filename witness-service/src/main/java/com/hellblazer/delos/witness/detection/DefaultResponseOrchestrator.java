@@ -289,68 +289,98 @@ public class DefaultResponseOrchestrator implements ResponseOrchestrator {
                  byzantineCount, thresholdPolicy.getCurrentThreshold());
     }
 
+    /**
+     * The member is quarantined until its new keys are in use. Nothing is asked for one that is already rotating its
+     * keys, escalating or shunned.
+     */
     private void requestKeyRotation(Identifier memberId) {
-        var state = memberStates.computeIfAbsent(memberId, MemberResponseState::new);
-
-        synchronized (state) {
-            var currentState = state.getCurrentState();
-
-            // Transition to KEY_ROTATING
-            if (currentState == ResponseState.QUARANTINED) {
-                state.transitionTo(ResponseState.KEY_ROTATING, "Persistent Byzantine behavior");
-                metrics.recordStateTransition(currentState, ResponseState.KEY_ROTATING);
-            }
+        var reason = "Persistent Byzantine behavior";
+        if (!escalate(memberId, ResponseState.KEY_ROTATING, reason)) {
+            return;
         }
-
-        // Request key rotation via escalation coordinator
-        escalationCoordinator.requestKeyRotation(memberId, "Persistent Byzantine behavior detected")
-            .whenComplete((result, ex) -> {
-                if (ex != null) {
-                    log.error("Key rotation failed for {}: {}", memberId, ex.getMessage());
-                    // Transition to SHUNNED on failure
-                    transitionState(memberId, ResponseState.KEY_ROTATING, ResponseState.SHUNNED);
-                } else if (result.success()) {
-                    // Transition back to NORMAL on success
-                    transitionState(memberId, ResponseState.KEY_ROTATING, ResponseState.NORMAL);
-                } else {
-                    // Transition to SHUNNED on failure
-                    transitionState(memberId, ResponseState.KEY_ROTATING, ResponseState.SHUNNED);
-                }
-            });
+        escalationCoordinator.requestKeyRotation(memberId, reason + " detected").whenComplete((result, ex) -> {
+            if (ex != null) {
+                log.error("Key rotation failed for {}: {}", memberId, ex.getMessage());
+            }
+            if (ex != null || !result.success()) {
+                finish(memberId, ResponseState.KEY_ROTATING, ResponseState.SHUNNED);
+            } else if (finish(memberId, ResponseState.KEY_ROTATING, ResponseState.NORMAL)) {
+                thresholdPolicy.releaseMember(memberId);
+            }
+        });
     }
 
+    /**
+     * The member is quarantined until the view change. Nothing is asked for one that is already rotating its keys,
+     * escalating or shunned.
+     */
     private void requestViewChange(Identifier memberId) {
-        var state = memberStates.computeIfAbsent(memberId, MemberResponseState::new);
-
-        synchronized (state) {
-            var currentState = state.getCurrentState();
-
-            // Transition to ESCALATING
-            if (currentState == ResponseState.QUARANTINED || currentState == ResponseState.KEY_ROTATING) {
-                state.transitionTo(ResponseState.ESCALATING, "Critical Byzantine behavior");
-                metrics.recordStateTransition(currentState, ResponseState.ESCALATING);
-            }
+        var reason = "Critical Byzantine behavior";
+        if (!escalate(memberId, ResponseState.ESCALATING, reason)) {
+            return;
         }
+        escalationCoordinator.requestViewChange(reason + " detected", memberId).whenComplete((result, ex) -> {
+            if (ex != null) {
+                log.error("View change failed for {}: {}", memberId, ex.getMessage());
+            }
+            // Shunned after the attempt, whatever came of it
+            finish(memberId, ResponseState.ESCALATING, ResponseState.SHUNNED);
+        });
+    }
 
-        // Request view change via escalation coordinator
-        escalationCoordinator.requestViewChange("Critical Byzantine behavior detected", memberId)
-            .whenComplete((result, ex) -> {
-                if (ex != null) {
-                    log.error("View change failed for {}: {}", memberId, ex.getMessage());
-                }
-                // Always transition to SHUNNED after view change attempt
-                transitionState(memberId, ResponseState.ESCALATING, ResponseState.SHUNNED);
-            });
+    /**
+     * Quarantine the member, if it is not yet, and take it from there to the state
+     *
+     * @return false if the member is already past quarantine
+     */
+    private boolean escalate(Identifier memberId, ResponseState to, String reason) {
+        var state = memberStates.computeIfAbsent(memberId, MemberResponseState::new);
+        synchronized (state) {
+            if (state.getCurrentState().canParticipate()) {
+                quarantineMember(memberId);
+            }
+            if (state.getCurrentState() != ResponseState.QUARANTINED) {
+                return false;
+            }
+            state.transitionTo(to, reason);
+            metrics.recordStateTransition(ResponseState.QUARANTINED, to);
+            return true;
+        }
+    }
+
+    /**
+     * End what was asked for a member, unless its state changed in the meantime
+     */
+    private boolean finish(Identifier memberId, ResponseState from, ResponseState to) {
+        var state = memberStates.computeIfAbsent(memberId, MemberResponseState::new);
+        synchronized (state) {
+            if (state.getCurrentState() != from) {
+                log.info("Member {} is {} and no longer {}", memberId, state.getCurrentState(), from);
+                return false;
+            }
+            transitionState(memberId, from, to);
+            return true;
+        }
     }
 
     private void shunMember(Identifier memberId) {
         var state = memberStates.computeIfAbsent(memberId, MemberResponseState::new);
 
         synchronized (state) {
+            var reason = "Equivocation or signature forgery detected";
             var currentState = state.getCurrentState();
+            if (currentState == ResponseState.SHUNNED) {
+                return;
+            }
 
-            // Transition to SHUNNED from any state (equivocation fast-path)
-            state.transitionTo(ResponseState.SHUNNED, "Equivocation or signature forgery detected");
+            // The transitions allow no direct step to SHUNNED from WARNED and QUARANTINED
+            if (currentState == ResponseState.WARNED) {
+                state.transitionTo(ResponseState.QUARANTINED, reason);
+            }
+            if (state.getCurrentState() == ResponseState.QUARANTINED) {
+                state.transitionTo(ResponseState.ESCALATING, reason);
+            }
+            state.transitionTo(ResponseState.SHUNNED, reason);
             metrics.recordStateTransition(currentState, ResponseState.SHUNNED);
 
             log.error("Member {} SHUNNED (permanent exclusion)", memberId);

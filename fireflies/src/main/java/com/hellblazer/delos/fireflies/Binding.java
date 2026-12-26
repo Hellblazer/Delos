@@ -27,6 +27,7 @@ import com.hellblazer.delos.fireflies.proto.*;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.StatusRuntimeException;
 import org.joou.ULong;
@@ -88,7 +89,7 @@ class Binding {
             bootstrap();
             return;
         }
-        if (!view.started.get()) {
+        if (!view.isStarted()) {
             return;
         }
         Entropy.secureShuffle(seeds);
@@ -106,10 +107,8 @@ class Binding {
                                  .collect(Collectors.toList());
         var seedlings = new SliceIterator<>("Seedlings", node, bootstrappers, approaches, scheduler);
         AtomicReference<Runnable> reseed = new AtomicReference<>();
-        var scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         reseed.set(() -> {
-            if (!view.started.get()) {
-                scheduler.shutdown();
+            if (!view.isStarted()) {
                 return;
             }
             final var registration = registration();
@@ -118,10 +117,7 @@ class Binding {
                 return link.seed(registration);
             }, (futureSailor, _, _, member) -> complete(redirect, futureSailor, member), () -> {
                 if (!redirect.isDone()) {
-                    scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(reseed.get(), log)),
-                                       params.retryDelay().toNanos(), TimeUnit.NANOSECONDS);
-                } else {
-                    scheduler.shutdown();
+                    after(params.retryDelay().toNanos(), reseed.get());
                 }
             }, params.retryDelay());
         });
@@ -166,7 +162,7 @@ class Binding {
     }
 
     void complete(Member member, Round round, ListenableFuture<Gateway> futureSailor) {
-        if (round.complete.isDone()) {
+        if (!view.isStarted() || round.complete.isDone()) {
             return;
         }
         Gateway g = null;
@@ -359,7 +355,16 @@ class Binding {
             return false;
         }
         var futureSailor = fs.get();
-        futureSailor.addListener(() -> complete(member, round, futureSailor), r -> Thread.ofVirtual().start(r));
+        // Made here and not once there is an answer, so that whoever waits for the end of the view waits for this too
+        var answer = Threads.factory(scheduler, "Gateway: " + node.getId()).newThread(Utils.wrapped(() -> {
+            view.unanswered.remove(futureSailor);
+            complete(member, round, futureSailor);
+        }, log));
+        view.unanswered.add(futureSailor);
+        futureSailor.addListener(answer::start, Runnable::run);
+        if (!view.isStarted()) { // stopped meanwhile, perhaps before this could be cancelled
+            futureSailor.cancel(true);
+        }
 
         return true;
     }
@@ -383,7 +388,7 @@ class Binding {
                 return;
             }
 
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            Threads.start(scheduler, Utils.wrapped(() -> {
                 var view = Digest.from(r.getView());
                 if (metrics != null && startNanos > 0) {
                     metrics.recordSeedDuration(System.nanoTime() - startNanos);
@@ -403,8 +408,7 @@ class Binding {
                         giveUp(view);
                         return;
                     }
-                    scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(this::seeding, log)),
-                                       params.retryDelay().toNanos(), TimeUnit.NANOSECONDS);
+                    after(params.retryDelay().toNanos(), this::seeding);
                 }
             }, log));
         };
@@ -441,11 +445,9 @@ class Binding {
         // says bootstrap however large its view has since grown, so that flag alone does not lower the quorum.
         var majority = redirect.getBootstrap() ? Math.min(quorum, sample.size() / 2 + 1) : quorum;
         final var join = join(v);
-        var scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         regate.set(() -> {
             log.info("Round: {} formally joining view: {} on: {}", rounds.get(), v, node.getId());
-            if (!view.started.get()) {
-                scheduler.shutdown();
+            if (!view.isStarted()) {
                 return;
             }
             // Of this round only: an answer to an earlier one may still arrive
@@ -456,16 +458,13 @@ class Binding {
             complete.whenComplete((success, error) -> {
                 if (error != null) {
                     log.info("Failed Join on: {}", node.getId(), error);
-                    scheduler.shutdown();
                     return;
                 }
                 if (success) {
-                    scheduler.shutdown();
                     reseedDepth.set(0); // Reset on successful join
                     return;
                 }
-                if (!view.started.get()) {
-                    scheduler.shutdown();
+                if (!view.isStarted()) {
                     return;
                 }
                 List<String> trustsSummary;
@@ -484,7 +483,6 @@ class Binding {
                     // The introductions are stale
                     final int depth = reseedDepth.incrementAndGet();
                     if (depth > params.maxReseedDepth()) {
-                        scheduler.shutdown();
                         giveUp(v);
                         return;
                     }
@@ -494,12 +492,11 @@ class Binding {
                     // Increased exponential cap from 3 to 5 to give more time at higher reseed depths
                     final long reseedBaseDelay = params.retryDelay().toNanos() * 2;
                     final long reseedExponentialDelay = reseedBaseDelay * (1L << Math.min(depth - 1, 5));
-                    reseed(scheduler, v, reseedExponentialDelay);
+                    reseed(v, reseedExponentialDelay);
                     return;
                 }
                 final int round = rounds.incrementAndGet();
                 if (round > params.joinRetries()) {
-                    scheduler.shutdown();
                     giveUp(v);
                     return;
                 }
@@ -507,14 +504,13 @@ class Binding {
                 // Capped at 8x base delay to prevent excessive wait times
                 final long exponentialDelay = params.retryDelay().toNanos() * (1L << Math.min(round - 1, 3));
                 if (sample.size() < majority || asked.incrementAndGet() >= ROUNDS_PER_SEEDING) {
-                    reseed(scheduler, v, exponentialDelay);
+                    reseed(v, exponentialDelay);
                     return;
                 }
                 final long delayWithJitter = Entropy.nextBitsStreamLong(exponentialDelay);
                 log.info("Failed to join view: {} retry: {} out of: {} backoff: {}ms on: {}", v, round,
                          params.joinRetries(), TimeUnit.NANOSECONDS.toMillis(delayWithJitter), node.getId());
-                scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(regate.get(), log)), delayWithJitter,
-                                   TimeUnit.NANOSECONDS);
+                after(delayWithJitter, regate.get());
             });
             if (sample.isEmpty()) {
                 complete.complete(false);
@@ -523,7 +519,7 @@ class Binding {
             redirecting.iterate((link) -> join(v, link, gateway, join, abandon, complete),
                                 (futureSailor, _, _, member) -> join(member, futureSailor, attempt),
                                 () -> {
-                                    if (!view.started.get() || gateway.isDone() || complete.isDone()) {
+                                    if (!view.isStarted() || gateway.isDone() || complete.isDone()) {
                                         return;
                                     }
                                     if (abandon.get() >= majority) {
@@ -542,19 +538,25 @@ class Binding {
     }
 
     /** Ask the seeds for the current view and other introductions, within the delay */
-    private void reseed(ScheduledExecutorService scheduler, Digest v, long delay) {
+    private void reseed(Digest v, long delay) {
         final long delayWithJitter = Entropy.nextBitsStreamLong(delay);
         log.info("Abandoning Gateway view: {} reseeding (depth: {} round: {}) after backoff: {}ms on: {}", v,
                  reseedDepth.get(), rounds.get(), TimeUnit.NANOSECONDS.toMillis(delayWithJitter), node.getId());
-        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(this::seeding, log)), delayWithJitter,
-                           TimeUnit.NANOSECONDS);
-        // what is scheduled already still runs
-        scheduler.shutdown();
+        after(delayWithJitter, this::seeding);
+    }
+
+    /** Go on after this many nanoseconds, on a thread of its own, unless the view stops before that */
+    private void after(long delay, Runnable action) {
+        try {
+            scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(action, log)), delay, TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException e) {
+            log.trace("Stopped, not joining on: {}", node.getId());
+        }
     }
 
     private ListenableFuture<Gateway> join(Digest v, Entrance link, CompletableFuture<Bound> gateway, Join join,
                                            AtomicInteger abandon, CompletableFuture<Boolean> complete) {
-        if (!view.started.get() || complete.isDone() || gateway.isDone()) {
+        if (!view.isStarted() || complete.isDone() || gateway.isDone()) {
             return null;
         }
         log.debug("Joining: {} contacting: {} on: {}", v, link.getMember().getId(), node.getId());

@@ -71,9 +71,10 @@ class ByzantineIntelligenceCoordinatorTest {
     }
 
     @Test
-    void shouldRejectProviderRegistrationAfterStart() {
+    void shouldRejectProviderRegistrationAfterClose() {
         coordinator = new ByzantineIntelligenceCoordinator(config, responseHandler, metrics, fixedClock);
         coordinator.start();
+        coordinator.close();
 
         assertThatThrownBy(() -> coordinator.registerProvider(new TestProvider("TEST")))
             .isInstanceOf(IllegalStateException.class);

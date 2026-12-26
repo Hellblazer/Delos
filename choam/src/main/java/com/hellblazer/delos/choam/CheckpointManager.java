@@ -12,6 +12,7 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import org.joou.ULong;
 
 import java.io.File;
+import java.time.Duration;
 
 /**
  * Manages checkpoint state, creation, and recovery operations for the CHOAM consensus protocol.
@@ -76,6 +77,15 @@ public interface CheckpointManager {
      * @return a CheckpointAssembler for the specified checkpoint, or null if not found
      */
     CheckpointState getCheckpointState(ULong height);
+
+    /** Begin no more checkpoints. The ones under way are completed */
+    default void stop() {
+    }
+
+    /** @return false if a checkpoint is still being made after this time */
+    default boolean awaitTermination(Duration timeout) throws InterruptedException {
+        return true;
+    }
 
     /**
      * Restores system state from a checkpoint at the specified height.

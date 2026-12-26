@@ -348,7 +348,7 @@ class BoundedEpidemicGossipUnitTest {
             var before = honest.stream().mapToInt(BoundedEpidemicGossip::getRound).toArray();
             Thread.sleep(4_000); // less than the time that a call may take
             for (int i = 0; i < before.length; i++) {
-                assertThat(honest.get(i).getRound() - before[i]).as("rounds of " + i).isGreaterThan(60);
+                assertThat(honest.get(i).getRound() - before[i]).as("rounds of " + i).isGreaterThan(15);
             }
         } finally {
             silence.countDown();

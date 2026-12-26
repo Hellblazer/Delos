@@ -15,6 +15,7 @@ import com.hellblazer.delos.choam.fsm.Reconfiguration;
 import com.hellblazer.delos.choam.fsm.Reconfiguration.Reconfigure;
 import com.hellblazer.delos.choam.fsm.Reconfiguration.Transitions;
 import com.hellblazer.delos.choam.proto.*;
+import com.hellblazer.delos.choam.support.ImmutablePendingViews;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.QualifiedBase64;
@@ -184,7 +185,8 @@ public class ViewAssembly {
     private void proposed(SignedViews svs) {
         var views = svs.getViews();
         var from = Digest.from(views.getMember());
-        if (!view.validate(svs)) {
+        // no correct member proposes more than it keeps
+        if (views.getViewsCount() > ImmutablePendingViews.MAX_VIEWS || !view.validate(svs)) {
             log.warn("Invalid views: {} from: {} on: {}",
                      views.getViewsList().stream().map(v -> Digest.from(v.getDiadem())).toList(), from,
                      params().member().getId());

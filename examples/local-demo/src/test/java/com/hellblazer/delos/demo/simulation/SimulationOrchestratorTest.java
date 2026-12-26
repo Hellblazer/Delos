@@ -123,6 +123,16 @@ class SimulationOrchestratorTest {
     }
 
     @Test
+    void testPhasesOfAShorterSimulation() {
+        var hour = Duration.ofHours(1);
+        assertEquals(SimulationPhase.BOOTSTRAP, SimulationPhase.fromElapsedTime(Duration.ofSeconds(20), hour));
+        assertEquals(SimulationPhase.STEADY_STATE, SimulationPhase.fromElapsedTime(Duration.ofMinutes(10), hour));
+        assertEquals(SimulationPhase.CHURN, SimulationPhase.fromElapsedTime(Duration.ofMinutes(30), hour));
+        assertEquals(SimulationPhase.DEGRADATION_TEST, SimulationPhase.fromElapsedTime(Duration.ofMinutes(50), hour));
+        assertNull(SimulationPhase.fromElapsedTime(hour, hour));
+    }
+
+    @Test
     void testSimulationPhaseDurations() {
         assertEquals(Duration.ofHours(1), SimulationPhase.BOOTSTRAP.getDuration());
         assertEquals(Duration.ofHours(47), SimulationPhase.STEADY_STATE.getDuration());

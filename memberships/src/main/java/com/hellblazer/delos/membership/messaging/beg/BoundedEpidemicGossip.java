@@ -650,11 +650,13 @@ public class BoundedEpidemicGossip {
 
     /**
      * How often an exchange took longer than a round waits, and how many have to end in time before it is waited for
-     * again: twice as many each time, or one that answers now and then could make every second round a long one.
+     * again: twice as many each time, or one that answers now and then could make every second round a long one. One of the
+     * times is forgotten after as many answers in time as can be owed at most.
      */
     record Late(int times, int owed) {
         static final Late NEVER = new Late(0, 0);
-        private static final int MOST = 10;
+        private static final int MOST  = 10;
+        private static final int LIMIT = 1 << MOST - 1;
 
         Late again() {
             var next = Math.min(times + 1, MOST);
@@ -662,7 +664,7 @@ public class BoundedEpidemicGossip {
         }
 
         Late inTime() {
-            return new Late(times, Math.max(0, owed - 1));
+            return owed > -LIMIT ? new Late(times, owed - 1) : new Late(Math.max(0, times - 1), 0);
         }
 
         boolean isLate() {

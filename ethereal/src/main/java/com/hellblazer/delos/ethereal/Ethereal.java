@@ -503,6 +503,11 @@ public class Ethereal {
         }
     }
 
+    /** To be told before the start: what makes the threads that handle units, so that their owner can wait for them */
+    public void startThreadsWith(ThreadFactory factory) {
+        consumer.setThreadFactory(factory);
+    }
+
     public void stop() {
         if (!started.compareAndSet(true, false)) {
             return;

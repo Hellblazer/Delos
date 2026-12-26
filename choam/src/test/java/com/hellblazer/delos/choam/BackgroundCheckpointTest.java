@@ -7,7 +7,10 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.hellblazer.delos.choam.proto.Block;
+import com.hellblazer.delos.choam.proto.CertifiedBlock;
 import com.hellblazer.delos.choam.proto.Checkpoint;
+import com.hellblazer.delos.choam.proto.Header;
 import com.hellblazer.delos.choam.support.CheckpointManagerImpl;
 import com.hellblazer.delos.choam.support.CheckpointState;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
@@ -33,11 +36,14 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -113,6 +119,70 @@ public class BackgroundCheckpointTest {
 
         // Synchronous should block, so checkpoint is immediately available
         assertNotNull(checkpointManager.getCheckpointState(height), "Checkpoint state should be cached");
+    }
+
+    /** Each is the whole state. The store has those that can be given to others, and none that an earlier run has left */
+    @Test
+    public void theStatesOfOldCheckpointsAreRemovedFromTheStore() throws Exception {
+        var params = buildParameters(false);
+        var before = new CheckpointManagerImpl(blockStore, params);
+        for (int height = 9; height <= 12; height++) {
+            before.createCheckpoint(ULong.valueOf(height), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+        }
+        var manager = new CheckpointManagerImpl(new MVBlockStore(digestAlgorithm, store), params);
+        for (int height = 13; height < 13 + params.maxCachedCheckpoints(); height++) {
+            manager.createCheckpoint(ULong.valueOf(height), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+        }
+        assertEquals(4 + params.maxCachedCheckpoints(), stored().size(), "they are not too many yet: " + stored());
+
+        manager.createCheckpoint(ULong.valueOf(100), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+
+        assertEquals(Set.of("CHECKPOINT-14", "CHECKPOINT-15", "CHECKPOINT-16", "CHECKPOINT-17", "CHECKPOINT-100"), stored());
+        for (var height : List.of(14, 100)) {
+            assertEquals(10, blockStore.createCheckpoint(ULong.valueOf(height)).size(), "segments of: " + height);
+        }
+    }
+
+    /** A member that stopped before the block of the new checkpoint was certified starts from the one before */
+    @Test
+    public void theStateOfTheLastCheckpointBlockIsKept() throws Exception {
+        var params = Parameters.newBuilder()
+                               .setCheckpointSegmentSize(SEGMENT_SIZE)
+                               .setCrowns(2)
+                               .setMaxCachedCheckpoints(1)
+                               .build(buildRuntimeParameters());
+        var manager = new CheckpointManagerImpl(blockStore, params);
+        manager.createCheckpoint(ULong.valueOf(10), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+        manager.updateCheckpoint(checkpointAt(10));
+
+        manager.createCheckpoint(ULong.valueOf(20), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+        assertEquals(Set.of("CHECKPOINT-10", "CHECKPOINT-20"), stored());
+        assertNotNull(manager.getCheckpointState(ULong.valueOf(10)));
+
+        // one that starts again has only the block, and makes another checkpoint
+        var restarted = new CheckpointManagerImpl(new MVBlockStore(digestAlgorithm, store), params);
+        restarted.updateCheckpoint(checkpointAt(10));
+        restarted.createCheckpoint(ULong.valueOf(20), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+        assertEquals(Set.of("CHECKPOINT-10", "CHECKPOINT-20"), stored());
+
+        restarted.updateCheckpoint(checkpointAt(20));
+        restarted.createCheckpoint(ULong.valueOf(30), createTestStateFile(CHECKPOINT_SIZE_BYTES));
+        assertEquals(Set.of("CHECKPOINT-20", "CHECKPOINT-30"), stored());
+    }
+
+    private HashedCertifiedBlock checkpointAt(long height) {
+        return new HashedCertifiedBlock(digestAlgorithm, CertifiedBlock.newBuilder()
+                                                                       .setBlock(Block.newBuilder()
+                                                                                      .setHeader(Header.newBuilder()
+                                                                                                       .setHeight(
+                                                                                                       height))
+                                                                                      .setCheckpoint(
+                                                                                      Checkpoint.getDefaultInstance()))
+                                                                       .build());
+    }
+
+    private Set<String> stored() {
+        return store.getMapNames().stream().filter(name -> name.startsWith("CHECKPOINT-")).collect(Collectors.toSet());
     }
 
     /**

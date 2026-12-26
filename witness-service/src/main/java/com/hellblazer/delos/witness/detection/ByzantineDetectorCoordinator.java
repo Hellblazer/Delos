@@ -50,7 +50,7 @@ public class ByzantineDetectorCoordinator {
         this.metrics = Objects.requireNonNull(metrics, "metrics cannot be null");
         this.memberScores = new ConcurrentHashMap<>();
         this.detectors = Collections.synchronizedList(new ArrayList<>());
-        this.scheduler = Executors.newScheduledThreadPool(1);
+        this.scheduler = Executors.newScheduledThreadPool(1, Thread.ofPlatform().name("byzantine-detector").factory());
 
         // Start periodic score decay
         scheduler.scheduleAtFixedRate(

@@ -79,11 +79,18 @@ public class CheckpointState {
         state.clear();
     }
 
+    /** No more than fit in one reply, and at least one if any is asked for */
     public List<Slice> fetchSegments(BloomFilter<Integer> bff, int maxSegments) {
         List<Slice> slices = new ArrayList<>();
+        int size = 0;
         for (int i = 0; i < checkpoint.getCount(); i++) {
             if (!bff.contains(i)) {
-                slices.add(Slice.newBuilder().setIndex(i).setBlock(ByteString.copyFrom(state.get(i))).build());
+                var slice = Slice.newBuilder().setIndex(i).setBlock(ByteString.copyFrom(state.get(i))).build();
+                size += slice.getSerializedSize();
+                if (size > BlockStore.MAX_REPLY_BYTES && !slices.isEmpty()) {
+                    break;
+                }
+                slices.add(slice);
                 if (slices.size() >= maxSegments) {
                     break;
                 }

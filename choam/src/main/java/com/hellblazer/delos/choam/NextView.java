@@ -7,6 +7,7 @@
 package com.hellblazer.delos.choam;
 
 import com.hellblazer.delos.choam.proto.ViewMember;
+import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.bls.BLSKeyPair;
 
 import java.security.KeyPair;
@@ -20,4 +21,16 @@ import java.security.KeyPair;
  * @author hal.hildebrand
  */
 public record NextView(ViewMember member, KeyPair consensusKeyPair, BLSKeyPair valueKeyPair) {
+
+    /**
+     * The key lasts longer than those that this member signs with, which it can change in between. The others take a
+     * signature of the present ones only.
+     *
+     * @return what the member says of the key, with the signature made now
+     */
+    ViewMember signedBy(Signer signer) {
+        return ViewMember.newBuilder(member)
+                         .setSignature(signer.sign(member.getConsensusKey().toByteString()).toSig())
+                         .build();
+    }
 }

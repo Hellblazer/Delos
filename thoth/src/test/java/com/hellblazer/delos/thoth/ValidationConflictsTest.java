@@ -13,6 +13,8 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.ControlledIdentifier;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
@@ -23,14 +25,18 @@ import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndVali
 import com.hellblazer.delos.stereotomy.event.proto.Validation_;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfSigningIdentifier;
+import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
 import com.hellblazer.delos.utils.Utils;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
+import java.security.KeyPair;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -167,8 +173,7 @@ public class ValidationConflictsTest extends AbstractDhtTest {
         assertEquals(ValidationConflicts.LIMIT, good(local, events, validator));
 
         // the rest when they come again
-        assertEquals(items.subList(0, ValidationConflicts.LIMIT),
-                     conflicts.settle(items).subList(0, ValidationConflicts.LIMIT));
+        conflicts.settle(items).forEach(now -> assertEquals(0, now.getValidations().getValidationsCount()));
         assertEquals(4, waiting.size());
         waiting.forEach(Runnable::run);
         assertEquals(events.size(), good(local, events, validator));
@@ -244,6 +249,61 @@ public class ValidationConflictsTest extends AbstractDhtTest {
                      .filter(e -> Map.of(validator.getCoordinates(), sign(validator, e))
                                      .equals(local.getValidations(e.getCoordinates())))
                      .count();
+    }
+
+    /** Others may come before the key state of the validator is here, also the stored one again */
+    @Test
+    public void whatComesMeanwhileDoesNotUndoTheGoodOne() throws Exception {
+        var validator = stereotomy.newIdentifier();
+        var by = validator.getCoordinates();
+        var event = kerl.getKeyEvent(stereotomy.newIdentifier().getCoordinates());
+        var good = sign(validator, event);
+        var one = sign(stereotomy.newIdentifier(), event);
+        var another = sign(stereotomy.newIdentifier(), event);
+        for (var stored : List.of(one, another)) {
+            var local = new MemKERL(ALGORITHM);
+            local.append(event);
+            local.appendValidations(event.getCoordinates(), Map.of(by, stored));
+            var waiting = new ArrayList<Runnable>();
+            var conflicts = new ValidationConflicts(local, kerl, waiting::add);
+
+            var again = conflicts.settle(validations(event, by, stored));
+            conflicts.settle(validations(event, by, good));
+            conflicts.settle(validations(event, by, stored == one ? another : one));
+            assertEquals(2, waiting.size());
+            waiting.forEach(Runnable::run);
+            assertEquals(good, local.getValidations(event.getCoordinates()).get(by));
+            new ProtoKERLAdapter(local).appendValidations(again);
+            assertEquals(good, local.getValidations(event.getCoordinates()).get(by));
+        }
+    }
+
+    /** Two that verify, of a validator with several keys, which are settled at the same time */
+    @Test
+    public void theLesserOfTwoGoodOnesDoesNotReplaceTheOther() throws Exception {
+        var keys = List.of(SignatureAlgorithm.DEFAULT.generateKeyPair(), SignatureAlgorithm.DEFAULT.generateKeyPair());
+        var signer = new SignerImpl(keys.stream().map(KeyPair::getPrivate).toList(), ULong.valueOf(0));
+        var specification = IdentifierSpecification.newBuilder();
+        specification.setKeys(keys.stream().map(KeyPair::getPublic).toList())
+                     .setSigningThreshold(SigningThreshold.unweighted(1))
+                     .setNextKeys(List.of(SignatureAlgorithm.DEFAULT.generateKeyPair().getPublic()))
+                     .setSigner(signer);
+        var validator = ProtobufEventFactory.INSTANCE.inception(Identifier.NONE, specification.build());
+        var by = validator.getCoordinates();
+        var group = new MemKERL(ALGORITHM);
+        group.append(validator);
+        var event = kerl.getKeyEvent(stereotomy.newIdentifier().getCoordinates());
+        var whole = signer.sign(event.getSignedBytes());
+        var part = new JohnHancock(whole.getAlgorithm(), new byte[][] { whole.getBytes()[0], {} }, ULong.valueOf(0));
+        var local = new MemKERL(ALGORITHM);
+        local.append(event);
+        local.appendValidations(event.getCoordinates(), Map.of(by, sign(stereotomy.newIdentifier(), event)));
+
+        var waiting = new ArrayList<Runnable>();
+        var conflicts = new ValidationConflicts(local, group, waiting::add);
+        List.of(whole, part).forEach(s -> conflicts.settle(validations(event, by, s)));
+        waiting.forEach(Runnable::run);
+        assertEquals(whole, local.getValidations(event.getCoordinates()).get(by));
     }
 
     /** While the validator can't be read the stored one stays, and the good one can be brought again */
