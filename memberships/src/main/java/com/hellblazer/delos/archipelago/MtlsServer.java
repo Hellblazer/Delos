@@ -49,10 +49,14 @@ import java.security.Security;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -72,6 +76,9 @@ public class MtlsServer implements RouterSupplier {
     private final Member                                  from;
     private final Context.Key<SSLSession>                 sslSessionContext = Context.key("SSLSession");
     private final ServerContextSupplier                   supplier;
+    /** What the server of each connection showed */
+    private final Map<ManagedChannel, AtomicReference<X509Certificate>> servers = Collections.synchronizedMap(
+    new WeakHashMap<>());
 
     public MtlsServer(Member from, EndpointProvider epProvider, Function<Member, ClientContextSupplier> contextSupplier,
                       ServerContextSupplier supplier) {
@@ -217,6 +224,7 @@ public class MtlsServer implements RouterSupplier {
         interceptors.forEach(i -> {
             serverBuilder.intercept(i);
         });
+        serverBuilder.intercept(currentKeys()); // the last one is asked first
         ClientIdentity identity = new ClientIdentity() {
 
             @Override
@@ -241,6 +249,13 @@ public class MtlsServer implements RouterSupplier {
             }
 
             @Override
+            public boolean isDistrusted(ManagedChannel channel) {
+                var shown = servers.get(channel);
+                var server = shown == null ? null : shown.get();
+                return server != null && !isValid(server);
+            }
+
+            @Override
             public Object identity() {
                 return certificate.get();
             }
@@ -260,14 +275,51 @@ public class MtlsServer implements RouterSupplier {
     private ManagedChannel connectTo(Member to) {
         var address = epProvider.addressFor(to);
         log.debug("Connecting to: {} address: {} on: {}", to.getId(), address, from.getId());
-        return new MtlsClient(address, epProvider.getClientAuth(), epProvider.getAlias(), contextSupplier.apply(from),
-                              expecting(to, epProvider.getValidator())).getChannel();
+        var shown = new AtomicReference<X509Certificate>();
+        var channel = new MtlsClient(address, epProvider.getClientAuth(), epProvider.getAlias(),
+                                     contextSupplier.apply(from),
+                                     expecting(to, epProvider.getValidator(), shown)).getChannel();
+        servers.put(channel, shown);
+        return channel;
+    }
+
+    private boolean isValid(X509Certificate certificate) {
+        try {
+            epProvider.getValidator().validateAgain(certificate);
+            return true;
+        } catch (CertificateException e) {
+            log.info("Certificate of: {} is not valid any more on: {}", certificate.getSubjectX500Principal(),
+                     from.getId());
+            return false;
+        }
+    }
+
+    /** Refuse the calls on a connection, or a resumed one, that was made with keys replaced since */
+    private ServerInterceptor currentKeys() {
+        return new ServerInterceptor() {
+            @Override
+            public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(ServerCall<ReqT, RespT> call, Metadata headers,
+                                                                         ServerCallHandler<ReqT, RespT> next) {
+                var session = call.getAttributes().get(Grpc.TRANSPORT_ATTR_SSL_SESSION);
+                try {
+                    if (session != null && isValid((X509Certificate) session.getPeerCertificates()[0])) {
+                        return next.startCall(call, headers);
+                    }
+                } catch (SSLPeerUnverifiedException e) {
+                    log.debug("No certificate on: {}", from.getId(), e);
+                }
+                call.close(Status.UNAUTHENTICATED.withDescription("Not the current keys"), new Metadata());
+                return new ServerCall.Listener<>() {
+                };
+            }
+        };
     }
 
     /**
      * The validator, with the further requirement that the server's certificate identifies the member being connected to
      */
-    private CertificateValidator expecting(Member to, CertificateValidator validator) {
+    private CertificateValidator expecting(Member to, CertificateValidator validator,
+                                           AtomicReference<X509Certificate> shown) {
         return new CertificateValidator() {
             @Override
             public void validateClient(X509Certificate[] chain) throws CertificateException {
@@ -286,6 +338,7 @@ public class MtlsServer implements RouterSupplier {
                     throw new CertificateException("Server is: " + actual + ", expected: " + to.getId());
                 }
                 validator.validateServer(chain);
+                shown.set(chain[0]);
             }
         };
     }

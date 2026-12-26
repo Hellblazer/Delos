@@ -116,6 +116,7 @@ public class ServerConnectionCache {
         // Duration: ~1 microsecond (no I/O, no blocking)
         var endpoint = endpointOf(to);
         var identity = identity();
+        var distrusted = distrusted(to);
         Attempt attempt;
         lock.lock();
         try {
@@ -128,6 +129,11 @@ public class ServerConnectionCache {
             }
             if (cached != null && identity != null && !identity.equals(cached.identity)) {
                 log.info("Other keys, so a new connection to: {} on: {}", to.getId(), member);
+                retire(cached);
+                cached = null;
+            }
+            if (cached != null && cached == distrusted) {
+                log.info("The keys were replaced of: {} so a new connection on: {}", to.getId(), member);
                 retire(cached);
                 cached = null;
             }
@@ -270,6 +276,17 @@ public class ServerConnectionCache {
             return factory.endpointFor(to);
         } catch (Throwable t) {
             log.debug("No endpoint for: {} on: {}", to.getId(), member, t);
+            return null;
+        }
+    }
+
+    /** @return the connection to the member, if its peer is not trusted any more */
+    private ReleasableManagedChannel distrusted(Member to) {
+        var cached = lock(() -> cache.get(to));
+        try {
+            return cached != null && factory.isDistrusted(cached.channel) ? cached : null;
+        } catch (Throwable t) {
+            log.debug("Cannot tell whether to trust the connection to: {} on: {}", to.getId(), member, t);
             return null;
         }
     }
@@ -481,6 +498,14 @@ public class ServerConnectionCache {
          */
         default Object identity() {
             return null;
+        }
+
+        /**
+         * @param channel - from {@link #connectTo(Member)}
+         * @return whether its peer is not who it should be any more. Then it is not used again
+         */
+        default boolean isDistrusted(ManagedChannel channel) {
+            return false;
         }
 
         /** @return whether the member has not said yet where it is. That does not count as a failure to connect */

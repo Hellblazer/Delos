@@ -8,6 +8,7 @@
 package com.hellblazer.delos.fireflies;
 
 import com.hellblazer.delos.archipelago.EndpointProvider;
+import com.hellblazer.delos.archipelago.MtlsClient;
 import com.hellblazer.delos.archipelago.MtlsServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
@@ -15,8 +16,11 @@ import com.hellblazer.delos.archipelago.StandardEpProvider;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.cert.CertificateWithPrivateKey;
+import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.View.Seed;
+import com.hellblazer.delos.fireflies.proto.FirefliesGrpc;
+import com.hellblazer.delos.fireflies.proto.Ping;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.membership.stereotomy.MemberCertificate;
 import com.hellblazer.delos.stereotomy.EventValidation;
@@ -27,6 +31,9 @@ import com.hellblazer.delos.stereotomy.StereotomyValidator;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.ManagedChannel;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.netty.handler.ssl.ClientAuth;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -116,6 +123,10 @@ public class RotatedMtlsTest {
             var member = members.get(i);
             var before = certificates.get(i).get();
             assertEquals(before.getX509Certificate(), shownBy(endpoints.get(i), before));
+            var other = endpoints.get((i + 1) % CARDINALITY);
+            var open = connected(other, before);
+            assertNotEquals(Status.Code.UNAUTHENTICATED, call(open));
+
             member.getIdentifier().rotate();
             var expected = member.getEvent().getSequenceNumber().longValue();
             assertTrue(Utils.waitForCondition(30_000, () -> views.stream()
@@ -130,12 +141,29 @@ public class RotatedMtlsTest {
             assertEquals(after.getX509Certificate(), shownBy(endpoints.get(i), after));
 
             // whoever has the old key is not let in any more
-            var other = endpoints.get((i + 1) % CARDINALITY);
             shownBy(other, after);
             assertThrows(IOException.class, () -> shownBy(other, before));
+            assertEquals(Status.Code.UNAUTHENTICATED, call(open));
+            open.shutdownNow();
         }
         views.forEach(v -> assertEquals(CARDINALITY, v.getContext().activeCount()));
         views.forEach(v -> assertEquals(view, v.getCurrentViewId()));
+    }
+
+    private static ManagedChannel connected(String endpoint, CertificateWithPrivateKey certificate) {
+        return new MtlsClient(EndpointProvider.reify(endpoint), ClientAuth.REQUIRE, "node",
+                              (auth, alias, validator, _) -> MtlsServer.forClient(auth, alias, () -> certificate,
+                                                                                  validator),
+                              CertificateValidator.NONE).getChannel();
+    }
+
+    /** @return how the server answers a call without a context, which nobody serves */
+    private static Status.Code call(ManagedChannel channel) {
+        return assertThrows(StatusRuntimeException.class, () -> FirefliesGrpc.newBlockingStub(channel)
+                                                                             .withDeadlineAfter(10, TimeUnit.SECONDS)
+                                                                             .ping(Ping.getDefaultInstance()))
+               .getStatus()
+               .getCode();
     }
 
     private void form() throws Exception {

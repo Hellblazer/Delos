@@ -153,6 +153,21 @@ public class ShownKeysTest {
         assertEquals(2, ShownKeys.in(certificate(delegated)).size());
     }
 
+    /** The connections stay open, and each call asks */
+    @Test
+    public void aCertificateEndsWithItsKeys() throws Exception {
+        var certificate = owner.certificate();
+        validator.validateAgain(certificate); // nothing is known of the owner
+        known.learn(owner.id.getIdentifier(), owner.log());
+        validator.validateAgain(certificate);
+        owner.id.rotate();
+        validator.validateAgain(certificate);
+        known.learn(owner.id.getIdentifier(), owner.log());
+        assertThrows(CertificateException.class, () -> validator.validateAgain(certificate));
+        assertThrows(CertificateException.class, () -> validator.validateAgain(certificate));
+        validator.validateAgain(owner.certificate());
+    }
+
     private static EstablishmentEvent event(KeyEvent_.Builder event) {
         return (EstablishmentEvent) ProtobufEventFactory.from(event.build());
     }

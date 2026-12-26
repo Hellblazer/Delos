@@ -32,12 +32,15 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.security.Provider;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -49,6 +52,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * @author hal.hildebrand
  */
 public class MtlsPeerIdentityTest {
+    private volatile CertificateValidator validator = CertificateValidator.NONE;
+
 
     private final Map<Digest, SocketAddress> addresses = new HashMap<>();
     private final Digest                     context   = DigestAlgorithm.DEFAULT.getOrigin();
@@ -84,6 +89,46 @@ public class MtlsPeerIdentityTest {
         assertEquals(Status.Code.UNAVAILABLE, refused.getStatus().getCode());
     }
 
+    /** The keys of the server were replaced, so a new connection has to show that it has the new ones */
+    @Test
+    public void aServerThatIsNotValidAnyMoreIsConnectedToAgain() {
+        var certA = Utils.getMember(0);
+        var certB = Utils.getMember(1);
+        var replaced = new AtomicBoolean();
+        var connections = new AtomicInteger();
+        validator = new CertificateValidator() {
+            @Override
+            public void validateAgain(X509Certificate certificate) throws CertificateException {
+                if (replaced.get() && certificate.equals(certB.getX509Certificate())) {
+                    throw new CertificateException("replaced");
+                }
+            }
+
+            @Override
+            public void validateClient(X509Certificate[] chain) {
+            }
+
+            @Override
+            public void validateServer(X509Certificate[] chain) {
+                connections.incrementAndGet();
+            }
+        };
+        var a = new SigningMemberImpl(certA, ULong.MIN);
+        var b = new SigningMemberImpl(certB, ULong.MIN);
+        var client = router(a, certA);
+        router(b, certB);
+        var comms = client.create(a, context, new ServiceImpl(local(a), "a"), "test", ServerImpl::new,
+                                  TestItClient::new, local(a));
+        routers.forEach(Router::start);
+        assertNotNull(comms.connect(b).ping(Any.getDefaultInstance()));
+        assertNotNull(comms.connect(b).ping(Any.getDefaultInstance()));
+        assertEquals(1, connections.get());
+
+        replaced.set(true);
+        assertNotNull(comms.connect(b).ping(Any.getDefaultInstance()));
+        assertEquals(2, connections.get());
+    }
+
     private TestItService local(Member member) {
         return new Service(member);
     }
@@ -114,7 +159,7 @@ public class MtlsPeerIdentityTest {
 
             @Override
             public CertificateValidator getValidator() {
-                return CertificateValidator.NONE;
+                return validator;
             }
         };
         ServerContextSupplier server = new ServerContextSupplier() {

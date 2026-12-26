@@ -6,9 +6,12 @@
  */
 package com.hellblazer.delos.stereotomy;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
 import com.hellblazer.delos.stereotomy.Stereotomy.Decoded;
 import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -20,7 +23,9 @@ import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifi
  */
 public class StereotomyValidator implements CertificateValidator {
 
-    private final Verifiers verifiers;
+    /** By the certificate itself, which a session returns each time. The keys it was signed with when last checked */
+    private final Cache<X509Certificate, Accepted> accepted = Caffeine.newBuilder().weakKeys().build();
+    private final Verifiers                        verifiers;
 
     public StereotomyValidator(Verifiers verifiers) {
         this.verifiers = verifiers;
@@ -45,6 +50,23 @@ public class StereotomyValidator implements CertificateValidator {
         }
     }
 
+    /**
+     * A key that was replaced stops to count as soon as the rotation is known here, for the connections made with it too
+     */
+    @Override
+    public void validateAgain(X509Certificate cert) throws CertificateException {
+        var last = accepted.getIfPresent(cert);
+        var identifier = last != null ? last.identifier : Stereotomy.decode(cert)
+                                                                    .map(Decoded::identifier)
+                                                                    .orElseThrow(CertificateException::new);
+        var current = verifiers.establishment(identifier).orElse(null);
+        if (current == null || last != null && current.equals(last.keys)) {
+            return; // nothing says that the keys were replaced
+        }
+        validate(cert);
+        accepted.put(cert, new Accepted(identifier, current));
+    }
+
     @Override
     public void validateClient(X509Certificate[] chain) throws CertificateException {
         validate(chain[0]);
@@ -53,5 +75,8 @@ public class StereotomyValidator implements CertificateValidator {
     @Override
     public void validateServer(X509Certificate[] chain) throws CertificateException {
         validate(chain[0]);
+    }
+
+    private record Accepted(Identifier identifier, EstablishmentSeal keys) {
     }
 }

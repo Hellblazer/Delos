@@ -157,6 +157,28 @@ public class ServerConnectionCacheTest {
         verify(mockFactory, times(2)).connectTo(to);
     }
 
+    /** The keys of the peer were replaced after it was connected to */
+    @Test
+    public void aConnectionThatIsNotTrustedAnyMoreIsMadeAgain() {
+        var to = testMembers.getFirst();
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setClock(fixedClock)
+                                     .build();
+        cache.borrow(contextDigest, to).release();
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(1)).connectTo(to);
+
+        when(mockFactory.isDistrusted(any())).thenReturn(true);
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+
+        when(mockFactory.isDistrusted(any())).thenThrow(new IllegalStateException("not known"));
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+    }
+
     // ========== Eviction Behavior Tests ==========
 
     @Test
