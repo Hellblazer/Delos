@@ -71,6 +71,7 @@ public class MissedBlocks {
     private       Digest                                    offered; // the block last given to the consumer
     private       ULong                                     missing; // the height this node is to get past, or null
     private       boolean                                   asking;
+    private       boolean                                   quiet; // asking for no other reason than being idle
     private       int                                       emptyRounds; // since the head was at the height missing
     private       ScheduledFuture<?>                        retry;
     private       int                                       window = MAX_WINDOW;
@@ -108,13 +109,32 @@ public class MissedBlocks {
      */
     public synchronized void ask() {
         var height = head.get().height();
+        if (height == null || (height.equals(missing) && !quiet)) {
+            return;
+        }
+        quiet = false; // what was asked while idle does not count: there may have been no later block then
+        log.info("Asking for the blocks after: {} on: {}", height, params.member().getId());
+        askAfter(height);
+    }
+
+    /**
+     * As {@link #ask()}, for a node with no sign that it is behind. It can have been out of contact for as long as the
+     * members gossiped a block. The members are asked less and less often, down to once in {@link #MAX_DELAY}.
+     */
+    public synchronized void askWhileIdle() {
+        var height = head.get().height();
         if (height == null || height.equals(missing)) {
             return;
         }
+        quiet = true;
+        log.debug("Idle, asking for the blocks after: {} on: {}", height, params.member().getId());
+        askAfter(height);
+    }
+
+    private void askAfter(ULong height) {
         missing = height;
         emptyRounds = 0;
         window = MAX_WINDOW;
-        log.info("Asking for the blocks after: {} on: {}", height, params.member().getId());
         round();
     }
 
@@ -159,6 +179,7 @@ public class MissedBlocks {
             log.warn("Refused a block found: {} height: {} on: {}", next.hash, next.height(), params.member().getId());
             found.clear();
             missing = height; // this node is still behind
+            quiet = false;
             emptyRounds = 0;
             askAgain(REFUSED_DELAY);
             return null;
@@ -287,6 +308,7 @@ public class MissedBlocks {
                 return;
             }
             missing = height;
+            quiet = false;
             emptyRounds = 0;
         }
         if (!height.equals(asked)) {

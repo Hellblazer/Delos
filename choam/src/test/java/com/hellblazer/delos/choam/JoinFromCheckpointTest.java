@@ -1053,6 +1053,26 @@ public class JoinFromCheckpointTest {
         }
     }
 
+    /**
+     * The members gossiped a block while the joiner was cut off, and do so no longer. Now that it hears from them again
+     * nothing tells it that it is behind.
+     */
+    @Test
+    public void idleMemberGetsTheBlockItMissed() {
+        IntStream.range(0, committee.size()).forEach(this::gossipFrom);
+        joinAt(LATEST + 1);
+        assertReplayedFrom(LATEST);
+        var log = new StallLog();
+        try {
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> log.idle.get() > 12)); // it has asked, for nothing
+            transaction();
+            assertAppliesGenuineHead();
+            assertEquals(List.of(), log.stalls);
+        } finally {
+            log.detach();
+        }
+    }
+
     @Test
     public void memberThatHearsFromNoOtherIsStalled() {
         joinAt(LATEST + 1);

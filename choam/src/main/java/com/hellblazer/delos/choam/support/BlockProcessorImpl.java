@@ -54,6 +54,8 @@ public class BlockProcessorImpl implements BlockProcessor {
     private volatile Thread linear;
     private volatile Consumer<StallDetectedEvent> stallListener;
     private volatile BooleanSupplier idle = () -> false;
+    private volatile Runnable idleAsLong = () -> { };
+    private int pollsSinceProgress; // or since idleAsLong was called. Of the consumer
     private volatile Supplier<HashedCertifiedBlock> replay = () -> null;
 
     public BlockProcessorImpl(BoundedPriorityBlockingQueue<HashedCertifiedBlock> pending,
@@ -81,8 +83,9 @@ public class BlockProcessorImpl implements BlockProcessor {
     }
 
     @Override
-    public void setIdleCheck(BooleanSupplier idle) {
+    public void setIdleCheck(BooleanSupplier idle, Runnable asLong) {
         this.idle = Objects.requireNonNull(idle);
+        this.idleAsLong = Objects.requireNonNull(asLong);
     }
 
     @Override
@@ -197,6 +200,7 @@ public class BlockProcessorImpl implements BlockProcessor {
                 }
                 if (head.get() != before) {
                     emptyPolls.set(0);
+                    pollsSinceProgress = 0;
                     waiting = false;
                 } else if (before.height() == null || next.height().compareTo(before.height()) > 0) {
                     // The block is waiting for the one below it, and is back in the queue. Only a block that advances
@@ -249,9 +253,18 @@ public class BlockProcessorImpl implements BlockProcessor {
      * may have missed blocks, and being in contact again does not show that it has not.
      */
     private void noProgress() {
+        pollsSinceProgress++;
         if (emptyPolls.get() < MAX_EMPTY_POLLS && pending.size() == 0 && idle.getAsBoolean()) {
             log.trace("Idle at height: {} on: {}", head.get().height(), params.member().getId());
             emptyPolls.set(0);
+            if (pollsSinceProgress >= MAX_EMPTY_POLLS) {
+                pollsSinceProgress = 0;
+                try {
+                    idleAsLong.run();
+                } catch (Throwable t) {
+                    log.error("Error while idle on: {}", params.member().getId(), t);
+                }
+            }
             return;
         }
         int count = emptyPolls.incrementAndGet();
