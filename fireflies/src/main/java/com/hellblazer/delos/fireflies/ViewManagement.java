@@ -457,7 +457,10 @@ public class ViewManagement {
         });
     }
 
-    /** @return whether the vote has waited for twice what an accused member has to answer. A new accusation adds nothing */
+    /**
+     * @return whether it is twice what an accused member has to answer since the vote first waited for one. A new
+     * accusation adds nothing
+     */
     private boolean waitedEnough() {
         var now = new Wait(System.nanoTime(), view.currentRound());
         var since = waiting.compareAndExchange(null, now);

@@ -32,7 +32,7 @@ public record Parameters(int joinRetries, int minimumBiffCardinality, int viewCh
         /**
          * The least time that a member has to answer an accusation. It has its rounds as well, but these follow the
          * faster half of the members, and in a small view they are over soon. A member that is dead is kept for longer
-         * too
+         * too. A member whose calls take nearly half of this may still be too late with its answer
          */
         private Duration rebuttalTime           = Duration.ofSeconds(5);
         /**

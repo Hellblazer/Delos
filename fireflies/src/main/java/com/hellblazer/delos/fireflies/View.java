@@ -485,6 +485,9 @@ public class View {
             if (accused.getAccusation(accusation.getRingNumber()) != accusation) {
                 return false;
             }
+            if (shunned.contains(accused.getId())) {
+                return true; // it had its time
+            }
             pendingRebuttals.computeIfAbsent(accused.getId(), _ -> {
                 var own = new AtomicReference<RoundScheduler.Timer>();
                 var since = System.nanoTime();
@@ -2003,9 +2006,11 @@ public class View {
         context.offline(member);
         shunned.add(member.getId());
         // Only now, as this member's own accusation above gives it time as well, and the vote would wait for that
-        var pending = pendingRebuttals.remove(member.getId());
-        if (pending != null) {
-            pending.cancel();
+        synchronized (member) {
+            var pending = pendingRebuttals.remove(member.getId());
+            if (pending != null) {
+                pending.cancel();
+            }
         }
         viewManagement.gc(member);
 

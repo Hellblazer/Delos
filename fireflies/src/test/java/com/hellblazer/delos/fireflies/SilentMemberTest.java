@@ -120,6 +120,7 @@ public class SilentMemberTest {
 
     @Test
     public void nobodyDropsAMemberThatStallsForAShortTime() throws Exception {
+        rebuttalTimes = List.of(Duration.ZERO); // the rounds alone are enough
         start(12, Duration.ofMillis(10));
         stallTheLast(Duration.ofSeconds(2));
         var end = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
