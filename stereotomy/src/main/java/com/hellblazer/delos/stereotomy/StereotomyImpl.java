@@ -59,9 +59,10 @@ import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifi
  */
 public class StereotomyImpl implements Stereotomy {
     private static final Logger             log = LoggerFactory.getLogger(StereotomyImpl.class);
-    // What is sent at once is below the 4 MB that a gRPC message may have, and so are the states that come back
+    // What is sent at once is well below the 4 MB of a gRPC message and the 2 MB of a transaction, with the states that
+    // come back
     private static final int                MAX_UNCONFIRMED       = 1_000;
-    private static final int                MAX_UNCONFIRMED_BYTES = 2 * 1024 * 1024;
+    private static final int                MAX_UNCONFIRMED_BYTES = 1024 * 1024;
     final                EventFactory       eventFactory;
     final                KERL.AppendKERL    kerl;
     private final        SecureRandom       entropy;
@@ -347,6 +348,23 @@ public class StereotomyImpl implements Stereotomy {
         return state;
     }
 
+    /**
+     * @return whether the log has the event that this one follows. It does not if its replicas do not agree on that: to
+     * bring an event that they have does no harm, and a rotation is what makes them agree
+     */
+    private boolean precedes(KeyEvent event) {
+        try {
+            var previous = kerl.getKeyState(event.getPrevious());
+            return previous != null && previous.getDigest().equals(event.getPriorEventDigest());
+        } catch (RuntimeException e) {
+            if (!(e instanceof Unanswered)) {
+                throw e;
+            }
+            log.info("The log does not tell what it has at: {}", event.getPrevious(), e);
+            return false;
+        }
+    }
+
     /** @return the interactions kept here that do not follow the rotation */
     private List<InteractionEvent> replacedWith(RotationEvent rotation) {
         var replaced = new ArrayList<InteractionEvent>();
@@ -366,8 +384,7 @@ public class StereotomyImpl implements Stereotomy {
         var lacking = new ArrayDeque<InteractionEvent>();
         List<InteractionEvent> own = null;
         for (var next = event; ; next = lacking.getFirst()) {
-            var previous = kerl.getKeyState(next.getPrevious());
-            if (previous != null && previous.getDigest().equals(next.getPriorEventDigest())) {
+            if (precedes(next)) {
                 break;
             }
             if (own == null) {

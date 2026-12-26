@@ -49,7 +49,9 @@ A replica that holds the wrong one of two conflicting interactions refuses the r
 
 ### A controller goes on from its own events
 
-Whoever has the current key can sign interactions that the log takes. `StereotomyImpl` keeps the interactions it made since the last rotation with the keys, and builds the next event on these. Those that only the log has are reported with a warning, and the next rotation removes them. A key store that was restored from an older copy lacks the later interactions, so the next rotation removes those as well.
+Whoever has the current key can sign interactions that the log takes. `StereotomyImpl` keeps the interactions it made since the last rotation with the keys, and builds the next event on these. Those that only the log has are reported with a warning, and the next rotation removes them. A key store that was restored from an older copy lacks the later interactions, so the next rotation removes those as well. An identifier that was delegated with a seal in a removed interaction stays in the logs, as nothing checks the seal afterwards.
+
+The controller does not add an interaction when the log lacks 1000 of those before it, or 1 MB, as a rotation has to bring them in one message. The gRPC services for a log do not report a refusal as one yet, so a controller behind them takes it for an append that was not confirmed.
 
 ### A chain from outside is checked in two steps
 

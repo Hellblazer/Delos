@@ -698,6 +698,37 @@ public class KerlForkTest {
                      events.subList(0, 5).stream().map(KeyEvent::toKeyEvent_).toList());
     }
 
+    /** Some replicas have the owner's interaction, and others that of someone else or none */
+    @Test
+    public void aRotationComesWhereTheReplicasDisagree() throws Exception {
+        var disagree = new AtomicBoolean();
+        var disputed = new java.util.concurrent.atomic.AtomicReference<EventCoordinates>();
+        var log = new MemKERL(DigestAlgorithm.DEFAULT);
+        // the replicas themselves know what they have
+        var read = (KERL.AppendKERL) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                                                                              new Class<?>[] { KERL.AppendKERL.class },
+                                                                              (_, method, args) -> {
+                                                                                  if (disagree.get() && method.getName()
+                                                                                                              .equals(
+                                                                                                              "getKeyState")
+                                                                                  && args[0].equals(disputed.get())) {
+                                                                                      throw new NoMajority();
+                                                                                  }
+                                                                                  return method.invoke(log, args);
+                                                                              });
+        var owner = new StereotomyImpl(new MemKeyStore(), read, entropy).newIdentifier();
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.seal(InteractionSpecification.newBuilder());
+        disputed.set(owner.getCoordinates());
+        disagree.set(true);
+        owner.rotate();
+        disagree.set(false);
+        assertEquals(List.of("icp", "ixn", "ixn", "rot"), ilks(log, owner.getIdentifier()));
+    }
+
+    private static class NoMajority extends RuntimeException implements Unanswered {
+    }
+
     /** The delegator may report its seal more than once, and the delegated identifier has gone on by then */
     @Test
     public void aRepeatedCommitLeavesWhatFollowsTheRotation() throws Exception {
