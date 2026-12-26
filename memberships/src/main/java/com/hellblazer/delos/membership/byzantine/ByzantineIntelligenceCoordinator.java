@@ -68,7 +68,9 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
 
     // Layer providers and their scheduled pollers
     private final List<ByzantineStateProvider> providers;
-    private final Map<String, ScheduledFuture<?>> layerPollers;
+    private final List<ScheduledFuture<?>> layerPollers;
+    // What each provider reported last. Several can be of one layer, such as the DHTs of members in one process
+    private final Map<ByzantineStateProvider, Map<Identifier, LayerAnomalyState>> reported = new HashMap<>();
     private final ScheduledExecutorService scheduler;
 
     // Member risk profiles (thread-safe)
@@ -113,7 +115,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         this.clock = Objects.requireNonNull(clock, "clock cannot be null");
 
         this.providers = new CopyOnWriteArrayList<>();
-        this.layerPollers = new ConcurrentHashMap<>();
+        this.layerPollers = new CopyOnWriteArrayList<>();
         // Thread pool scales with expected provider count, minimum 4
         this.scheduler = Executors.newScheduledThreadPool(
             MIN_THREAD_POOL_SIZE, Thread.ofVirtual().name("byzantine-intel-", 0).factory());
@@ -217,7 +219,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         log.info("Closing Byzantine Intelligence Coordinator");
 
         // Cancel all pollers
-        for (var future : layerPollers.values()) {
+        for (var future : layerPollers) {
             future.cancel(false);
         }
         layerPollers.clear();
@@ -300,6 +302,9 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         for (var provider : providers) {
             provider.reset();
         }
+        synchronized (reported) {
+            reported.clear();
+        }
     }
 
     // ==================== Internal Methods ====================
@@ -315,7 +320,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
             TimeUnit.MILLISECONDS
         );
 
-        layerPollers.put(layerName, future);
+        layerPollers.add(future);
         log.debug("Scheduled poller for {} at {}ms interval", layerName, interval.toMillis());
     }
 
@@ -333,21 +338,19 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         var startTime = System.nanoTime();
         try {
             var layerStates = provider.getMemberAnomalyStates();
-            for (var entry : layerStates.entrySet()) {
-                var memberId = entry.getKey();
-                var state = entry.getValue();
-
-                var profile = memberProfiles.computeIfAbsent(
+            synchronized (reported) {
+                reported.put(provider, Map.copyOf(layerStates));
+                var worst = worstOf(provider.getLayerName());
+                worst.forEach((memberId, state) -> memberProfiles.computeIfAbsent(
                     memberId,
                     id -> new MemberRiskProfile(id, config)
-                );
-                profile.updateLayerState(state);
+                ).updateLayerState(state));
+                memberProfiles.forEach((memberId, profile) -> {
+                    if (!worst.containsKey(memberId)) {
+                        profile.removeLayerState(provider.getLayerName());
+                    }
+                });
             }
-            memberProfiles.forEach((memberId, profile) -> {
-                if (!layerStates.containsKey(memberId)) {
-                    profile.removeLayerState(provider.getLayerName());
-                }
-            });
 
             log.trace("Polled {} layer: {} members with anomalies",
                 provider.getLayerName(), layerStates.size());
@@ -358,6 +361,18 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         } finally {
             metrics.recordLayerPollDuration(System.nanoTime() - startTime);
         }
+    }
+
+    /** For each member the highest score that a provider of the layer reports */
+    private Map<Identifier, LayerAnomalyState> worstOf(String layerName) {
+        var worst = new HashMap<Identifier, LayerAnomalyState>();
+        reported.forEach((provider, states) -> {
+            if (provider.getLayerName().equals(layerName)) {
+                states.forEach((memberId, state) -> worst.merge(memberId, state, (a, b) ->
+                    b.anomalyScore() > a.anomalyScore() ? b : a));
+            }
+        });
+        return worst;
     }
 
     /**

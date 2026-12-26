@@ -98,4 +98,31 @@ class CoordinatorSignalTest {
         thoth.reset();
         await("still tracked", () -> coordinator.getTrackedMemberCount() == 0);
     }
+
+    /** Members in one process can share a coordinator, and then each has a DHT that reports as the same layer */
+    @Test
+    void providersOfOneLayerDoNotWithdrawWhatAnotherReports() {
+        var reports = new TestProvider("THOTH");
+        var less = new TestProvider("THOTH");
+        reports.addMemberState(Identifier.NONE, 0.4);
+        less.addMemberState(Identifier.NONE, 0.1);
+        for (var provider : java.util.List.of(new TestProvider("THOTH"), reports, less, new TestProvider("THOTH"))) {
+            coordinator.registerProvider(provider);
+        }
+        coordinator.start();
+        BooleanSupplier highest = () -> coordinator.getMemberProfile(Identifier.NONE)
+                                                   .flatMap(p -> p.getLayerState("THOTH"))
+                                                   .filter(state -> state.anomalyScore() == 0.4)
+                                                   .isPresent();
+        await("not reported", highest);
+        assertFalse(Utils.waitForCondition(500, 1, () -> !highest.getAsBoolean()), "withdrawn");
+
+        reports.reset();
+        await("still the highest", () -> coordinator.getMemberProfile(Identifier.NONE)
+                                                    .flatMap(p -> p.getLayerState("THOTH"))
+                                                    .filter(state -> state.anomalyScore() == 0.1)
+                                                    .isPresent());
+        less.reset();
+        await("still tracked", () -> coordinator.getTrackedMemberCount() == 0);
+    }
 }
