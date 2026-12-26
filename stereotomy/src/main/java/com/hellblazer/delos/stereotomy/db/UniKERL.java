@@ -184,6 +184,34 @@ abstract public class UniKERL implements DigestKERL {
         }
     }
 
+    /**
+     * Remove another event that has the coordinates of this one, with what was attached to it. The events that follow it
+     * go too, as their coordinates refer to its digest.
+     */
+    static void replace(DSLContext context, KeyEvent event, DigestAlgorithm digestAlgorithm) {
+        var coordinates = event.getCoordinates();
+        var other = context.select(EVENT.COORDINATES)
+                           .from(EVENT)
+                           .join(COORDINATES)
+                           .on(EVENT.COORDINATES.eq(COORDINATES.ID))
+                           .join(IDENTIFIER)
+                           .on(COORDINATES.IDENTIFIER.eq(IDENTIFIER.ID))
+                           .where(IDENTIFIER.PREFIX.eq(b64(coordinates.getIdentifier().toIdent())))
+                           .and(COORDINATES.DIGEST.eq(b64(coordinates.getDigest().getBytes())))
+                           .and(COORDINATES.SEQUENCE_NUMBER.eq(coordinates.getSequenceNumber().toBigInteger()))
+                           .and(COORDINATES.ILK.eq(coordinates.getIlk()))
+                           .and(EVENT.DIGEST.ne(b64(event.hash(digestAlgorithm).getBytes())))
+                           .fetchOne(EVENT.COORDINATES);
+        if (other == null) {
+            return;
+        }
+        context.deleteFrom(ATTACHMENT).where(ATTACHMENT.FOR.eq(other)).execute();
+        context.deleteFrom(RECEIPT).where(RECEIPT.FOR.eq(other)).execute();
+        context.deleteFrom(VALIDATION).where(VALIDATION.FOR.eq(other)).execute();
+        // the current state goes with it if it was the last event, and is set as the new events are appended
+        context.deleteFrom(EVENT).where(EVENT.COORDINATES.eq(other)).execute();
+    }
+
     public static void append(DSLContext context, KeyEvent event, KeyState newState, DigestAlgorithm digestAlgorithm) {
         assert newState != null;
         final EventCoordinates prevCoords = event.getPrevious();

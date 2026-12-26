@@ -22,6 +22,8 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -105,6 +107,57 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         String.format("Event %s does not extend the current state %s", coordinates, current.getCoordinates()));
     }
 
+    /**
+     * Decide whether events go in the place of what the log has after the last establishment event. The controller, or
+     * whoever has its current key, can sign conflicting interactions, and a log that has the wrong one refuses all that
+     * follows the other. The rotation settles which of them count, as only the controller has the pre-committed next key:
+     * those that it follows. So they are taken together, or not at all.
+     *
+     * @param events events in the order of their log. Those that count here are the first ones up to a rotation, if the
+     *               first is an interaction that follows the last establishment event of this log
+     * @return those events, each verified, with the state after it. Empty if the first event is to be appended as any
+     * other, as the interactions do not conflict with the log, or no rotation follows them
+     * @throws InvalidKeyEventException if one of the events is not valid
+     */
+    public List<Recovered> recovery(List<KeyEvent> events) throws InvalidKeyEventException {
+        if (events.size() < 2 || !(events.getFirst() instanceof InteractionEvent first)) {
+            return Collections.emptyList();
+        }
+        var current = kerl.getKeyState(first.getIdentifier());
+        if (current == null || !current.getLastEstablishmentEvent().equals(first.getPrevious())) {
+            return Collections.emptyList();
+        }
+        var length = 0;
+        var conflict = false;
+        while (length < events.size() && events.get(length) instanceof InteractionEvent interaction
+        && interaction.getIdentifier().equals(first.getIdentifier())) {
+            var stored = kerl.getKeyEvent(interaction.getCoordinates());
+            conflict |= stored != null && !same(stored, interaction);
+            length++;
+        }
+        if (!conflict || length == events.size() || !(events.get(length) instanceof RotationEvent rotation)
+        || !rotation.getIdentifier().equals(first.getIdentifier())) {
+            return Collections.emptyList();
+        }
+        var recovered = new ArrayList<Recovered>();
+        var state = kerl.getKeyState(first.getPrevious());
+        for (var event : events.subList(0, length + 1)) {
+            if (!state.getDigest().equals(event.getPriorEventDigest())) {
+                throw new InvalidKeyEventException(
+                "Event %s does not follow: %s".formatted(event.getCoordinates(), state.getCoordinates()));
+            }
+            state = process(state, event);
+            recovered.add(new Recovered(event, state));
+        }
+        log.info("Rotation: {} supersedes the interactions up to: {}, and brings: {} of its own",
+                 rotation.getCoordinates(), current.getCoordinates(), length);
+        return recovered;
+    }
+
+    private boolean same(KeyEvent a, KeyEvent b) {
+        return a.hash(kerl.getDigestAlgorithm()).equals(b.hash(kerl.getDigestAlgorithm()));
+    }
+
     public KeyState process(KeyEvent event) throws KeyEventProcessingException {
         KeyState previousState = null;
 
@@ -128,7 +181,7 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         // Conflicting events can share coordinates, so the coordinates do not show which of them an interaction follows.
         // Rotations are exempt: a replica that holds the wrong one of two interactions must still accept a rotation that
         // directly follows them, which retires the key. Where another interaction came between, that is refused here, and
-        // the replica cannot take the rotation either.
+        // the replica takes the rotation with the interactions before it, see recovery.
         if (event instanceof InteractionEvent && previousState != null && !previousState.getDigest()
                                                                                         .equals(
                                                                                         event.getPriorEventDigest())) {
@@ -252,5 +305,9 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
             };
         }
         return attachments;
+    }
+
+    /** An event that goes in the place of what the log has, and the state after it */
+    public record Recovered(KeyEvent event, KeyState state) {
     }
 }

@@ -15,6 +15,7 @@ import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndValidations_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.thoth.grpc.reconciliation.Reconciliation;
 import com.hellblazer.delos.thoth.grpc.reconciliation.ReconciliationService;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
@@ -28,6 +29,8 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -70,6 +73,8 @@ class DhtReconciliationService implements Reconciliation {
      * answer holds one connection of the pool while it reads its stretch.
      */
     static final int SPARE_ANSWERS = 2;
+    /** The whole logs that are asked for in one round, at most */
+    static final int WHOLE_LOGS    = 4;
 
     private static final Logger log          = LoggerFactory.getLogger(DhtReconciliationService.class);
     private static final Logger reconcileLog = LoggerFactory.getLogger(KerlSpace.class);
@@ -263,7 +268,33 @@ class DhtReconciliationService implements Reconciliation {
         reconcileLog.trace("Received: {} events in reconciliation from: {} on: {}", update.getEventsCount(),
                            link.getMember().getId(), member.getId());
         dhtMetrics.recordReconciliationEventsReceived(update.getEventsCount());
-        take(update.getEventsList(), link.getMember().getId());
+        var lacking = new ArrayList<>(take(update.getEventsList(), link.getMember().getId()));
+        // The answer has a rotation, but not all of the events before it that this member lacks. Any of them, as the log
+        // of the other may have a rotation that is never taken here
+        Entropy.secureShuffle(lacking);
+        lacking.stream().limit(WHOLE_LOGS).forEach(identifier -> pullLog(link, identifier));
+    }
+
+    private void pullLog(ReconciliationService link, Identifier identifier) {
+        var holdings = KerlSpace.whole(digestAlgorithm.digest(identifier.toIdent().toByteString()), fpr);
+        var events = new ArrayList<KeyEventWithAttachmentAndValidations_>();
+        for (int i = 0; i < KerlSpace.MAX_LOG_REPLIES && isStarted.get(); i++) {
+            var update = link.reconcile(holdings);
+            if (update == null) {
+                return;
+            }
+            events.addAll(update.getEventsList());
+            var next = KerlSpace.next(holdings, update, digestAlgorithm);
+            if (next.equals(holdings.getThrough()) || next.equals(holdings.getAfter())) {
+                break;
+            }
+            holdings = holdings.toBuilder().setAfter(next).build();
+        }
+        reconcileLog.debug("Received: {} events of: {} from: {} on: {}", events.size(), identifier,
+                           link.getMember().getId(), member.getId());
+        if (isStarted.get()) {
+            take(events, link.getMember().getId());
+        }
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────────
@@ -280,8 +311,10 @@ class DhtReconciliationService implements Reconciliation {
 
     /**
      * What a peer sends is not to be trusted
+     *
+     * @return the identifiers of rotations that could not be taken
      */
-    private void take(List<KeyEventWithAttachmentAndValidations_> events, Digest from) {
+    private Set<Identifier> take(List<KeyEventWithAttachmentAndValidations_> events, Digest from) {
         var mine = heldBy(member);
         var wanted = events.stream().filter(item -> {
             try {
@@ -293,8 +326,6 @@ class DhtReconciliationService implements Reconciliation {
             }
         }).toList();
         var validated = validationPipeline.validateReconciliationBatch(wanted, from);
-        if (!validated.isEmpty()) {
-            kerlSpace.update(conflicts.settle(validated), kerl);
-        }
+        return validated.isEmpty() ? Collections.emptySet() : kerlSpace.update(conflicts.settle(validated), kerl);
     }
 }

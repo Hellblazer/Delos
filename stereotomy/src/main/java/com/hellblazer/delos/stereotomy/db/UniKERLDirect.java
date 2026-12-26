@@ -57,7 +57,18 @@ public class UniKERLDirect extends UniKERL {
                   .distinct()
                   .sorted()
                   .forEach(prefix -> lock(context, prefix, digestAlgorithm));
-            events.forEach(event -> states.add(append(context, event)));
+            for (var i = 0; i < events.size(); ) {
+                var recovered = processor.recovery(events.subList(i, events.size()));
+                if (recovered.isEmpty()) {
+                    states.add(append(context, events.get(i++)));
+                }
+                for (var r : recovered) {
+                    replace(context, r.event(), digestAlgorithm);
+                    append(context, r.event(), r.state(), digestAlgorithm);
+                    states.add(r.state());
+                    i++;
+                }
+            }
             attachments.forEach(attach -> append(context, this, attach));
         });
         return states;
