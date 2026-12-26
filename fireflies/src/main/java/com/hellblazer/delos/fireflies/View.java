@@ -90,6 +90,8 @@ public class View {
 
     /** Rounds of the timers to wait for the votes that are missing, when they may decide the view change */
     static final int MAX_UNDECIDED = 10;
+    /** The bytes of votes that one message carries. A server takes 4 MiB in all by default */
+    static final int MAX_VOTE_BYTES = 1 << 20;
 
     /**
      * A listener with more than this many notifications not yet delivered is logged as falling behind
@@ -98,9 +100,9 @@ public class View {
 
     private static final Executor DELIVERY = task -> Thread.ofVirtual().start(task);
 
-    private static final String FINALIZE_VIEW_CHANGE  = "Finalize View Change";
+    static final String         FINALIZE_VIEW_CHANGE  = "Finalize View Change";
     private static final Logger log                   = LoggerFactory.getLogger(View.class);
-    private static final String SCHEDULED_VIEW_CHANGE = "Scheduled View Change";
+    static final String         SCHEDULED_VIEW_CHANGE = "Scheduled View Change";
     private static final String CLEAR_OBSERVATIONS    = "Clear Observations";
 
     final            CommonCommunications<Fireflies, Service>    comm;
@@ -117,6 +119,10 @@ public class View {
     private final    Node                                        node;
     /** The votes on the next view, by observer and attempt. All are kept until it is installed, for those that are behind */
     private final    Map<Digest, NavigableMap<Integer, SVU>>     observations        = new ConcurrentSkipListMap<>();
+    /** Whether the next vote waits for longer than it usually does, as many attempts have failed */
+    private volatile boolean                                     holdingBack         = false;
+    /** The attempts with votes that have not been counted */
+    final            NavigableSet<Integer>                       uncounted           = new ConcurrentSkipListSet<>();
     private final    Parameters                                  params;
     private final    ConcurrentMap<Digest, RoundScheduler.Timer> pendingRebuttals    = new ConcurrentSkipListMap<>();
     private final    RoundScheduler                              roundTimers;
@@ -348,7 +354,7 @@ public class View {
         if (current != null) {
             current.cancel(true);
         }
-        observations.clear();
+        clearObservations();
         cancelTimers();
         viewManagement.clear();
         viewManagement.stopped();
@@ -423,18 +429,28 @@ public class View {
             if (accused.getAccusation(accusation.getRingNumber()) != accusation) {
                 return false;
             }
-            pendingRebuttals.computeIfAbsent(accused.getId(), _ -> roundTimers.schedule(() -> notRebut(accused),
-                                                                                        context.timeToLive()));
+            pendingRebuttals.computeIfAbsent(accused.getId(), _ -> {
+                var own = new AtomicReference<RoundScheduler.Timer>();
+                own.set(roundTimers.schedule(() -> notRebut(accused, own), context.timeToLive()));
+                return own.get();
+            });
             return true;
         }
     }
 
-    /** The time of the member to rebut is over */
-    private void notRebut(Participant accused) {
+    /**
+     * The time of the member to rebut is over
+     *
+     * @param timer - the one that ran out, set under the monitor of the member
+     */
+    private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer) {
         stable(() -> {
             synchronized (accused) {
                 if (context.getMember(accused.getId()) != accused) {
                     return;
+                }
+                if (pendingRebuttals.get(accused.getId()) != timer.get()) {
+                    return; // it has rebut meanwhile, and has its time for any accusation since
                 }
                 if (!accused.isAccused()) {
                     pendingRebuttals.remove(accused.getId());
@@ -554,7 +570,7 @@ public class View {
             log.error("Unable to finalize the change of view: {} on: {}", currentView(), node.getId(), e);
             if (!changing.equals(currentView())) {
                 viewManagement.clearVote();
-                observations.clear();
+                clearObservations();
             } // else the votes stand, and are counted again
             scheduleViewChange();
         }
@@ -572,12 +588,26 @@ public class View {
         return observations.values().stream().map(votes -> votes.get(attempt)).filter(Objects::nonNull).toList();
     }
 
-    /** @return the attempts at the next view that there are votes of, the first one first */
-    private SortedSet<Integer> attempts() {
-        return observations.values()
-                           .stream()
-                           .flatMap(votes -> votes.keySet().stream())
-                           .collect(Collectors.toCollection(TreeSet::new));
+    private void clearObservations() {
+        observations.clear();
+        uncounted.clear();
+    }
+
+    /**
+     * Count the votes that have come since the last time. The attempts are counted each by itself. One that is behind may
+     * find the view that the others have installed in an earlier attempt.
+     *
+     * @return the ballot that has won, or null if there is none. It is found again if it is not installed
+     */
+    private Entry<Ballot> won(int majority) {
+        for (var attempt : uncounted) {
+            var max = leading(votesOf(attempt));
+            if (max != null && max.getCount() >= majority) {
+                return max;
+            }
+            uncounted.remove(attempt);
+        }
+        return null;
     }
 
     /** @return the ballot with the most votes, or null if there are none */
@@ -612,7 +642,22 @@ public class View {
 
     /** @return how many equal votes of one attempt install a view */
     int viewMajority() {
-        return context.size() == 1 ? 1 : context.getRingCount() * 3 / 4;
+        return context.size() == 1 ? 1 : viewMajority(context.getRingCount());
+    }
+
+    /** @return how many of the votes of that many observers install a view */
+    static int viewMajority(int rings) {
+        return rings * 3 / 4;
+    }
+
+    /**
+     * The first attempts can fail as the members have not heard of the same changes yet. If more of them do, another vote
+     * at once would not help, and all votes are kept.
+     *
+     * @return the rounds to wait before the vote that follows the failed attempt
+     */
+    int roundsAfter(int attempt) {
+        return params.viewChangeRounds() << Math.clamp(attempt - 2, 0, 4);
     }
 
     /** @return whether there is a vote of the attempt, or of a later one */
@@ -632,13 +677,7 @@ public class View {
         viewChange(() -> recovering(() -> {
             removeTimer(View.FINALIZE_VIEW_CHANGE);
             final var majority = viewMajority();
-            // Each attempt is counted by itself. One that is behind may find the view that the others have installed in an
-            // earlier attempt
-            final var won = attempts().stream()
-                                      .map(attempt -> leading(votesOf(attempt)))
-                                      .filter(ballot -> ballot.getCount() >= majority)
-                                      .findFirst()
-                                      .orElse(null);
+            final var won = won(majority);
             if (won != null) {
                 log.info("View consensus successful: {} required: {} cardinality: {} for: {} on: {}", won, majority,
                          viewManagement.cardinality(), currentView(), node.getId());
@@ -648,7 +687,7 @@ public class View {
                 // Not before, or a member that failed to install the view could vote twice in one attempt
                 viewManagement.clearVote();
                 // These votes were on the view that is now installed
-                observations.clear();
+                clearObservations();
                 // Always schedule next view change after successful consensus
                 // The old timer in the map is stale (it may have already fired)
                 // so we must replace it to ensure maybeViewChange is called for the new view
@@ -661,6 +700,8 @@ public class View {
                 // since or for a change it did not know of
                 if (viewManagement.isObserver() && !timers.containsKey(SCHEDULED_VIEW_CHANGE)) {
                     scheduleViewChange();
+                } else if (holdingBack && hasVotesFrom(viewManagement.nextAttempt())) {
+                    hasten(1); // the others are ahead
                 }
                 scheduleFinalizeViewChange(1);
                 return;
@@ -696,7 +737,12 @@ public class View {
             if (hasVotesFrom(attempt + 1)) {
                 scheduleViewChange(1); // the others are ahead
             } else if (!isViewChangeScheduledOrOngoing()) {
-                scheduleViewChange();
+                final var rounds = roundsAfter(attempt);
+                scheduleViewChange(rounds);
+                if (rounds > params.viewChangeRounds()) {
+                    holdingBack = true;
+                    scheduleFinalizeViewChange(1); // the votes that come meanwhile are counted
+                }
             }
         }));
 
@@ -772,8 +818,8 @@ public class View {
     }
 
     boolean hasMajorityObservations(boolean bootstrap) {
-        return bootstrap && context.size() == 1 || attempts().stream()
-                                                             .anyMatch(a -> votesOf(a).size() >= context.majority());
+        // Votes of a later attempt are only here with a majority of the first
+        return bootstrap && context.size() == 1 || votesOf(0).size() >= context.majority();
     }
 
     boolean hasPendingRebuttals() {
@@ -800,6 +846,7 @@ public class View {
     void initiate(SignedViewChange viewChange) {
         var svu = new SVU(viewChange, digestAlgo);
         observations.computeIfAbsent(node.getId(), _ -> new ConcurrentSkipListMap<>()).put(svu.attempt, svu);
+        uncounted.add(svu.attempt);
     }
 
     void introduced() {
@@ -956,7 +1003,7 @@ public class View {
         if (!started.get()) {
             return;
         }
-        schedule(CLEAR_OBSERVATIONS, () -> observations.clear(), 1);
+        schedule(CLEAR_OBSERVATIONS, this::clearObservations, 1);
     }
 
     void scheduleFinalizeViewChange() {
@@ -976,7 +1023,21 @@ public class View {
         scheduleViewChange(params.viewChangeRounds());
     }
 
+    /**
+     * Something has changed, so another vote may help. If the next one waits for longer than usual, it is to come after
+     * these rounds at the latest
+     */
+    void hasten(int rounds) {
+        final var next = timers.get(SCHEDULED_VIEW_CHANGE);
+        if (holdingBack && next != null
+        && next.getDeadline() - currentRound() > (long) rounds * context.timeToLive()) {
+            scheduleViewChange(rounds);
+            holdingBack = true; // something else may bring it still further forward
+        }
+    }
+
     void scheduleViewChange(final int viewChangeRounds) {
+        holdingBack = false;
         log.trace("scheduleViewChange({}) for view: {} hasScheduled: {} on: {}",
                   viewChangeRounds, currentView(), timers.containsKey(SCHEDULED_VIEW_CHANGE), node.getId());
         if (!started.get()) {
@@ -1338,8 +1399,12 @@ public class View {
             return false;
         }
         log.trace("Observation: {} view change: {} from: {} on: {}", svu.attempt, inView, svu.observer, node.getId());
-        return observations.computeIfAbsent(svu.observer, _ -> new ConcurrentSkipListMap<>())
-                           .putIfAbsent(svu.attempt, svu) == null;
+        if (observations.computeIfAbsent(svu.observer, _ -> new ConcurrentSkipListMap<>())
+                        .putIfAbsent(svu.attempt, svu) != null) {
+            return false;
+        }
+        uncounted.add(svu.attempt);
+        return true;
     }
 
     boolean addJoin(SignedNote sn) {
@@ -1800,7 +1865,8 @@ public class View {
         ViewChangeGossip.Builder builder = ViewChangeGossip.newBuilder();
 
         // Add all updates that this view has that aren't reflected in the inbound bff
-        votes().filter(svu -> !bff.contains(svu.hash)).map(svu -> svu.viewChange).forEach(builder::addUpdates);
+        within(MAX_VOTE_BYTES, votes().filter(svu -> !bff.contains(svu.hash)).map(SVU::viewChange)).forEach(
+        builder::addUpdates);
         return builder;
     }
 
@@ -1889,6 +1955,21 @@ public class View {
         }
     }
 
+    /** @return as many of the votes as fit, but one at least */
+    static List<SignedViewChange> within(int bytes, Stream<SignedViewChange> votes) {
+        var fitting = new ArrayList<SignedViewChange>();
+        var left = bytes;
+        for (var it = votes.iterator(); it.hasNext(); ) {
+            var vote = it.next();
+            left -= vote.getSerializedSize();
+            if (left < 0 && !fitting.isEmpty()) {
+                break;
+            }
+            fitting.add(vote);
+        }
+        return fitting;
+    }
+
     /** @return all votes held, those of the first attempt first, as one of the next is only taken after them */
     private Stream<SVU> votes() {
         return observations.values().stream().flatMap(votes -> votes.values().stream()).sorted();
@@ -1915,7 +1996,7 @@ public class View {
      * @param gossip
      * @return
      */
-    private Update updatesForDigests(Gossip gossip) {
+    Update updatesForDigests(Gossip gossip) {
         Update.Builder builder = Update.newBuilder();
 
         final var current = currentView();
@@ -1945,7 +2026,9 @@ public class View {
         biff = gossip.getObservations().getBff();
         if (!biff.equals(Biff.getDefaultInstance())) {
             BloomFilter<Digest> obsvBff = BloomFilter.from(biff);
-            votes().filter(svu -> !obsvBff.contains(svu.hash)).forEach(svu -> builder.addObservations(svu.viewChange));
+            // The first attempts first, as the member takes no other before. The rest follows with the next gossip
+            within(MAX_VOTE_BYTES, votes().filter(svu -> !obsvBff.contains(svu.hash)).map(SVU::viewChange)).forEach(
+            builder::addObservations);
         }
 
         biff = gossip.getJoins().getBff();
