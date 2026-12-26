@@ -39,6 +39,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * The keys that this node knows of others, from its own copy of their key event logs. A statement counts here if it is
@@ -103,6 +104,10 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public FirstSight.Verdict meet(Identifier identifier, KERL_ log, Predicate<Verifiers> statement) {
+        return answered(() -> meetWith(identifier, log, statement), FirstSight.Verdict.RETRY);
+    }
+
+    private FirstSight.Verdict meetWith(Identifier identifier, KERL_ log, Predicate<Verifiers> statement) {
         if (kerl.getKeyState(identifier) != null) {
             learn(identifier, log);
             return FirstSight.Verdict.TAKE;
@@ -124,7 +129,12 @@ public class KnownKeys implements Verifiers {
     @Override
     public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source,
                                    Predicate<Verifiers> statement) {
-        if (establishment(identifier).isPresent()) {
+        return answered(() -> meetWith(identifier, source, statement), FirstSight.Verdict.RETRY);
+    }
+
+    private FirstSight.Verdict meetWith(Identifier identifier, Function<Digest, KERL_> source,
+                                        Predicate<Verifiers> statement) {
+        if (current(identifier).isPresent()) {
             var held = stranger(identifier);
             if (held != null) {
                 learn(held, source, statement);
@@ -151,6 +161,13 @@ public class KnownKeys implements Verifiers {
     /** Take a log that has been compared with those of others already, see {@link #meet(Identifier, KERL_, Predicate)} */
     @Override
     public void adopt(Identifier identifier, KERL_ log) {
+        answered(() -> {
+            adoptFrom(identifier, log);
+            return null;
+        }, null);
+    }
+
+    private void adoptFrom(Identifier identifier, KERL_ log) {
         if (kerl.getKeyState(identifier) != null) {
             learn(identifier, log);
             return;
@@ -315,6 +332,10 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
+        return answered(() -> readAfter(identifier, after, limit), KERL_.getDefaultInstance());
+    }
+
+    private KERL_ readAfter(Identifier identifier, Digest after, int limit) {
         var kerl = storeOf(identifier);
         var events = new ArrayList<EventWithAttachments>();
         var state = kerl.getKeyState(identifier);
@@ -333,9 +354,29 @@ public class KnownKeys implements Verifiers {
         return true;
     }
 
-    /** The establishment event of the current keys, or empty if the identifier is unknown */
+    /**
+     * The result of what reads the store, or the other one if the store fails. Nobody is verified while it does, and
+     * nobody known is taken for a stranger.
+     */
+    private static <T> T answered(Supplier<T> read, T otherwise) {
+        try {
+            return read.get();
+        } catch (RuntimeException e) {
+            if (e instanceof Unanswered) {
+                log.warn("Cannot read the key event logs", e);
+                return otherwise;
+            }
+            throw e;
+        }
+    }
+
+    /** The establishment event of the current keys, or empty if the identifier is unknown or the store fails */
     @Override
     public Optional<EstablishmentSeal> establishment(Identifier identifier) {
+        return answered(() -> current(identifier), Optional.empty());
+    }
+
+    private Optional<EstablishmentSeal> current(Identifier identifier) {
         return Optional.ofNullable(last.computeIfAbsent(identifier, this::read));
     }
 
@@ -354,12 +395,16 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public boolean learn(Identifier identifier, KERL_ events) {
+        return answered(() -> learnFrom(identifier, events), false);
+    }
+
+    private boolean learnFrom(Identifier identifier, KERL_ events) {
         var stranger = stranger(identifier);
         if (stranger != null) {
             var sent = new AtomicBoolean();
             return learn(stranger, _ -> sent.getAndSet(true) ? KERL_.getDefaultInstance() : events, _ -> true);
         }
-        var before = establishment(identifier);
+        var before = current(identifier);
         learn(identifier, events, storeOf(identifier));
         return !before.equals(Optional.ofNullable(last.compute(identifier, (i, _) -> read(i))));
     }
@@ -450,11 +495,15 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public boolean learn(Identifier identifier, Function<Digest, KERL_> source) {
+        return answered(() -> learnFrom(identifier, source), false);
+    }
+
+    private boolean learnFrom(Identifier identifier, Function<Digest, KERL_> source) {
         var stranger = stranger(identifier);
         if (stranger != null) {
             return learn(stranger, source, _ -> true);
         }
-        var after = establishment(identifier).map(EstablishmentSeal::digest).orElse(null);
+        var after = current(identifier).map(EstablishmentSeal::digest).orElse(null);
         var reached = -1L;
         var waiting = KERL_.newBuilder(); // those that are refused without the rotation that follows them
         for (int i = 0; i < MAX_ANSWERS; i++) {
@@ -471,7 +520,7 @@ public class KnownKeys implements Verifiers {
             if (stranger(identifier) == null && kerl.getKeyState(identifier) == null) {
                 return false;
             }
-            if (learn(identifier, events)) {
+            if (learnFrom(identifier, events)) {
                 return true;
             }
             var end = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1)).event();
@@ -511,7 +560,7 @@ public class KnownKeys implements Verifiers {
 
     @Override
     public Optional<Verifier> verifierFor(Identifier identifier) {
-        return storeOf(identifier).getKeyState(identifier) == null ? Optional.empty() : Optional.of(new Current(identifier));
+        return state(identifier).map(_ -> new Current(identifier));
     }
 
     /**
@@ -524,7 +573,11 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public Optional<Verifier> verifierFor(Identifier identifier, List<EstablishmentEvent> shown) {
-        var known = establishment(identifier);
+        return answered(() -> verifierOf(identifier, shown), Optional.empty());
+    }
+
+    private Optional<Verifier> verifierOf(Identifier identifier, List<EstablishmentEvent> shown) {
+        var known = current(identifier);
         var last = ShownKeys.last(identifier, shown, known.orElse(null), kerl.getDigestAlgorithm());
         if (last.isEmpty() || known.isPresent() && last.get().getSequenceNumber().longValue() == known.get()
                                                                                                       .sequenceNumber()) {
@@ -539,8 +592,12 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public Optional<Verifier> unproven(Identifier identifier, List<EstablishmentEvent> shown) {
-        return ShownKeys.unproven(identifier, shown, establishment(identifier).orElse(null))
-                        .map(e -> new Shown(e.getKeys(), e.getSigningThreshold()));
+        return answered(() -> ShownKeys.unproven(identifier, shown, current(identifier).orElse(null))
+                                       .map(e -> new Shown(e.getKeys(), e.getSigningThreshold())), Optional.empty());
+    }
+
+    private Optional<KeyState> state(Identifier identifier) {
+        return answered(() -> Optional.ofNullable(storeOf(identifier).getKeyState(identifier)), Optional.empty());
     }
 
     private static KeyEvent previous(KERL kerl, KeyEvent event) {
@@ -634,13 +691,12 @@ public class KnownKeys implements Verifiers {
 
         @Override
         public List<PublicKey> getKeys() {
-            var state = storeOf(identifier).getKeyState(identifier);
-            return state == null ? List.of() : state.getKeys(); // a stranger may have been dropped
+            return state(identifier).map(KeyState::getKeys).orElse(List.of()); // a stranger may have been dropped
         }
 
         @Override
         public boolean verify(JohnHancock signature, InputStream message) {
-            var state = storeOf(identifier).getKeyState(identifier);
+            var state = state(identifier).orElse(null);
             return state != null && new DefaultVerifier(state.getKeys()).verify(state.getSigningThreshold(), signature,
                                                                                 message);
         }
