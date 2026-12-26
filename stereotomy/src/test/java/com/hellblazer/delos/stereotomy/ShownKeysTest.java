@@ -11,6 +11,8 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
@@ -93,6 +95,22 @@ public class ShownKeysTest {
         assertTrue(last(List.of(shown.get(0), shown.get(2))).isEmpty());
     }
 
+    /** Keys that are in use can be read by all, so what an event commits to has to be signed with them */
+    @Test
+    public void anEventWithAnotherCommitmentIsRefused() throws Exception {
+        owner.id.rotate();
+        var shown = ShownKeys.in(owner.certificate());
+        var forged = DigestAlgorithm.DEFAULT.digest("the key of another").toDigeste();
+
+        var rotation = shown.get(1).toKeyEvent_().toBuilder();
+        rotation.getRotationBuilder().getSpecificationBuilder().getEstablishmentBuilder().setNextKeysDigest(forged);
+        assertTrue(last(List.of(shown.get(0), event(rotation))).isEmpty());
+
+        var inception = shown.get(0).toKeyEvent_().toBuilder();
+        inception.getInceptionBuilder().getSpecificationBuilder().getEstablishmentBuilder().setNextKeysDigest(forged);
+        assertTrue(last(List.of(event(inception))).isEmpty());
+    }
+
     /** Two rotations at one place: the one that is known here counts */
     @Test
     public void anotherRotationInThePlaceOfTheKnownOneIsRefused() throws Exception {
@@ -133,6 +151,10 @@ public class ShownKeysTest {
         delegated.rotate();
         validator.validate(certificate(delegated));
         assertEquals(2, ShownKeys.in(certificate(delegated)).size());
+    }
+
+    private static EstablishmentEvent event(KeyEvent_.Builder event) {
+        return (EstablishmentEvent) ProtobufEventFactory.from(event.build());
     }
 
     private Optional<EstablishmentEvent> last(List<EstablishmentEvent> shown) {
