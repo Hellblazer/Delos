@@ -144,7 +144,7 @@ public class SilentMemberTest {
         start(12, Duration.ofMillis(10));
         for (var accused : views) {
             var id = accused.getNode().getId();
-            assertEquals(accused.getCurrentViewId(), accused.getNode().getNote().currentView(), "note of: " + id);
+            assertEquals(accused.currentView(), accused.getNode().getNote().currentView(), "note of: " + id);
             assertTrue(Utils.waitForCondition(10_000, () -> views.stream().allMatch(
             v -> v.getContext().getMember(id).getEpoch() == accused.getNode().getEpoch())), "note not taken: " + id);
             int ring = 0;

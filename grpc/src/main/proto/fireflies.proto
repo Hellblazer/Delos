@@ -37,6 +37,8 @@ message Rotated {
   EstablishedBy establishment = 2;
 }
 
+// Here and below, but for the first view that a Registration names: the place of the view. That is a digest of the views of
+// the group up to this one, and so of no other view, whereas views with the same members have the same id
 message SayWhat {
   crypto.Digeste view = 1;
   SignedNote note = 2;
@@ -83,12 +85,12 @@ message Note {
 
 message ViewChange {
   crypto.Digeste observer = 1;
+  // The place of the current view, as in a note
   crypto.Digeste current = 2;
   int32 attempt = 3;
   repeated crypto.Digeste joins = 4;
   repeated crypto.Digeste leaves = 5;
-  // Of the current view to those before it. The id of a view is the same whenever it has the same members
-  crypto.Digeste link = 6;
+  reserved 6;
   // Whether this confirms votes of the attempt, and is no vote itself. It has no joins and leaves: what it confirms follows
   // from the votes it names
   bool confirms = 7;

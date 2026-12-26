@@ -374,7 +374,6 @@ public class SignatureAdmissionTest {
         var node = members.getFirst();
         var observation = change.setObserver(node.getId().toDigeste())
                                 .setCurrent(view.currentView().toDigeste())
-                                .setLink(view.viewManagement.link().toDigeste())
                                 .setAttempt(0)
                                 .setRun(view.run())
                                 .addObservers(new Observing(node.getId(), null, view.run()).toProto())

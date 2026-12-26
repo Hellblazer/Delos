@@ -141,7 +141,7 @@ public class View {
     private final    Map<Integer, Said>                          cast                = new ConcurrentHashMap<>();
     private final    VoteStore                                   voteStore;
     /** Of this run of the member. Another one has another, unless it knows what this one has said */
-    private final    ByteString                                  run;
+    private volatile ByteString                                  run;
     /** The first views of the groups that this run was in before the present one */
     private volatile List<Digeste>                               left = List.of();
     /** What has installed the present view, for those that are still in the one before */
@@ -230,7 +230,7 @@ public class View {
         this.node = new Node(member, endpoint);
         viewManagement = new ViewManagement(this, context, params, metrics, node, digestAlgo, scheduler);
         votes = new ViewVotes(this::viewMajority, () -> Math.max(4, viewManagement.observers().size()));
-        announcedViewId = viewManagement.currentView();
+        announcedViewId = viewManagement.viewId();
         var service = new Service();
         this.comm = communications.create(node, context.getId(), service,
                                           r -> new FfServer(communications.getClientIdentityProvider(), r, metrics),
@@ -619,6 +619,10 @@ public class View {
         } catch (RuntimeException e) {
             log.error("Cannot read the stored votes. This member is a new run", e);
         }
+        return newRun(voteStore, algorithm);
+    }
+
+    private static ByteString newRun(VoteStore voteStore, DigestAlgorithm algorithm) {
         final var next = algorithm.random().toDigeste().toByteString();
         try {
             voteStore.store(CastVotes.newBuilder().setRun(next).build());
@@ -783,6 +787,7 @@ public class View {
         return context.getId().prefix(digestAlgo.getOrigin());
     }
 
+    /** @return the place of the current view, see {@link ViewManagement#currentView()} */
     Digest currentView() {
         return viewManagement.currentView();
     }
@@ -930,7 +935,6 @@ public class View {
         final var builder = com.hellblazer.delos.fireflies.proto.ViewChange.newBuilder()
                                       .setObserver(node.getId().toDigeste())
                                       .setCurrent(currentView().toDigeste())
-                                      .setLink(viewManagement.link().toDigeste())
                                       .setAttempt(attempt)
                                       .setRun(run)
                                       .setConfirms(true);
@@ -1172,6 +1176,12 @@ public class View {
     }
 
     private void takeUp() {
+        final var listed = viewManagement.listed(node.getId());
+        if (listed != null && listed.run().equals(run) && !node.holds(listed.seal())) {
+            // Started again with other keys than the view lists. Nobody would know why this run is silent
+            log.warn("Another run, as the keys of the one that is listed are gone: {} on: {}", currentView(), node.getId());
+            run = newRun(voteStore, digestAlgo);
+        }
         final var stored = voteStore.load().filter(votes -> votes.getRun().equals(run)).orElse(null);
         final var origin = viewManagement.origin().toDigeste();
         if (stored == null || !stored.hasLink() || stored.getOrigin().equals(origin)) {
@@ -1215,7 +1225,7 @@ public class View {
                         .setRun(run)
                         .setOrigin(viewManagement.origin().toDigeste())
                         .addAllLeft(left)
-                        .setLink(viewManagement.link().toDigeste())
+                        .setLink(currentView().toDigeste())
                         .setHeight(viewManagement.height())
                         .addAllSaid(own.stream().map(Said::signed).toList())
                         .addAllFollows(votes.proofOf(own)

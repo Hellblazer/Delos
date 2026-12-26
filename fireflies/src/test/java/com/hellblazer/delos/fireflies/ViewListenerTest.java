@@ -262,7 +262,7 @@ public class ViewListenerTest {
 
         var viewChange = received.poll(60, TimeUnit.SECONDS);
         assertNotNull(viewChange);
-        assertNotEquals(view.currentView(), viewChange.diadem(), "announced the live identifier");
+        assertNotEquals(view.viewManagement.viewId(), viewChange.diadem(), "announced the live identifier");
         assertEquals(viewChange.diadem(), view.getCurrentViewId());
         assertEquals(installed.get().currentView(), viewChange.diadem());
     }
@@ -827,7 +827,7 @@ public class ViewListenerTest {
     }
 
     private static List<CompletableFuture<Void>> announce(View view, List<Digest> leaving) {
-        return view.notifyListeners(view.currentView(), List.of(), leaving);
+        return view.notifyListeners(view.viewManagement.viewId(), List.of(), leaving);
     }
 
     /**

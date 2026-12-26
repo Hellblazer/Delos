@@ -580,7 +580,7 @@ class Binding {
 
     private Registration registration() {
         return Registration.newBuilder()
-                           .setView(view.currentView().toDigeste())
+                           .setView(view.viewManagement.viewId().toDigeste())
                            .setNote(node.note.getWrapped())
                            .build();
     }
