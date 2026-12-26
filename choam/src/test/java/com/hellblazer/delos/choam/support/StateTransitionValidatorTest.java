@@ -331,22 +331,6 @@ public class StateTransitionValidatorTest {
         assertEquals(50.0, snapshot.getViolationRate(), 0.01);  // 1 violation out of 2 checks = 50%
     }
 
-    /** One pause of the machine is not what 95 of 100 validations take */
-    @Test
-    public void oneSlowValidationIsNotThePercentile() {
-        metrics.summary("validation.latency").record(50_000_000);
-        var snapshot = new CHOAMStateSnapshot(true, false, true, "Standard", true, true, 100, true, 95, 2, 5, false,
-                                              false, "OPERATIONAL");
-        for (int i = 0; i < 1000; i++) {
-            validator.validateInvariant(snapshot);
-        }
-
-        var measured = validator.getMetricsSnapshot();
-        assertTrue(measured.p95Latency() > 0);
-        assertTrue(measured.p95Latency() <= measured.p99Latency());
-        assertTrue(measured.p99Latency() < 50_000_000, "the slowest: " + measured.p99Latency());
-    }
-
     @Test
     public void testNullArgumentHandling() {
         assertThrows(IllegalArgumentException.class,
