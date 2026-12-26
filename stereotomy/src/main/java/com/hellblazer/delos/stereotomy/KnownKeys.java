@@ -14,6 +14,8 @@ import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.stereotomy.KERL.EventWithAttachments;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.processing.KeyEventProcessingException;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
@@ -32,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -97,9 +100,13 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public FirstSight.Verdict meet(Identifier identifier, KERL_ log, Predicate<Verifiers> statement) {
-        if (establishment(identifier).isPresent()) {
+        if (kerl.getKeyState(identifier) != null) {
             learn(identifier, log);
             return FirstSight.Verdict.TAKE;
+        }
+        var held = stranger(identifier);
+        if (held != null && held.log.build().equals(log)) {
+            return FirstSight.Verdict.TAKE; // it tries again
         }
         var stranger = new Stranger(identifier);
         return stranger.add(log) ? take(stranger, statement, firstSight) : FirstSight.Verdict.REFUSE;
@@ -134,7 +141,7 @@ public class KnownKeys implements Verifiers {
     /** Take a log that has been compared with those of others already, see {@link #meet(Identifier, KERL_, Predicate)} */
     @Override
     public void adopt(Identifier identifier, KERL_ log) {
-        if (establishment(identifier).isPresent()) {
+        if (kerl.getKeyState(identifier) != null) {
             learn(identifier, log);
             return;
         }
@@ -154,60 +161,93 @@ public class KnownKeys implements Verifiers {
         if (verdict != FirstSight.Verdict.TAKE) {
             return verdict;
         }
-        var gone = new ArrayList<Identifier>();
-        synchronized (strangers) {
-            if (kerl.getKeyState(identifier) == null && strangers.putIfAbsent(identifier, stranger) == null) {
-                strangerBytes += stranger.size;
-                for (var i = strangers.entrySet().iterator(); strangerBytes > maxStrangers; ) {
-                    var oldest = i.next();
-                    i.remove();
-                    strangerBytes -= oldest.getValue().size;
-                    gone.add(oldest.getKey());
-                }
-            }
+        if (put(stranger)) {
+            learn(identifier, log); // it was met by another way meanwhile
         }
-        gone.forEach(last::remove); // not with the lock, as the reads for this map take it
-        learn(identifier, log); // if it was met by another way meanwhile
         return FirstSight.Verdict.TAKE;
     }
 
-    /** Take those that were met into the copy of this node: from now on the first of two events binds */
-    @Override
-    public void keep(Collection<? extends Identifier> identifiers) {
-        for (var identifier : identifiers) {
-            Stranger stranger;
-            synchronized (strangers) {
-                stranger = strangers.get(identifier);
+    /**
+     * Put the log of a stranger in the place of the one held, if it goes on from that one. The logs of others go if there
+     * are too many.
+     *
+     * @return true if the identifier is not a stranger any more
+     */
+    private boolean put(Stranger stranger) {
+        var changed = new ArrayList<Identifier>();
+        synchronized (strangers) {
+            if (kerl.getKeyState(stranger.identifier) != null) {
+                return true;
             }
-            if (stranger == null) {
-                continue;
+            var held = strangers.get(stranger.identifier);
+            if (held != null && !stranger.goesOnFrom(held)) {
+                return false;
             }
-            // The copy may be on disk, and all that verify wait for the lock
-            learn(identifier, eventsOf(stranger), kerl);
-            synchronized (strangers) {
-                if (strangers.remove(identifier, stranger)) {
-                    strangerBytes -= stranger.size;
-                }
+            if (held != null) {
+                strangerBytes -= held.size;
             }
-            learn(identifier, eventsOf(stranger)); // with what it has learned meanwhile
+            strangers.put(stranger.identifier, stranger);
+            changed.add(stranger.identifier);
+            strangerBytes += stranger.size;
+            for (var i = strangers.entrySet().iterator(); strangerBytes > maxStrangers; ) {
+                var oldest = i.next();
+                i.remove();
+                strangerBytes -= oldest.getValue().size;
+                changed.add(oldest.getKey());
+            }
+        }
+        changed.forEach(last::remove); // not with the lock, as the reads for this map take it
+        return false;
+    }
+
+    private Stranger stranger(Identifier identifier) {
+        synchronized (strangers) {
+            return strangers.get(identifier);
         }
     }
 
-    private static KERL_ eventsOf(Stranger stranger) {
-        return KERL_.newBuilder()
-                    .addAllEvents(stranger.kerl.kerl(stranger.identifier)
-                                               .stream()
-                                               .map(EventWithAttachments::toKeyEvente)
-                                               .toList())
-                    .build();
+    /**
+     * Take those that were met into the copy of this node: from now on the first of two events binds. One that cannot be
+     * stored stays where it is.
+     */
+    @Override
+    public void keep(Collection<? extends Identifier> identifiers) {
+        RuntimeException failed = null;
+        for (var identifier : identifiers) {
+            try {
+                for (var stranger = stranger(identifier); stranger != null; stranger = stranger(identifier)) {
+                    keep(stranger);
+                }
+            } catch (RuntimeException e) {
+                failed = e;
+            }
+        }
+        if (failed != null) {
+            throw failed;
+        }
+    }
+
+    private void keep(Stranger stranger) {
+        // The copy may be on disk, and all that verify wait for the lock
+        for (var e : stranger.log.getEventsList()) {
+            try {
+                kerl.append(ProtobufEventFactory.from(e).event());
+            } catch (KeyEventProcessingException refused) {
+                log.info("Refused an event of: {} : {}", stranger.identifier, refused.toString());
+            }
+        }
+        synchronized (strangers) { // unless it has learned more meanwhile
+            if (strangers.remove(stranger.identifier, stranger)) {
+                strangerBytes -= stranger.size;
+            }
+        }
+        last.remove(stranger.identifier);
     }
 
     /** The store that has the log of the identifier */
     private KERL.AppendKERL storeOf(Identifier identifier) {
-        synchronized (strangers) {
-            var stranger = strangers.get(identifier);
-            return stranger == null ? kerl : stranger.kerl;
-        }
+        var stranger = stranger(identifier);
+        return stranger == null ? kerl : stranger.kerl;
     }
 
     /**
@@ -252,9 +292,32 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public boolean learn(Identifier identifier, KERL_ events) {
+        var stranger = stranger(identifier);
+        if (stranger != null) {
+            var sent = new AtomicBoolean();
+            return learn(stranger, _ -> sent.getAndSet(true) ? KERL_.getDefaultInstance() : events);
+        }
         var before = establishment(identifier);
         learn(identifier, events, storeOf(identifier));
         return !before.equals(Optional.ofNullable(last.compute(identifier, (i, _) -> read(i))));
+    }
+
+    /** The events go into another copy, which replaces the one held if it has later keys. So its size stays known */
+    private boolean learn(Stranger held, Function<Digest, KERL_> source) {
+        var stranger = held.upToTheKeys();
+        for (int i = 0; i < MAX_ANSWERS && stranger.keys <= held.keys; i++) {
+            var answer = source.apply(stranger.end);
+            if (answer.getEventsCount() == 0 || !stranger.add(answer)) {
+                return false;
+            }
+        }
+        if (stranger.keys <= held.keys) {
+            return false;
+        }
+        if (put(stranger)) {
+            return learn(stranger.identifier, stranger.log.build());
+        }
+        return true;
     }
 
     private static void learn(Identifier identifier, KERL_ events, KERL.AppendKERL kerl) {
@@ -280,9 +343,13 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public boolean learn(Identifier identifier, Function<Digest, KERL_> source) {
+        var stranger = stranger(identifier);
+        if (stranger != null) {
+            return learn(stranger, source);
+        }
         var after = establishment(identifier).map(EstablishmentSeal::digest).orElse(null);
         var reached = -1L;
-        while (true) {
+        for (int i = 0; i < MAX_ANSWERS; i++) {
             var answer = source.apply(after);
             if (learn(identifier, answer)) {
                 return true;
@@ -300,6 +367,7 @@ public class KnownKeys implements Verifiers {
             reached = end.getSequenceNumber().longValue();
             after = digest;
         }
+        return false;
     }
 
     @Override
@@ -335,35 +403,55 @@ public class KnownKeys implements Verifiers {
         private final MemKERL       kerl = new MemKERL(KnownKeys.this.kerl.getDigestAlgorithm());
         private final KERL_.Builder log  = KERL_.newBuilder();
         private       Digest        end;
+        private       int           keys = -1; // the place of the last establishment event
         private       int           size;
 
         private Stranger(Identifier identifier) {
             this.identifier = identifier;
         }
 
-        /** @return false if the events do not go on from those before, or the log is too long */
+        /** @return a copy without the interactions after the last keys, as others may have come in their place */
+        private Stranger upToTheKeys() {
+            var copy = new Stranger(identifier);
+            copy.add(KERL_.newBuilder().addAllEvents(log.getEventsList().subList(0, keys + 1)).build());
+            return copy;
+        }
+
+        private boolean goesOnFrom(Stranger other) {
+            return keys >= other.keys && log.getEvents(other.keys).equals(other.log.getEvents(other.keys));
+        }
+
+        /**
+         * Events that are here already are left out
+         *
+         * @return false if none is new, one does not go on from those before, or the log is too long
+         */
         private boolean add(KERL_ events) {
-            size += events.getSerializedSize();
-            if (size > maxStrangers / 4) {
-                log.clear();
-                return false;
-            }
+            var before = log.getEventsCount();
             for (var e : events.getEventsList()) {
                 try {
                     var event = ProtobufEventFactory.from(e).event();
-                    if (!identifier.equals(event.getIdentifier())
-                    || event.getSequenceNumber().longValue() != log.getEventsCount()) {
+                    var place = event.getSequenceNumber().longValue();
+                    if (place >= 0 && place < log.getEventsCount() && log.getEvents((int) place).equals(e)) {
+                        continue;
+                    }
+                    size += e.getSerializedSize();
+                    if (size > maxStrangers / 4 || !identifier.equals(event.getIdentifier())
+                    || place != log.getEventsCount() || end != null && !end.equals(event.getPriorEventDigest())) {
                         return false;
                     }
                     kerl.append(event);
                     log.addEvents(e);
                     end = event.hash(kerl.getDigestAlgorithm());
+                    if (event instanceof EstablishmentEvent) {
+                        keys = (int) place;
+                    }
                 } catch (RuntimeException refused) {
                     KnownKeys.log.info("Refused the log of: {} : {}", identifier, refused.toString());
                     return false;
                 }
             }
-            return true;
+            return log.getEventsCount() > before;
         }
     }
 

@@ -257,6 +257,38 @@ public class GatewayReplyTest {
         assertTrue(known.establishment(owner.id().getIdentifier()).isPresent());
     }
 
+    /** A part of a log would end with keys that are replaced, and one that is too large does not keep out the others */
+    @Test
+    public void logsAreSentWhole() throws Exception {
+        var owner = owner();
+        for (int i = 0; i < 101; i++) {
+            owner.id().seal(InteractionSpecification.newBuilder());
+        }
+        owner.id().rotate();
+        var known = keepingLogs();
+        known.learn(owner.id().getIdentifier(), owner.log());
+        var other = new Owner(new StereotomyImpl(new MemKeyStore(), owner.kerl(), new SecureRandom()).newIdentifier(),
+                              owner.kerl());
+        known.learn(other.id().getIdentifier(), other.log());
+        var both = List.of(owner.id().getIdentifier(), other.id().getIdentifier());
+
+        assertEquals(List.of(owner.log(), other.log()), GatewayLogs.of(both, known, 1 << 21));
+        assertEquals(List.of(other.log()), GatewayLogs.of(both, known, owner.log().getSerializedSize() - 1));
+    }
+
+    /** One that sends no successors does not end the round with a view whose members cannot be verified */
+    @Test
+    public void aGatewayWithoutSuccessorsDoesNotDecide() throws Exception {
+        keepingLogs();
+        var remaining = new AtomicInteger(2);
+        var view = diadem(owner().member());
+        reply(gateway(view, owner().note(0)), remaining);
+        var none = gateway(view, owner().note(0)).toBuilder();
+        none.getTrustBuilder().clearSuccessors();
+        reply(none.build(), remaining);
+        assertEquals(false, complete.getNow(null));
+    }
+
     private KnownKeys keepingLogs() {
         var known = new KnownKeys(new MemKERL(ALGO));
         logs = new GatewayLogs(known, 2, ALGO);

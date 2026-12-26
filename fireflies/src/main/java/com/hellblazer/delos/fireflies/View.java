@@ -149,8 +149,7 @@ public class View {
     private final    Verifiers                                   verifiers;
     private final    ScheduledExecutorService                    scheduler;
     private volatile ScheduledFuture<?>                          futureGossip;
-    /** The members that are being called about keys, and those whose keys it is about */
-    private final    ConcurrentMap<Digest, Set<Digest>>          asides              = new ConcurrentHashMap<>();
+    private final Asides asides = new Asides();
     private final    Map<Exchange, CompletableFuture<Void>>      exchanges           = new ConcurrentHashMap<>();
     private volatile Digest                                      announcedViewId;
 
@@ -1435,6 +1434,10 @@ public class View {
     }
 
     /** @return the log of the identifier up to its current keys, empty if none is kept here */
+    List<KERL_> keysOf(List<Identifier> identifiers, int max) {
+        return GatewayLogs.of(identifiers, verifiers, max);
+    }
+
     KERL_ keysOf(Identifier identifier) {
         return verifiers.eventsAfter(identifier, null, Integer.MAX_VALUE);
     }
@@ -1489,13 +1492,7 @@ public class View {
         if (member == null || member.equals(node)) {
             return;
         }
-        var added = new AtomicBoolean();
-        asides.compute(to, (_, open) -> {
-            var calls = open == null ? new HashSet<Digest>() : open;
-            added.set(calls.size() < limit && calls.add(about));
-            return calls;
-        });
-        if (!added.get()) {
+        if (!asides.begin(to, about, limit)) {
             return;
         }
         Thread.ofVirtual().start(Utils.wrapped(() -> {
@@ -1506,10 +1503,7 @@ public class View {
             } catch (StatusRuntimeException | IOException e) {
                 log.debug("No answer on the keys of: {} from: {} : {} on: {}", about, to, e.toString(), node.getId());
             } finally {
-                asides.computeIfPresent(to, (_, calls) -> {
-                    calls.remove(about);
-                    return calls.isEmpty() ? null : calls;
-                });
+                asides.end(to, about);
             }
         }, log));
     }

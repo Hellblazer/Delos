@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.stereotomy.FirstSight.Verdict;
 import com.hellblazer.delos.stereotomy.Verifiers.Standing;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -169,7 +171,7 @@ public class KnownKeysTest {
     @Test
     public void whatIsKnownIsNotMetAgain() throws Exception {
         var thief = new Controller(OWNER);
-        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        known = new KnownKeys(copy, (_, _) -> fail("nobody has to be asked"));
         owner.id.rotate();
         learn(owner);
         thief.rotateToOtherKeys();
@@ -247,6 +249,105 @@ public class KnownKeysTest {
             return KERL_.newBuilder().addEvents(owner.log().getEvents(asked.get() - 1)).build();
         }, saidBy(owner)));
         assertEquals(Standing.UNKNOWN, known.standing(id, owner.establishment()));
+    }
+
+    /** What a stranger adds later counts too */
+    @Test
+    public void aStrangerDoesNotGrowWithoutLimit() throws Exception {
+        var id = owner.identifier();
+        var first = owner.establishment();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE, 12 * owner.log().getSerializedSize());
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
+        for (int i = 0; i < 20; i++) {
+            owner.interact();
+        }
+        assertEquals(Verdict.REFUSE, known.meet(id, owner.log(), saidBy(owner)));
+        owner.id.rotate();
+        assertFalse(learn(owner));
+        assertEquals(Standing.CURRENT, known.standing(id, first));
+        assertEquals(Verdict.REFUSE, new KnownKeys(copy, (_, _) -> Verdict.TAKE,
+                                                   2 * owner.log().getSerializedSize()).meet(id, owner.log(),
+                                                                                             saidBy(owner)),
+                     "one may not take the place of all others");
+    }
+
+    /** It could go on forever, whether the one it is about is a stranger or not */
+    @Test
+    public void nobodyIsAskedForeverAboutLaterKeys() throws Exception {
+        var id = owner.identifier();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        known.meet(id, owner.log(), saidBy(owner));
+        for (int i = 0; i < 2; i++) {
+            var asked = new AtomicInteger();
+            var next = owner.log().getEventsCount();
+            assertFalse(known.learn(id, _ -> {
+                assertTrue(asked.incrementAndGet() < 1_000, "asked forever");
+                owner.interact();
+                return KERL_.newBuilder().addEvents(owner.log().getEvents(next + asked.get() - 1)).build();
+            }));
+            assertTrue(asked.get() > 1);
+            owner = new Controller(OWNER);
+            known.keep(List.of(id));
+        }
+    }
+
+    /** Whoever has the next key too is refused, whether the log is presented or learned */
+    @Test
+    public void theFirstLogOfAStrangerIsKept() throws Exception {
+        var id = owner.identifier();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        var before = owner.log();
+        var thief = new Controller(OWNER);
+        owner.id.rotate();
+        thief.rotateToOtherKeys();
+        known.meet(id, owner.log(), saidBy(owner));
+        known.meet(id, thief.log(), saidBy(thief));
+        assertFalse(learn(thief));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+
+        known.meet(id, before, _ -> true);
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()), "an older one takes nothing back");
+        owner.id.rotate();
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+    }
+
+    @Test
+    public void oneThatCannotBeStoredStaysAStranger() {
+        var id = owner.identifier();
+        var full = new AtomicBoolean(true);
+        copy = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                if (full.get()) {
+                    throw new IllegalStateException("disk full");
+                }
+                return super.append(event);
+            }
+        };
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        known.meet(id, owner.log(), saidBy(owner));
+        assertThrows(IllegalStateException.class, () -> known.keep(List.of(id)));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+        full.set(false);
+        known.keep(List.of(id));
+        assertNotNull(copy.getKeyState(id));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+    }
+
+    /** Somebody may still have its verifier */
+    @Test
+    public void aStrangerThatIsGoneVerifiesNothing() throws Exception {
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE, 4 * owner.log().getSerializedSize() + 40);
+        known.meet(owner.identifier(), owner.log(), saidBy(owner));
+        var verifier = known.verifierFor(owner.identifier()).orElseThrow();
+        assertTrue(verifier.verify(owner.sign(), STATEMENT));
+        for (int i = 1; i < 5; i++) {
+            var other = new Controller(OWNER + i);
+            known.meet(other.identifier(), other.log(), saidBy(other));
+        }
+        assertFalse(verifier.verify(owner.sign(), STATEMENT));
+        assertTrue(verifier.getKeys().isEmpty());
     }
 
     private static Predicate<Verifiers> saidBy(Controller owner) {

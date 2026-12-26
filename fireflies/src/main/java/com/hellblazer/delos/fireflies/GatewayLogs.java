@@ -46,6 +46,26 @@ class GatewayLogs {
     }
 
     /**
+     * The logs that a gateway sends. Each is whole, or the joining member would take keys for current that are replaced.
+     * One that is too large does not keep out those after it.
+     *
+     * @param identifiers - the most important first
+     * @param max         - of all together, in bytes
+     */
+    static List<KERL_> of(List<? extends Identifier> identifiers, Verifiers verifiers, int max) {
+        var logs = new ArrayList<KERL_>();
+        var size = 0;
+        for (var id : identifiers) {
+            var log = verifiers.eventsAfter(id, null, Integer.MAX_VALUE);
+            if (log.getEventsCount() > 0 && size + log.getSerializedSize() <= max) {
+                size += log.getSerializedSize();
+                logs.add(log);
+            }
+        }
+        return logs;
+    }
+
+    /**
      * @param diadem     - of the view that the gateway names
      * @param successors - the notes it sends of those that this member gossips with
      */
@@ -120,18 +140,21 @@ class GatewayLogs {
         try {
             var place = 0;
             var ends = false;
+            Digest end = null;
             for (var e : events.getEventsList()) {
                 var event = ProtobufEventFactory.from(e).event();
                 if (identifier == null) {
                     identifier = event.getIdentifier();
                 }
-                if (!identifier.equals(event.getIdentifier()) || event.getSequenceNumber().longValue() != place++) {
+                if (!identifier.equals(event.getIdentifier()) || event.getSequenceNumber().longValue() != place++
+                || end != null && !end.equals(event.getPriorEventDigest())) {
                     return Optional.empty();
                 }
                 kerl.append(event);
                 ends = event instanceof EstablishmentEvent;
+                end = event.hash(algorithm);
                 if (ends) {
-                    establishments.add(event.hash(algorithm));
+                    establishments.add(end);
                 }
             }
             if (!ends) {

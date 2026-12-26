@@ -1258,20 +1258,10 @@ public class ViewManagement {
 
     /** The logs of the successors come first, as the joining member can do without the others */
     private List<KERL_> keysOf(Collection<SignedNote> successors, Collection<SignedNote> seeds) {
-        var logs = new ArrayList<KERL_>();
-        var size = 0;
-        for (var id : Stream.concat(successors.stream(), seeds.stream())
-                            .map(sn -> Identifier.from(sn.getNote().getIdentifier()))
-                            .distinct()
-                            .toList()) {
-            // As a whole, or the joining member would take keys for current that are replaced
-            var keys = view.keysOf(id);
-            if (keys.getEventsCount() > 0 && size + keys.getSerializedSize() <= MAX_KEYS_SIZE) {
-                size += keys.getSerializedSize();
-                logs.add(keys);
-            }
-        }
-        return logs;
+        return view.keysOf(Stream.concat(successors.stream(), seeds.stream())
+                                 .map(sn -> Identifier.from(sn.getNote().getIdentifier()))
+                                 .distinct()
+                                 .toList(), MAX_KEYS_SIZE);
     }
 
     /** @return whether so many of the observers are shunned that the rest cannot agree on a view */

@@ -252,22 +252,13 @@ class Binding {
             if (round.complete.isDone()) {
                 return;
             }
-            var trust = round.trusts.entrySet()
-                                    .stream()
-                                    .filter(e -> e.getCount() >= round.majority)
-                                    .map(Multiset.Entry::getElement)
-                                    .filter(e -> round.logs.agreeOn(e.diadem)
-                                    || last && round.logs.areOfUse(e.diadem))
-                                    .findFirst()
-                                    .orElse(null);
-            if (trust != null) {
-                round.logs.adopt(); // before the notes are looked at
-                var bound = new Bound(trust.crown, membersOf(trust.crown, trust.successors),
-                                      membersOf(trust.crown, round.seeds));
-                if (round.gateway.complete(bound)) {
-                    log.info("Gateway acquired: {} context: {} on: {}", trust.diadem, this.context.getId(),
-                             node.getId());
-                }
+            var decided = false;
+            try {
+                decided = decide(round, last);
+            } catch (RuntimeException e) {
+                log.error("Cannot use the gateways of view: {} on: {}", round.view, node.getId(), e);
+            }
+            if (decided) {
                 round.complete.complete(true);
             } else if (last) {
                 round.complete.complete(false);
@@ -281,6 +272,29 @@ class Binding {
                           this.context.getId(), node.getId());
             }
         }
+    }
+
+    /** @return true if there is a gateway now */
+    private boolean decide(Round round, boolean last) {
+        var trust = round.trusts.entrySet()
+                                .stream()
+                                .filter(e -> e.getCount() >= round.majority)
+                                .map(Multiset.Entry::getElement)
+                                .filter(e -> round.logs.agreeOn(e.diadem)
+                                || last && round.logs.areOfUse(e.diadem))
+                                .findFirst()
+                                .orElse(null);
+        if (trust != null) {
+            round.logs.adopt(); // before the notes are looked at
+            var bound = new Bound(trust.crown, membersOf(trust.crown, trust.successors),
+                                  membersOf(trust.crown, round.seeds));
+            if (round.gateway.complete(bound)) {
+                log.info("Gateway acquired: {} context: {} on: {}", trust.diadem, this.context.getId(),
+                         node.getId());
+            }
+            return true;
+        }
+        return false;
     }
 
     /** One gateway alone may have sent a note, so those of others than the members of the view are left out */
