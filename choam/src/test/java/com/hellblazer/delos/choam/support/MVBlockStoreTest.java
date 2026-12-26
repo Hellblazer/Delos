@@ -69,6 +69,12 @@ public class MVBlockStoreTest {
      * A commit by another thread takes the maps one at a time while a put goes on, so what it holds is not the store as
      * it was at any one moment
      */
+    /** There is no file to sync */
+    @Test
+    public void aStoreInMemorySyncs() {
+        new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open()).sync();
+    }
+
     @Test
     public void aCommitByAnotherThreadHoldsOnlyWholeBlocks(@TempDir File directory) throws Exception {
         var file = new MVStore.Builder().fileName(new File(directory, "blocks").getPath()).open();
