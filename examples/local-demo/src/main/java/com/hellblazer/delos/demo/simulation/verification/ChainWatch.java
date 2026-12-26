@@ -50,8 +50,11 @@ public class ChainWatch {
     private record Growth(long height, Instant since) {
     }
 
+    private       int                 compared;
     private final int                 expected;
     private final Map<String, Growth> growth = new TreeMap<>();
+    /** The heights of those that answered the last check */
+    private final Map<String, Long>   heads  = new TreeMap<>();
     private final Nodes               nodes;
     private final Duration            patience;
 
@@ -77,6 +80,35 @@ public class ChainWatch {
         return heights().values().stream().filter(height -> height >= 0).count() >= expected;
     }
 
+    /** Whether the last check had the chains of two nodes to compare. What it found right is little without */
+    public synchronized boolean compared() {
+        return compared > 1;
+    }
+
+    /**
+     * Ask every node, at the end. Nothing is asked later, so no node is given time: each has to answer, and to have gone on.
+     *
+     * @param before the heights each has to be above
+     * @return what is wrong, empty if nothing is
+     */
+    public synchronized List<String> last(Instant now, Map<String, Long> before) {
+        var wrong = new ArrayList<>(check(now));
+        if (growth.size() < expected) {
+            wrong.add("Only %s of %s nodes are there at the end".formatted(growth.size(), expected));
+        }
+        growth.forEach((node, last) -> {
+            if (!heads.containsKey(node)) {
+                wrong.add("%s has no chain to show at the end".formatted(node));
+            } else if (heads.get(node) <= before.getOrDefault(node, -1L)) {
+                wrong.add("%s does not go on at the end, at height %s".formatted(node, heads.get(node)));
+            }
+        });
+        if (!compared()) {
+            wrong.add("The chains could not be compared at the end");
+        }
+        return wrong;
+    }
+
     /**
      * Ask every node.
      *
@@ -89,7 +121,8 @@ public class ChainWatch {
         } catch (Exception e) {
             // each node known is still asked, and does not get away with it for longer than the patience
         }
-        var heads = new TreeMap<String, Long>();
+        heads.clear();
+        compared = 0;
         for (var node : List.copyOf(growth.keySet())) {
             var chain = nodes.chain(node, 0);
             chain.ifPresent(found -> {
@@ -124,6 +157,7 @@ public class ChainWatch {
                  .flatMap(NodeChain::hash)
                  .ifPresent(hash -> byHash.computeIfAbsent(hash, _ -> new ArrayList<>()).add(node));
         }
+        compared = byHash.values().stream().mapToInt(List::size).sum();
         if (byHash.size() > 1) {
             wrong.add("Different blocks at height %s: %s".formatted(height, byHash));
         }

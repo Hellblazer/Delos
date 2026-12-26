@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 
@@ -120,6 +121,45 @@ class ChainWatchTest {
     void aNodeThatHaltedIsFoundAtOnce() {
         cluster.get("b").halted = true;
         assertEquals(List.of("b has halted at height 0"), after(0));
+    }
+
+    @Test
+    void atTheEndEveryNodeAnswersAndHasGoneOn() {
+        cluster.values().forEach(node -> node.height = 7);
+        after(0);
+        var before = watch.heights();
+        assertEquals(3, watch.last(now, before).size(), "none has gone on");
+        cluster.values().forEach(node -> node.height = 8);
+        assertEquals(List.of(), watch.last(now, before));
+
+        cluster.get("b").silent = true;
+        assertEquals(List.of(), after(1), "it has more time as long as there is a next check");
+        assertEquals(List.of("b has no chain to show at the end"), watch.last(now, before));
+        cluster.get("b").silent = false;
+        cluster.get("b").height = 7;
+        assertEquals(List.of("b does not go on at the end, at height 7"), watch.last(now, before));
+    }
+
+    @Test
+    void whatIsNotComparedIsNotFoundRight() {
+        cluster.values().forEach(node -> node.height = 7);
+        after(0);
+        assertTrue(watch.compared());
+        cluster.get("a").silent = true;
+        cluster.get("b").silent = true;
+        assertEquals(List.of(), after(1));
+        assertFalse(watch.compared());
+        cluster.get("c").silent = true;
+        assertEquals(List.of(), after(1));
+        assertFalse(watch.compared());
+        assertTrue(watch.last(now, watch.heights()).contains("The chains could not be compared at the end"));
+    }
+
+    @Test
+    void aNodeThatNeverCameIsMissedAtTheEnd() {
+        cluster.remove("c");
+        cluster.values().forEach(node -> node.height = 7);
+        assertEquals(List.of("Only 2 of 3 nodes are there at the end"), watch.last(now, Map.of()));
     }
 
     @Test

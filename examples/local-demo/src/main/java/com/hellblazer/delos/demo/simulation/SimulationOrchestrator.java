@@ -53,6 +53,9 @@ public class SimulationOrchestrator {
     /* A chain that gets transactions all the time goes on within seconds. A member that joins or restarts takes longer */
     private static final Duration CHAIN_MAY_REST = Duration.ofMinutes(5);
 
+    /* A chain goes on within seconds, so this is for a node that is slow to answer at the very end */
+    private static final Duration LAST_CHECK = Duration.ofMinutes(1);
+
     /* The nodes start one after the other, on a host that has few processors for them */
     private static final Duration CLUSTER_FORMS = Duration.ofMinutes(15);
 
@@ -137,6 +140,9 @@ public class SimulationOrchestrator {
                 scheduler.shutdownNow();
             }
 
+            if (failures.isEmpty()) {
+                lastCheck();
+            }
             if (checksPassed.get() == 0) {
                 fail("The chains were never found to be right");
             }
@@ -405,13 +411,27 @@ public class SimulationOrchestrator {
             return;
         }
         var wrong = chain.check(Instant.now());
-        if (wrong.isEmpty()) {
+        if (wrong.isEmpty() && !chain.compared()) {
+            log.warn("Too few nodes answered to compare their chains, heights: {}", chain.heights());
+        } else if (wrong.isEmpty()) {
             checksPassed.incrementAndGet();
             log.info("Phase: {} elapsed: {} chain heights: {}", currentPhase, getElapsedTime(), chain.heights());
         } else {
             checksFailed.incrementAndGet();
             wrong.forEach(this::fail);
         }
+    }
+
+    // One that was lost since the last check, or stopped less than CHAIN_MAY_REST ago, has not been found before
+    private void lastCheck() throws InterruptedException {
+        var before = chain.heights();
+        var end = Instant.now().plus(LAST_CHECK);
+        var wrong = chain.last(Instant.now(), before);
+        while (!wrong.isEmpty() && Instant.now().isBefore(end)) {
+            Thread.sleep(1000);
+            wrong = chain.last(Instant.now(), before);
+        }
+        wrong.forEach(this::fail);
     }
 
     /**
