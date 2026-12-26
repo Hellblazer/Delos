@@ -43,7 +43,6 @@ import org.h2.index.Cursor;
 import org.h2.index.Index;
 import org.h2.message.DbException;
 import org.h2.mvstore.DataUtils;
-import org.h2.mvstore.db.MVTable;
 import org.h2.result.LocalResult;
 import org.h2.result.ResultInterface;
 import org.h2.result.Row;
@@ -304,7 +303,6 @@ public class ScriptCommand extends ScriptBase {
 
             // Generate CREATE TABLE and INSERT...VALUES
             int count = 0;
-            ArrayList<Index> afterConstraints = new ArrayList<>();
             for (Table table : tables) {
                 if (excludeSchema(table.getSchema())) {
                     continue;
@@ -316,7 +314,7 @@ public class ScriptCommand extends ScriptBase {
                     continue;
                 }
                 table.lock(session, Table.READ_LOCK);
-                String createTableSql = table instanceof MVTable t ? t.getScriptSQL() : table.getCreateSQL();
+                String createTableSql = table.getCreateSQL();
                 if (createTableSql == null) {
                     // null for metadata tables
                     continue;
@@ -346,13 +344,9 @@ public class ScriptCommand extends ScriptBase {
                 final ArrayList<Index> indexes = table.getIndexes();
                 for (int j = 0; indexes != null && j < indexes.size(); j++) {
                     Index index = indexes.get(j);
-                    if (!index.getIndexType().getBelongsToConstraint()) {
-                        // Delos: a constraint takes an index that is there, and that can't be dropped then
-                        if (isUsedByConstraint(index, schemas)) {
-                            add(index.getCreateSQL(), false);
-                        } else if (index.getCreateSQL() != null) {
-                            afterConstraints.add(index);
-                        }
+                    // Delos: H2 leaves out those that constraints have added. The constraints say which they use
+                    if (!index.getIndexType().isPrimaryKey() && index.getCreateSQL() != null) {
+                        add(index.getCreateSQL(), false);
                     }
                 }
             }
@@ -381,9 +375,6 @@ public class ScriptCommand extends ScriptBase {
             constraints.sort(Comparator.comparing(Constraint::getConstraintType).thenComparingInt(Constraint::getId));
             for (Constraint constraint : constraints) {
                 add(constraint.getCreateSQLWithoutIndexes(), false);
-            }
-            for (Index index : afterConstraints) {
-                add(index.getCreateSQL(), false);
             }
             // Delos: H2 leaves the synonyms out
             for (Schema schema : schemas) {
@@ -434,17 +425,6 @@ public class ScriptCommand extends ScriptBase {
     /** Delos: whether a table is CACHED or MEMORY follows from whether this member's database is on disk */
     private static String withoutKind(Table table, String createSQL) {
         return table.isPersistData() ? createSQL.replaceFirst("^CREATE (CACHED|MEMORY) TABLE ", "CREATE TABLE ") : createSQL;
-    }
-
-    private static boolean isUsedByConstraint(Index index, ArrayList<Schema> schemas) {
-        for (Schema schema : schemas) {
-            for (Constraint constraint : schema.getAllConstraints()) {
-                if (constraint.usesIndex(index)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private void dumpDomains(ArrayList<Schema> schemas) throws IOException {

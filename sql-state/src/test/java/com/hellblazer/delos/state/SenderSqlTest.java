@@ -162,13 +162,39 @@ public class SenderSqlTest {
                              "insert into n values ((select count(*) from information_schema.sessions))",
                              "insert into n select setting_value from information_schema.settings",
                              "insert into n select count(*) from information_schema.locks",
-                             "insert into n select count(*) from information_schema.collations" })
+                             "insert into n select count(*) from information_schema.collations",
+                             "insert into n select storage_type from information_schema.tables",
+                             "insert into n values (current_catalog)", "insert into n values (database())",
+                             "insert into n values (database_path())", "insert into n values (memory_free())",
+                             "insert into n values (memory_used())", "insert into n values (session_id())",
+                             "insert into n values (transaction_id())", "insert into n values (lock_timeout())",
+                             "insert into n values (disk_space_used(''T''))",
+                             "insert into n values (db_object_id(''TABLE'', ''PUBLIC'', ''T''))",
+                             "insert into n values (db_object_sql(''TABLE'', ''PUBLIC'', ''T''))",
+                             "update t set id = 1 where transaction_id() is null" })
     public void nothingThatIsOfOneMember(String sql) throws Exception {
         found(batch("create table n(id varchar)"));
-        refused(batch(sql));
+        execute(batch("insert into t values (3)"));
+        refused(batch(sql.replace("''", "'")));
         refused(batch("execute immediate '" + sql + "'"));
+        execute(batch("delete from t"));
         execute(batch("insert into n select table_name from information_schema.tables where table_name = 'T'"));
         assertEquals(1, count("n"));
+        goesOn();
+    }
+
+    /** These come with a mode, which a transaction can set for itself */
+    @Test
+    public void nothingThatIsOfOneMemberInAnotherMode() throws Exception {
+        found(batch("create table n(id varchar)"));
+        for (var sql : List.of("insert into n values (current_database())",
+                               "insert into n values (pg_postmaster_start_time())",
+                               "insert into n values (pg_relation_size('T'))")) {
+            refused(batch("set mode PostgreSQL", sql));
+        }
+        refused(batch("set mode MySQL", "insert into n values (from_unixtime(0))"));
+        // it is this one that is refused, not the mode
+        execute(batch("set mode PostgreSQL", "insert into n values (array_to_string(array[1, 2], ','))"));
         goesOn();
     }
 

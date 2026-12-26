@@ -200,8 +200,12 @@ or reaches what is outside of the database and not the same on all members:
   `CAST(v AS VARBINARY)`. An application that reads such a column with `getObject` runs that code itself
 - the settings `TRACE_LEVEL_FILE`, `TRACE_LEVEL_SYSTEM_OUT` and `TRACE_MAX_FILE_SIZE`
 - of `INFORMATION_SCHEMA`, what is not the same on all members: the tables `SESSIONS`, `SESSION_STATE`, `SETTINGS`, `LOCKS`,
-  `IN_DOUBT`, `QUERY_STATISTICS` and `COLLATIONS`, and in the others the name of the database (`TABLE_CATALOG` and the like) and
-  `LAST_MODIFICATION`. `SELECT *` from a table with such a column is refused too
+  `IN_DOUBT`, `QUERY_STATISTICS` and `COLLATIONS`, and in the others the name of the database (`TABLE_CATALOG` and the like),
+  `STORAGE_TYPE` and `LAST_MODIFICATION`. `SELECT *` from a table with such a column is refused too
+- functions of the process, the files or the session of a member, or of the name and the numbers its database has:
+  `CURRENT_CATALOG`, `DATABASE`, `DATABASE_PATH`, `MEMORY_FREE`, `MEMORY_USED`, `SESSION_ID`, `TRANSACTION_ID`, `LOCK_MODE`,
+  `LOCK_TIMEOUT`, `AUTOCOMMIT`, `READONLY`, `DISK_SPACE_USED`, `ESTIMATED_ENVELOPE`, `DB_OBJECT_ID` and `DB_OBJECT_SQL`, and
+  in the modes of other databases `FROM_UNIXTIME` and `PG_GET_INDEXDEF` and its kind
 - `SET AUTHENTICATOR`, whose settings each member reads from its own files
 - files: `FILE_READ`, `FILE_WRITE`, `CSVREAD`, `CSVWRITE`, `BACKUP TO`, `SCRIPT TO` and `RUNSCRIPT`
 

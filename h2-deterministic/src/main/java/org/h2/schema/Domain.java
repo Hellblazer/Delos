@@ -87,7 +87,7 @@ public final class Domain extends SchemaObject implements ColumnTemplate {
         // also to test that no column names are used
         if (defaultExpression != null) {
             defaultExpression = defaultExpression.optimize(session);
-            StoredExpressions.refuseQuery(defaultExpression, null);
+            StoredExpressions.refuseQuery(defaultExpression);
             if (defaultExpression.isConstant()) {
                 defaultExpression = ValueExpression.get(defaultExpression.getValue(session));
             }
@@ -117,7 +117,7 @@ public final class Domain extends SchemaObject implements ColumnTemplate {
         // also to test that no column names are used
         if (onUpdateExpression != null) {
             onUpdateExpression = onUpdateExpression.optimize(session);
-            StoredExpressions.refuseQuery(onUpdateExpression, null);
+            StoredExpressions.refuseQuery(onUpdateExpression);
             if (onUpdateExpression.isConstant()) {
                 onUpdateExpression = ValueExpression.get(onUpdateExpression.getValue(session));
             }

@@ -7,17 +7,11 @@
  */
 package org.h2.engine;
 
-import org.h2.expression.ArrayConstructorByQuery;
 import org.h2.expression.Expression;
-import org.h2.expression.ExpressionVisitor;
-import org.h2.expression.Subquery;
-import org.h2.expression.condition.ConditionInQuery;
-import org.h2.expression.condition.ExistsPredicate;
-import org.h2.expression.condition.UniquePredicate;
 import org.h2.message.DbException;
-import org.h2.table.Table;
+import org.h2.util.HasSQL;
 
-import java.util.HashSet;
+import java.util.regex.Pattern;
 
 /**
  * The defaults, generated values and checks that a database keeps. As in the SQL standard, a default has no query, and as
@@ -27,33 +21,19 @@ import java.util.HashSet;
  */
 public final class StoredExpressions {
 
+    /* A literal or a quoted name is one token, so what is in it is not read. Every query is written with one of the words */
+    private static final Pattern QUERY = Pattern.compile("'(?:[^']++|'')*+'|\"(?:[^\"]++|\"\")*+\"|\\b(SELECT|VALUES)\\b");
+
     private StoredExpressions() {
     }
 
-    /**
-     * @param own the table the expression is part of, or null
-     */
-    public static void refuseQuery(Expression expression, Table own) {
-        var dependencies = new HashSet<DbObject>();
-        if (!hasQuery(expression)) {
-            expression.isEverything(ExpressionVisitor.getDependenciesVisitor(dependencies));
-        }
-        if (hasQuery(expression) || dependencies.stream().anyMatch(d -> d instanceof Table && d != own)) {
-            throw DbException.getUnsupportedException("A query in a default, generated value or check");
-        }
-    }
-
-    private static boolean hasQuery(Expression expression) {
-        if (expression instanceof Subquery || expression instanceof ArrayConstructorByQuery
-            || expression instanceof ConditionInQuery || expression instanceof ExistsPredicate
-            || expression instanceof UniquePredicate) {
-            return true;
-        }
-        for (int i = 0; i < expression.getSubexpressionCount(); i++) {
-            if (hasQuery(expression.getSubexpression(i))) {
-                return true;
+    /** By the text, as that is what is kept, and what has to be read again. Not all expressions show what is in them */
+    public static void refuseQuery(Expression expression) {
+        var token = QUERY.matcher(expression.getSQL(HasSQL.DEFAULT_SQL_FLAGS));
+        while (token.find()) {
+            if (token.group(1) != null) {
+                throw DbException.getUnsupportedException("A query in a default, generated value or check");
             }
         }
-        return false;
     }
 }

@@ -339,10 +339,86 @@ public class CheckpointRestoreTest {
     @Test
     public void theMarksOfAScriptAreNotForSenders() throws Exception {
         checkpointsAreEqual(List.of("create table t(id int not null, b int) with \"DELOS_ROWS_AS_INSERTED\", "
-                                    + "\"DELOS_INDEX_NAME:8:U_INDEX_MINE\", \"DELOS_INDEX_NAME:x\""),
+                                    + "\"DELOS_ROWS_AS_INSERTED\"", "create index other on t(b)",
+                                    "alter table t add constraint m comment 'DELOS_CONSTRAINT:0:5:0:OTHER:x' unique(b)",
+                                    "alter table t add constraint n comment 'DELOS_CONSTRAINT:' unique(b, id)"),
                             List.of("alter table t add constraint u unique(b)", "alter table t add primary key(id)",
                                     "insert into t values (3, 1), (1, 2)", "create table s(id int)",
                                     "insert into s select id from t", "create index mine on t(id, b)"));
+    }
+
+    /**
+     * H2 picks the index of a constraint, and the constraint that a foreign key refers to, from what is there when it is
+     * added. That is something else for a member that opens its database again, or makes it of a checkpoint
+     */
+    @Test
+    public void constraintsKeepWhatTheyUse() throws Exception {
+        var name = "n".repeat(250);
+        var before = new String[] { "create table p(id int not null, v int, constraint pu unique(id))",
+                                    "create table own(pid int, x int, v int)", "alter table own add constraint f foreign key(pid) references p(id)",
+                                    "alter table own add constraint u unique(pid)",
+                                    "create table given(pid int, x int)", "create index a on given(pid)",
+                                    "alter table given add constraint g foreign key(pid) references p(id)",
+                                    "create index b on given(pid desc)", "alter table given add constraint gu unique(pid)",
+                                    "alter table p add primary key(id)",
+                                    "create table long(a int, b int, constraint \"%s\" unique(a))".formatted(name),
+                                    "create table two(pid int)", "alter table two add constraint t1 foreign key(pid) references p(id)",
+                                    "alter table two add constraint t2 foreign key(pid) references p(id)",
+                                    "alter table two drop constraint t1", "insert into p values (2, 1), (1, 2)",
+                                    "comment on constraint u is 'it''s'" };
+        var after = new String[] { "drop index b", "drop index a", "alter table own alter column v set data type bigint",
+                                   "alter table given alter column x set data type bigint",
+                                   "alter table own drop constraint u", "alter table given drop constraint gu",
+                                   "drop index a", "alter table p drop constraint pu", "alter table own drop constraint f",
+                                   "alter table given drop constraint g", "alter table two drop constraint t2",
+                                   "alter table p drop primary key", "drop index a",
+                                   "alter table long alter column b set data type bigint" };
+        var url = "jdbc:h2:file:%s/%s".formatted(checkpoints.getAbsolutePath(), UUID.randomUUID());
+        var full = stateMachine();
+        var stopped = new SqlStateMachine(url, new Properties(), checkpoints);
+        for (var state : List.of(full, stopped)) {
+            state.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+            execute(state, 1, before);
+        }
+        stopped.close();
+        var reopened = new SqlStateMachine(url, new Properties(), checkpoints);
+        try {
+            var restored = stateMachine();
+            restored.getBootstrapper()
+                    .accept(block(1),
+                            checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
+            assertEquals(indexNames(full), indexNames(restored));
+            for (int i = 0; i < after.length; i++) {
+                var done = executes(full, 2 + i, after[i]);
+                assertEquals(done, executes(restored, 2 + i, after[i]), "restored: " + after[i]);
+                assertEquals(done, executes(reopened, 2 + i, after[i]), "reopened: " + after[i]);
+                assertEquals(indexNames(full), indexNames(restored), "restored: " + after[i]);
+                assertEquals(indexNames(full), indexNames(reopened), "reopened: " + after[i]);
+                same(full, restored, 2 + i, "restored: " + after[i]);
+                same(full, reopened, 2 + i, "reopened: " + after[i]);
+            }
+        } finally {
+            reopened.close();
+        }
+    }
+
+    private static boolean executes(SqlStateMachine state, long height, String statement) throws Exception {
+        try {
+            execute(state, height, statement);
+            return true;
+        } catch (ExecutionException e) {
+            state.getExecutor().endBlock(ULong.valueOf(height), block(height).hash);
+            return false;
+        }
+    }
+
+    /** The first keeps the rows as they came, and the key numbers them */
+    @Test
+    public void aSenderCannotMarkTheOrderOfTheRows() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int not null, v int) with \"DELOS_ROWS_AS_INSERTED\", "
+                                    + "\"DELOS_ROWS_AS_INSERTED\"", "alter table t add primary key(id)",
+                                    "insert into t values (3, 0), (1, 0), (2, 0)"),
+                            List.of("insert into t values (0, 0)", "update t set v = 1 where _rowid_ = 2"));
     }
 
     private static List<String> indexNames(SqlStateMachine state) throws SQLException {
@@ -571,7 +647,9 @@ public class CheckpointRestoreTest {
     @ParameterizedTest
     @ValueSource(strings = { "(with c as (select id from t) select max(id) from c)", "(select max(id) from t)",
                              "(coalesce((select max(id) from t), 1))", "(array(select id from t)[1])",
-                             "(case when exists (select 1 from t) then 1 else 2 end)" })
+                             "(case when exists (select 1 from t) then 1 else 2 end)",
+                             "(case when 1 = any(array(select id from t)) then 1 else 2 end)",
+                             "(case when 1 = any(array(values (1), (2))) then 1 else 2 end)" })
     public void aStoredExpressionWithAQueryIsRefused(String with) throws Exception {
         var create = List.of("create table t(id int)", "insert into t values (1)", "create table u(id int, n int)",
                              "create domain d as int");

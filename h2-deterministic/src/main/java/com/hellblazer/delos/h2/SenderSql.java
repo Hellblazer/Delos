@@ -9,6 +9,7 @@ package com.hellblazer.delos.h2;
 
 import org.h2.api.ErrorCode;
 import org.h2.message.DbException;
+import org.h2.mode.PgCatalogTable;
 import org.h2.result.SearchRow;
 import org.h2.schema.Schema;
 import org.h2.table.Column;
@@ -35,6 +36,8 @@ public record SenderSql(String reserved, boolean codeAllowed) {
 
     private static final Set<String> OF_ONE_MEMBER = Set.of("COLLATIONS", "IN_DOUBT", "LOCKS", "QUERY_STATISTICS",
                                                             "SESSIONS", "SESSION_STATE", "SETTINGS");
+
+    private static final Set<String> OWN_COLUMNS = Set.of("CATALOG_NAME", "LAST_MODIFICATION", "STORAGE_TYPE");
 
     /** Refuse a change of the schema, or of what is in it, if it is the reserved one */
     public static void changes(Schema schema) {
@@ -71,19 +74,27 @@ public record SenderSql(String reserved, boolean codeAllowed) {
 
     /** Refuse the tables that say how this member is set up and what it is doing now, unless Java code is allowed */
     public static void readsCatalogue(MetaTable table) {
-        if (CURRENT.get() != null && OF_ONE_MEMBER.contains(table.getName())) {
-            bringsCode("INFORMATION_SCHEMA." + table.getName());
+        if (CURRENT.get() != null && (OF_ONE_MEMBER.contains(table.getName()) || table instanceof PgCatalogTable)) {
+            bringsCode(table.getSchema().getName() + "." + table.getName());
         }
     }
 
     /**
-     * Refuse the columns with the name of the database, which each member gives its own, and with its count of changes,
-     * unless Java code is allowed: migrations read them
+     * Refuse a function that tells of the process, the files or the session of this member, of the name of its database, or
+     * of the numbers it has given to what is in it, unless Java code is allowed: migrations use some of them
+     */
+    public static void readsMember(String function) {
+        bringsCode(function);
+    }
+
+    /**
+     * Refuse the columns with the name of the database, which each member gives its own, with its count of changes, and with
+     * whether it is on disk, unless Java code is allowed: migrations read them
      */
     public static void readsCatalogue(Column column) {
         if (CURRENT.get() != null && column.getTable() instanceof MetaTable) {
             var name = column.getName();
-            if (name.endsWith("_CATALOG") || name.equals("CATALOG_NAME") || name.equals("LAST_MODIFICATION")) {
+            if (name.endsWith("_CATALOG") || OWN_COLUMNS.contains(name)) {
                 bringsCode("The column " + name + " of INFORMATION_SCHEMA");
             }
         }
