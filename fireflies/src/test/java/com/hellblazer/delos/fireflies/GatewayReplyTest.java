@@ -397,7 +397,9 @@ public class GatewayReplyTest {
     private static Binding binding() {
         var node = mock(Node.class);
         when(node.getId()).thenReturn(ALGO.digest("joining"));
-        return new Binding(mock(View.class), List.of(), Duration.ofMillis(5),
+        var view = mock(View.class);
+        when(view.isStarted()).thenReturn(true);
+        return new Binding(view, List.of(), Duration.ofMillis(5),
                            (DynamicContext<Participant>) mock(DynamicContext.class), null, node,
                            Parameters.newBuilder().build(), null, ALGO, null);
     }
