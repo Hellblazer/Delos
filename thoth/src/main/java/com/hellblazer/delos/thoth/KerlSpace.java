@@ -118,7 +118,7 @@ public class KerlSpace {
     private final        Appending          appending;
     // one batch at a time: batches often have the same identifiers
     private final        ReentrantLock      updating = new ReentrantLock();
-    // how often in a row rotations of a delegate were left untried, see recover. Guarded by updating
+    // where to begin with the rotations of a delegate, some of which were left untried, see recover. Guarded by updating
     private final        Map<Identifier, Integer> unfinished = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Identifier, Integer> eldest) {
@@ -396,7 +396,8 @@ public class KerlSpace {
      * them: the other member may have kept one that another has replaced. Anyone can send rotations of a delegate, so those
      * without a seal are left out first, and with them all that goes on from them. A delegator can seal any number of
      * rotations that do not count, so there is a limit to the work. What is left then comes again, and as the same ones come
-     * before it each time, the next update of the identifier begins with a later one
+     * before it each time, the next update of the identifier begins with a random
+     * one. So nobody who sends others in between can have the same ones left each time
      *
      * @param arrivals what has come of one identifier, in order
      */
@@ -417,7 +418,7 @@ public class KerlSpace {
             return;
         }
         var identifier = rotations.getFirst().getIdentifier();
-        if (rotations.getFirst() instanceof DelegatedRotationEvent) {
+        if (rotations.size() > MAX_TRIES && rotations.getFirst() instanceof DelegatedRotationEvent) {
             Collections.rotate(rotations, -(unfinished.getOrDefault(identifier, 0) % rotations.size()));
         }
         for (var rotation : rotations) {
@@ -430,7 +431,7 @@ public class KerlSpace {
             }
             if (tries++ >= MAX_TRIES && left < 0) {
                 log.info("Too many rotations of: {} on: {}", identifier, member);
-                unfinished.merge(identifier, 1, (count, one) -> (count + one) & Integer.MAX_VALUE);
+                unfinished.put(identifier, Entropy.nextBitsStreamInt(Integer.MAX_VALUE));
                 return;
             }
             try {
@@ -454,7 +455,6 @@ public class KerlSpace {
             left -= arrivals.size();
             arrivals.forEach(a -> take(a, kerl));
         }
-        unfinished.remove(identifier); // all were tried
     }
 
     /**

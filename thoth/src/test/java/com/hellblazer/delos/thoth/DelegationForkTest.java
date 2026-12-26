@@ -433,10 +433,11 @@ public class DelegationForkTest {
      * The owner had rotations sealed and went on without them. Whoever took them sends them all, each time, and those
      * from before the own rotation come first
      *
-     * @param updates after how many the own rotation is there. A few rotations are tried in any case
+     * @param updates after how many the own rotation is there. A few rotations are tried in any case, and more begin at a
+     *                random one, so that 60 are enough but for one time in 10^15
      */
     @ParameterizedTest
-    @CsvSource({ "4,1", "16,16" })
+    @CsvSource({ "4,1", "16,60" })
     public void theRotationAfterManyAbandonedOnesIsTaken(int abandoned, int updates) throws Exception {
         var keys = new MemKeyStore();
         var log = new MemKERL(ALGORITHM);
@@ -464,8 +465,24 @@ public class DelegationForkTest {
             afterAbandoned(9, delegator, keys, log, node, batch);
         }
 
-        for (int i = 0; i < 11; i++) {
+        for (int i = 0; i < 44; i++) {
             node.space().update(batch, node.kerl());
+        }
+        assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(own.getIdentifier()).getDigest());
+    }
+
+    /** Another member stands at the first of the rotations, and sends that alone, after each update with all of them */
+    @Test
+    public void whatOneMemberLacksDoesNotKeepARotationOut() throws Exception {
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
+        var node = node();
+        var batch = new ArrayList<KeyEventWithAttachmentAndValidations_>();
+        var own = afterAbandoned(16, new StereotomyImpl(keys, log, entropy(1)).newIdentifier(), keys, log, node, batch);
+
+        for (int i = 0; i < 60; i++) {
+            node.space().update(batch, node.kerl());
+            node.space().update(batch.subList(0, 1), node.kerl());
         }
         assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(own.getIdentifier()).getDigest());
     }
