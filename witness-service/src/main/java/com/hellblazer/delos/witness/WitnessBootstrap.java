@@ -497,6 +497,10 @@ public class WitnessBootstrap implements AutoCloseable {
             }
         }
 
+        if (byzantineCoordinator != null) {
+            byzantineCoordinator.shutdown();
+        }
+
         // Shutdown Byzantine response orchestrator
         if (responseOrchestrator != null) {
             responseOrchestrator.shutdown();

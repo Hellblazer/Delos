@@ -244,6 +244,20 @@ class WitnessBootstrapIntegrationTest {
     }
 
     @Test
+    void shouldLeaveNoDetectorThreadBehind() throws Exception {
+        bootstrap.start(firefliesContext, receiptManager);
+        var threads = Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().equals("byzantine-detector")).toList();
+        assertFalse(threads.isEmpty());
+
+        bootstrap.stop();
+
+        for (var thread : threads) {
+            thread.join(5_000);
+            assertFalse(thread.isAlive(), "still running after the stop");
+        }
+    }
+
+    @Test
     void shouldHandleGracefulShutdown() throws Exception {
         // Given: Bootstrap started
         bootstrap.start(firefliesContext, receiptManager);
