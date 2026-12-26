@@ -1730,7 +1730,7 @@ public class View {
     }
 
     /**
-     * Add an observation if it is for the current view, and the first here of the observer in its attempt. An observer
+     * Add an observation if it is for the current view, by its id and its link, and the first here of the observer in its attempt. An observer
      * votes again only on a majority of votes of the attempt before, so without those here the vote is not taken yet. It
      * comes again by gossip. This bounds the attempts that a faulty observer can vote in.
      *
@@ -1743,7 +1743,7 @@ public class View {
             return false;
         }
         final var inView = Digest.from(observation.getChange().getCurrent());
-        if (!currentView().equals(inView)) {
+        if (!viewManagement.isOnCurrentView(observation.getChange())) {
             log.trace("Invalid view change: {} current: {} from {} on: {}", inView, currentView(), svu.observer,
                       node.getId());
             return false;

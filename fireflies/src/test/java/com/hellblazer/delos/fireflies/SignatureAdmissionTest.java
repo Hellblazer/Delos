@@ -322,6 +322,7 @@ public class SignatureAdmissionTest {
         var node = members.getFirst();
         var observation = change.setObserver(node.getId().toDigeste())
                                 .setCurrent(view.currentView().toDigeste())
+                                .setLink(view.viewManagement.link().toDigeste())
                                 .setAttempt(0)
                                 .build();
         return SignedViewChange.newBuilder()
