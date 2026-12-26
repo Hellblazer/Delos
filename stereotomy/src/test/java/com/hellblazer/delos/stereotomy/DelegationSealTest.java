@@ -187,7 +187,24 @@ public class DelegationSealTest {
         }
     }
 
-    /** Only the last rotation is replaced as long as all are sealed */
+    /** Anyone can send such rotations, and the interactions before one can be many. So its seal is looked for first */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void theSealIsLookedForBeforeTheInteractionsAreVerified(String kind) throws Exception {
+        var theft = new Theft(kind);
+        theft.thief.seal(seals(theft.log.getKeyEvent(theft.delegator.getCoordinates())));
+        var first = theft.delegate.seal(InteractionSpecification.newBuilder());
+        theft.delegate.seal(InteractionSpecification.newBuilder());
+        var own = theft.delegate.delegateRotate(RotationSpecification.newBuilder());
+        // the second interaction is left out, which only the verification shows
+        var gap = List.of(theft.log.getKeyEvent(first), own);
+        assertThrows(MissingSealException.class, () -> theft.other.append(gap, List.of()));
+        theft.seal(own);
+        theft.copyDelegator();
+        assertThrows(InvalidKeyEventException.class, () -> theft.other.append(gap, List.of()));
+    }
+
+    /** A rotation that was followed before the other one was sealed is not undone */
     @ParameterizedTest
     @ValueSource(strings = { "memory", "database" })
     public void aSealedRotationThatWasFollowedStays(String kind) throws Exception {
