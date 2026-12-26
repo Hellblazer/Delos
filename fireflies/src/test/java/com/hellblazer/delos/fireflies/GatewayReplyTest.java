@@ -59,8 +59,10 @@ import static org.mockito.Mockito.when;
 public class GatewayReplyTest {
     private static final DigestAlgorithm ALGO = DigestAlgorithm.DEFAULT;
     private static final Digest          VIEW = ALGO.digest("view");
+    private static final ByteString      RUN  = ByteString.copyFromUtf8("this run");
 
     private final HashMultiset<Binding.Bootstrapping> trusts   = HashMultiset.create();
+    private final HashMultiset<Binding.Bootstrapping> admitted = HashMultiset.create();
     private final HashSet<SignedNote>                 seeds    = new HashSet<>();
     private final CompletableFuture<Binding.Bound>    gateway  = new CompletableFuture<>();
     private final CompletableFuture<Boolean>          complete = new CompletableFuture<>();
@@ -337,6 +339,34 @@ public class GatewayReplyTest {
         assertEquals(false, complete.getNow(null));
     }
 
+    /** Else it could have voted in that view before it started again, and would not know what */
+    @Test
+    public void aMemberIsAdmittedWhenAMajoritySaysSo() {
+        var remaining = new AtomicInteger(4);
+        reply(admitting(RUN), remaining);
+        reply(admitting(ByteString.EMPTY), remaining);
+        assertFalse(complete.isDone(), "the others may still say that it is");
+        reply(admitting(RUN), remaining);
+
+        assertEquals(true, complete.getNow(null));
+        assertTrue(gateway.getNow(null).admitted());
+    }
+
+    @Test
+    public void aMemberIsNotAdmittedOnTheWordOfOneOrForAnotherRun() {
+        var remaining = new AtomicInteger(3);
+        reply(admitting(RUN), remaining);
+        reply(admitting(ByteString.copyFromUtf8("the run before")), remaining);
+        reply(admitting(ByteString.EMPTY), remaining);
+
+        assertEquals(true, complete.getNow(null));
+        assertFalse(gateway.getNow(null).admitted());
+    }
+
+    private static Gateway admitting(ByteString run) {
+        return gateway(diadem("one"), note()).toBuilder().setAdmitted(run).build();
+    }
+
     private KnownKeys keepingLogs() {
         var known = new KnownKeys(new MemKERL(ALGO));
         logs = new GatewayLogs(known, 2, ALGO);
@@ -387,7 +417,7 @@ public class GatewayReplyTest {
 
     private void reply(ListenableFuture<Gateway> reply, AtomicInteger remaining) {
         binding.complete(new MockMember(ALGO.digest("gateway")),
-                         new Binding.Round(VIEW, 2, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
+                         new Binding.Round(VIEW, 2, remaining, new AtomicInteger(), gateway, complete, trusts, admitted, seeds,
                                            logs), reply);
     }
 
@@ -436,7 +466,9 @@ public class GatewayReplyTest {
     private static Binding binding() {
         var node = mock(Node.class);
         when(node.getId()).thenReturn(ALGO.digest("joining"));
-        return new Binding(mock(View.class), List.of(), Duration.ofMillis(5),
+        var view = mock(View.class);
+        when(view.run()).thenReturn(RUN);
+        return new Binding(view, List.of(), Duration.ofMillis(5),
                            (DynamicContext<Participant>) mock(DynamicContext.class), null, node,
                            Parameters.newBuilder().build(), null, ALGO, null);
     }

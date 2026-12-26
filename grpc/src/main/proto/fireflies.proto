@@ -195,6 +195,15 @@ message Join {
   SignedNote note = 2;
   // The log of the one that joins, up to its current keys
   stereotomy.KERL_ keys = 3;
+  // Of the run of the member that asks: random, and another one once the member has started again
+  bytes run = 4;
+}
+
+// What a member has said on the next view, as it keeps it for when it starts again
+message CastVotes {
+  // Of the view that it was said in
+  crypto.Digeste link = 1;
+  repeated SignedViewChange said = 2;
 }
 
 message Gateway {
@@ -202,6 +211,9 @@ message Gateway {
   repeated SignedNote initialSeedSet = 2;
   // The logs of those that the notes are of, those of the successors first
   repeated stereotomy.KERL_ keys = 3;
+  // The run of the member that waited here for the view that has admitted it. Empty if none did. Another run of it may have
+  // been in this view already, and have voted
+  bytes admitted = 4;
 }
 
 message BootstrapTrust {

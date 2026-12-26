@@ -21,6 +21,7 @@ import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
@@ -127,6 +128,14 @@ public class ViewManagement {
     private final    Node                                          node;
     private final    Parameters                                    params;
     private final    Map<Digest, PendingJoin>                       pendingJoins = new ConcurrentSkipListMap<>();
+    /** The runs of the members that have asked to join the current view here, and of those that it has admitted */
+    private final    Map<Digest, ByteString>                       asking       = new ConcurrentHashMap<>();
+    private volatile Map<Digest, ByteString>                       admitted     = Map.of();
+    /**
+     * Whether this member was in the current view before it started, and does not know any more what it has said there. It
+     * says nothing until the next view then, as that could be something else
+     */
+    private volatile boolean                                       silent;
     private final    View                                          view;
     private final    AtomicReference<ViewChange>                   vote         = new AtomicReference<>();
     private final    Lock                                          joinLock     = new ReentrantLock();
@@ -247,6 +256,20 @@ public class ViewManagement {
     /** @return the attempt of the next vote of this member */
     int nextAttempt() {
         return attempt.get();
+    }
+
+    /** Go on after what this member has said in the current view before it started */
+    void resume(List<ViewChange> said) {
+        said.stream().filter(c -> !c.getConfirms()).max(Comparator.comparingInt(ViewChange::getAttempt)).ifPresent(last -> {
+            vote.set(last);
+            attempt.set(last.getAttempt() + 1);
+        });
+        final var confirmed = said.stream().filter(ViewChange::getConfirms).mapToInt(ViewChange::getAttempt).max();
+        if (confirmed.isPresent() && confirmed.getAsInt() > votedIn()) {
+            // Without a vote of its own in that attempt
+            vote.set(null);
+            attempt.set(confirmed.getAsInt());
+        }
     }
 
     /** @return whether this member would vote for a change. Else it has no vote of its own, and confirms those of the others */
@@ -416,7 +439,7 @@ public class ViewManagement {
             }
 
             view.scheduleFinalizeViewChange();
-            if (!isObserver(node.getId())) {
+            if (!mayVote()) {
                 log.debug("Initiating (non observer) view change: {} joins: {} leaves: {} on: {}", currentView(),
                           joins.size(), view.streamShunned().count(), node.getId());
                 return;
@@ -438,7 +461,7 @@ public class ViewManagement {
                                           .setObserver(node.getId().toDigeste())
                                           .setCurrent(currentView().toDigeste())
                                           .setLink(link.toDigeste())
-                                          .setAttempt(attempt.getAndIncrement())
+                                          .setAttempt(attempt.get())
                                           .addAllJoins((again == null ? joins.keySet() : again.joining()).stream()
                                                                                                          .map(Digest::toDigeste)
                                                                                                          .toList());
@@ -448,13 +471,16 @@ public class ViewManagement {
                 after.names().stream().map(Digest::toDigeste).forEach(builder::addNames);
             }
             ViewChange change = builder.build();
-            vote.set(change);
             var signature = node.sign(change.toByteString());
             final var viewChange = SignedViewChange.newBuilder()
                                                    .setChange(change)
                                                    .setSignature(signature.toSig())
                                                    .build();
-            view.initiate(viewChange);
+            if (!view.initiate(viewChange)) {
+                return; // tried again, as it still has to vote
+            }
+            vote.set(change);
+            attempt.set(change.getAttempt() + 1);
             log.trace("View change vote: {} joins: {} leaves: {} on: {}", currentView(), change.getJoinsCount(),
                       change.getLeavesCount(), node.getId());
         });
@@ -512,6 +538,7 @@ public class ViewManagement {
         context.rebalance(context.size() + ballot.joining.size());
         var joining = new ArrayList<SelfAddressingIdentifier>();
         var pending = new ArrayList<PendingJoin>();
+        var runs = new HashMap<Digest, ByteString>();
         for (var id : ballot.joining()) {
             // All that install the ballot install the same view, whether the note of the joiner has come here or not
             view.admit(id);
@@ -531,12 +558,19 @@ public class ViewManagement {
             if (waiting != null) {
                 pending.add(waiting);
             }
+            var run = asking.get(id);
+            if (run != null) {
+                runs.put(id, run);
+            }
         }
         // Those that are left came too late for the ballot. Their notes are of the view before: nobody takes them from
         // this member now, and a vote for them would not be that of the others. They ask again, with a note for this view
         joins.clear();
         var late = List.copyOf(pendingJoins.values());
         pendingJoins.clear();
+        asking.clear();
+        admitted = Map.copyOf(runs);
+        silent = false;
 
         final var installed = HexBloom.construct(context.memberCount(), context.allMembers().map(Participant::getId),
                                                  view.bootstrapView(), params.crowns());
@@ -597,6 +631,11 @@ public class ViewManagement {
     void install(Ballot ballot) {
         var result = installCore(ballot);
         completeInstall(result);
+    }
+
+    /** @return whether this member votes on the next view */
+    boolean mayVote() {
+        return isObserver() && !silent;
     }
 
     boolean isObserver(Digest observer) {
@@ -808,6 +847,7 @@ public class ViewManagement {
                     responseObserver.onError(reason);
                 }
             };
+            asking.put(from, join.getRun());
             var before = pendingJoins.put(from, pending);
             if (before != null) {
                 refuse(before, new StatusRuntimeException(Status.ABORTED.withDescription("The member has asked again")));
@@ -898,6 +938,7 @@ public class ViewManagement {
                     diadem.set(hex);
                     currentView.set(hex.compact());
                     link = bound.link();
+                    silent = !view.recall(link, bound.admitted());
 
                     bound.successors().forEach(view::addToView);
                     bound.initialSeedSet().forEach(view::addToView);
@@ -1270,6 +1311,7 @@ public class ViewManagement {
         var gateway = Gateway.newBuilder()
                              .addAllInitialSeedSet(initialSeeds)
                              .addAllKeys(keysOf(successors, initialSeeds))
+                             .setAdmitted(admitted.getOrDefault(from, ByteString.EMPTY))
                              .setTrust(BootstrapTrust.newBuilder()
                                                      .addAllSuccessors(successors)
                                                      .setDiadem(installedDiadem.toHexBloome())

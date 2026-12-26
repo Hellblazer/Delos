@@ -243,6 +243,9 @@ class Binding {
                     .filter(offered::equals)
                     .forEach(e -> e.successors.addAll(offered.successors));
         round.trusts.add(offered);
+        if (view.run().equals(g.getAdmitted())) {
+            round.admitted.add(offered);
+        }
         round.logs.add(offered.diadem, g, successors);
         log.trace("Initial seed set count: {} view: {} from: {} on: {}", g.getInitialSeedSetCount(), round.view,
                   member.getId(), node.getId());
@@ -291,9 +294,14 @@ class Binding {
                                 .findFirst()
                                 .orElse(null);
         if (trust != null) {
+            // Of two runs of this member at most one can be told so by a majority
+            final var admitted = round.admitted.count(trust);
+            if (admitted < round.majority && !last && admitted + round.remaining.get() >= round.majority) {
+                return false; // else it would have to be silent in this view
+            }
             round.logs.adopt(); // before the notes are looked at
             var bound = new Bound(trust.crown, trust.link, membersOf(trust.crown, trust.successors),
-                                  membersOf(trust.crown, round.seeds));
+                                  membersOf(trust.crown, round.seeds), admitted >= round.majority);
             if (round.gateway.complete(bound)) {
                 log.info("Gateway acquired: {} context: {} on: {}", trust.diadem, this.context.getId(),
                          node.getId());
@@ -369,6 +377,7 @@ class Binding {
                    .setView(v.toDigeste())
                    .setNote(node.getNote().getWrapped())
                    .setKeys(view.keysOf(node.getIdentifier()))
+                   .setRun(view.run())
                    .build();
     }
 
@@ -631,16 +640,22 @@ class Binding {
      *
      * @param remaining - how many have not answered yet
      * @param abandon   - how many said that they are not to be asked
+     * @param admitted  - those of the trusts that came with the view that has admitted this run of the member
      */
     record Round(Digest view, int majority, AtomicInteger remaining, AtomicInteger abandon,
                  CompletableFuture<Bound> gateway, CompletableFuture<Boolean> complete,
-                 HashMultiset<Bootstrapping> trusts, Set<SignedNote> seeds, GatewayLogs logs) {
+                 HashMultiset<Bootstrapping> trusts, HashMultiset<Bootstrapping> admitted, Set<SignedNote> seeds,
+                 GatewayLogs logs) {
         Round(Digest view, int majority, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
             this(view, majority, new AtomicInteger(asked), new AtomicInteger(), gateway, new CompletableFuture<>(),
-                 HashMultiset.create(), new HashSet<>(), logs);
+                 HashMultiset.create(), HashMultiset.create(), new HashSet<>(), logs);
         }
     }
 
-    record Bound(HexBloom view, Digest link, List<NoteWrapper> successors, List<NoteWrapper> initialSeedSet) {
+    /**
+     * @param admitted - whether the view has admitted this run of the member, so that no earlier one can have voted in it
+     */
+    record Bound(HexBloom view, Digest link, List<NoteWrapper> successors, List<NoteWrapper> initialSeedSet,
+                 boolean admitted) {
     }
 }

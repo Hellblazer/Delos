@@ -18,6 +18,7 @@ import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.cert.CertificateWithPrivateKey;
 import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.fireflies.View.Participant;
+import com.hellblazer.delos.fireflies.VoteFile;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.KnownKeys;
@@ -38,6 +39,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+
+import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
 
 /**
  * The logical domain of the current "Process" - OS and Simulation defined, 'natch.
@@ -94,7 +97,8 @@ public class ProcessDomain extends Domain {
         verifiers = new KnownKeys(PooledLogs.open(keysPool, params.digestAlgorithm()),
                                   dht.firstSight(parameters.dhtEventValidTO));
         this.foundation = new View(base, getMember(), endpoint, validations, verifiers, params.communications(),
-                                   ff.build(), DigestAlgorithm.DEFAULT, null);
+                                   ff.build(), params.communications(), DigestAlgorithm.DEFAULT, null, new VoteFile(
+        pdParams.checkpointBaseDir.resolve("%s-%s.votes".formatted(qb64(member.getId()), qb64(group)))));
         foundation.register("ProcessDomain[%s]".formatted(member.getId()), listener);
     }
 

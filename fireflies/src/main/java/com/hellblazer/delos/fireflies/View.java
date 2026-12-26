@@ -136,6 +136,9 @@ public class View {
     final            ViewVotes                                   votes;
     /** What this node has said itself on the present view, by level */
     private final    Map<Integer, Said>                          cast                = new ConcurrentHashMap<>();
+    private final    VoteStore                                   voteStore;
+    /** Of this run of the member. Another one has another */
+    private final    ByteString                                  run;
     /** What has installed the present view, for those that are still in the one before */
     private volatile HandedOn                                    handedOn;
     /** Whether the next vote waits for longer than it usually does, as many attempts have failed */
@@ -176,7 +179,19 @@ public class View {
         // CRITICAL: Must use static timeToLive() for safety-critical timers (accusations, rebuttals, view changes)
         // dynamicTimeToLive() can cause timing violations during network growth - see Delos-8b7
         this(context, member, endpoint, validation, verifiers, communications, params, gateway, digestAlgo, metrics,
-             DELIVERY, new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive()));
+             VoteStore.NONE);
+    }
+
+    /**
+     * @param voteStore - keeps what this member votes. It is for this member in this context alone. If it starts again in
+     *                  the same view it goes on from there, and without it says nothing until the next view
+     * @throws IllegalArgumentException if the bias of the context is less than {@link #MINIMUM_BIAS}
+     */
+    public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
+                EventValidation validation, Verifiers verifiers, Router communications, Parameters params,
+                Router gateway, DigestAlgorithm digestAlgo, FireflyMetrics metrics, VoteStore voteStore) {
+        this(context, member, endpoint, validation, verifiers, communications, params, gateway, digestAlgo, metrics,
+             voteStore, DELIVERY, new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive()));
     }
 
     /**
@@ -185,12 +200,15 @@ public class View {
      */
     View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
          EventValidation validation, Verifiers verifiers, Router communications, Parameters params, Router gateway,
-         DigestAlgorithm digestAlgo, FireflyMetrics metrics, Executor delivery, RoundScheduler roundTimers) {
+         DigestAlgorithm digestAlgo, FireflyMetrics metrics, VoteStore voteStore, Executor delivery,
+         RoundScheduler roundTimers) {
         if (context.getBias() < MINIMUM_BIAS) {
             throw new IllegalArgumentException(
             "The bias of the context of a View must be at least %s: %s".formatted(MINIMUM_BIAS, context.getBias()));
         }
         this.delivery = delivery;
+        this.voteStore = voteStore;
+        run = digestAlgo.random().toDigeste().toByteString();
         scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         this.metrics = metrics;
         this.params = params;
@@ -779,7 +797,7 @@ public class View {
      */
     private int attemptIn() {
         final var next = viewManagement.nextAttempt();
-        return viewManagement.votedIn() >= 0 || !viewManagement.isObserver() || viewManagement.knowsOfChange()
+        return viewManagement.votedIn() >= 0 || !viewManagement.mayVote() || viewManagement.knowsOfChange()
                || votes.votes(next) == null ? viewManagement.votedIn() : next;
     }
 
@@ -825,10 +843,12 @@ public class View {
                                       .setConfirms(true);
         quorum.names().stream().map(Digest::toDigeste).forEach(builder::addNames);
         final var change = builder.build();
-        initiate(SignedViewChange.newBuilder()
-                                 .setChange(change)
-                                 .setSignature(node.sign(change.toByteString()).toSig())
-                                 .build());
+        if (!initiate(SignedViewChange.newBuilder()
+                                      .setChange(change)
+                                      .setSignature(node.sign(change.toByteString()).toSig())
+                                      .build())) {
+            return false;
+        }
         log.debug("Confirmed: {} attempt: {} view: {} on: {}", quorum.ballot(), attempt, currentView(), node.getId());
         return true;
     }
@@ -870,7 +890,7 @@ public class View {
             if (attempt < 0) {
                 // This member has not voted, and waits for the votes of the others. It may yet have to vote, as an observer
                 // since or for a change it did not know of
-                if (viewManagement.isObserver() && !timers.containsKey(SCHEDULED_VIEW_CHANGE)) {
+                if (viewManagement.mayVote() && !timers.containsKey(SCHEDULED_VIEW_CHANGE)) {
                     scheduleViewChange();
                 } else if (holdingBack && hasVotesFrom(viewManagement.nextAttempt())) {
                     hasten(1); // the others are ahead
@@ -1005,11 +1025,62 @@ public class View {
         return timers.containsKey(SCHEDULED_VIEW_CHANGE) || hasOngoingViewChange();
     }
 
-    void initiate(SignedViewChange viewChange) {
+    ByteString run() {
+        return run;
+    }
+
+    /**
+     * Say it, once it is stored
+     *
+     * @return whether it is said
+     */
+    boolean initiate(SignedViewChange viewChange) {
         var said = new Said(viewChange, digestAlgo);
+        try {
+            voteStore.store(CastVotes.newBuilder()
+                                     .setLink(viewManagement.link().toDigeste())
+                                     .addAllSaid(cast.values().stream().map(Said::signed).toList())
+                                     .addSaid(viewChange)
+                                     .build());
+        } catch (RuntimeException e) {
+            log.error("Not said, as it cannot be stored: {} view: {} on: {}", said.level, currentView(), node.getId(), e);
+            return false;
+        }
         cast.put(said.level, said);
         votes.put(said);
+        return true;
     }
+
+    /**
+     * The gateways have given the view that this member starts in. It may have been there before, and have voted.
+     *
+     * @param admitted - whether the view has admitted this run of the member, and so has not heard an earlier one
+     * @return whether this member knows all that it has said in the view
+     */
+    boolean recall(Digest link, boolean admitted) {
+        final var stored = voteStore.load().orElse(null);
+        if (stored == null) {
+            if (!admitted) {
+                log.warn("Silent until the next view, as it may have voted in: {} before on: {}", currentView(),
+                         node.getId());
+                return false;
+            }
+        } else if (stored.getLink().equals(link.toDigeste())) {
+            for (var signed : stored.getSaidList()) {
+                var said = new Said(signed, digestAlgo);
+                if (!isSigned(said)) {
+                    said = new Said(node.signAgain(signed), digestAlgo);
+                }
+                cast.put(said.level, said);
+                votes.put(said);
+            }
+            viewManagement.resume(stored.getSaidList().stream().map(SignedViewChange::getChange).toList());
+            log.info("Goes on after: {} votes and confirmations in: {} on: {}", stored.getSaidCount(), currentView(),
+                     node.getId());
+        }
+        return true;
+    }
+
 
     void introduced() {
         introduced.set(true);

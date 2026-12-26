@@ -918,7 +918,7 @@ public class ViewListenerTest {
                                    gateway, DigestAlgorithm.DEFAULT, null));
             } else {
                 views.add(new View(context, node, "0", EventValidation.NONE, Verifiers.from(kerl), comms, parameters,
-                                   gateway, DigestAlgorithm.DEFAULT, null,
+                                   gateway, DigestAlgorithm.DEFAULT, null, VoteStore.NONE,
                                    delivery != null ? delivery : task -> Thread.ofVirtual().start(task),
                                    roundTimers != null ? roundTimers
                                                        : new RoundScheduler("test", context.timeToLive())));
