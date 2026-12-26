@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.h2.api.DatabaseEventListener;
 import org.h2.api.ErrorCode;
 import org.h2.api.JavaObjectSerializer;
@@ -729,20 +730,27 @@ public final class Database implements DataHandler, CastDataProvider {
         if (views.isEmpty() || !lost && views.stream().noneMatch(TableView::isInvalid)) {
             return;
         }
+        aside(session -> {
+            if (lost) {
+                for (TableView view : views) {
+                    if (!view.isInvalid() && !view.compiles(session)) {
+                        view.recompile(session, true, false);
+                    }
+                }
+            }
+            recompileInvalidViews();
+        });
+    }
+
+    /** Delos: do what is of the database, and not of the statement that brings it about, nor of the rules for its sender */
+    public void aside(Consumer<SessionLocal> action) {
         SenderSql rules = SenderSql.CURRENT.get();
         Mode sender = mode;
         SenderSql.CURRENT.remove();
         systemSession.lock();
         mode = openedMode;
         try {
-            if (lost) {
-                for (TableView view : views) {
-                    if (!view.isInvalid() && !view.compiles(systemSession)) {
-                        view.recompile(systemSession, true, false);
-                    }
-                }
-            }
-            recompileInvalidViews();
+            action.accept(systemSession);
         } finally {
             mode = sender;
             systemSession.unlock();

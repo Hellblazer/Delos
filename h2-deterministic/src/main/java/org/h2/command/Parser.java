@@ -460,6 +460,11 @@ public final class Parser extends ParserBase {
         super(session);
     }
 
+    /** Delos: what is parsed is of a view, which has the limits of a transaction whoever has it compiled */
+    public void limitNesting() {
+        nesting.limit();
+    }
+
     /** Delos: the height of the statement that was parsed */
     public int getHeight() {
         return nesting.height();
@@ -7252,6 +7257,13 @@ public final class Parser extends ParserBase {
                 query = parseQuery();
                 nesting.table(nesting.height(), nesting.plans(), nesting.planning()); // or the view could be made and not be read
                 query.prepare();
+                if (nesting.isLimited() && !isTableExpression) {
+                    // Delos: the view keeps this text, with parentheses around each operator, and is compiled from it
+                    Parser kept = new Parser(session);
+                    kept.limitNesting();
+                    kept.setRightsChecked(false);
+                    kept.prepare(query.getPlanSQL(HasSQL.DEFAULT_SQL_FLAGS));
+                }
             } finally {
                 session.setParsingCreateView(false);
             }
@@ -8096,7 +8108,7 @@ public final class Parser extends ParserBase {
 
     private Table readTableOrView(String tableName, boolean resolveMaterializedView) {
         Table table = findTableOrView(tableName, resolveMaterializedView);
-        if (table instanceof TableView) {
+        if (nesting.isLimited() && table instanceof TableView) {
             TableView view = (TableView) table;
             nesting.table(view.getHeight(), view.getPlans(), view.getPlanning());
         }

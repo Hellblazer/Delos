@@ -160,6 +160,74 @@ public class WorkTest {
         }
     }
 
+    /** Views that read each other: a change to the table below them changes the work of planning each */
+    @Test
+    public void viewsOfViewsCountTheSameAfterAnIndex() throws Exception {
+        var first = state(0, 0, TABLE);
+        var names = List.of("m", "c", "x", "a", "q", "f", "z");
+        execute(first, batch("create view m as select a.id, b.n from t a join t b on b.id = a.n join t c on c.id = b.n "
+                             + "join t d on d.id = c.n join t e on e.id = d.n"));
+        for (int i = 1; i < names.size(); i++) {
+            execute(first, batch("create view " + names.get(i) + " as select id, n from " + names.get(i - 1)));
+        }
+        execute(first, batch("create index ts on t(s)"));
+
+        var height = ULong.valueOf(heights.get(first));
+        var file = first.getCheckpointer().apply(height);
+        var restored = machine("mem:" + System.nanoTime());
+        restored.getBootstrapper()
+                .accept(CheckpointRestoreTest.block(height.longValue()),
+                        CheckpointRestoreTest.checkpoint(Files.readAllBytes(file.toPath())));
+        heights.put(restored, heights.get(first));
+        var all = new ArrayList<String>();
+        for (var name : names) {
+            var sql = "select id, n from " + name + " where id = 5";
+            var counts = new ArrayList<String>();
+            for (var state : List.of(first, restored)) {
+                execute(state, one(state, sql));
+                counts.add(state.getLastWork().getSteps() + "/" + state.getLastWork().getBytes());
+            }
+            all.add(name + " " + counts);
+        }
+        for (var entry : all) {
+            var counts = entry.substring(entry.indexOf('[') + 1, entry.indexOf(']')).split(", ");
+            assertEquals(counts[0], counts[1], all.toString());
+        }
+    }
+
+    /** What is below a view can be replaced by more than the view may read */
+    @Test
+    public void aViewThatBecomesTooHighIsInvalidForAll() throws Exception {
+        var first = state(0, 0, TABLE);
+        var more = " + 1".repeat(60);
+        execute(first, batch("create view low as select id, n from t"));
+        // written with a pair of parentheses for each operator, this is too deep to be read again
+        assertThrows(ExecutionException.class,
+                     () -> execute(first, batch("create view deep as select id, n" + " + 1".repeat(300) + " as n from t")));
+        for (int i = 0; i < 5; i++) {
+            execute(first, batch("create view a%d as select id, n%s as n from t".formatted(i, more).replace(
+            "from t", "from " + (i == 0 ? "t" : "a" + (i - 1)))));
+            execute(first, batch("create view b%d as select id, n%s as n from t".formatted(i, more).replace(
+            "from t", "from " + (i == 0 ? "low" : "b" + (i - 1)))));
+        }
+        execute(first, one(first, "select n from b4 where id = 5"));
+        execute(first, batch("create or replace force view low as select id, n from a4"));
+
+        var height = ULong.valueOf(heights.get(first));
+        var file = first.getCheckpointer().apply(height);
+        var restored = machine("mem:" + System.nanoTime());
+        restored.getBootstrapper()
+                .accept(CheckpointRestoreTest.block(height.longValue()),
+                        CheckpointRestoreTest.checkpoint(Files.readAllBytes(file.toPath())));
+        heights.put(restored, heights.get(first));
+        for (var state : List.of(first, restored)) {
+            execute(state, one(state, "select n from low where id = 5"));
+            assertThrows(ExecutionException.class, () -> execute(state, one(state, "select n from b4 where id = 5")));
+            execute(state, batch("create or replace force view low as select id, n from t"));
+            execute(state, one(state, "select n from b4 where id = 5"));
+        }
+    }
+
     @Test
     public void theLimitsAreExact() throws Exception {
         var sql = "insert into t select x + 5000, 2, 'more' from system_range(1, 500)";

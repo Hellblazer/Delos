@@ -46,9 +46,22 @@ public final class Nesting {
     private int height;
     private int plans;
     private long planning;
+    private boolean limited;
 
     /** What was counted for the query around a derived table */
     public record Outer(int plans, long planning) {
+    }
+
+    /**
+     * This is of a view. The view below it can be replaced by a higher one, and a member can come to it in a restore, so
+     * the limits do not depend on who has it compiled
+     */
+    public void limit() {
+        limited = true;
+    }
+
+    public boolean isLimited() {
+        return limited || SenderSql.CURRENT.get() != null;
     }
 
     /** What is read next is one level below. Give the result to {@link #leave(int)} after it */
@@ -160,9 +173,9 @@ public final class Nesting {
         }
     }
 
-    private static void refuse(String what) {
-        if (SenderSql.CURRENT.get() != null) {
-            throw DbException.getUnsupportedException(what + " in a transaction");
+    private void refuse(String what) {
+        if (isLimited()) {
+            throw DbException.getUnsupportedException(what + (limited ? " in a view" : " in a transaction"));
         }
     }
 }

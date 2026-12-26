@@ -47,6 +47,8 @@ public final class TableView extends QueryExpressionTable {
     /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
     private int plans;
     private long planning;
+    /** Delos: the version of the schema that these three are of */
+    private long measured = -1;
 
     public TableView(Schema schema, int id, String name, String querySQL,
             ArrayList<Parameter> params, Column[] columnTemplates, SessionLocal session,
@@ -96,15 +98,20 @@ public final class TableView extends QueryExpressionTable {
 
     private Query compileViewQuery(SessionLocal session, String sql, boolean literalsChecked) {
         Prepared p;
+        boolean inView = session.isParsingCreateView();
         session.setParsingCreateView(true);
         try {
             Parser parser = new Parser(session);
+            if (inView || !isTemporary()) {
+                parser.limitNesting();
+            }
             parser.setRightsChecked(false);
             parser.setLiteralsChecked(literalsChecked);
             p = parser.prepare(sql);
             height = parser.getHeight();
             plans = parser.getPlans();
             planning = parser.getPlanning();
+            measured = database.getModificationMetaId();
         } finally {
             session.setParsingCreateView(false);
         }
@@ -212,18 +219,41 @@ public final class TableView extends QueryExpressionTable {
         }
     }
 
+    /**
+     * Delos: a member that has restored a checkpoint has compiled the views in another order than one that has seen each
+     * change of the schema. So what is counted is of the present schema, not of the one when the view was compiled
+     */
+    private void measure() {
+        if (isTemporary() || measured == database.getModificationMetaId()) {
+            return;
+        }
+        boolean[] compiles = { false };
+        if (!isInvalid()) {
+            database.aside(session -> compiles[0] = compiles(session));
+        }
+        if (!compiles[0]) {
+            height = 0;
+            plans = 0;
+            planning = 0;
+            measured = database.getModificationMetaId();
+        }
+    }
+
     /** Delos: how high the tree of the query is, with the views that it reads */
     public int getHeight() {
+        measure();
         return height;
     }
 
     /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
     public int getPlans() {
+        measure();
         return plans;
     }
 
     /** Delos: the work of planning its query, with the views and derived tables that it reads */
     public long getPlanning() {
+        measure();
         return planning;
     }
 

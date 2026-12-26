@@ -199,6 +199,9 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
   that the other is, so 10 levels of one table in each pass
 - joins and conditions that take too much work to plan, which grows with the tables, their indexes and the conditions. A
   join of a few hundred tables is possible, thousands are not
+- views nested deeper, or taking more to plan, than a statement may. A view is kept as text with a pair of parentheses
+  for each operator, so a chain of more than about 100 operators such as `+` is refused in one. A view that exceeds the
+  limits because one below it was replaced is invalid until that is changed
 - statements that execute each other to more than 200 levels: the actions of foreign keys (`ON DELETE CASCADE` along a
   chain of rows), triggers and functions
 - a transaction of more than 10 million steps. A step is about the work of looking at a row; a longer value, a sort, an
