@@ -64,6 +64,16 @@ public class SenderSqlTest {
         return 1;
     }
 
+    /** A procedure of the genesis, that reads what the rows are made of */
+    public static int columns(Connection connection, String sql) throws SQLException {
+        try (var statement = connection.createStatement(); var rows = statement.executeQuery(sql)) {
+            if (connection.isReadOnly() || statement.getQueryTimeout() != 0 || connection.getCatalog() == null) {
+                return -1;
+            }
+            return rows.getMetaData().getColumnCount();
+        }
+    }
+
     @BeforeEach
     public void before() {
         state = open("a");
@@ -181,6 +191,55 @@ public class SenderSqlTest {
         execute(batch("insert into n select table_name from information_schema.tables where table_name = 'T'"));
         assertEquals(1, count("n"));
         goesOn();
+    }
+
+    /** The members that executed the genesis have what it prepared, and one that starts later has not */
+    @ParameterizedTest
+    @ValueSource(strings = { "insert into n select table_catalog from information_schema.tables",
+                             "insert into n select t.last_modification from information_schema.tables t",
+                             "insert into n select catalog_name from information_schema.information_schema_catalog_name",
+                             "insert into n select 1 where exists (select * from information_schema.schemata)",
+                             "insert into n values ((select count(*) from information_schema.sessions))",
+                             "insert into n select setting_value from information_schema.settings",
+                             "insert into n select count(*) from information_schema.locks",
+                             "insert into n select count(*) from information_schema.collations",
+                             "insert into n select storage_type from information_schema.tables",
+                             "insert into n values (current_catalog)", "insert into n values (database())",
+                             "insert into n values (database_path())", "insert into n values (memory_free())",
+                             "insert into n values (memory_used())", "insert into n values (session_id())",
+                             "insert into n values (transaction_id())", "insert into n values (lock_timeout())",
+                             "insert into n values (disk_space_used(''T''))",
+                             "insert into n values (db_object_id(''TABLE'', ''PUBLIC'', ''T''))",
+                             "insert into n values (db_object_sql(''TABLE'', ''PUBLIC'', ''T''))",
+                             "update t set id = 1 where transaction_id() is null" })
+    public void whatTheGenesisHasReadIsRefusedAfterIt(String sql) throws Exception {
+        var same = batch(sql.replace("''", "'"));
+        found(batch("create table n(id varchar)"), batch("insert into t values (3)"), same);
+        refused(same);
+        execute(batch("delete from t"));
+        goesOn();
+    }
+
+    /** The driver asks for the name of the database when rows are read, and keeps it for as long as the connection is open */
+    @Test
+    public void aMemberThatStartsAgainAnswersRows() throws Exception {
+        found(batch("create alias columns for '" + CLASS + ".columns'"));
+        execute(call("select id from t"));
+        var at = ULong.valueOf(height.get());
+        var checkpoint = Files.readAllBytes(state.getCheckpointer().apply(at).toPath());
+        for (var name : List.of("a", "b")) {
+            state.close();
+            state = open(name);
+            if (name.equals("b")) {
+                height.set(at.intValue());
+                state.getBootstrapper().accept(CheckpointRestoreTest.block(at.longValue()),
+                                               CheckpointRestoreTest.checkpoint(checkpoint));
+            }
+            execute(call("select id from t"));
+            execute(call("call columns('select id, id as two from t')"));
+            execute(batch("insert into t values (columns('select id, id as two from t'))"));
+            assertEquals(1, count("t where id = 2"));
+        }
     }
 
     /** These come with a mode, which a transaction can set for itself */
