@@ -335,6 +335,66 @@ public class KnownKeysTest {
         assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
     }
 
+    /** The copy has a part of the log then, and later keys can come before the rest is stored */
+    @Test
+    public void oneThatIsStoredInPartGoesOn() {
+        var id = owner.identifier();
+        var left = new AtomicInteger(1);
+        copy = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                if (left.getAndDecrement() <= 0) {
+                    throw new IllegalStateException("disk full");
+                }
+                return super.append(event);
+            }
+        };
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        owner.id.rotate();
+        known.meet(id, owner.log(), saidBy(owner));
+        assertThrows(IllegalStateException.class, () -> known.keep(List.of(id)));
+        assertNotNull(copy.getKeyState(id));
+
+        owner.id.rotate();
+        assertTrue(learn(owner));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+        owner.id.rotate();
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
+        known.adopt(id, owner.log());
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+        left.set(100);
+        known.keep(List.of(id));
+        assertEquals(3, copy.getKeyState(id).getSequenceNumber().intValue());
+    }
+
+    /** What the copy has is first, and the other one does not stay for that */
+    @Test
+    public void aStrangerThatTheCopyRefusesIsDropped() throws Exception {
+        var id = owner.identifier();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        var thief = new Controller(OWNER);
+        owner.id.rotate();
+        thief.rotateToOtherKeys();
+        known.meet(id, thief.log(), saidBy(thief));
+        owner.kerl.kerl(id).forEach(e -> copy.append(e.event()));
+        known.keep(List.of(id));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+    }
+
+    /** A rotation can follow an interaction that is not the one before it in the log */
+    @Test
+    public void eachEventOfAStrangerFollowsTheOneBefore() throws Exception {
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        var other = new Controller(OWNER);
+        other.interact();
+        owner.interact();
+        owner.id.rotate();
+        var log = owner.log().toBuilder().setEvents(1, other.log().getEvents(1)).build();
+        assertNotEquals(owner.log(), log);
+        assertEquals(Verdict.REFUSE, known.meet(owner.identifier(), log, _ -> true));
+        assertEquals(Verdict.TAKE, known.meet(owner.identifier(), owner.log(), _ -> true));
+    }
+
     /** Somebody may still have its verifier */
     @Test
     public void aStrangerThatIsGoneVerifiesNothing() throws Exception {

@@ -14,6 +14,7 @@ import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.stereotomy.KERL.EventWithAttachments;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import com.hellblazer.delos.stereotomy.processing.KeyEventProcessingException;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
@@ -176,10 +177,11 @@ public class KnownKeys implements Verifiers {
     private boolean put(Stranger stranger) {
         var changed = new ArrayList<Identifier>();
         synchronized (strangers) {
-            if (kerl.getKeyState(stranger.identifier) != null) {
+            var held = strangers.get(stranger.identifier);
+            if (held == null && kerl.getKeyState(stranger.identifier) != null) {
                 return true;
             }
-            var held = strangers.get(stranger.identifier);
+            // While it is held the copy proper may have a part of its log, see keep
             if (held != null && !stranger.goesOnFrom(held)) {
                 return false;
             }
@@ -232,7 +234,7 @@ public class KnownKeys implements Verifiers {
         for (var e : stranger.log.getEventsList()) {
             try {
                 kerl.append(ProtobufEventFactory.from(e).event());
-            } catch (KeyEventProcessingException refused) {
+            } catch (KeyEventProcessingException | InvalidKeyEventException refused) {
                 log.info("Refused an event of: {} : {}", stranger.identifier, refused.toString());
             }
         }

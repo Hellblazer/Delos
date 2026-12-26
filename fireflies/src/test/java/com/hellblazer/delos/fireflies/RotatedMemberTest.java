@@ -340,6 +340,18 @@ public class RotatedMemberTest {
         assertEquals(8, node.getNote().getEpoch());
     }
 
+    /** The others will not pass on the one it has */
+    @Test
+    public void aMemberThatFindsItsKeysReplacedMakesANote() {
+        var view = views.getLast();
+        var node = view.getNode();
+        var first = node.getNote();
+        members.getLast().getIdentifier().rotate();
+        assertTrue(view.addToView(first));
+        assertEquals(1, node.getNote().getEstablishment().sequenceNumber());
+        assertTrue(view.verify(node.getNote()));
+    }
+
     /** Two observers have different notes of one joiner */
     @Test
     public void theLatestNoteOfAJoinerIsKept() throws Exception {
