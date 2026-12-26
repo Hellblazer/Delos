@@ -1402,6 +1402,14 @@ public class View {
             return false;
         }
 
+        if (changesNothing(accusation, accuser, accused)) {
+            // Every partner sends it again, as it is not held. When many are accused at once, checking all these signatures
+            // can take so long that members in good health are late to answer, and are accused as well
+            log.trace("Accusation discarded, of: {} by: {} ring: {} changes nothing on: {}", accused.getId(),
+                      accuser.getId(), accusation.getRingNumber(), node.getId());
+            return false;
+        }
+
         if (!verify(accuser.getIdentifier(), accusation.getSignature(),
                     accusation.getWrapped().getAccusation().toByteString())) {
             log.debug("Accusation discarded, accusation by: {} accused: {} signature invalid on: {}", accuser.getId(),
@@ -1410,6 +1418,24 @@ public class View {
         }
 
         return add(accusation, accuser, accused);
+    }
+
+    /**
+     * @return whether {@link #add(AccusationWrapper, Participant, Participant)} would discard the accusation, whoever
+     * has signed it
+     */
+    private boolean changesNothing(AccusationWrapper accusation, Participant accuser, Participant accused) {
+        if (node.equals(accused)) {
+            return false; // to be rebutted
+        }
+        var ring = accusation.getRingNumber();
+        var held = accused.getAccusation(ring);
+        if (held != null) {
+            var current = context.getMember(held.getAccuser());
+            return current != null && (current.equals(accuser) || !context.isBetween(ring, current, accuser, accused));
+        }
+        return !shunned.contains(accused.getId()) && !accuser.equals(
+        context.predecessor(ring, accused, m -> !m.isAccused() || m.equals(accuser)));
     }
 
     /**
