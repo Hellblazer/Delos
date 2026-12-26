@@ -15,6 +15,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.KeyCoordinates;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
@@ -24,18 +25,27 @@ import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.MissingEventException;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
+import com.hellblazer.delos.utils.Utils;
 import org.h2.jdbcx.JdbcConnectionPool;
+import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.joou.ULong;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +55,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author hal.hildebrand
  */
 public class RefusedEventTest extends AbstractDhtTest {
+    private final Set<KerlDHT>  failed  = ConcurrentHashMap.newKeySet();
+    private final Set<KerlDHT>  stored  = ConcurrentHashMap.newKeySet();
+    private final Set<KerlDHT>  failing = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger refused = new AtomicInteger();
+    private final AtomicInteger without = new AtomicInteger();
 
     @BeforeEach
     public void start() {
@@ -130,6 +145,77 @@ public class RefusedEventTest extends AbstractDhtTest {
                                     .toList());
             assertTrue(events.getLast().hasRotation());
         }
+    }
+
+    /**
+     * One replica has another event in the place of the one before, and refuses. The others lack that one, and do not. So
+     * the event is not stored, and not refused for good.
+     */
+    @Test
+    public void aRefusalIsNoMajority() throws Exception {
+        var dht = dhts.firstEntry().getValue();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var keys = new MemKeyStore();
+        var owner = new StereotomyImpl(keys, source, SecureRandom.getInstanceStrong()).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var inception = source.getKeyEvent(owner.getCoordinates());
+        var key = keys.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        var other = ProtobufEventFactory.INSTANCE.interaction(
+        InteractionSpecification.newBuilder()
+                                .setPriorEventDigest(inception.hash(DigestAlgorithm.DEFAULT))
+                                .setLastEvent(inception.getCoordinates())
+                                .setIdentifier(identifier)
+                                .addAllSeals(List.of(EventSeal.construct(identifier, inception.hash(
+                                DigestAlgorithm.DEFAULT), 0)))
+                                .setSigner(new Signer.SignerImpl(key.getPrivate(), ULong.MIN))
+                                .build());
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.seal(InteractionSpecification.newBuilder());
+        var placement = DigestAlgorithm.DEFAULT.digest(identifier.toIdent().toByteString());
+        var replicas = context.bftSubset(placement).stream().map(m -> dhts.get((SigningMember) m)).toList();
+        dht.append(inception.toKeyEvent_());
+        assertTrue(Utils.waitForCondition(10_000, () -> stored.size() == replicas.size()));
+
+        stored.clear();
+        failing.addAll(replicas.subList(1, replicas.size()));
+        assertNull(dht.asKERL().append(other));
+        // the answer may be there before all replicas have been asked
+        assertTrue(Utils.waitForCondition(10_000, () -> stored.size() + failed.size() == replicas.size()));
+        failing.clear();
+        refused.set(0);
+        without.set(0);
+
+        assertNull(dht.asKERL().append(source.getKeyEvent(owner.getCoordinates())));
+        assertTrue(Utils.waitForCondition(10_000, () -> refused.get() + without.get() == replicas.size()),
+                   "refused: " + refused.get() + " without the event before: " + without.get());
+        assertEquals(1, refused.get());
+    }
+
+    /** Count what the replicas answer to appends, and let some have no storage */
+    @Override
+    protected BiFunction<KerlDHT, KERL.AppendKERL, KERL.AppendKERL> wrap() {
+        return (dht, kerl) -> (KERL.AppendKERL) Proxy.newProxyInstance(
+        KERL.AppendKERL.class.getClassLoader(), new Class<?>[] { KERL.AppendKERL.class }, (_, method, args) -> {
+            var append = method.getName().equals("append");
+            if (append && failing.contains(dht)) {
+                failed.add(dht);
+                throw new IllegalStateException("no storage");
+            }
+            try {
+                var answer = method.invoke(kerl, args);
+                if (append) {
+                    stored.add(dht);
+                }
+                return answer;
+            } catch (InvocationTargetException e) {
+                if (append && e.getCause() instanceof InvalidKeyEventException) {
+                    refused.incrementAndGet();
+                } else if (append && e.getCause() instanceof MissingEventException) {
+                    without.incrementAndGet(); // the replica answers that it has no state
+                }
+                throw e.getCause();
+            }
+        });
     }
 
     /** All replicas get the log that is appended, not only the member that appends it */
