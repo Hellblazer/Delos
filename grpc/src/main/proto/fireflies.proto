@@ -85,6 +85,8 @@ message ViewChange {
   int32 attempt = 3;
   repeated crypto.Digeste joins = 4;
   repeated crypto.Digeste leaves = 5;
+  // Of the current view to those before it. The id of a view is the same whenever it has the same members
+  crypto.Digeste link = 6;
 }
 
 message SignedViewChange {
@@ -199,6 +201,8 @@ message Gateway {
 message BootstrapTrust {
   crypto.HexBloome diadem = 1;
   repeated SignedNote successors = 2;
+  // Of the view to those before it, which the votes on the next view carry
+  crypto.Digeste link = 3;
 }
 
 message JoinAcknowledgment {
