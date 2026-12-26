@@ -228,6 +228,7 @@ public class Set extends Prepared {
             break;
         }
         case SetTypes.EXCLUSIVE: {
+            SenderSql.ends("SET EXCLUSIVE");
             session.getUser().checkAdmin();
             int value = getIntValue();
             switch (value) {
@@ -417,6 +418,7 @@ public class Set extends Prepared {
             break;
         }
         case SetTypes.TRACE_LEVEL_FILE:
+            SenderSql.reachesOutside("SET TRACE_LEVEL_FILE");
             session.getUser().checkAdmin();
             if (getPersistedObjectId() == 0) {
                 // don't set the property when opening the database
@@ -426,6 +428,7 @@ public class Set extends Prepared {
             }
             break;
         case SetTypes.TRACE_LEVEL_SYSTEM_OUT:
+            SenderSql.reachesOutside("SET TRACE_LEVEL_SYSTEM_OUT");
             session.getUser().checkAdmin();
             if (getPersistedObjectId() == 0) {
                 // don't set the property when opening the database
@@ -435,6 +438,7 @@ public class Set extends Prepared {
             }
             break;
         case SetTypes.TRACE_MAX_FILE_SIZE: {
+            SenderSql.reachesOutside("SET TRACE_MAX_FILE_SIZE");
             session.getUser().checkAdmin();
             int value = getIntValue();
             if (value < 0) {

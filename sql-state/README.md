@@ -184,7 +184,7 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `SHUTDOWN` in all its forms, and `DROP ALL OBJECTS`
 - `ALTER USER` and `DROP USER`, as the members connect with the one user there is
 - `ABORT_SESSION` and `CANCEL_SESSION`, as the members execute everything in one session
-- `SET ALLOW_LITERALS` and `SET CLUSTER`, after which the members cannot go on
+- `SET ALLOW_LITERALS`, `SET CLUSTER` and `SET EXCLUSIVE`, after which the members cannot go on
 
 **Refused after the genesis**, unless the group allows it, as this is Java code that runs in the process of every member,
 or reaches what is outside of the database and not the same on all members:
@@ -193,6 +193,9 @@ or reaches what is outside of the database and not the same on all members:
 - `CREATE ALIAS`, `CREATE TRIGGER`, `CREATE AGGREGATE`, `CREATE LINKED TABLE`, and `CREATE TABLE` with an `ENGINE`
 - `SET DATABASE_EVENT_LISTENER` and `SET JAVA_OBJECT_SERIALIZER`
 - `LINK_SCHEMA`, which loads a driver and connects to another database
+- a result with a Java object, as reading it runs the code of its class. The bytes can be stored, and selected with
+  `CAST(v AS VARBINARY)`. An application that reads such a column with `getObject` runs that code itself
+- the settings `TRACE_LEVEL_FILE`, `TRACE_LEVEL_SYSTEM_OUT` and `TRACE_MAX_FILE_SIZE`
 - files: `FILE_READ`, `FILE_WRITE`, `CSVREAD`, `CSVWRITE`, `BACKUP TO`, `SCRIPT TO` and `RUNSCRIPT`
 
 Aliases and triggers that the genesis made can be called and dropped by anyone later. A group that needs code after the
