@@ -181,8 +181,11 @@ public class GenesisExchangeTest {
         ((ControlledIdentifierMember) members.get(1)).getIdentifier().rotate();
 
         var last = new Node(3, 4);
-        members.subList(0, 3)
-               .forEach(m -> last.context.activate(new WithPresentKeys((ControlledIdentifierMember) m)));
+        members.subList(0, 3).forEach(m -> {
+            last.context.remove(m); // or the one that is there stays
+            last.context.activate(new WithPresentKeys((ControlledIdentifierMember) m));
+            assertInstanceOf(WithPresentKeys.class, last.context.getMember(m.getId()));
+        });
         last.start();
         assertFounded(List.of(nodes.get(1), nodes.get(2), last));
     }
