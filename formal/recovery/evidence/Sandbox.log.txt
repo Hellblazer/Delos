@@ -1,0 +1,15 @@
+TLC2 Version 2.16 of 31 December 2020 (rev: cdddf55)
+Running breadth-first search Model-Checking with fp 0 and seed 5 with 1 worker on 16 cores with 245MB heap and 64MB offheap memory [pid omitted] (Mac OS X 27.2.1 aarch64, Oracle Corporation 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file CrashRecovery.tla
+Parsing file Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module CrashRecovery
+Starting... (2026-12-25 07:09:29)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Error: TLC threw an unexpected exception.
+This was probably caused by an error in the spec or model.
+See the User Output or TLC Console for clues to what happened.
+The exception was a java.util.concurrent.ExecutionException
+: java.rmi.server.ExportException: Listen failed on port: 0; nested exception is:
+	java.net.SocketException: Operation not permitted
+Finished in 00s at (2026-12-25 07:09:29)

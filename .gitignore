@@ -47,3 +47,6 @@ chkpoint.txt
 # Beads / Dolt files (added by bd init)
 .beads-credential-key
 .beads/proxieddb/
+
+# Models of weaknesses that are not fixed yet
+formal/private/

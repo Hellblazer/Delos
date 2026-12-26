@@ -1,0 +1,21 @@
+TLC2 Version 2.16 of 31 December 2020 (rev: cdddf55)
+Running breadth-first search Model-Checking with fp 0 and seed 5 with 1 worker on 16 cores with 245MB heap and 64MB offheap memory [pid omitted] (Mac OS X 27.2.1 aarch64, Oracle Corporation 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file CrashRecovery.tla
+Parsing file Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module CrashRecovery
+Starting... (2026-12-25 07:09:57)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-25 07:09:57.
+Progress(5) at 2026-12-25 07:09:57: 17 states generated, 8 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 8 total distinct states at (2026-12-25 07:09:57)
+Finished checking temporal properties in 00s at 2026-12-25 07:09:57
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.9E-18
+17 states generated, 8 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at (2026-12-25 07:09:57)

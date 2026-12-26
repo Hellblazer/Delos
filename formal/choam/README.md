@@ -1,0 +1,106 @@
+# Is there one certified chain through changes of the committee?
+
+[CertifiedChain.tla](CertifiedChain.tla) has four correct members and a faulty one. Three correct members and the faulty one form the committee. The last block of a view names the next committee, which seats either `c` or the newcomer `d`. The newcomer starts without state. The faulty member signs every block that anyone can think of.
+
+**Result.** Of two correct members, what one has applied is a prefix of what the other has (OneChain). In the end every correct member that can be reached has the whole chain (AllGetIt). The model also implements [shared/Chain.tla](../shared/Chain.tla), which later models use in place of this one.
+
+This rests on two results shown elsewhere or assumed. Seats of a view order the same things, as in [shared/Order.tla](../shared/Order.tla). A seat that starts again goes through the same order, and signs what it signed before, see [SignedNotes](../recovery/SignedNotes.tla).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| ChainSafe | five blocks, two changes of the committee | OneChain holds |
+| ChainCrash | four blocks, one stop and start of a seat | OneChain and shared/Chain hold |
+| ChainLive | four blocks | AllGetIt holds |
+| ChainCutOff | five blocks, `d` is never reached and has no seat | AllGetIt holds for the others |
+| ChainOneSignature | one signature makes a block valid, not T + 1 | OneChain is violated |
+| ChainOneVote | the newcomer takes the word of one member, and a forged genesis block with it | OneChain is violated |
+| ChainTwoOrders | seats do not share one order | OneChain is violated |
+| ChainGoesOn | seats make blocks after the last one of the view, and signatures count for any view | OneChain is violated |
+| ChainGoesOnOwnKeys, ChainAnyKeys | only one of those two | OneChain holds, so either rule is enough here |
+| ChainWithoutMake, Take, Join | one fairness condition | AllGetIt is violated |
+| ChainReachSigns | | shows that the newcomer gets a seat and signs |
+
+Run by hand, as they take one to seven minutes each: ChainSafe with a crash as well, and AllGetIt for five blocks, once with either next committee and once with a crash. All hold. In ChainLive and in the run with a crash the next committee always seats the newcomer, in ChainCutOff never.
+
+## What stands for what
+
+Java at `0149f59e`, in `choam`.
+
+| Model | Java |
+|---|---|
+| Add, Make | `Producer.create`, `processTransactions`, `reconfigure` and `sign` |
+| Stops | `FinalBlock` |
+| Valid, with Needed | `Committee.validate`, more than `toleranceLevel` signatures |
+| OwnKeys | the consensus key of a seat is new in each view, and `CHOAM.validateAndAcceptBlock` compares the view in the header |
+| Take | `CHOAM.validateAndAcceptBlock`, for blocks from gossip and from `MissedBlocks` |
+| Join, with Votes and Certified | `AnchorElection`, `Votes` and `ChainCertifier` |
+| Fairness of Make | consensus goes on, which step 1 has not shown yet |
+| Fairness of Take and Join | gossip that goes on, and a member that asks until it is level |
+
+`JoinFromCheckpointTest.ignoresFabricatedAnchorChain` fails when one holder is enough, as ChainOneVote does.
+
+## Not in this model
+
+A newcomer takes a block with everything below it in one step. How it elects a checkpoint, and gets blocks while others drop them, is in the model below. Neither are checkpoint blocks made by the seats, a member that lost its records or its store, the forming of the genesis block, a next committee that too few members join, and the last block of a view that only some members get. [CommitteeRestart](../recovery/CommitteeRestart.tla) and [NextCommittee](../recovery/NextCommittee.tla) cover parts of the last two. In a view the seats have one faulty member of four, and members of the committee change by one seat.
+
+# Does a newcomer pick a block that it can join from, while the chain grows?
+
+[Joining.tla](Joining.tla) has a member without state, three correct members that go on making blocks, each at its own pace, and a faulty one that claims what it likes. Members drop the blocks below the checkpoint before their latest one. The newcomer elects a checkpoint, climbs to the highest block that enough members hold, elects the checkpoint below that block, fetches what lies between, and then follows the chain.
+
+**Result.** What it elects is always of the chain (OfTheChain), and what it applies has no gap (NoGap). What it is about to fetch had not been dropped by all members when they were asked (CanBeFetched). Once the chain stops growing for a while it joins (Joins), and it ends level with the others or too far behind to follow (LevelOrBehind). JoinReachBehind shows that the second does happen: members can move on by two checkpoints between the join and the next block. [ADR-0016](../../docs/adr/0016-choam-joining-and-catching-up.md) gives this as a limit for a running member.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| JoinSafe | six blocks, a checkpoint at every second one | OfTheChain, NoGap and CanBeFetched hold |
+| JoinSafeOften | five blocks, a checkpoint at each | the same hold |
+| JoinLive | three blocks | Joins and LevelOrBehind hold |
+| JoinOneVote | the word of one member is enough | OfTheChain is violated |
+| JoinKeepsNone | members keep only what is above their latest checkpoint | CanBeFetched is violated |
+| JoinNoRevote | no new vote when the members have moved on | CanBeFetched is violated |
+| JoinWithoutMine, Grow | one fairness condition | Joins, LevelOrBehind are violated |
+| JoinReachBehind, JoinReachAgain | | show a newcomer left behind, and one that starts again |
+
+Run by hand: JoinSafe with seven blocks, JoinSafeOften with six, JoinLive with four and with five (165 s). All hold. JoinKeepsNone and JoinNoRevote have six blocks and a checkpoint at each. With a checkpoint at every second one, neither shows a violation up to seven blocks.
+
+Java at `0149f59e`: Vote is `RecoveryCoordinator.buildSyncState`, Elected is `Votes.electCheckpoint`, Claim and Climb are `AnchorElection.climb`, Base is `Bootstrapper.resolve`, Again is `CHOAM.resynchronize`, Follow is `MissedBlocks`, and Lowest is `BlockDispatcher.collectBelow`.
+
+Assumed: the three correct members can be reached, and the newcomer tries as often as it needs. The Java stops after `maxSyncAttempts`, 10 by default. The state of a checkpoint is taken to be there as long as its block is, and certifications are left to CertifiedChain. Block 0 stands for the checkpoint that members begin with, and is dropped like any other, which the genesis block is not.
+
+# Does a committee come to a next one?
+
+[Assembly.tla](Assembly.tla) has a committee of four, one of them faulty. Its members propose the views they know, choose one, and pass on the joins of the members of that view. A slate closes once there are joins for a quorum of its seats. Members can learn of a second view at any time before the choice. That the committee agrees on the choice and on the slate is shown in [NextCommittee](../recovery/NextCommittee.tla), so here the ordered input is read once for all.
+
+**Result.** With three of four members of each view joining, a view is chosen and the slate closes (Closes). When all correct members have proposed the newer view, that one is chosen (NewestIfKnown). With two of four a view is still chosen (AssemblyFewChooses), and the slate never closes (AssemblyFew). The [threat model](../../docs/SECURITY_THREAT_MODEL.md) gives that as a limit.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| AssemblyLive | | Closes, NewestIfKnown and EnoughKeys hold |
+| AssemblyFewChooses | two members join | a view is chosen |
+| AssemblyFew | two members join | Closes is violated |
+| AssemblyOfferOnce | what is lost at the end of an epoch is not offered again | Closes is violated |
+| AssemblyVoteOnce | one vote only | Closes is violated |
+| AssemblyWithoutPropose, Relay, Rest | one fairness condition | Closes is violated |
+
+Java at `0149f59e`: Propose and Relay are `ViewAssembly.offerAgain` and `joined`, Vote is `vote` with `newEpoch`, Choice is `mostProposed`, Taken is `relayed`, Need is `required`, and Close is `complete`.
+
+Assumed: consensus goes on, and what is offered again and again gets ordered at some time. The waits of some epochs before the slate closes are left out, so a slate can close with a quorum of joins or with more. Joins of a faulty member are not counted. A member that restarts during the assembly is not in the model.
+
+# Do the members sign one checkpoint?
+
+A view can begin with a checkpoint. In [Checkpoints.tla](Checkpoints.tla) three correct members and a faulty one each make it from their own state and sign it. A member can be slower than the others, who then go on without it, and it can be killed or lose power at any step.
+
+**Result.** A correct member signs only a checkpoint of the state after the block that began the view (RightState), and only one (SignsOne), so that no two can be certified (OneBlock). That also holds if a state that was rebuilt gives a checkpoint of other bytes. If the bytes are the same, all correct members get the checkpoint block (AllHaveIt), whether the faulty member signs or not.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| CheckpointSame | | RightState, SignsOne, OneBlock, NotRefused and AllHaveIt hold |
+| CheckpointBytes | a rebuilt state can give other bytes | RightState, SignsOne and OneBlock hold |
+| CheckpointLooksOnce | having made a checkpoint, a member does not look whether it has the block by then | RightState is violated |
+| CheckpointSignsAgain | other bytes, and a member neither notes its checkpoint nor refuses to sign a second | SignsOne is violated |
+| CheckpointReachGoneOn, CheckpointReachNoted | | show a member overtaken while it makes its checkpoint, and one that uses the checkpoint it noted |
+
+Two crashes in the first two, one in the others.
+
+Java at `0149f59e`: Look, Make and Choose are `Producer.firstCheckpoint` with `CheckpointBlockBuilder.createCheckpoint`, Sign is `ConsensusNotes.maySign`, and Send is the sync of the log before a unit leaves. No block is taken during Make because `Combine` is in CHECKPOINTING.
+
+Assumed: a member keeps the blocks it has taken, correct members have the same state after the same block, and making a checkpoint does not fail.

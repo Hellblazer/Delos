@@ -1,0 +1,40 @@
+TLC2 Version 2.16 of 31 December 2020 (rev: cdddf55)
+Running breadth-first search Model-Checking with fp 0 and seed 5 with 1 worker on 16 cores with 245MB heap and 64MB offheap memory [pid omitted] (Mac OS X 27.2.1 aarch64, Oracle Corporation 25.0.3 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file CrashRecovery.tla
+Parsing file Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module CrashRecovery
+Starting... (2026-12-25 07:09:56)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-25 07:09:56.
+Progress(4) at 2026-12-25 07:09:56: 15 states generated, 7 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 7 total distinct states at (2026-12-25 07:09:56)
+Error: Temporal properties were violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ missing = 0
+/\ head = 0
+/\ lateUp = FALSE
+
+State 2: <Fetch line 18, col 10 to line 21, col 41 of module CrashRecovery>
+/\ missing = 0
+/\ head = 1
+/\ lateUp = FALSE
+
+State 3: <Empty line 25, col 10 to line 27, col 38 of module CrashRecovery>
+/\ missing = 3
+/\ head = 1
+/\ lateUp = FALSE
+
+State 4: <Return line 13, col 11 to line 15, col 40 of module CrashRecovery>
+/\ missing = 3
+/\ head = 1
+/\ lateUp = TRUE
+
+State 5: Stuttering
+Finished checking temporal properties in 00s at 2026-12-25 07:09:56
+15 states generated, 7 distinct states found, 0 states left on queue.
+Finished in 00s at (2026-12-25 07:09:56)
