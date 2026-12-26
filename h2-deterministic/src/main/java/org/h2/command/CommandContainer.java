@@ -86,7 +86,7 @@ public class CommandContainer extends Command {
     /** Delos: the length of the text of the statement and the views it reads */
     private long text;
 
-    void setText(long text) {
+    public void setText(long text) {
         this.text = text;
     }
 

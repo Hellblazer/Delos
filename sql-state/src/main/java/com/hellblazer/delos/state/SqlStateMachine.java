@@ -180,6 +180,9 @@ public class SqlStateMachine {
     private static final String        SQL_STATE_INTERNAL                     = "/sql-state/internal.xml";
     private static final String        UPDATE_CURRENT                         = "MERGE INTO delos_internal.current(_u, height, block_hash, transaction, transaction_hash) KEY(_U) VALUES(1, ?1, ?2, ?3, ?4)";
 
+    private static final ThreadGroup DEEP  = new ThreadGroup("State");
+    private static final long        STACK = 1L << 29;
+
     static {
         ThreadLocalScopeManager.initialize();
         ChangeLogHistoryServiceFactory.getInstance().register(new ReplicatedChangeLogHistoryService());
@@ -487,7 +490,7 @@ public class SqlStateMachine {
         return withContext(seededWith(group), () -> {
             JdbcConnection c;
             try {
-                c = new JdbcConnection(url, info, null, null, false); // the user and password in the properties, if any
+                c = onDeepStack(() -> new JdbcConnection(url, info, null, null, false)); // the user and password in the properties, if any
             } catch (SQLException e) {
                 throw new IllegalStateException("Unable to create connection using " + url, e);
             }
@@ -627,7 +630,7 @@ public class SqlStateMachine {
                 try (java.sql.Statement statement = connection().createStatement()) {
                     state.assemble(temp);
                     log.info("Restoring checkpoint: {} on: {}", block.height(), id);
-                    statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath()));
+                    onDeepStack(() -> statement.execute(String.format("RUNSCRIPT FROM '%s'", temp.getAbsolutePath())));
                     log.info("Restored from checkpoint: {}", block.height());
                     initializeStatements();
                     sessionIsReset = false;
@@ -821,7 +824,7 @@ public class SqlStateMachine {
 
     // Test accessible
     void initializeState() {
-        onPlatformThread(this::createState);
+        onDeepStack(this::createState);
     }
 
     private Void createState() {
@@ -984,7 +987,7 @@ public class SqlStateMachine {
 
     private Boolean acceptMigration(Migration migration) throws SQLException {
         requireCode(Txn.ExecutionCase.MIGRATION);
-        return this.<Boolean, SQLException>onPlatformThread(() -> migrate(migration));
+        return this.<Boolean, SQLException>onDeepStack(() -> migrate(migration));
     }
 
     private Boolean migrate(Migration migration) throws SQLException {
@@ -1387,7 +1390,7 @@ public class SqlStateMachine {
         var work = new Work(maxSteps, maxBytes, founding);
         SenderSql.CURRENT.set(new SenderSql(RESERVED_SCHEMA, founding || codeAllowed, work));
         try {
-            var result = execute(txn);
+            var result = onDeepStack(() -> execute(txn));
             work.end();
             return result;
         } finally {
@@ -1545,12 +1548,16 @@ public class SqlStateMachine {
     }
 
     /**
-     * Run what calls Liquibase. Its classes take locks when they are initialized. A virtual thread that waits for a class
-     * or a lock then keeps its carrier, and when several members of a process are there for the first time, none may be
-     * left for the one that has the lock.
+     * Run what executes statements of others, or compiles what they made. How far that goes down in calls is limited by
+     * what is counted, and this stack is larger than that takes: were it to end, the member would, and members have stacks
+     * of different sizes. Only the part of it that is used takes memory.
+     * <p>
+     * A platform thread is needed for Liquibase as well. Its classes take locks when they are initialized. A virtual thread
+     * that waits for a class or a lock then keeps its carrier, and when several members of a process are there for the first
+     * time, none may be left for the one that has the lock.
      */
-    private <T, E extends Exception> T onPlatformThread(Action<T, E> action) throws E {
-        if (!Thread.currentThread().isVirtual()) {
+    private <T, E extends Exception> T onDeepStack(Action<T, E> action) throws E {
+        if (Thread.currentThread().getThreadGroup() == DEEP) {
             return action.call();
         }
         var random = MathUtils.SECURE_RANDOM.get();
@@ -1558,7 +1565,7 @@ public class SqlStateMachine {
         var rules = SenderSql.CURRENT.get();
         var result = new AtomicReference<T>();
         var failure = new AtomicReference<Throwable>();
-        var thread = Thread.ofPlatform().name("Liquibase on: " + id).daemon().start(() -> {
+        var thread = Thread.ofPlatform().group(DEEP).name("State of: " + id).stackSize(STACK).daemon().start(() -> {
             MathUtils.SECURE_RANDOM.set(random);
             DateTimeUtils.CLOCK.set(time);
             SenderSql.CURRENT.set(rules);

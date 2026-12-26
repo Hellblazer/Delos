@@ -41,7 +41,7 @@ public record SenderSql(String reserved, boolean codeAllowed, Work work) {
     private static final Set<String> OWN_COLUMNS = Set.of("CATALOG_NAME", "LAST_MODIFICATION", "STORAGE_TYPE");
 
     /** What says how a statement is read and what it means. The other settings are of the process, its memory and its time */
-    private static final Set<String> SETTINGS = Set.of("@", "BUILTIN_ALIAS_OVERRIDE", "CATALOG", "COLLATION",
+    private static final Set<String> SETTINGS = Set.of("@", "BUILTIN_ALIAS_OVERRIDE", "COLLATION",
                                                        "DEFAULT_NULL_ORDERING", "IGNORECASE", "IGNORE_CATALOGS",
                                                        "MAX_LENGTH_INPLACE_LOB", "MODE", "NON_KEYWORDS",
                                                        "REFERENTIAL_INTEGRITY", "SCHEMA", "SCHEMA_SEARCH_PATH",

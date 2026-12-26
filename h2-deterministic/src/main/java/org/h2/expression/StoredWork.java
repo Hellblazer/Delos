@@ -7,7 +7,6 @@
  */
 package org.h2.expression;
 
-import com.hellblazer.delos.h2.SenderSql;
 import com.hellblazer.delos.h2.Work;
 import org.h2.engine.SessionLocal;
 import org.h2.util.HasSQL;
@@ -23,12 +22,12 @@ public final class StoredWork {
 
     /** The expression is executed */
     public void count(SessionLocal session, Expression expression) {
-        if (expression == null || SenderSql.CURRENT.get() == null) {
+        if (expression == null || !Work.isLimited()) {
             return;
         }
         var present = session.getDatabase().getModificationMetaId();
         if (measured != present) {
-            steps = 1 + (expression.getSQL(HasSQL.DEFAULT_SQL_FLAGS).length() >> 10);
+            steps = 1 + (expression.getSQL(HasSQL.DEFAULT_SQL_FLAGS).length() >> 9);
             measured = present;
         }
         Work.steps(steps);

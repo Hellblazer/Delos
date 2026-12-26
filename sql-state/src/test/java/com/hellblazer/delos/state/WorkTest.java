@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
@@ -32,6 +33,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.StringJoiner;
 import java.util.stream.IntStream;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -270,10 +272,8 @@ public class WorkTest {
                                                                                .mapToObj(i -> "id + " + i)
                                                                                .collect(Collectors.joining(", ")) + ") >= 0)",
                 "insert into w select x, '' from system_range(1, 100000)");
-        for (var condition : List.of("hash('SHA-512', @a) is null", "@a is json", "@a = @b")) {
-            refused(state, "steps", big, "set @b = repeat('x', 1000000)",
-                    "insert into e select x from system_range(1, 5000000) where " + condition);
-        }
+        refused(state, "steps", big, "set @b = repeat('x', 1000000)",
+                "insert into e select x from system_range(1, 5000000) where @a = @b");
 
         // short texts, many ways to match
         refused(state, "steps", "insert into e select x from system_range(1, 100000) where repeat('a', 63) like '"
@@ -298,6 +298,213 @@ public class WorkTest {
         }
         execute(state, batch(roles.toArray(String[]::new)));
         assertThrows(ExecutionException.class, () -> execute(state, batch("grant a59 to a0")));
+    }
+
+    /** One row more takes this many steps more */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = { "select @a is null from system_range(1, ?) | 900",
+                                          "select hash('SHA-512', @a) from system_range(1, ?) | 2700",
+                                          "select @a is json from system_range(1, ?) | 4500",
+                                          "insert into d(id) select x from system_range(1, ?) | 180",
+                                          "update d set id = id + 1 where id < ? | 180",
+                                          "insert into g(id) select x from system_range(1, ?) | 180",
+                                          "select cast(x as checked) from system_range(1, ?) | 180" })
+    public void whatEachRowTakes(String sql, long steps) throws Exception {
+        var text = IntStream.range(0, 20_000).mapToObj(i -> "%s + " + i).collect(Collectors.joining(", ", "greatest(", ")"));
+        var state = state(false, 0, 0, "create table d(id int, n int default " + text.replace("%s", "1 + extract(day from "
+                          + "current_date)").substring(0, 400_000).replaceAll(", [^,]*$", ")") + ")",
+                          "create table g(id int, n int generated always as (" + text.replace("%s", "id") + "))",
+                          "create domain checked as int check (" + text.replace("%s", "value") + " > 0)");
+        execute(state, batch("insert into d(id, n) select x, 0 from system_range(1, 100)",
+                             "alter table d alter column n set on update " + text.replace("%s", "extract(day from current_date)")
+                                                                               .substring(0, 400_000)
+                                                                               .replaceAll(", [^,]*$", ")")));
+        var taken = new long[2];
+        for (int i = 0; i < 2; i++) {
+            var statement = sql.replace("?", String.valueOf(10 + i * 10));
+            execute(state, batch("set @a = '\"' || repeat('x', 1000000) || '\"'",
+                                 statement.startsWith("select") ? "create table r" + i + " as " + statement.replaceFirst(
+                                 " from", " as c from") : statement));
+            taken[i] = state.getLastWork().getSteps();
+        }
+        assertTrue((taken[1] - taken[0]) / 10 >= steps, "steps for each row: " + (taken[1] - taken[0]) / 10);
+    }
+
+    /** The tree of a view, or of a constraint, can be as deep as the limits allow, and goes on to the next */
+    @Test
+    public void noStackIsTooSmall() throws Exception {
+        var state = state(false, 0, 0, TABLE);
+        execute(state, batch("create table e(id int)", "create domain d as int",
+                             "alter domain d add constraint c check (" + "abs(".repeat(90) + "cast(value as d)"
+                             + ")".repeat(90) + " is not null)"));
+        // as another program could have it: the stack of who executes does not matter
+        var failure = new AtomicReference<Throwable>();
+        var small = new Thread(null, () -> {
+            try {
+                refused(state, "levels", "create table q as select cast(x as d) v from system_range(1, 1)");
+                refused(state, "levels", "alter table t add (b int default 1, check (cast(b as d) is not null))");
+                execute(state, batch("create force view v as select cast(1 as d) as x"));
+                execute(state, batch("drop table if exists q;".repeat(6000)));
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        }, "small", 512 * 1024);
+        small.start();
+        small.join();
+        assertNull(failure.get(), String.valueOf(failure.get()));
+        assertThrows(ExecutionException.class, () -> execute(state, one(state, "select * from v")));
+        sameWhenRestored(state, "select * from v", "insert into t(id, n, s) values(9000, 1, '')", "select * from t where id = 1");
+    }
+
+    /** It is compiled by each who changes what it reads, and by who restores a checkpoint, with limits of its own */
+    @ParameterizedTest
+    @ValueSource(strings = { "repeat('x', 1900000000)", "length(repeat('x', 2000000))", "hash('SHA-256', 'a', 60000000)" })
+    public void aViewWhoseConstantsTakeTooMuchIsInvalid(String constant) throws Exception {
+        var state = state(false, 0, 0, TABLE);
+        execute(state, batch("create table e(id int)"));
+        refused(state, "", "create view v as select " + constant + " as x");
+        var before = System.nanoTime();
+        execute(state, batch("create force view v as select " + constant + " as x"));
+        execute(state, batch("create table z(id int)"));
+        assertTrue(Duration.ofNanos(System.nanoTime() - before).toSeconds() < 5);
+        assertThrows(ExecutionException.class, () -> execute(state, one(state, "select * from v")));
+        sameWhenRestored(state, "select * from v", "create table y(id int)", "create or replace view v as select 1 as x",
+                         "select * from v");
+    }
+
+    /** A constant expression is of a domain that has a check, and is compiled when the check is there */
+    @Test
+    public void aViewIsInvalidBecauseOfACheckWhereverItIsCompiled() throws Exception {
+        var url = "file:" + Files.createTempDirectory("views").resolve("state");
+        var state = machine(url);
+        state.getExecutor().genesis(DIGEST.getOrigin(), List.of(transaction(Mutator.senderRules(false, 0, 0)),
+                                                                transaction(batch("create domain d as int"))));
+        execute(state, batch("create view early as select cast(1 as d) as x", "create view next as select x from early",
+                             "alter domain d add constraint c check (value > 5)",
+                             "create force view late as select cast(1 as d) as x"));
+        var statements = new String[] { "select * from early", "select * from next", "select * from late" };
+        sameWhenRestored(state, statements);
+        var before = new ArrayList<String>();
+        for (var sql : statements) {
+            before.add(outcome(state, sql));
+        }
+        var height = heights.get(state);
+        state.close();
+        var again = machine(url);
+        heights.put(again, height);
+        for (int i = 0; i < statements.length; i++) {
+            assertEquals(before.get(i), outcome(again, statements[i]));
+        }
+        sameWhenRestored(again, statements);
+        execute(again, batch("alter domain d drop constraint c"));
+        sameWhenRestored(again, statements);
+        again.close();
+    }
+
+    /** What is over is over after the change, not in the midst of it */
+    @Test
+    public void aChangeIsCompleteOrNotThere() throws Exception {
+        var state = state(false, 0, 0, TABLE);
+        execute(state, batch("create table e(id int)", "create table big(id int primary key)",
+                             "insert into big select x from system_range(1, 50000)"));
+        for (int used = 9_990_000; used > 9_000_000; used -= 45_001) {
+            var sql = List.of("set @x = (select sum(x) from system_range(1, " + used + "))",
+                              "alter table big add column m int", "create index i on big(id)", "drop table big");
+            execute(state, batch("create table if not exists big as select cast(x as int) id from system_range(1, 50000)"));
+            for (int last = 2; last <= sql.size(); last++) {
+                try {
+                    execute(state, batch(sql.getFirst(), sql.get(last - 1)));
+                } catch (ExecutionException e) {
+                    assertTrue(e.getCause().getMessage().contains("steps"), e.getCause().getMessage());
+                }
+                execute(state, batch("drop index if exists i"));
+            }
+        }
+        execute(state, batch("create table left_over as select count(*) c from information_schema.tables where table_name "
+                             + "like '%COPY%'"));
+        assertEquals(0, number(state, "select c from left_over"));
+        execute(state, batch("create table if not exists big(id int)"));
+        sameWhenRestored(state, "select count(*) from big", "insert into big(id) values(-1)");
+    }
+
+    /** The table with all that is in it is longer than a value may be */
+    @Test
+    public void aTableWithALongTextIsReadAgain() throws Exception {
+        var text = IntStream.range(0, 25_000)
+                            .mapToObj(i -> "mod(second(current_timestamp), 2) + " + i)
+                            .collect(Collectors.joining(", ", "greatest(", ")"));
+        var directory = Files.createTempDirectory("long");
+        var url = "file:" + directory.resolve("state");
+        var state = machine(url);
+        state.getExecutor().genesis(DIGEST.getOrigin(), List.of(transaction(Mutator.senderRules(false, 0, 0)),
+                                                                transaction(batch("create table u(x int, y int)"))));
+        execute(state, batch("insert into u values(1, 1)"));
+        try {
+            execute(state, batch("alter table u alter column y set on update " + text));
+        } catch (ExecutionException e) {
+            // it is long, all members say so
+        }
+        sameWhenRestored(state, "update u set x = x + 1", "select * from u");
+        var height = heights.get(state);
+        var steps = state.getLastWork().getSteps();
+        execute(state, batch("update u set x = x + 1"));
+        var update = state.getLastWork().getSteps();
+        state.close();
+        var again = machine(url);
+        heights.put(again, height + 1);
+        execute(again, batch("update u set x = x + 1"));
+        assertEquals(update, again.getLastWork().getSteps());
+        again.close();
+    }
+
+    @Test
+    public void aBatchOfFailuresTakesNoLongerThanOneOfStatements() throws Exception {
+        var state = state(false, 0, 0, TABLE);
+        execute(state, batch("create table e(id int)"));
+        refused(state, "", Collections.nCopies(100_000, "set @a = nosuch").toArray(String[]::new));
+    }
+
+    @Test
+    public void whatIsNotInACheckpointIsRefused() throws Exception {
+        var state = state(true, 0, 0, TABLE);
+        execute(state, batch("create table e(id int)"));
+        refused(state, "REFERENTIAL_INTEGRITY", "alter table t set referential_integrity false");
+        refused(state(false, 0, 0, "create table e(id int)"), "CATALOG", "set catalog 'x'");
+    }
+
+    private int number(SqlStateMachine state, String sql) throws Exception {
+        try (var connection = state.newConnection(); var statement = connection.createStatement();
+             var result = statement.executeQuery(sql)) {
+            assertTrue(result.next());
+            return result.getInt(1);
+        }
+    }
+
+    private void sameWhenRestored(SqlStateMachine state, String... statements) throws Exception {
+        var height = ULong.valueOf(heights.get(state));
+        var file = state.getCheckpointer().apply(height);
+        var restored = machine("mem:" + System.nanoTime());
+        restored.getBootstrapper()
+                .accept(CheckpointRestoreTest.block(height.longValue()),
+                        CheckpointRestoreTest.checkpoint(Files.readAllBytes(file.toPath())));
+        heights.put(restored, heights.get(state));
+        for (var sql : statements) {
+            var outcomes = new ArrayList<String>();
+            for (var member : List.of(state, restored)) {
+                outcomes.add(outcome(member, sql));
+            }
+            assertEquals(outcomes.getFirst(), outcomes.getLast(), sql);
+        }
+    }
+
+    private String outcome(SqlStateMachine member, String sql) throws Exception {
+        String failure = null;
+        try {
+            execute(member, sql.startsWith("select") ? one(member, sql) : batch(sql));
+        } catch (ExecutionException e) {
+            failure = e.getCause().getMessage();
+        }
+        return failure + " " + member.getLastWork().getSteps() + "/" + member.getLastWork().getBytes();
     }
 
     private void refused(SqlStateMachine state, String why, String... sql) throws Exception {
@@ -485,7 +692,7 @@ public class WorkTest {
     @Test
     public void whatTakesLongToPlanIsRefused() throws Exception {
         var state = state(0, 0, TABLE);
-        for (int tables : new int[] { 30, 60, 400, 1500 }) {
+        for (int tables : new int[] { 30, 60, 200, 1500 }) {
             var from = new StringJoiner(", ");
             var where = new StringJoiner(" and ");
             for (int i = 0; i < tables; i++) {
@@ -565,7 +772,6 @@ public class WorkTest {
         assertTrue(state.getLastWork().getSteps() > small + 400, small + " and " + state.getLastWork().getSteps());
     }
 
-    /** The founder is told. In a genesis that has it nevertheless, it changes nothing */
     /** Nor does a script that is refused make the error one of the transaction */
     @Test
     public void aMemberOutOfMemoryStopsWithARefusedScriptToo() throws Exception {

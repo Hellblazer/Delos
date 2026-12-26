@@ -70,6 +70,7 @@ import org.h2.table.TableLinkConnection;
 import org.h2.table.TableSynonym;
 import org.h2.table.TableType;
 import org.h2.table.TableView;
+import org.h2.table.ViewOrder;
 import org.h2.tools.DeleteDbFiles;
 import org.h2.tools.Server;
 import org.h2.util.JdbcUtils;
@@ -371,6 +372,7 @@ public final class Database implements DataHandler, CastDataProvider {
             recompileInvalidViews();
             openedMode = mode;
             starting = false;
+            settleViews();
             if (!readOnly) {
                 // set CREATE_BUILD in a new database
                 String settingName = SetTypes.getTypeName(SetTypes.CREATE_BUILD);
@@ -762,6 +764,7 @@ public final class Database implements DataHandler, CastDataProvider {
         systemSession.lock();
         mode = openedMode;
         try {
+            systemSession.clearViewIndexCache(); // what is counted must not depend on what was compiled before
             action.accept(systemSession);
         } finally {
             mode = sender;
@@ -805,6 +808,18 @@ public final class Database implements DataHandler, CastDataProvider {
         return cost;
     }
 
+    /** Delos: compile the views that seem valid once more, as they were compiled before the constraints were there */
+    private void settleViews() {
+        ArrayList<Table> tables = getAllTablesAndViews();
+        ViewOrder.sort(tables);
+        for (Table table : tables) {
+            if (table instanceof TableView view && !view.isTemporary() && !view.isInvalid()) {
+                view.settle(systemSession);
+            }
+        }
+        recompileInvalidViews();
+    }
+
     private void recompileInvalidViews() {
         boolean atLeastOneRecompiledSuccessfully;
         do {
@@ -827,6 +842,15 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     private void addMeta(SessionLocal session, DbObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            writeMeta(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private void writeMeta(SessionLocal session, DbObject obj) {
         assert Thread.holdsLock(this);
         int id = obj.getId();
         if (id > 0 && !obj.isTemporary()) {
@@ -1589,6 +1613,15 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param obj the database object
      */
     public void updateMeta(SessionLocal session, DbObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            rewriteMeta(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private void rewriteMeta(SessionLocal session, DbObject obj) {
         int id = obj.getId();
         if (id > 0) {
             if (!starting && !obj.isTemporary()) {
@@ -1621,6 +1654,15 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     private synchronized void updateMetaAndFirstLevelChildren(SessionLocal session, DbObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            rewriteMetaAndFirstLevelChildren(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private synchronized void rewriteMetaAndFirstLevelChildren(SessionLocal session, DbObject obj) {
         ArrayList<DbObject> list = obj.getChildren();
         Comment comment = findComment(obj);
         if (comment != null) {
@@ -1719,6 +1761,15 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param obj the object to remove
      */
     public synchronized void removeDatabaseObject(SessionLocal session, DbObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            dropDatabaseObject(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private synchronized void dropDatabaseObject(SessionLocal session, DbObject obj) {
         checkWritingAllowed();
         String objName = obj.getName();
         int type = obj.getType();
@@ -1778,6 +1829,16 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param obj the object to be removed
      */
     public void removeSchemaObject(SessionLocal session,
+            SchemaObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            dropSchemaObject(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private void dropSchemaObject(SessionLocal session,
             SchemaObject obj) {
         int type = obj.getType();
         if (type == DbObject.TABLE_OR_VIEW) {

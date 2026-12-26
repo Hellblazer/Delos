@@ -184,6 +184,8 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `ALTER USER` and `DROP USER`, as the members connect with the one user there is
 - `ABORT_SESSION` and `CANCEL_SESSION`, as the members execute everything in one session
 - `SET ALLOW_LITERALS`, `SET CLUSTER` and `SET EXCLUSIVE`, after which the members cannot go on
+- `ALTER TABLE ... SET REFERENTIAL_INTEGRITY`, which the database does not write down, so a member that restores a checkpoint
+  would not have it. `SET REFERENTIAL_INTEGRITY` is for all tables, and can be used
 - a query in a default, `ON UPDATE`, generated value or check. After a table or view that it reads was renamed or replaced,
   the database could not be opened again
 - `_ROWID_` of a table whose primary key is not an integer, or was added after rows. A member that restores a checkpoint
@@ -199,17 +201,21 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - views and derived tables that are planned more than 2000 times. One in the query of another is planned twice each time
   that the other is, so 10 levels of one table in each pass
 - joins and conditions that take too much work to plan, which grows with the tables, their indexes and the conditions. A
-  join of a few hundred tables is possible, thousands are not
+  join of two hundred tables is possible, thousands are not
 - views nested deeper, or taking more to plan, than a statement may. A view is kept as text with a pair of parentheses
   for each operator, so a chain of more than about 100 operators such as `+` is refused in one. A view that exceeds the
   limits because one below it was replaced is invalid until that is changed
+- a view whose constant expressions take more than 2 million steps or 32 MB. These are the same in each group, as every member
+  compiles the views when it is started. With `FORCE` such a view is made, and is invalid
 - a view replaced by one that reads itself, also through others
 - statements that execute each other to more than 200 levels: the actions of foreign keys (`ON DELETE CASCADE` along a
   chain of rows), triggers, functions and `EXECUTE IMMEDIATE`. The checks of domains that convert to each other, the `%` of
   a `LIKE` pattern and geometry collections inside of each other count as levels too
-- arrays, rows and JSON inside of each other to more than 100 levels, and as long a chain of domains
+- arrays, rows and JSON inside of each other to more than 100 levels, and as long a chain of domains. JSON that is only
+  stored, and not taken apart, can have more
 - a transaction of more than 10 million steps. A step is about the work of looking at a row; a longer value, a sort, an
-  index, a table in the schema that is changed and the like count for more. That takes a member one to eight seconds
+  index, a table in the schema that is changed and the like count for more, and so does a row of a statement of more than
+  512 characters. That takes most statements a few seconds. The slowest that we know take about 15 on a busy laptop
 - a transaction that collects more than 128 MB: rows of results and groups, written values, and text and bytes that
   functions make. What is let go of again counts too
 - a value of more than 1 MB (1,048,576 characters or bytes) that a transaction makes, an array or result as a value of more
@@ -217,8 +223,9 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 
 All members count the same, also one that has restored a checkpoint, so all refuse the transaction at the same place. What
 is over stays over: a script that catches the exception fails nevertheless. The group can have other limits, in its
-genesis: `Mutator.senderRules(codeAllowed, steps, bytes)`. The genesis itself may do ten times as much. Each member needs
-the memory for it to spare: with 128 MB, a heap of 1 GB is enough. A member that runs out of memory nevertheless stops, and
+genesis: `Mutator.senderRules(codeAllowed, steps, bytes)`. The genesis itself may do ten times as much. A change of the
+schema that has begun is completed, and refused after it. Each member needs the memory for all this to spare: with 128 MB, all
+statements that we know end with a heap of 1 GB. A member that runs out of memory nevertheless stops, and
 does not fail the transaction, as the others may have executed it.
 
 What Java code does, in a script, a trigger or an alias, is counted only where it uses the database.
@@ -240,7 +247,7 @@ or reaches what is outside of the database and not the same on all members:
   `CURRENT_CATALOG`, `DATABASE`, `DATABASE_PATH`, `MEMORY_FREE`, `MEMORY_USED`, `SESSION_ID`, `TRANSACTION_ID`, `LOCK_MODE`,
   `LOCK_TIMEOUT`, `AUTOCOMMIT`, `READONLY`, `DISK_SPACE_USED`, `ESTIMATED_ENVELOPE`, `DB_OBJECT_ID` and `DB_OBJECT_SQL`, and
   in the modes of other databases `FROM_UNIXTIME` and `PG_GET_INDEXDEF` and its kind
-- `SET` of anything but variables and `BUILTIN_ALIAS_OVERRIDE`, `CATALOG`, `COLLATION`, `DEFAULT_NULL_ORDERING`,
+- `SET` of anything but variables and `BUILTIN_ALIAS_OVERRIDE`, `COLLATION`, `DEFAULT_NULL_ORDERING`,
   `IGNORECASE`, `IGNORE_CATALOGS`, `MAX_LENGTH_INPLACE_LOB`, `MODE`, `NON_KEYWORDS`, `REFERENTIAL_INTEGRITY`, `SCHEMA`,
   `SCHEMA_SEARCH_PATH`, `TIME ZONE`, `TRUNCATE_LARGE_LENGTH` and `VARIABLE_BINARY`. The others are of the process, its time
   or its memory

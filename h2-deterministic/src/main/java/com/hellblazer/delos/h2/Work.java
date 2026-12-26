@@ -56,6 +56,13 @@ public final class Work {
     /** Up to this length, a value costs no more than the row it is in */
     private static final int SMALL = 1024;
 
+    /** What compiling a view may take, whoever has it compiled and whatever the limits of the group are */
+    private static final long VIEW_STEPS = 2_000_000;
+    private static final long VIEW_BYTES = 32L << 20;
+
+    /** The work of what is done apart from the statement that brings it about, see {@link #apart(Runnable)} */
+    private static final ThreadLocal<Work> APART = new ThreadLocal<>();
+
     private final long maxSteps;
     private final long maxBytes;
     private final int  maxLength;
@@ -63,8 +70,9 @@ public final class Work {
     private       long bytes;
     private       long text;
     private       long weight = 1;
-    private int depth;
+    private       int  depth;
     private       int  paused;
+    private       int  completing;
 
     /**
      * @param maxSteps 0 for the default
@@ -78,9 +86,75 @@ public final class Work {
         this.maxLength = MAX_LENGTH * times;
     }
 
-    private static Work counting() {
+    private static Work current() {
+        var apart = APART.get();
+        if (apart != null) {
+            return apart;
+        }
         var rules = SenderSql.CURRENT.get();
-        return rules == null || rules.work().paused > 0 ? null : rules.work();
+        return rules == null ? null : rules.work();
+    }
+
+    private static Work counting() {
+        var work = current();
+        return work == null || work.paused > 0 ? null : work;
+    }
+
+    private static Work limiting() {
+        var work = counting();
+        return work == null || work.completing > 0 ? null : work;
+    }
+
+    /** What is done now is of a transaction, or of a view, and has limits */
+    public static boolean isLimited() {
+        return limiting() != null;
+    }
+
+    /**
+     * Compile a view. It is compiled by its creator, by whoever changes what it reads, and when a member restores a
+     * checkpoint, and has to be found valid or invalid each time. So it has limits of its own.
+     *
+     * @param charged true if the statement pays for it as well. It does so when it makes the view, and not when it is the
+     *                first to use a view since the member has started, as others are not
+     * @return the steps it took
+     */
+    public static long apart(boolean charged, Runnable action) {
+        var outer = APART.get();
+        var work = new Work(VIEW_STEPS, VIEW_BYTES, false);
+        APART.set(work);
+        try {
+            action.run();
+            work.check();
+        } finally {
+            if (outer == null) {
+                APART.remove();
+            } else {
+                APART.set(outer);
+            }
+            if (charged) {
+                steps(Math.min(work.steps, VIEW_STEPS));
+            }
+        }
+        return work.steps;
+    }
+
+    /**
+     * What follows completes a change that has begun, or takes it back. It counts, but is refused only after it: the schema
+     * in memory would not be that in the store otherwise, and a member that opens its database again would have another one
+     * than the others. Give the result to {@link #completed(Work)}
+     */
+    public static Work completing() {
+        var work = current();
+        if (work != null) {
+            work.completing++;
+        }
+        return work;
+    }
+
+    public static void completed(Work work) {
+        if (work != null) {
+            work.completing--;
+        }
     }
 
     /** A row was looked at. That takes longer the longer the statement is, since it says what is done with the row */
@@ -111,7 +185,7 @@ public final class Work {
 
     /** This is as far down in others of its kind. Gives the depth back */
     public static int nested(int depth) {
-        if (depth > MAX_NESTED && counting() != null) {
+        if (depth > MAX_NESTED && limiting() != null) {
             throw refused("Arrays, rows or domains that are in each other to more than " + MAX_NESTED + " levels");
         }
         return depth;
@@ -170,7 +244,7 @@ public final class Work {
     /** There will be a value with these many characters or bytes. Ask before the memory for it is taken */
     public static void length(long length) {
         if (length > SMALL) {
-            var work = counting();
+            var work = limiting();
             if (work != null && length > work.maxLength) {
                 throw refused("A value of " + length + " characters or bytes");
             }
@@ -200,7 +274,7 @@ public final class Work {
             return 0;
         }
         var size = memory(values);
-        if (size > Math.min(MAX_COLLECTION, work.maxBytes)) {
+        if (size > Math.min(MAX_COLLECTION, work.maxBytes) && work.completing == 0) {
             throw refused("An array or a row of " + size + " bytes");
         }
         if (values.length > 16) {
@@ -215,7 +289,7 @@ public final class Work {
      */
     public static BigDecimal number(BigDecimal number) {
         if (number != null && (Math.abs((long) number.scale()) > MAX_DIGITS || number.precision() > MAX_DIGITS)
-            && counting() != null) {
+            && limiting() != null) {
             throw refused("A number of more than " + MAX_DIGITS + " digits");
         }
         return number;
@@ -226,7 +300,7 @@ public final class Work {
         if (text.length() > SMALL) {
             var work = counting();
             if (work != null) {
-                if (text.length() > 2 * MAX_DIGITS) {
+                if (text.length() > 2 * MAX_DIGITS && work.completing == 0) {
                     throw refused("A number of " + text.length() + " characters");
                 }
                 work.addSteps((long) text.length() * text.length() >> 14);
@@ -249,7 +323,7 @@ public final class Work {
 
     /** The formats of numbers and times are gone through many times */
     public static void format(String format) {
-        if (format != null && format.length() > SMALL && counting() != null) {
+        if (format != null && format.length() > SMALL && limiting() != null) {
             throw refused("A format of " + format.length() + " characters");
         }
     }
@@ -265,7 +339,7 @@ public final class Work {
     public static void parse(String sql) {
         var work = counting();
         if (work != null) {
-            if (sql.length() > work.maxLength) {
+            if (sql.length() > work.maxLength && work.completing == 0) {
                 throw refused("A statement of " + sql.length() + " characters");
             }
             work.addSteps(1 + (sql.length() >> 6));
@@ -301,7 +375,7 @@ public final class Work {
         }
         enter();
         var outer = work.weight;
-        work.weight = 1 + (text + memory(parameters) >> 10);
+        work.weight = 1 + (text + memory(parameters) >> 9);
         return outer;
     }
 
@@ -321,7 +395,7 @@ public final class Work {
     public static void enter() {
         var work = counting();
         if (work != null) {
-            if (work.depth >= MAX_DEPTH) {
+            if (work.depth >= MAX_DEPTH && work.completing == 0) {
                 throw refused("Statements, actions of foreign keys, checks or patterns that go through each other to more than " + MAX_DEPTH
                               + " levels");
             }
@@ -341,12 +415,11 @@ public final class Work {
      * to {@link #resume(Work)}
      */
     public static Work pause() {
-        var rules = SenderSql.CURRENT.get();
-        if (rules == null) {
-            return null;
+        var work = current();
+        if (work != null) {
+            work.paused++;
         }
-        rules.work().paused++;
-        return rules.work();
+        return work;
     }
 
     public static void resume(Work work) {
@@ -388,6 +461,9 @@ public final class Work {
     }
 
     private void check() {
+        if (completing > 0) {
+            return;
+        }
         if (steps > maxSteps) {
             throw refused("More than " + maxSteps + " steps");
         }

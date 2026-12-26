@@ -5,6 +5,7 @@
  */
 package org.h2.table;
 
+import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -133,7 +134,14 @@ public final class TableView extends QueryExpressionTable {
         boolean outer = compiling;
         compiling = true;
         try {
-            return compileQuery(session, sql, literalsChecked);
+            if (isTemporary() || isTableExpression) {
+                return compileQuery(session, sql, literalsChecked);
+            }
+            Query[] compiled = { null };
+            long steps = Work.apart(false, () -> compiled[0] = compileQuery(session, sql, literalsChecked));
+            // what its constants take is taken again for each plan of it
+            planning += Math.max(0, steps - Work.stepsOfPlanning(planning)) << 8;
+            return compiled[0];
         } finally {
             compiling = outer;
         }
@@ -207,7 +215,18 @@ public final class TableView extends QueryExpressionTable {
         setTableExpression(isTableExpression);
         try {
             Query compiledQuery = compileViewQuery(session, querySQL, literalsChecked);
-            this.querySQL = compiledQuery.getPlanSQL(DEFAULT_SQL_FLAGS);
+            String plan = compiledQuery.getPlanSQL(DEFAULT_SQL_FLAGS);
+            if (!database.isStarting()) {
+                // Delos: the plan has the values of constant expressions. While the database is opened a domain may not
+                // have its checks yet, and what is invalid would stay valid. See settle
+                boolean changed = !plan.equals(this.querySQL);
+                this.querySQL = plan;
+                if (changed && !isTemporary() && !isTableExpression) {
+                    // it was invalid before. What reads it takes what the text takes that a checkpoint has
+                    forgetMeasure();
+                    index = new QueryExpressionIndex(this, plan, null, allowRecursive);
+                }
+            }
             tables = new ArrayList<>(compiledQuery.getTables());
             cols = initColumns(session, columnTemplates, compiledQuery, false);
             createException = null;
@@ -248,6 +267,11 @@ public final class TableView extends QueryExpressionTable {
         if (getId() != 0) {
             addDependentViewToTables();
         }
+    }
+
+    /** Delos: compile this view, and not those that read it, when all that it can read is there */
+    public synchronized void settle(SessionLocal session) {
+        initColumnsAndTables(session, false);
     }
 
     /**

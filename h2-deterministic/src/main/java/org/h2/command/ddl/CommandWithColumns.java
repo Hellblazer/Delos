@@ -73,11 +73,6 @@ public abstract class CommandWithColumns extends SchemaCommand {
         }
     }
 
-    /** Delos: how many constraints will be made */
-    protected int countConstraints() {
-        return constraintCommands == null ? 0 : constraintCommands.size();
-    }
-
     /**
      * Create the constraints.
      */

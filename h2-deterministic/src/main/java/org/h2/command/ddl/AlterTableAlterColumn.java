@@ -351,21 +351,24 @@ public class AlterTableAlterColumn extends CommandWithColumns {
             // check if a view would become invalid
             // (because the column to drop is referenced or so)
             checkViews(table, newTable);
-        } catch (DbException e) {
+            Work.steps(4 * newTable.getRowCount(session)); // Delos: for what follows
+        } catch (Throwable e) {
             dropCopy(newTable);
             throw e;
         }
         // Delos: from here on it must not be refused, as the old table goes before the new one has its name
-        Work.steps(4 * (1L + countConstraints()) * newTable.getRowCount(session));
-        Work work = Work.pause();
+        Work work = Work.completing();
         try {
-            replace(table, newTable, tempName, createConstraints);
+            replace(table, newTable, tempName);
         } finally {
-            Work.resume(work);
+            Work.completed(work);
+        }
+        if (createConstraints) {
+            createConstraints();
         }
     }
 
-    private void replace(Table table, Table newTable, String tempName, boolean createConstraints) {
+    private void replace(Table table, Table newTable, String tempName) {
         Database db = getDatabase();
         String tableName = table.getName();
         ArrayList<TableView> dependentViews = new ArrayList<>(table.getDependentViews());
@@ -398,9 +401,6 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                 }
                 db.renameSchemaObject(session, so, name);
             }
-        }
-        if (createConstraints) {
-            createConstraints();
         }
         for (TableView view : dependentViews) {
             String sql = view.getCreateSQL(true, true);
@@ -513,11 +513,11 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     private void dropCopy(Table newTable) {
         StringBuilder builder = new StringBuilder("DROP TABLE ");
         newTable.getSQL(builder, HasSQL.DEFAULT_SQL_FLAGS);
-        Work work = Work.pause();
+        Work work = Work.completing();
         try {
             execute(builder.toString());
         } finally {
-            Work.resume(work);
+            Work.completed(work);
         }
     }
 
@@ -668,8 +668,10 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     }
 
     private void execute(String sql) {
+        long parsed = Work.parsed();
         Prepared command = session.prepare(sql);
         CommandContainer commandContainer = new CommandContainer(session, sql, command);
+        commandContainer.setText(Work.parsed() - parsed); // Delos
         commandContainer.executeUpdate(null);
     }
 

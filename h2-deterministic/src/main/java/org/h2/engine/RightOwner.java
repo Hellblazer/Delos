@@ -52,9 +52,11 @@ public abstract class RightOwner extends DbObject {
     private Set<Role> allRoles() {
         Set<Role> all = new LinkedHashSet<>();
         ArrayDeque<RightOwner> open = new ArrayDeque<>();
+        long grants = 0;
         open.add(this);
         for (RightOwner owner; (owner = open.poll()) != null;) {
             if (owner.grantedRoles != null) {
+                grants += owner.grantedRoles.size();
                 for (Role role : owner.grantedRoles.keySet()) {
                     if (all.add(role)) {
                         open.add(role);
@@ -62,7 +64,7 @@ public abstract class RightOwner extends DbObject {
                 }
             }
         }
-        Work.steps(all.size() >> 2);
+        Work.steps(grants >> 2);
         return all;
     }
 

@@ -68,6 +68,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
     private boolean nullable = true;
     private Expression defaultExpression;
     private final StoredWork work = new StoredWork();
+    private final StoredWork workOnUpdate = new StoredWork();
     private Expression onUpdateExpression;
     private SequenceOptions identityOptions;
     private boolean defaultOnNull;
@@ -591,6 +592,13 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         }
         return onUpdateExpression != null ? onUpdateExpression
                 : domain != null ? domain.getEffectiveOnUpdateExpression() : null;
+    }
+
+    /** Delos: the value that it gets when another column is updated */
+    public Value getOnUpdateValue(SessionLocal session) {
+        Expression expression = getEffectiveOnUpdateExpression();
+        workOnUpdate.count(session, expression);
+        return expression.getValue(session);
     }
 
     /**

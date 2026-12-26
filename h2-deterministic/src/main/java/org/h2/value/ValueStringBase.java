@@ -19,6 +19,8 @@ import org.h2.message.DbException;
  */
 abstract class ValueStringBase extends Value {
 
+    private static final int MAX_OF_SCHEMA = 1 << 28;
+
     /**
      * The value.
      */
@@ -28,7 +30,8 @@ abstract class ValueStringBase extends Value {
 
     ValueStringBase(String v) {
         int length = v.length();
-        if (length > Constants.MAX_STRING_LENGTH) {
+        // Delos: that of a table with all that is in it can be longer, and has to be written, and read by any session
+        if (length > Constants.MAX_STRING_LENGTH && (length > MAX_OF_SCHEMA || Work.isLimited())) {
             throw DbException.getValueTooLongException(getTypeName(getValueType()), v, length);
         }
         Work.made(length); // Delos
