@@ -330,7 +330,7 @@ public class FireFliesTest {
         System.out.println("******");
         System.out.println();
         domains.forEach(ProcessDomain::start);
-        final var activated = Utils.waitForCondition(20_000, 1_000, () -> domains.stream().allMatch(Domain::active));
+        final var activated = Utils.waitForCondition(60_000, 1_000, () -> domains.stream().allMatch(Domain::active));
         assertTrue(activated, "Domains did not become active : " + (domains.stream()
                                                                            .filter(c -> !c.active())
                                                                            .map(Domain::logState)

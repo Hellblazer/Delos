@@ -192,6 +192,9 @@ public class FeatureFlagManager implements FeatureFlagManagerMBean {
         if (jmxRegistered) {
             return;
         }
+        if (Boolean.getBoolean("delos.isolate.mode")) {
+            return; // nothing can reach the beans of an isolate, and its image has no support for them
+        }
 
         try {
             MBeanServer mbs = ManagementFactory.getPlatformMBeanServer();

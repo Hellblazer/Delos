@@ -8,10 +8,12 @@
 package com.hellblazer.delos.model.demesnes;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.CharBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import org.scijava.nativelib.NativeLoader;
 import org.slf4j.Logger;
@@ -52,14 +54,20 @@ public class JniBridge implements Demesne, AutoCloseable {
         }
     }
 
-    private final long isolateId;
+    /**
+     * The id is that of a thread in the isolate, the one that created it, and no other thread may call with it. So one
+     * thread makes all calls. It is there as long as the isolate, which is never torn down.
+     */
+    private final ExecutorService caller = Executors.newSingleThreadExecutor(
+    Thread.ofPlatform().daemon().name("Isolate caller").factory());
+    private final long            isolateId;
 
     public JniBridge(DemesneParameters parameters) {
         log.info("Creating isolate");
-        isolateId = createIsolate();
+        isolateId = call(JniBridge::createIsolate);
         final var serialized = parameters.toByteString().toByteArray();
         log.info("launching isolate: {}", isolateId);
-        if (!launch(isolateId, serialized, serialized.length)) {
+        if (!call(() -> launch(isolateId, serialized, serialized.length))) {
             // the isolate itself remains: the library has no entry point which tears one down
             throw new IllegalStateException("Cannot launch the demesne of isolate: " + isolateId);
         }
@@ -84,28 +92,30 @@ public class JniBridge implements Demesne, AutoCloseable {
 
     private static native void stop(long isolateId);
 
-    private static byte[] toBytes(char[] chars) {
-        CharBuffer charBuffer = CharBuffer.wrap(chars);
-        ByteBuffer byteBuffer = StandardCharsets.UTF_8.encode(charBuffer);
-        return byteBuffer.array();
+    static ViewChange viewChangeOf(Digest viewId, List<EventCoordinates> joining, List<Digest> leaving) {
+        return ViewChange.newBuilder()
+                         .setView(viewId.toDigeste())
+                         .addAllJoining(joining.stream().map(EventCoordinates::toEventCoords).toList())
+                         .addAllLeaving(leaving.stream().map(Digest::toDigeste).toList())
+                         .build();
     }
 
     private static native boolean viewChange(long isolateId, byte[] parameters, int paramLength);
 
     @Override
     public boolean active() {
-        return active(isolateId);
+        return call(() -> active(isolateId));
     }
 
     @Override
     public void commit(EventCoords coordinates) {
         var bytes = coordinates.toByteArray();
-        commit(isolateId, bytes, bytes.length);
+        run(() -> commit(isolateId, bytes, bytes.length));
     }
 
     @Override
     public SelfAddressingIdentifier getId() {
-        final var bytes = id(isolateId);
+        final var bytes = call(() -> id(isolateId));
         try {
             return (SelfAddressingIdentifier) Identifier.from(Ident.parseFrom(bytes));
         } catch (InvalidProtocolBufferException e) {
@@ -117,25 +127,25 @@ public class JniBridge implements Demesne, AutoCloseable {
     public DelegatedInceptionEvent inception(Ident identifier, Builder<SelfAddressingIdentifier> specification) {
         final var ident = identifier.toByteString().toByteArray();
         final var spec = specification.toSpec().toByteArray();
-        var bytes = inception(isolateId, ident, ident.length, spec, spec.length);
+        var bytes = call(() -> inception(isolateId, ident, ident.length, spec, spec.length));
         return (DelegatedInceptionEvent) ProtobufEventFactory.toKeyEvent(bytes, KeyEvent.DELEGATED_INCEPTION_TYPE);
     }
 
     @Override
     public DelegatedRotationEvent rotate(RotationSpecification.Builder specification) {
         final var spec = specification.toSpec().toByteString().toByteArray();
-        var bytes = rotate(isolateId, spec, spec.length);
+        var bytes = call(() -> rotate(isolateId, spec, spec.length));
         return (DelegatedRotationEvent) ProtobufEventFactory.toKeyEvent(bytes, KeyEvent.DELEGATED_ROTATION_TYPE);
     }
 
     @Override
     public void start() {
-        start(isolateId);
+        run(() -> start(isolateId));
     }
 
     @Override
     public void stop() {
-        stop(isolateId);
+        run(() -> stop(isolateId));
     }
 
     @Override
@@ -145,7 +155,31 @@ public class JniBridge implements Demesne, AutoCloseable {
 
     @Override
     public void viewChange(Digest viewId, List<EventCoordinates> joining, List<Digest> leaving) {
-        var bytes = ViewChange.newBuilder().build().toByteArray();
-        viewChange(isolateId, bytes, bytes.length);
+        var bytes = viewChangeOf(viewId, joining, leaving).toByteArray();
+        call(() -> viewChange(isolateId, bytes, bytes.length));
+    }
+
+    /** An exception of the isolate comes from the native method, and is thrown to the caller of this */
+    private <T> T call(Callable<T> call) {
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    return call.call();
+                } catch (RuntimeException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }, caller).join();
+        } catch (CompletionException e) {
+            throw new IllegalStateException(e.getCause().getMessage(), e.getCause());
+        }
+    }
+
+    private void run(Runnable call) {
+        call(() -> {
+            call.run();
+            return null;
+        });
     }
 }
