@@ -10,6 +10,7 @@ package com.hellblazer.delos.state;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.state.proto.Txn;
+import deterministic.org.h2.command.query.Query;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -24,7 +26,7 @@ import java.util.StringJoiner;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The order in which a query joins its tables is the order of the rows that a statement without ORDER BY writes, so it
@@ -47,6 +49,16 @@ public class QueryPlanTest {
             found.merge(rowsOf(tables, "%s-%s".formatted(tables, member)).hashCode(), 1, Integer::sum);
         }
         assertEquals(1, found.size(), () -> "different rows, by count of members: " + found.values());
+    }
+
+    /** The members above are equally fast most of the time, and would not show a clock each time */
+    @Test
+    public void theSearchForAPlanReadsNoClock() throws Exception {
+        try (var planner = Query.class.getResourceAsStream("Optimizer.class")) {
+            var names = new String(planner.readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(names.contains("calculateBestPlan"), "not the class with the search");
+            assertFalse(names.contains("nanoTime") || names.contains("currentTimeMillis"), "the search reads a clock");
+        }
     }
 
     @Test
