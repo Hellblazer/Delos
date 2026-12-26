@@ -2230,6 +2230,26 @@ public class ViewAgreementTest {
         assertEquals(0, told.get(), "the members are the same");
     }
 
+    /** Nobody joins or leaves, and it has told each of the others of another run. They come to one list */
+    @Test
+    public void anObserverWithManyRunsDoesNotKeepTheViewFromChanging() {
+        var views = formed(8, 0.1);
+        var liar = observers(views).getFirst();
+        var id = liar.getNode().getId();
+        var others = views.stream().filter(v -> v != liar).toList();
+        for (int i = 0; i < others.size(); i++) {
+            var note = Note.newBuilder(liar.getNode().getNote().getWrapped().getNote())
+                           .setEpoch(10)
+                           .setRun(ByteString.copyFromUtf8("run " + i))
+                           .build();
+            assertTrue(others.get(i).addToView(new NoteWrapper(
+            SignedNote.newBuilder().setNote(note).setSignature(liar.getNode().sign(note.toByteString()).toSig()).build(), ALGO)));
+        }
+        assertTrue(goesOnTo(1, others));
+        assertEquals(8, onlyView(others));
+        assertTrue(others.getFirst().viewManagement.listed(id).run().toStringUtf8().startsWith("run "));
+    }
+
     /** One that starts again all the time does not keep the view changing */
     @Test
     public void anObserverIsNotListedAnewAllTheTime() throws Exception {

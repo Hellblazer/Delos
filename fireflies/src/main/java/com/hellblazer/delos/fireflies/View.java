@@ -853,8 +853,13 @@ public class View {
         final var majority = viewMajority();
         leaving.entrySet().removeIf(e -> e.getCount() < majority);
         joining.entrySet().removeIf(e -> e.getCount() < majority);
-        if (leaving.isEmpty() && joining.isEmpty()) {
-            return null;
+        if (leaving.isEmpty() && joining.isEmpty() && votes.stream()
+                                                           .filter(vote -> vote.ballot().leaving().isEmpty()
+                                                           && vote.ballot().joining().isEmpty())
+                                                           .map(vote -> vote.observer)
+                                                           .distinct()
+                                                           .count() < majority) {
+            return null; // else they vote to list the observers anew, and only differ on that
         }
         return viewManagement.agreed(leaving.elementSet().stream().sorted().toList(),
                                      joining.elementSet().stream().sorted().toList(), votes);

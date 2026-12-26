@@ -85,7 +85,8 @@ scheme is incredibly cheap as this BFT Subset cardinality is way, way less - in 
 
 Votes alone do not change the view. The observers confirm that they have seen a quorum of the votes, and a quorum of these
 confirmations changes it. The observers stay the same until the view changes. An observer keeps what it says in a
-`VoteStore`. Without one, an observer that starts again says nothing until it has left and is admitted again. See
+`VoteStore`. Without one, an observer that starts again does not count until the view has changed, which its restart is a
+reason for. The view stays for good if too many observers are lost at once (two of four, three of seven, four of ten). See
 [ADR-0023](../docs/adr/0023-observers-confirm-the-votes.md).
 
 In the original Rapid paper, a 3/4+1 consensus is used and Fireflies had that for a while as well.  However, this would
@@ -134,6 +135,9 @@ individual membership identities are authenticated in aggregate simply and compa
 through rehashing to produce the view identifier. Group membership is strongly bound to the  _identifier_  of the View.
 When the group membership set changes - i.e. members joining or leaving - the view identifier also changes.
 
+A later view with the same members has the same identifier. Between members the messages name the  _place_  of the view
+instead, a digest of the views of the group up to this one.
+
 ## Liveness, Failure Detection and Monitoring
 
 Unlike other popular solutions, Delos Fireflies does not have a separate monitoring  _ping_  failure detection
@@ -142,8 +146,8 @@ Delos Fireflies depends on the continual gossip with partners and thus the monit
 with. Delos Fireflies combines these two logical operations into one. Therefore, a member is considered  _live_  if
 they can complete gossip communication without failure or exception.
 
-Note that  _failure_  and  _liveness_  now include understanding the state of consensus membership. Views that do not
-share a common view identity do not communicate with each other and will treat this as a failure and thus accuse
+Note that  _failure_  and  _liveness_  now include understanding the state of consensus membership. Members that are not
+in the same view do not communicate with each other and will treat this as a failure and thus accuse
 appropriately. Likewise when a member is shunned, or the receiving member is in the process of joining a view.
 
 This is a crisp definition of  _liveness_  that also matches the functional operation of the protocol. This does mean
@@ -349,7 +353,7 @@ routers.forEach(router -> router.close(Duration.ZERO));
 - **Membership Agreement**: Synchronized across all honest members
 - **Identity Binding**: KERI-based identifiers prevent spoofing
 - **Message Authentication**: Digital signatures on all state
-- **Network Isolation**: Partitioned groups detected via view ID mismatch
+- **Network Isolation**: Partitioned groups detected as they are in different views
 
 ## Testing and Validation
 
