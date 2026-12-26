@@ -372,7 +372,7 @@ public class WitnessCHOAM {
     private void complete(EventCoordinates event) {
         stateMachine.markCollecting(event);
         stateMachine.markThresholdMet(event);
-        stateMachine.completeCollection(event);
+        completeCollection(event);
     }
 
     /**
@@ -392,14 +392,11 @@ public class WitnessCHOAM {
             if (state.createdAt().isAfter(oldest)) {
                 continue;
             }
-            if (receipts.getCollectionState(state.eventCoordinates()).isThresholdAchieved()) {
-                continue; // its receipt is not stored yet
-            }
-            if (receipts.isWitnessed(state.eventCoordinates())) {
+            if (receipts.isStored(state.eventCoordinates())) {
                 complete(state.eventCoordinates()); // it had its receipt before, and nothing is collected
-            } else {
+            } else if (!receipts.getCollectionState(state.eventCoordinates()).isThresholdAchieved()) {
                 failCollection(state.eventCoordinates(), "timeout");
-            }
+            } // else its receipt is not stored yet
         }
         receipts.dropUnfinished(unfinished);
 

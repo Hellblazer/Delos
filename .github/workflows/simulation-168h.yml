@@ -81,8 +81,10 @@ jobs:
 
       - name: Calculate node scaling
         id: scaling
+        env:
+          NODE_COUNT: ${{ github.event.inputs.node_count || 100 }}
         run: |
-          NODE_COUNT=${{ github.event.inputs.node_count || 100 }}
+          [[ $NODE_COUNT =~ ^[1-9][0-9]*$ ]] || { echo "Not a number of nodes: $NODE_COUNT"; exit 1; }
           MEMBER_COUNT=$((NODE_COUNT - 4))
           echo "node_count=${NODE_COUNT}" >> $GITHUB_OUTPUT
           echo "member_count=${MEMBER_COUNT}" >> $GITHUB_OUTPUT

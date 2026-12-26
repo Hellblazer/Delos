@@ -223,6 +223,10 @@ public class WitnessStateMachine {
             var current = states.get(key);
             if (current != null && current.state != ReceiptCollectionState.COMPLETE) {
                 var collectionState = receiptManager.getCollectionState(eventCoordinates);
+                if (!receiptManager.dropUnwitnessed(eventCoordinates)) {
+                    log.debug("Not failed, it has its signatures: event={}, reason={}", key, reason);
+                    return;
+                }
                 var newState = reason.equals("timeout") ?
                     ReceiptCollectionState.TIMEOUT : ReceiptCollectionState.FAILED;
                 var updated = new ReceiptState(
@@ -241,8 +245,6 @@ public class WitnessStateMachine {
                     totalTimeoutCount++;
                 }
 
-                // Clean up in receipt manager
-                receiptManager.dropCollection(eventCoordinates);
                 log.warn("Failed collection: event={}, reason={}", key, reason);
             }
         } finally {

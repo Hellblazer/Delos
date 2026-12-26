@@ -246,7 +246,16 @@ new WitnessReceiptConfiguration(
 **Database Setup** (JDBC):
 - Liquibase migrations: `db/changelog/db.changelog-master.yaml`
 - Tables: `aggregate_receipts`, `recursive_receipts` with indexed lookups
-- Automatic schema creation on bootstrap
+- The service does not create them: run the change log before it starts
+- H2 or PostgreSQL
+
+**What a restart keeps**: the aggregate receipts of BLS signatures, if `WitnessBootstrap` has all three of
+`withMigrationPhase(DUAL or BLS_ONLY)`, a configuration with the store `JDBC`, and `withDataSource`. Without a database
+the newest 10,000 are kept in memory. An event whose receipt is gone counts as not witnessed, and can be witnessed again.
+Ed25519 signatures, all that the service takes unless told otherwise, stay in memory and are never stored.
+
+The service does not gather signatures itself. The program around it verifies them and gives them to
+`WitnessReceiptManager.addBLSSignature`.
 
 ## Performance
 

@@ -246,6 +246,7 @@ public class WitnessReceiptManager {
      * Add witness Ed25519 signature to receipt collection for event.
      * <p>
      * Signatures are deduplicated by member - each member can contribute one signature.
+     * They stay in memory: there is no aggregate receipt of them to store. An event with a stored receipt takes none.
      * </p>
      *
      * @param event  Event coordinates being witnessed
@@ -265,6 +266,9 @@ public class WitnessReceiptManager {
 
         lock.writeLock().lock();
         try {
+            if (blsAggregator != null && isStored(event)) {
+                return;
+            }
             var key = new CollectionKey(event, SignatureFormat.ED25519);
             var state = collections.computeIfAbsent(key, k ->
                 new CollectionState(SignatureFormat.ED25519, parameters.threshold())
@@ -280,7 +284,8 @@ public class WitnessReceiptManager {
     /**
      * Add BLS signature for an event.
      * <p>
-     * Used during DUAL and BLS_ONLY phases for signature aggregation.
+     * Used during DUAL and BLS_ONLY phases for signature aggregation. The caller has verified the signature: a receipt is
+     * made and stored of what is given here.
      * </p>
      *
      * @param event Event coordinates being witnessed
@@ -310,19 +315,18 @@ public class WitnessReceiptManager {
             throw new IllegalArgumentException("committeeIndex must be >= 0, got: " + committeeIndex);
         }
 
-        if (isStored(event)) {
-            if (metrics != null) {
-                metrics.incrementRejectedLate();
-            }
-            return;
-        }
-
         // Start latency measurement
         var startNanos = System.nanoTime();
         var thresholdMet = false;
 
         lock.writeLock().lock();
         try {
+            if (isStored(event)) {
+                if (metrics != null) {
+                    metrics.incrementRejectedLate();
+                }
+                return;
+            }
             // Get or create collection state for this event
             var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
             var state = collections.computeIfAbsent(key, k ->
@@ -491,19 +495,18 @@ public class WitnessReceiptManager {
             }
         }
 
-        if (isStored(event)) {
-            if (metrics != null) {
-                metrics.incrementRejectedLate();
-            }
-            return ValidationStatus.REJECTED_QUORUM_MET;
-        }
-
         // Start latency measurement
         var startNanos = System.nanoTime();
         var thresholdMet = false;
 
         lock.writeLock().lock();
         try {
+            if (isStored(event)) {
+                if (metrics != null) {
+                    metrics.incrementRejectedLate();
+                }
+                return ValidationStatus.REJECTED_QUORUM_MET;
+            }
             // Get or create collection state for this event
             var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
             var state = collections.computeIfAbsent(key, k ->
@@ -650,6 +653,13 @@ public class WitnessReceiptManager {
         });
     }
 
+    /** The thread that brought the last signature stores the receipt after it has given up the lock, so it may come later */
+    private void storeFinished(EventCoordinates event) {
+        if (blsAggregator != null) {
+            store(event);
+        }
+    }
+
     private Optional<AggregateWitnessReceipt> storedReceipt(EventCoordinates event) {
         try {
             return aggregateReceiptStore.retrieve(keyOf(event));
@@ -659,8 +669,12 @@ public class WitnessReceiptManager {
         }
     }
 
-    /** Whether nothing is collected for the event because it has its receipt. It takes no more signatures then */
-    private boolean isStored(EventCoordinates event) {
+    /**
+     * Whether nothing is collected for the event because it has its receipt. It takes no more signatures then. Asked with
+     * the lock where a collection is started, or one that ends at that moment would be followed by another. If the store
+     * cannot be read, the signatures are collected again, and the store keeps the receipt it has
+     */
+    public boolean isStored(EventCoordinates event) {
         return !collections.containsKey(new CollectionKey(event, SignatureFormat.BLS_12_381))
                && storedReceipt(event).isPresent();
     }
@@ -847,6 +861,7 @@ public class WitnessReceiptManager {
      * @param event Event coordinates
      */
     public void completeCollection(EventCoordinates event) {
+        storeFinished(event);
         lock.writeLock().lock();
         try {
             removeCollections(event);
@@ -865,6 +880,24 @@ public class WitnessReceiptManager {
             if (blsAggregator != null) {
                 blsAggregator.removeAccumulation(event);
             }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Forget the signatures collected for the event, unless they have reached the threshold
+     *
+     * @return false if they have
+     */
+    public boolean dropUnwitnessed(EventCoordinates event) {
+        lock.writeLock().lock();
+        try {
+            if (getCollectionState(event).isThresholdAchieved()) {
+                return false;
+            }
+            dropCollection(event);
+            return true;
         } finally {
             lock.writeLock().unlock();
         }
@@ -928,6 +961,7 @@ public class WitnessReceiptManager {
             }
         }
 
+        storeFinished(event);
         // Remove CollectionState (same as completeCollection)
         lock.writeLock().lock();
         try {
