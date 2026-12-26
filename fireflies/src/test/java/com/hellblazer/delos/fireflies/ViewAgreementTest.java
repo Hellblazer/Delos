@@ -1456,7 +1456,7 @@ public class ViewAgreementTest {
             var began = System.nanoTime();
             observer.viewManagement.initiateViewChange();
             var round = observer.currentRound();
-            var ticks = attempt == 1 ? 1 : 1_000; // few rounds in the time, and then many
+            var ticks = attempt == 1 ? 1 : 20; // few rounds in the time, then many, and never all that the accused has
             while (observer.viewManagement.votedIn() < 0) {
                 accused.nextNote();
                 gossipNote(accused, observer);
