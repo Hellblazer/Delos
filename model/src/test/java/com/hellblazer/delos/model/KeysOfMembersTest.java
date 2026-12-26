@@ -136,6 +136,16 @@ public class KeysOfMembersTest {
         assertEquals(Verdict.TAKE, compare.compare(rotated.getIdentifier().getIdentifier(), rotated.kerl()));
     }
 
+    /** The publisher starts with the DHT, which can be before the first view has any members */
+    @Test
+    public void theLogIsPublishedOnceThereAreReplicas() throws Exception {
+        var early = domains.getFirst();
+        early.startServices();
+        Thread.sleep(500);
+        form();
+        assertTrue(Utils.waitForCondition(30_000, () -> isPublished(members.getFirst())), "the log is not published");
+    }
+
     private boolean isPublished(ControlledIdentifierMember member) {
         var dht = domains.getFirst().getDht();
         try {
