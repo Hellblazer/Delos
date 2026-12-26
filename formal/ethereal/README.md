@@ -107,6 +107,24 @@ Java at `0149f59e`:
 
 It assumes that the rounds of an epoch are the same for all, which the two models above are about, and lets a member order a round of an epoch it holds at any time. A faulty member's shares for another end of an epoch and progress are not in it. The window of three heights and the signal that a member is three epochs behind have models of their own, below.
 
+# Do all members get out of an epoch?
+
+A member that has ordered an epoch puts its share of the end in its next unit, and a quorum of shares opens the next epoch. The last round is decided by units above the last level, and with the vote of [ADR-0021](../../docs/adr/0021-ethereal-vote-with-member-values.md) nobody knows how far above. In [EpochEnd.tla](EpochEnd.tla) it is any level up to Late. Three correct members get no help from the faulty one, which can bring one of them ahead of the others.
+
+**Result.** All correct members order the epoch and get into the next one (AllGoOn), if a member goes on making units after its share, and if units of the epoch before are still handed on.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| EndHolds, EndLater | decided up to two levels above the last, and up to four | AllGoOn holds |
+| EndNoExtra | a member stops at the unit with its share | AllGoOn is violated |
+| EndFromLast | the extra levels are counted from the last level, not from the share | AllGoOn is violated |
+| EndNotPassed | a member hands on nothing of an epoch it has left | AllGoOn is violated |
+| EndReachAhead | | shows a member in the next epoch before it has ordered this one |
+
+Java at `9ff1aea9`: Extra is `Creator.LEVELS_PAST_SHARE`, 64 there, counted in `Creator.ready` from the level of the share, which `getData` makes. Leave is `Creator.newEpoch`, and Passes is that `Ethereal` holds two epochs.
+
+Assumed: the last round is decided at some level, what a correct member has reaches the others, and a member that waits makes at most one level (Slow) more than it needs to order the epoch. The chance that the vote takes long is in the ADR.
+
 # Does a member that lags get every unit, holding only three of each creator?
 
 [Window.tla](Window.tla) has one member that starts with nothing, while the others have five heights of units from each of three creators. One creator is faulty and may push its own units in any order.
