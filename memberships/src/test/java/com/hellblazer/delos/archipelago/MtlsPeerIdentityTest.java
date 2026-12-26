@@ -21,6 +21,15 @@ import com.hellblazer.delos.ring.ServiceImpl;
 import com.hellblazer.delos.ring.TestItClient;
 import com.hellblazer.delos.ring.TestItService;
 import com.hellblazer.delos.utils.Utils;
+import com.netflix.concurrency.limits.Limit;
+import com.netflix.concurrency.limits.limit.FixedLimit;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.netty.handler.ssl.ClientAuth;
@@ -42,6 +51,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -58,6 +68,11 @@ public class MtlsPeerIdentityTest {
     private final Map<Digest, SocketAddress> addresses = new HashMap<>();
     private final Digest                     context   = DigestAlgorithm.DEFAULT.getOrigin();
     private final List<Router>               routers   = new ArrayList<>();
+    /** The calls are answered once this is down */
+    private volatile CountDownLatch          answer    = new CountDownLatch(0);
+    private ExecutorService                  executor;
+    private Supplier<Limit>                  limit     = RouterImpl::defaultServerLimit;
+    private volatile CountDownLatch          waiting   = new CountDownLatch(0);
 
     @AfterEach
     public void after() {
@@ -129,6 +144,58 @@ public class MtlsPeerIdentityTest {
         assertEquals(2, connections.get());
     }
 
+    /** The calls of one that are not answered yet do not keep the calls of another from being answered */
+    @Test
+    public void eachCallerHasItsOwnLimit() throws Exception {
+        limit = () -> FixedLimit.of(2);
+        var threads = new AtomicInteger();
+        executor = Executors.newThreadPerTaskExecutor(r -> {
+            threads.incrementAndGet();
+            return Thread.ofVirtual().unstarted(r);
+        });
+        var a = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
+        var b = new SigningMemberImpl(Utils.getMember(1), ULong.MIN);
+        var c = new SigningMemberImpl(Utils.getMember(2), ULong.MIN);
+        var fromA = router(a, Utils.getMember(0)).create(a, context, new ServiceImpl(local(a), "a"), "calls",
+                                                         ServerImpl::new, TestItClient::new, local(a));
+        router(b, Utils.getMember(1));
+        var fromC = router(c, Utils.getMember(2)).create(c, context, new ServiceImpl(local(c), "c"), "calls",
+                                                         ServerImpl::new, TestItClient::new, local(c));
+        routers.forEach(Router::start);
+
+        waiting = new CountDownLatch(2);
+        answer = new CountDownLatch(1);
+        var calls = new ArrayList<CompletableFuture<Any>>();
+        try (var callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                for (int i = 0; i < 2; i++) {
+                    calls.add(CompletableFuture.supplyAsync(() -> fromA.connect(b).ping(Any.getDefaultInstance()),
+                                                            callers));
+                }
+                assertTrue(waiting.await(10, TimeUnit.SECONDS));
+                var third = CompletableFuture.supplyAsync(() -> fromA.connect(b).ping(Any.getDefaultInstance()),
+                                                          callers);
+                var refused = assertThrows(ExecutionException.class, () -> third.get(10, TimeUnit.SECONDS));
+                assertEquals(Status.Code.RESOURCE_EXHAUSTED, Status.fromThrowable(refused).getCode());
+
+                waiting = new CountDownLatch(1);
+                calls.add(CompletableFuture.supplyAsync(() -> fromC.connect(b).ping(Any.getDefaultInstance()),
+                                                        callers));
+                assertTrue(waiting.await(10, TimeUnit.SECONDS), "the calls of another are counted");
+            } finally {
+                answer.countDown();
+            }
+            for (var call : calls) {
+                assertNotNull(call.get(10, TimeUnit.SECONDS));
+            }
+        }
+        // the places are free again
+        for (int i = 0; i < 5; i++) {
+            assertNotNull(fromA.connect(b).ping(Any.getDefaultInstance()));
+        }
+        assertTrue(threads.get() > 0, "the executor is not used");
+    }
+
     private TestItService local(Member member) {
         return new Service(member);
     }
@@ -180,14 +247,15 @@ public class MtlsPeerIdentityTest {
                                                                                                           cert.getX509Certificate(),
                                                                                                           cert.getPrivateKey(),
                                                                                                           validator);
-        var router = new MtlsServer(member, endpoints, m -> client, server).router(ServerConnectionCache.newBuilder());
+        var router = new MtlsServer(member, endpoints, m -> client, server).router(ServerConnectionCache.newBuilder(), limit,
+                                                                                      null, List.of(), null, executor);
         router.create(member, context, new ServiceImpl(local(member), "served"), "test", ServerImpl::new,
                       TestItClient::new, local(member));
         routers.add(router);
         return router;
     }
 
-    private static class Service implements TestItService {
+    private class Service implements TestItService {
         private final Member member;
 
         private Service(Member member) {
@@ -205,6 +273,12 @@ public class MtlsPeerIdentityTest {
 
         @Override
         public Any ping(Any request) {
+            waiting.countDown();
+            try {
+                answer.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
             return Any.getDefaultInstance();
         }
     }

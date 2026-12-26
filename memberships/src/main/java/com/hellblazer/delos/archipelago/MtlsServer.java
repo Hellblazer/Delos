@@ -12,7 +12,6 @@ import com.google.common.cache.LoadingCache;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.netflix.concurrency.limits.Limit;
 import com.netflix.concurrency.limits.MetricRegistry;
-import com.netflix.concurrency.limits.grpc.server.GrpcServerLimiterBuilder;
 import com.hellblazer.delos.archipelago.server.FernetServerInterceptor;
 import com.hellblazer.delos.comm.grpc.ClientContextSupplier;
 import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
@@ -225,27 +224,6 @@ public class MtlsServer implements RouterSupplier {
     public RouterImpl router(ServerConnectionCache.Builder cacheBuilder, Supplier<Limit> serverLimit,
                              MetricRegistry limitsRegistry, List<ServerInterceptor> interceptors,
                              Predicate<FernetServerInterceptor.HashedToken> validator, ExecutorService executor) {
-        var limitsBuilder = new GrpcServerLimiterBuilder().limit(serverLimit.get());
-        if (limitsRegistry != null) {
-            limitsBuilder.metricRegistry(limitsRegistry);
-        }
-        NettyServerBuilder serverBuilder = NettyServerBuilder.forAddress(epProvider.getBindAddress())
-                                                             .withOption(ChannelOption.SO_REUSEADDR, true)
-                                                             .sslContext(supplier.forServer(ClientAuth.REQUIRE,
-                                                                                            epProvider.getAlias(),
-                                                                                            forClients(),
-                                                                                            PROVIDER_JSSE))
-                                                             .fallbackHandlerRegistry(new MutableHandlerRegistry())
-                                                             .withChildOption(ChannelOption.TCP_NODELAY, true)
-                                                             .intercept(new TlsInterceptor(sslSessionContext))
-                                                             .intercept(EnableCompressionInterceptor.SINGLETON);
-        interceptors.forEach(i -> {
-            serverBuilder.intercept(i);
-        });
-        serverBuilder.intercept(currentKeys()); // the last one is asked first
-        if (introductions != null) {
-            serverBuilder.addService(introductions);
-        }
         ClientIdentity identity = new ClientIdentity() {
 
             @Override
@@ -258,6 +236,28 @@ public class MtlsServer implements RouterSupplier {
                 }
             }
         };
+        NettyServerBuilder serverBuilder = NettyServerBuilder.forAddress(epProvider.getBindAddress())
+                                                             .withOption(ChannelOption.SO_REUSEADDR, true)
+                                                             .sslContext(supplier.forServer(ClientAuth.REQUIRE,
+                                                                                            epProvider.getAlias(),
+                                                                                            forClients(),
+                                                                                            PROVIDER_JSSE))
+                                                             .fallbackHandlerRegistry(new MutableHandlerRegistry())
+                                                             .withChildOption(ChannelOption.TCP_NODELAY, true)
+                                                             .intercept(CallerLimits.interceptor(identity::getFrom, serverLimit,
+                                                                                                 limitsRegistry))
+                                                             .intercept(new TlsInterceptor(sslSessionContext))
+                                                             .intercept(EnableCompressionInterceptor.SINGLETON);
+        if (executor != null) {
+            serverBuilder.executor(executor);
+        }
+        interceptors.forEach(i -> {
+            serverBuilder.intercept(i);
+        });
+        serverBuilder.intercept(currentKeys()); // the last one is asked first
+        if (introductions != null) {
+            serverBuilder.addService(introductions);
+        }
         return new RouterImpl(from, serverBuilder, cacheBuilder.setFactory(factory()), identity, c -> {
         }, validator) {
             @Override

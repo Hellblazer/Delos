@@ -8,8 +8,6 @@ package com.hellblazer.delos.archipelago;
 
 import com.netflix.concurrency.limits.Limit;
 import com.netflix.concurrency.limits.MetricRegistry;
-import com.netflix.concurrency.limits.grpc.server.ConcurrencyLimitServerInterceptor;
-import com.netflix.concurrency.limits.grpc.server.GrpcServerLimiterBuilder;
 import com.hellblazer.delos.archipelago.server.FernetServerInterceptor;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
@@ -74,18 +72,10 @@ public class LocalServer implements RouterSupplier {
             executor = Executors.newVirtualThreadPerTaskExecutor();
         }
         String name = String.format(NAME_TEMPLATE, prefix, qb64(from.getId()));
-        var limitsBuilder = new GrpcServerLimiterBuilder().limit(serverLimit.get());
-        if (limitsRegistry != null) {
-            limitsBuilder.metricRegistry(limitsRegistry);
-        }
         ServerBuilder<?> serverBuilder = InProcessServerBuilder.forName(name)
                                                                .executor(executor)
-                                                               .intercept(ConcurrencyLimitServerInterceptor.newBuilder(
-                                                                                                           limitsBuilder.build())
-                                                                                                           .statusSupplier(
-                                                                                                           () -> Status.RESOURCE_EXHAUSTED.withDescription(
-                                                                                                           "Server concurrency limit reached"))
-                                                                                                           .build())
+                                                               .intercept(CallerLimits.interceptor(Constants.SERVER_CLIENT_ID_KEY::get,
+                                                                                                   serverLimit, limitsRegistry))
                                                                .intercept(serverInterceptor());
         interceptors.forEach(i -> {
             serverBuilder.intercept(i);
