@@ -7,7 +7,9 @@
  */
 package com.hellblazer.delos.fireflies;
 
+import com.hellblazer.delos.archipelago.Constants;
 import com.hellblazer.delos.archipelago.LocalServer;
+import com.hellblazer.delos.archipelago.RouterImpl;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -21,6 +23,10 @@ import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.Metadata;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -39,6 +45,7 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static com.hellblazer.delos.cryptography.QualifiedBase64.digest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -61,6 +68,8 @@ public class SilentMemberTest {
     private final String                           prefix   = UUID.randomUUID().toString();
     private final String                           gateways = UUID.randomUUID().toString();
     private final Parameters.Builder               parameters = Parameters.newBuilder();
+    private final Set<Digest>                      slow     = ConcurrentHashMap.newKeySet();
+    private       List<Duration>                   rebuttalTimes = List.of(parameters.build().rebuttalTime());
     private       boolean                          shared;
 
     @AfterEach
@@ -88,6 +97,15 @@ public class SilentMemberTest {
         || v.getContext().getMember(id) == null)), "nobody accuses the silent member");
     }
 
+    /** Members can have different settings. They shun a dead one at different times, and agree all the same */
+    @Test
+    public void theOthersAgreeThoughTheyWaitForDifferentTimes() throws Exception {
+        rebuttalTimes = List.of(Duration.ZERO, Duration.ofSeconds(1), Duration.ofSeconds(3), Duration.ofSeconds(6));
+        start(8, Duration.ofMillis(10));
+        dieAndBeDropped(members.getLast());
+        assertTrue(views.stream().allMatch(v -> v.getContext().size() == 7), "another was dropped");
+    }
+
     /** By default it has 5 seconds to answer */
     @Test
     public void theTimeForACallCanBeSet() throws Exception {
@@ -102,6 +120,7 @@ public class SilentMemberTest {
 
     @Test
     public void nobodyDropsAMemberThatStallsForAShortTime() throws Exception {
+        rebuttalTimes = List.of(Duration.ZERO); // the rounds alone are enough
         start(12, Duration.ofMillis(10));
         stallTheLast(Duration.ofSeconds(2));
         var end = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
@@ -117,7 +136,7 @@ public class SilentMemberTest {
     public void theOthersAgreeOnAMemberThatStalls() throws Exception {
         start(12, Duration.ofMillis(10));
         var before = views.getFirst().getCurrentViewId();
-        stallTheLast(Duration.ofSeconds(8));
+        stallTheLast(Duration.ofSeconds(15)); // a call to it, and then the time that it has to answer
         awaitOnlyTheLastShunned(Duration.ofSeconds(90), () -> verdicts().size() == 1 && others().stream().allMatch(
         v -> !v.getCurrentViewId().equals(before) && v.getContext().size() == 11));
         var settled = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -201,12 +220,24 @@ public class SilentMemberTest {
         nobodyIsDroppedWithADelayOf(1_500);
     }
 
+    /** The rounds follow the others, and are over long before the slow one can answer */
+    @Test
+    public void aSlowMemberOfASmallGroupIsNotDropped() throws Exception {
+        start(4, Duration.ofMillis(10));
+        slow.add(members.get(1).getId());
+        nobodyIsDroppedWithADelayOf(1_500, views.get(1));
+    }
+
     private void nobodyIsDroppedWithADelayOf(long delay) throws Exception {
         start(12, Duration.ofMillis(10));
+        slow.addAll(members.stream().map(ControlledIdentifierMember::getId).toList());
+        nobodyIsDroppedWithADelayOf(delay, views.get(3));
+    }
+
+    private void nobodyIsDroppedWithADelayOf(long delay, View accused) throws Exception {
         var before = views.getFirst().getCurrentViewId();
         latency.set(delay);
         Thread.sleep(5_000); // until no call of before is under way
-        var accused = views.get(3);
         var id = accused.getNode().getId();
         var epoch = accused.getNode().getEpoch();
         var accuser = predecessorOf(accused);
@@ -464,7 +495,9 @@ public class SilentMemberTest {
     private CountDownLatch add(ControlledIdentifierMember member, int cardinality, AtomicBoolean silent, Duration gossip,
                                List<Seed> seeds) {
         var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(),
-                                                           new Serving(latency, silent));
+                                                           RouterImpl::defaultServerLimit, null,
+                                                           List.of(new Delay(member.getId(), slow, latency)), null,
+                                                           new Serving(silent));
         var gateway = shared ? comms : new LocalServer(gateways, member).router(ServerConnectionCache.newBuilder(),
                                                                                 executor);
         comms.start();
@@ -476,6 +509,7 @@ public class SilentMemberTest {
                                                             .setpByz(0.1)
                                                             .setCardinality(cardinality)
                                                             .build();
+        parameters.setRebuttalTime(rebuttalTimes.get(views.size() % rebuttalTimes.size()));
         var view = new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
                             parameters.build(), gateway, DigestAlgorithm.DEFAULT, null);
         members.add(member);
@@ -498,28 +532,33 @@ public class SilentMemberTest {
         }
     }
 
-    /** Runs the tasks of a server with a delay. Once silent, the calls are taken, and nothing comes of them */
+    /** Every call to or from a slow member takes as much longer */
+    private record Delay(Digest member, Set<Digest> slow, AtomicLong latency) implements ServerInterceptor {
+        @Override
+        public <Q, A> ServerCall.Listener<Q> interceptCall(ServerCall<Q, A> call, Metadata headers,
+                                                           ServerCallHandler<Q, A> next) {
+            if (slow.contains(member) || slow.contains(digest(headers.get(Constants.METADATA_CLIENT_ID_KEY)))) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(latency.get()));
+            }
+            return next.startCall(call, headers);
+        }
+    }
+
+    /** Runs the tasks of a server. Once silent, the calls are taken, and nothing comes of them */
     private static class Serving extends ThreadPoolExecutor {
-        private final AtomicLong    latency;
         private final AtomicBoolean silent;
 
-        private Serving(AtomicLong latency, AtomicBoolean silent) {
+        private Serving(AtomicBoolean silent) {
             super(0, Integer.MAX_VALUE, 1, TimeUnit.SECONDS, new SynchronousQueue<>(),
                   Thread.ofVirtual().factory());
-            this.latency = latency;
             this.silent = silent;
         }
 
         @Override
         public void execute(Runnable task) {
-            if (silent.get()) {
-                return;
+            if (!silent.get()) {
+                super.execute(task);
             }
-            var delay = latency.get();
-            super.execute(delay == 0 ? task : () -> {
-                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(delay));
-                task.run();
-            });
         }
     }
 }

@@ -485,9 +485,13 @@ public class View {
             if (accused.getAccusation(accusation.getRingNumber()) != accusation) {
                 return false;
             }
+            if (shunned.contains(accused.getId())) {
+                return true; // it had its time
+            }
             pendingRebuttals.computeIfAbsent(accused.getId(), _ -> {
                 var own = new AtomicReference<RoundScheduler.Timer>();
-                own.set(roundTimers.schedule(() -> notRebut(accused, own), context.timeToLive()));
+                var since = System.nanoTime();
+                own.set(roundTimers.schedule(() -> notRebut(accused, own, since), context.timeToLive()));
                 return own.get();
             });
             return true;
@@ -576,14 +580,25 @@ public class View {
     }
 
     /**
-     * The time of the member to rebut is over
+     * The rounds that the member has to rebut are over. It also has {@link Parameters#rebuttalTime()}
      *
      * @param timer - the one that ran out, set under the monitor of the member
+     * @param since - when its time began
      */
-    private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer) {
+    private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer, long since) {
         stable(() -> {
             if (context.getMember(accused.getId()) != accused) {
                 return;
+            }
+            synchronized (accused) {
+                if (pendingRebuttals.get(accused.getId()) != timer.get()) {
+                    return;
+                }
+                if (System.nanoTime() - since < params.rebuttalTime().toNanos()) {
+                    timer.set(roundTimers.schedule(() -> notRebut(accused, timer, since), 1));
+                    pendingRebuttals.put(accused.getId(), timer.get());
+                    return;
+                }
             }
             // The accused may know of keys replaced since, and then has nothing to rebut
             dropReplaced(accused, _ -> true);
@@ -1984,16 +1999,19 @@ public class View {
      * @param member
      */
     private void gc(Participant member) {
-        var pending = pendingRebuttals.remove(member.getId());
-        if (pending != null) {
-            pending.cancel();
-        }
         if (context.isActive(member)) {
             amplify(member);
         }
         log.debug("Garbage collecting: {} view: {} on: {}", member.getId(), viewManagement.currentView(), node.getId());
         context.offline(member);
         shunned.add(member.getId());
+        // Only now, as this member's own accusation above gives it time as well, and the vote would wait for that
+        synchronized (member) {
+            var pending = pendingRebuttals.remove(member.getId());
+            if (pending != null) {
+                pending.cancel();
+            }
+        }
         viewManagement.gc(member);
 
         // Note: View change scheduling happens in viewManagement.gc() with stabilization window
