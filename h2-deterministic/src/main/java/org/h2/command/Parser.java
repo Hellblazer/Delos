@@ -7257,12 +7257,15 @@ public final class Parser extends ParserBase {
                 query = parseQuery();
                 nesting.table(nesting.height(), nesting.plans(), nesting.planning()); // or the view could be made and not be read
                 query.prepare();
+                // Delos: this fails if it reads an invalid view, which H2 finds when FORCE no longer helps. A script with
+                // the views of a database could then not be run
+                String plan = query.getPlanSQL(HasSQL.DEFAULT_SQL_FLAGS);
                 if (nesting.isLimited() && !isTableExpression) {
                     // Delos: the view keeps this text, with parentheses around each operator, and is compiled from it
                     Parser kept = new Parser(session);
                     kept.limitNesting();
                     kept.setRightsChecked(false);
-                    kept.prepare(query.getPlanSQL(HasSQL.DEFAULT_SQL_FLAGS));
+                    kept.prepare(plan);
                 }
             } finally {
                 session.setParsingCreateView(false);

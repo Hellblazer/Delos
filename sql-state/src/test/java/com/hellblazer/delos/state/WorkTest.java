@@ -312,6 +312,38 @@ public class WorkTest {
         execute(state, one(state, "select count(*) from e"));
     }
 
+    /** Views that are invalid are in the checkpoint too, and those that read them */
+    @ParameterizedTest
+    @ValueSource(strings = { "create view low as select n, 1 as c from t;create view s as select 1 as c from low;"
+                             + "alter table t alter column n rename to m",
+                             "create force view x as select 1 as c from s;create force view s as select 1 as c from x;"
+                             + "create index ts4 on t(n, id)",
+                             "create force view x as select count(*) c from s;create force view s as select count(*) c from x",
+                             "create force view x as select id from t where exists(select 1 from s);"
+                             + "create force view s as select id from t where exists(select 1 from x);create table z(id int)" })
+    public void aCheckpointWithInvalidViewsIsRestored(String statements) throws Exception {
+        var first = state(0, 0, TABLE);
+        for (var sql : statements.split(";")) {
+            execute(first, batch(sql));
+        }
+        var height = ULong.valueOf(heights.get(first));
+        var file = first.getCheckpointer().apply(height);
+        var restored = machine("mem:" + System.nanoTime());
+        restored.getBootstrapper()
+                .accept(CheckpointRestoreTest.block(height.longValue()),
+                        CheckpointRestoreTest.checkpoint(Files.readAllBytes(file.toPath())));
+        heights.put(restored, heights.get(first));
+        var results = new ArrayList<String>();
+        for (var state : List.of(first, restored)) {
+            var failure = assertThrows(ExecutionException.class, () -> execute(state, one(state, "select * from s")));
+            results.add(failure.getCause().getMessage() + state.getLastWork().getSteps());
+            execute(state, batch("create or replace view s as select 1 as c from t"));
+            execute(state, one(state, "select * from s"));
+            results.set(results.size() - 1, results.getLast() + " " + state.getLastWork().getSteps());
+        }
+        assertEquals(results.getFirst(), results.getLast());
+    }
+
     @Test
     public void aStatementThatIsExecutedByAnotherIsFollowedByTheViews() throws Exception {
         var state = state(0, 0, TABLE);
