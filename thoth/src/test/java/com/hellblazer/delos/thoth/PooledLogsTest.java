@@ -15,7 +15,7 @@ import com.hellblazer.delos.stereotomy.LogsUnavailableException;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.Verifiers.Standing;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
-import com.hellblazer.delos.stereotomy.event.EstablishmentSeal;
+import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
