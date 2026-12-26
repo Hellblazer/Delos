@@ -219,3 +219,10 @@ thoth/Reconcile  RecForkedNoReached  GetsAll
 thoth/Reconcile  RecSameSeed         GetsAll
 thoth/Reconcile  RecOnePosition      GetsAll
 thoth/Reconcile  RecReachCut         NeverCut
+# The end of an epoch, with a vote that takes any number of levels
+ethereal/EpochEnd  EndHolds       holds
+ethereal/EpochEnd  EndLater       holds
+ethereal/EpochEnd  EndNoExtra     AllGoOn
+ethereal/EpochEnd  EndFromLast    AllGoOn
+ethereal/EpochEnd  EndNotPassed   AllGoOn
+ethereal/EpochEnd  EndReachAhead  NeverAhead
