@@ -711,6 +711,7 @@ public class DelosNode {
     public View getView() { return view; }
     public CHOAM getCHOAM() { return choam; }
     public ControlledIdentifierMember getMember() { return member; }
+    public Verifiers getKeys() { return keys; }
     public NodeConfig getConfig() { return config; }
     public boolean isRunning() { return running.get(); }
     public boolean isCHOAMActive() { return choam != null && choam.active(); }
