@@ -562,7 +562,8 @@ public interface Context<T extends Member> {
      * @author hal.hildebrand
      **/
     abstract class Builder<Z extends Member> {
-        protected int    bias    = 2;
+        // Of 2t + 1 replicas, a faulty one and one that lags can outvote those that have what is stored
+        protected int    bias    = 3;
         protected int    cardinality;
         protected double epsilon = DEFAULT_EPSILON;
         protected Digest id      = DigestAlgorithm.DEFAULT.getOrigin();
