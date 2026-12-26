@@ -1222,6 +1222,7 @@ public class ViewAgreementTest {
             var change = ViewChange.newBuilder()
                                    .setObserver(view.getNode().getId().toDigeste())
                                    .setCurrent(view.currentView().toDigeste())
+                                   .setLink(view.viewManagement.link().toDigeste())
                                    .setAttempt(attempt);
             for (int i = 0; i < 15_000; i++) {
                 change.addJoins(ALGO.digest("joiner: " + i).toDigeste());

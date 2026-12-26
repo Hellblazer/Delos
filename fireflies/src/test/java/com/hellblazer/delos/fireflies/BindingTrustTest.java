@@ -168,7 +168,8 @@ public class BindingTrustTest {
                                                                                        .addSuccessors(
                                                                                        note(gateway, offered))
                                                                                        .setDiadem(
-                                                                                       diadem.toHexBloome())))
+                                                                                       diadem.toHexBloome())
+                                                                                       .setLink(DigestAlgorithm.DEFAULT.getOrigin().toDigeste())))
                                             .build());
                 response.onCompleted();
             }, Redirect::getDefaultInstance);
@@ -250,7 +251,8 @@ public class BindingTrustTest {
                                                            .addInitialSeedSet(its)
                                                            .setTrust(BootstrapTrust.newBuilder()
                                                                                    .addSuccessors(its)
-                                                                                   .setDiadem(diadem.toHexBloome())))
+                                                                                   .setDiadem(diadem.toHexBloome())
+                                                                                   .setLink(DigestAlgorithm.DEFAULT.getOrigin().toDigeste())))
                                         .build());
             response.onCompleted();
         }, Redirect::getDefaultInstance);

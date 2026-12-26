@@ -211,6 +211,12 @@ class Binding {
             return;
         }
 
+        if (!g.getTrust().hasLink()) {
+            log.warn("No link of the view in gateway returned from: {} on: {}", member.getId(), node.getId());
+            answered(round);
+            return;
+        }
+
         try {
             // Replies are handled each on a thread of its own
             synchronized (round) {
@@ -282,7 +288,7 @@ class Binding {
                                 .orElse(null);
         if (trust != null) {
             round.logs.adopt(); // before the notes are looked at
-            var bound = new Bound(trust.crown, membersOf(trust.crown, trust.successors),
+            var bound = new Bound(trust.crown, trust.link, membersOf(trust.crown, trust.successors),
                                   membersOf(trust.crown, round.seeds));
             if (round.gateway.complete(bound)) {
                 log.info("Gateway acquired: {} context: {} on: {}", trust.diadem, this.context.getId(),
@@ -593,15 +599,15 @@ class Binding {
         return new NoteWrapper(seedNote, digestAlgo);
     }
 
-    record Bootstrapping(Digest diadem, HexBloom crown, Set<SignedNote> successors) {
+    record Bootstrapping(Digest diadem, HexBloom crown, Digest link, Set<SignedNote> successors) {
         public Bootstrapping(BootstrapTrust trust) {
-            this(HexBloom.from(trust.getDiadem()), new HashSet<>(trust.getSuccessorsList()));
+            this(HexBloom.from(trust.getDiadem()), Digest.from(trust.getLink()), new HashSet<>(trust.getSuccessorsList()));
             log.info("BOOTSTRAPPING FROM GATEWAY: diadem: {} compactWrapped: {} compact: {} crowns: {}",
                      diadem, crown.compactWrapped(), crown.compact(), crown.crowns().size());
         }
 
-        public Bootstrapping(HexBloom crown, Set<SignedNote> successors) {
-            this(crown.compact(), crown, new HashSet<>(successors));
+        public Bootstrapping(HexBloom crown, Digest link, Set<SignedNote> successors) {
+            this(crown.compact(), crown, link, new HashSet<>(successors));
         }
 
         @Override
@@ -613,7 +619,7 @@ class Binding {
 
             Bootstrapping that = (Bootstrapping) o;
             // the crowns alone leave the cardinality and the membership to whoever answers first
-            return diadem.equals(that.diadem) && crown.toHexBloome().equals(that.crown.toHexBloome());
+            return diadem.equals(that.diadem) && link.equals(that.link) && crown.toHexBloome().equals(that.crown.toHexBloome());
         }
 
         @Override
@@ -637,6 +643,6 @@ class Binding {
         }
     }
 
-    record Bound(HexBloom view, List<NoteWrapper> successors, List<NoteWrapper> initialSeedSet) {
+    record Bound(HexBloom view, Digest link, List<NoteWrapper> successors, List<NoteWrapper> initialSeedSet) {
     }
 }

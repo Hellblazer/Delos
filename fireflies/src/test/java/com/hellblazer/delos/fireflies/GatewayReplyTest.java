@@ -133,6 +133,32 @@ public class GatewayReplyTest {
         assertEquals(1, gateway.getNow(null).view().getCardinality());
     }
 
+    /** Else the joining member would refuse the votes of the others on the next view */
+    @Test
+    public void aGatewayCannotChangeTheLinkForOthers() {
+        var remaining = new AtomicInteger(3);
+
+        reply(linked(ALGO.digest("false")), remaining);
+        reply(linked(ALGO.digest("link")), remaining);
+        assertFalse(complete.isDone());
+        reply(linked(ALGO.digest("link")), remaining);
+
+        assertEquals(ALGO.digest("link"), gateway.getNow(null).link());
+    }
+
+    @Test
+    public void gatewaysWithoutALinkAreCountedAndNotBelieved() {
+        var remaining = new AtomicInteger(3);
+
+        for (int i = 0; i < 3; i++) {
+            reply(linked(null), remaining);
+        }
+
+        assertEquals(0, remaining.get());
+        assertEquals(false, complete.getNow(null));
+        assertFalse(gateway.isDone());
+    }
+
     @Test
     public void theMembersKnownToAnyOfThemAreUsedAndNoOthers() {
         var remaining = new AtomicInteger(3);
@@ -373,10 +399,23 @@ public class GatewayReplyTest {
         return HexBloom.construct(1, Stream.of(member), ALGO.getOrigin(), 2).toHexBloome();
     }
 
+    private static Gateway linked(Digest link) {
+        var gateway = gateway(diadem("one"), note()).toBuilder();
+        if (link == null) {
+            gateway.getTrustBuilder().clearLink();
+        } else {
+            gateway.getTrustBuilder().setLink(link.toDigeste());
+        }
+        return gateway.build();
+    }
+
     private static Gateway gateway(HexBloome diadem, SignedNote successor) {
         return Gateway.newBuilder()
                       .addInitialSeedSet(note())
-                      .setTrust(BootstrapTrust.newBuilder().setDiadem(diadem).addSuccessors(successor))
+                      .setTrust(BootstrapTrust.newBuilder()
+                                             .setDiadem(diadem)
+                                             .setLink(ALGO.getOrigin().toDigeste())
+                                             .addSuccessors(successor))
                       .build();
     }
 

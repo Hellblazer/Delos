@@ -87,6 +87,8 @@ From [HEX-BLOOM: An Efficient Method for Authenticity and Integrity Verification
 - Rehashing crown: Strong binding of identity to membership
 - Tight Bloom filter: Efficient membership proof for joining members
 - Prevents tampering: Any membership modification changes view identity
+- Not unique in time: The same members have the same view identity again. So each view also has a link, a hash of the link before it and of its own identity, which starts at random when a group is formed. The votes on the next view carry it, and a member refuses those with another link than its own. A joining member gets it with the view, from a majority of those it asks
+- All members have to be of a release with links, or none. Members that hold the same view after a different history refuse each other's votes
 
 **Why Integrate Failure Detection with Gossip?**
 
