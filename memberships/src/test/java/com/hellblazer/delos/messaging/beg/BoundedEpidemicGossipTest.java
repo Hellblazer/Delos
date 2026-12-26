@@ -20,6 +20,11 @@ import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Messa
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Msg;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip.Parameters;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.membership.messaging.beg.comms.BegClient;
+import com.hellblazer.delos.membership.messaging.beg.comms.BegServer;
+import com.hellblazer.delos.membership.messaging.beg.comms.Gossip;
+import com.hellblazer.delos.messaging.proto.MessageBff;
+import com.hellblazer.delos.messaging.proto.Reconcile;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
@@ -165,6 +170,54 @@ class BoundedEpidemicGossipUnitTest {
         broadcasters.forEach(BoundedEpidemicGossip::stop);
         assertTrue(Utils.waitForCondition(10_000, () -> borrowed.get() == released.get()),
                    "borrowed: " + borrowed + " released: " + released);
+    }
+
+    /** It takes the call and does not answer, until the call has run out of time */
+    @Test
+    @Timeout(60)
+    void aSilentMemberHoldsUpNobody() throws Exception {
+        var silence = new CountDownLatch(1);
+        var asked = new AtomicInteger();
+        var silent = members.getLast();
+        var prefix = UUID.randomUUID().toString();
+        for (var member : members) {
+            var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
+            routers.add(router);
+            router.start();
+            var gossip = new BoundedEpidemicGossip(context, member, Parameters.newBuilder().build(), router, null,
+                                                   BoundedEpidemicGossip.defaultMessageAdapter(context,
+                                                                                               DigestAlgorithm.DEFAULT));
+            broadcasters.add(gossip);
+            if (member.equals(silent)) {
+                var comm = router.create(member, context.getId(), gossip.new Service(),
+                                         r -> new BegServer(router.getClientIdentityProvider(), null, r),
+                                         BegClient.getCreate(null), Gossip.getLocalLoopback(member));
+                comm.register(context.getId(), gossip.new Service() {
+                    @Override
+                    public Reconcile gossip(MessageBff request, Digest from) {
+                        asked.incrementAndGet();
+                        try {
+                            silence.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return Reconcile.getDefaultInstance();
+                    }
+                }, null);
+            }
+        }
+        try {
+            var honest = broadcasters.subList(0, members.size() - 1);
+            honest.forEach(b -> b.start(Duration.ofMillis(10)));
+            assertTrue(Utils.waitForCondition(10_000, () -> asked.get() > 0), "the silent one was not asked");
+            var before = honest.stream().mapToInt(BoundedEpidemicGossip::getRound).toArray();
+            Thread.sleep(3_000); // less than the time that a call may take
+            for (int i = 0; i < before.length; i++) {
+                assertThat(honest.get(i).getRound() - before[i]).as("rounds of " + i).isGreaterThan(20);
+            }
+        } finally {
+            silence.countDown();
+        }
     }
 
     // === Parameter Validation Tests ===
