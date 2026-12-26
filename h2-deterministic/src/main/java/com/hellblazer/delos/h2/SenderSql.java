@@ -11,7 +11,11 @@ import org.h2.api.ErrorCode;
 import org.h2.message.DbException;
 import org.h2.result.SearchRow;
 import org.h2.schema.Schema;
+import org.h2.table.Column;
+import org.h2.table.MetaTable;
 import org.h2.table.Table;
+
+import java.util.Set;
 
 /**
  * What the SQL of a sender may not do. It is in force on the thread that executes the sender's transaction, for as long
@@ -28,6 +32,9 @@ import org.h2.table.Table;
 public record SenderSql(String reserved, boolean codeAllowed) {
 
     public static final ThreadLocal<SenderSql> CURRENT = new ThreadLocal<>();
+
+    private static final Set<String> OF_ONE_MEMBER = Set.of("COLLATIONS", "IN_DOUBT", "LOCKS", "QUERY_STATISTICS",
+                                                            "SESSIONS", "SESSION_STATE", "SETTINGS");
 
     /** Refuse a change of the schema, or of what is in it, if it is the reserved one */
     public static void changes(Schema schema) {
@@ -59,6 +66,26 @@ public record SenderSql(String reserved, boolean codeAllowed) {
     public static void usesRowId(Table table) {
         if (CURRENT.get() != null && table.getMainIndexColumn() == SearchRow.ROWID_INDEX) {
             throw DbException.getUnsupportedException("_ROWID_ that is not the primary key, in a transaction");
+        }
+    }
+
+    /** Refuse the tables that say how this member is set up and what it is doing now, unless Java code is allowed */
+    public static void readsCatalogue(MetaTable table) {
+        if (CURRENT.get() != null && OF_ONE_MEMBER.contains(table.getName())) {
+            bringsCode("INFORMATION_SCHEMA." + table.getName());
+        }
+    }
+
+    /**
+     * Refuse the columns with the name of the database, which each member gives its own, and with its count of changes,
+     * unless Java code is allowed: migrations read them
+     */
+    public static void readsCatalogue(Column column) {
+        if (CURRENT.get() != null && column.getTable() instanceof MetaTable) {
+            var name = column.getName();
+            if (name.endsWith("_CATALOG") || name.equals("CATALOG_NAME") || name.equals("LAST_MODIFICATION")) {
+                bringsCode("The column " + name + " of INFORMATION_SCHEMA");
+            }
         }
     }
 

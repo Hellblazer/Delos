@@ -188,6 +188,7 @@ public final class ExpressionColumn extends Expression {
     }
 
     private void mapColumn(ColumnResolver resolver, Column col, int level) {
+        SenderSql.readsCatalogue(col);
         if (this.columnResolver == null) {
             queryLevel = level;
             column = col;

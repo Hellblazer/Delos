@@ -197,6 +197,9 @@ or reaches what is outside of the database and not the same on all members:
 - a result with a Java object, also one inside of an array or a row, as reading it runs the code of its class. The bytes can be stored, and selected with
   `CAST(v AS VARBINARY)`. An application that reads such a column with `getObject` runs that code itself
 - the settings `TRACE_LEVEL_FILE`, `TRACE_LEVEL_SYSTEM_OUT` and `TRACE_MAX_FILE_SIZE`
+- of `INFORMATION_SCHEMA`, what is not the same on all members: the tables `SESSIONS`, `SESSION_STATE`, `SETTINGS`, `LOCKS`,
+  `IN_DOUBT`, `QUERY_STATISTICS` and `COLLATIONS`, and in the others the name of the database (`TABLE_CATALOG` and the like) and
+  `LAST_MODIFICATION`. `SELECT *` from a table with such a column is refused too
 - `SET AUTHENTICATOR`, whose settings each member reads from its own files
 - files: `FILE_READ`, `FILE_WRITE`, `CSVREAD`, `CSVWRITE`, `BACKUP TO`, `SCRIPT TO` and `RUNSCRIPT`
 

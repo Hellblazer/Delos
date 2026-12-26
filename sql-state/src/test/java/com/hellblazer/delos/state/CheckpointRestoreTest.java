@@ -335,6 +335,30 @@ public class CheckpointRestoreTest {
         same(full, restored, 2, "after the indexes were renamed");
     }
 
+    /** A hash map holds what is in it by when it came, and by how much the map has ever held */
+    @Test
+    public void theCatalogueIsInOneOrder() throws Exception {
+        var before = new ArrayList<String>();
+        for (int i = 99; i >= 0; i--) {
+            before.add("create table t%s(id int primary key, b int unique, check(id > 0))".formatted(i));
+            before.add("create sequence s%s".formatted(i));
+            before.add("create domain d%s as int check(value > 0)".formatted(i));
+        }
+        for (int i = 0; i < 90; i++) {
+            before.add("drop table t" + i);
+            before.add("drop sequence s" + i);
+            before.add("drop domain d" + i);
+        }
+        checkpointsAreEqual(before, List.of(
+        "create table n(id int auto_increment primary key, name varchar)",
+        "insert into n(name) select table_name from information_schema.tables",
+        "insert into n(name) select column_name from information_schema.columns",
+        "insert into n(name) select index_name from information_schema.indexes",
+        "insert into n(name) select constraint_name from information_schema.table_constraints",
+        "insert into n(name) select sequence_name from information_schema.sequences",
+        "insert into n(name) select domain_name from information_schema.domains"));
+    }
+
     /** What a sender writes there is not in the checkpoint, so it has no effect */
     @Test
     public void theMarksOfAScriptAreNotForSenders() throws Exception {

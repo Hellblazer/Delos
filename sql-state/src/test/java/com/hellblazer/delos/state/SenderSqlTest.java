@@ -153,6 +153,25 @@ public class SenderSqlTest {
         goesOn();
     }
 
+    /** The name of the database, its settings and sessions, and how often it changed are of one member */
+    @ParameterizedTest
+    @ValueSource(strings = { "insert into n select table_catalog from information_schema.tables",
+                             "insert into n select t.last_modification from information_schema.tables t",
+                             "insert into n select catalog_name from information_schema.information_schema_catalog_name",
+                             "insert into n select 1 where exists (select * from information_schema.schemata)",
+                             "insert into n values ((select count(*) from information_schema.sessions))",
+                             "insert into n select setting_value from information_schema.settings",
+                             "insert into n select count(*) from information_schema.locks",
+                             "insert into n select count(*) from information_schema.collations" })
+    public void nothingThatIsOfOneMember(String sql) throws Exception {
+        found(batch("create table n(id varchar)"));
+        refused(batch(sql));
+        refused(batch("execute immediate '" + sql + "'"));
+        execute(batch("insert into n select table_name from information_schema.tables where table_name = 'T'"));
+        assertEquals(1, count("n"));
+        goesOn();
+    }
+
     /** They are the keys, and a statement that names none uses them where it likes */
     @Test
     public void rowIdsThatAreTheKeyAreAllowed() throws Exception {

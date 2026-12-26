@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -2333,7 +2334,20 @@ public final class Database implements DataHandler, CastDataProvider {
      */
     public <V> ConcurrentHashMap<String, V> newConcurrentStringMap() {
         return dbSettings.caseInsensitiveIdentifiers ? new CaseInsensitiveConcurrentMap<>()
-                : new ConcurrentHashMap<>();
+                : new ByName<>();
+    }
+
+    /**
+     * Delos: the order of a hash map depends on what it has ever held, and INFORMATION_SCHEMA and some statements go through
+     * the objects of a schema in the order of this one
+     */
+    private static final class ByName<V> extends ConcurrentHashMap<String, V> {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public Collection<V> values() {
+            return Collections.unmodifiableCollection(new TreeMap<>(this).values());
+        }
     }
 
     /**
