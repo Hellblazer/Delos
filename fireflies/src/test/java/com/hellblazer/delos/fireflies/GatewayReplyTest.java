@@ -92,6 +92,17 @@ public class GatewayReplyTest {
         assertTrue(trusts.isEmpty());
     }
 
+    @Test
+    public void aNoteOfNobodyIsRefused() {
+        var malformed = note().toBuilder();
+        malformed.getNoteBuilder().clearIdentifier();
+        var remaining = new AtomicInteger(3);
+
+        reply(gateway(diadem("one"), malformed.build()), remaining);
+        assertEquals(2, remaining.get());
+        assertTrue(trusts.isEmpty());
+    }
+
     /** The crowns are right, so the view has the right name, but the joining member would wait for one more forever */
     @Test
     public void aGatewayCannotChangeTheCardinalityForOthers() {

@@ -24,17 +24,19 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.signature;
  * @author hal.hildebrand
  */
 public class NoteWrapper {
-    private final Digest            currentView;
-    private final EstablishmentSeal establishment;
-    private final Digest            hash;
-    private final BitSet            mask;
-    private final SignedNote        note;
+    private final Digest                   currentView;
+    private final EstablishmentSeal        establishment;
+    private final Digest                   hash;
+    private final SelfAddressingIdentifier identifier;
+    private final BitSet                   mask;
+    private final SignedNote               note;
 
     public NoteWrapper(SignedNote note, DigestAlgorithm algo) {
         assert note != null;
         this.note = note;
         this.hash = algo.digest(note.getNote().toByteString()); // whoever passes it on could change the signature
         this.mask = BitSet.valueOf(note.getNote().getMask().asReadOnlyByteBuffer());
+        identifier = (SelfAddressingIdentifier) Identifier.from(note.getNote().getIdentifier());
         currentView = Digest.from(note.getNote().getCurrentView());
         var named = note.getNote().getEstablishment();
         establishment = new EstablishmentSeal(named.getSequenceNumber(), Digest.from(named.getDigest()));
@@ -57,11 +59,11 @@ public class NoteWrapper {
     }
 
     public Digest getId() {
-        return getIdentifier().getDigest();
+        return identifier.getDigest();
     }
 
     public SelfAddressingIdentifier getIdentifier() {
-        return (SelfAddressingIdentifier) Identifier.from(note.getNote().getIdentifier());
+        return identifier;
     }
 
     /** The event that established the keys which the note is signed with, as the note names it */
