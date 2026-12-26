@@ -140,8 +140,10 @@ public class AdministrationJoinTest {
         }
     }
 
-    private static boolean isSigned(SignedViewMember join, Member by) {
+    private static boolean isSigned(SignedViewMember join, Member member) {
         var vm = join.getVm();
+        // the present keys only, the member itself still takes what it signed before
+        var by = new Verifier.DefaultVerifier(((ControlledIdentifierMember) member).getIdentifier().getKeys());
         return by.verify(JohnHancock.from(join.getSignature()), vm.toByteString()) && by.verify(
         JohnHancock.from(vm.getSignature()), vm.getConsensusKey().toByteString());
     }
