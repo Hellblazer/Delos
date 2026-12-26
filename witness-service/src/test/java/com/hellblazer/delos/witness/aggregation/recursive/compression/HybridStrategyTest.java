@@ -572,6 +572,41 @@ class HybridStrategyTest {
         System.out.println("  Round-trip: Match ✓");
     }
 
+    /**
+     * The hash and the signer count of the links in a run were those of the first, and a bitmap of another length than
+     * the one before was cut or could not be written
+     */
+    @Test
+    void everyFormatKeepsEveryLinkAsItWas() throws Exception {
+        var chain = new ArrayList<EpochLink>();
+        for (int i = 0; i < 12; i++) {
+            var hash = DigestAlgorithm.DEFAULT.digest("root " + i / 2);
+            if (i < 6) {
+                chain.add(EpochLink.unchanged(i, hash, 100 + i / 3, Instant.ofEpochSecond(1_000 + i, i)));
+            } else {
+                var changed = (EpochLink.Changed) createChangedEpoch(i, hash);
+                var bitmap = java.util.Arrays.copyOf(changed.committeeContributionBitmap(), new int[] { 4, 4, 9, 2, 2, 7 }[i - 6]);
+                bitmap[0] = (byte) i;
+                chain.add(EpochLink.changed(i, hash, changed.aggregatedSignature(), bitmap, 100 + i, changed.timestamp()));
+            }
+        }
+        var original = RecursiveAggregateReceipt.builder()
+                                                .baseAggregate(createMockHierarchicalAggregate())
+                                                .epochChain(chain)
+                                                .epochs(0, chain.size() - 1)
+                                                .totalUniqueSigners(100)
+                                                .compressionCodec(com.hellblazer.delos.witness.aggregation.recursive.CompressionCodec.NONE)
+                                                .event(createMockEventCoordinates())
+                                                .build()
+                                                .toProto();
+        for (var strategy : java.util.List.of(new RunLengthStrategy(), new DeltaBitmapStrategy(), new HybridStrategy())) {
+            var config = new CompressionConfig(strategy.codec(), 100, false, 0);
+            var decoded = strategy.decode(strategy.encode(original.toByteArray(), config), config);
+            var receipt = com.hellblazer.delos.witness.proto.RecursiveAggregateReceipt.parseFrom(decoded);
+            assertEquals(original.getEpochChainList(), receipt.getEpochChainList(), strategy.codec().name());
+        }
+    }
+
     // ========================================
     // Helper Methods
     // ========================================
