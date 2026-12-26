@@ -229,6 +229,7 @@ import org.h2.command.dml.SetTypes;
 import org.h2.command.dml.TransactionCommand;
 import org.h2.command.dml.Update;
 import org.h2.command.query.ForUpdate;
+import org.h2.command.query.Optimizer;
 import org.h2.command.query.Query;
 import org.h2.command.query.QueryOrderBy;
 import org.h2.command.query.Select;
@@ -469,6 +470,11 @@ public final class Parser extends ParserBase {
         return nesting.plans();
     }
 
+    /** Delos: the work of planning the statement that was parsed, with the views and derived tables that it reads */
+    public long getPlanning() {
+        return nesting.planning();
+    }
+
     /**
      * Parse the statement and prepare it for execution.
      *
@@ -603,6 +609,7 @@ public final class Parser extends ParserBase {
                 throw e.addSQL(sql);
             }
         }
+        Work.planning(nesting.planning());
         return p;
     }
 
@@ -1858,7 +1865,7 @@ public final class Parser extends ParserBase {
 
     private TableFilter readDerivedTableWithCorrelation() {
         BitSet outerUsedParameters = openParametersScope();
-        int outerPlans = nesting.enterTable();
+        Nesting.Outer outerPlans = nesting.enterTable();
         Query query = parseQueryExpression();
         nesting.leaveTable(outerPlans);
         ArrayList<Parameter> queryParameters = closeParametersScope(outerUsedParameters);
@@ -2946,6 +2953,7 @@ public final class Parser extends ParserBase {
         currentSelect = oldSelect;
         currentPrepared = oldPrepared;
         setSQL(command, start);
+        nesting.planning(Optimizer.planning(command.getTopFilters(), tokenIndex - start));
         return command;
     }
 
@@ -7242,7 +7250,7 @@ public final class Parser extends ParserBase {
             session.setParsingCreateView(true);
             try {
                 query = parseQuery();
-                nesting.table(nesting.height(), nesting.plans()); // or the view could be made and not be read
+                nesting.table(nesting.height(), nesting.plans(), nesting.planning()); // or the view could be made and not be read
                 query.prepare();
             } finally {
                 session.setParsingCreateView(false);
@@ -8089,7 +8097,8 @@ public final class Parser extends ParserBase {
     private Table readTableOrView(String tableName, boolean resolveMaterializedView) {
         Table table = findTableOrView(tableName, resolveMaterializedView);
         if (table instanceof TableView) {
-            nesting.table(((TableView) table).getHeight(), ((TableView) table).getPlans());
+            TableView view = (TableView) table;
+            nesting.table(view.getHeight(), view.getPlans(), view.getPlanning());
         }
         return table;
     }

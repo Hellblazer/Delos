@@ -46,6 +46,7 @@ public final class TableView extends QueryExpressionTable {
     private int height;
     /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
     private int plans;
+    private long planning;
 
     public TableView(Schema schema, int id, String name, String querySQL,
             ArrayList<Parameter> params, Column[] columnTemplates, SessionLocal session,
@@ -103,6 +104,7 @@ public final class TableView extends QueryExpressionTable {
             p = parser.prepare(sql);
             height = parser.getHeight();
             plans = parser.getPlans();
+            planning = parser.getPlanning();
         } finally {
             session.setParsingCreateView(false);
         }
@@ -218,6 +220,11 @@ public final class TableView extends QueryExpressionTable {
     /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
     public int getPlans() {
         return plans;
+    }
+
+    /** Delos: the work of planning its query, with the views and derived tables that it reads */
+    public long getPlanning() {
+        return planning;
     }
 
     /**

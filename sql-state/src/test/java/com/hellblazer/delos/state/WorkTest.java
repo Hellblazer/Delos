@@ -24,10 +24,12 @@ import java.io.File;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
@@ -125,6 +127,7 @@ public class WorkTest {
         for (int i = 0; i < 2; i++) { // the other has not seen these
             execute(first, one(first, "select count(*), max(length(s)) from big"));
             execute(first, one(first, "select n, count(*) from t group by n"));
+            execute(first, one(first, "select id, s from v where id < 100 order by s"));
         }
 
         var height = ULong.valueOf(heights.get(first));
@@ -241,6 +244,47 @@ public class WorkTest {
         }
         var failure = assertThrows(ExecutionException.class, () -> execute(state, batch(tables)));
         assertTrue(failure.getCause().getMessage().contains("in a transaction"), failure.getCause().getMessage());
+    }
+
+    /** The planner tries many orders of the tables, each with all conditions */
+    @Test
+    public void whatTakesLongToPlanIsRefused() throws Exception {
+        var state = state(0, 0, TABLE);
+        for (int tables : new int[] { 30, 60, 400, 1500 }) {
+            var from = new StringJoiner(", ");
+            var where = new StringJoiner(" and ");
+            for (int i = 0; i < tables; i++) {
+                from.add("t a" + i);
+            }
+            for (int i = 1; i < tables; i++) {
+                where.add("a%d.id = a%d.id".formatted(i, i - 1));
+            }
+            var sql = "create table j%d as select a0.id from %s where %s".formatted(tables, from, where);
+            var before = System.nanoTime();
+            if (tables > 1000) {
+                assertThrows(ExecutionException.class, () -> execute(state, batch(sql)));
+            } else {
+                execute(state, batch(sql));
+            }
+            assertTrue(Duration.ofNanos(System.nanoTime() - before).toSeconds() < 10, "tables: " + tables);
+        }
+        // each of them is cheap to plan
+        var derived = "select a.id from t a, t b, t c, t d, t e, t f, t g where a.id = b.id and c.n = d.n and e.id = f.id";
+        var many = "delete from t where id in (" + String.join(") or id in (", Collections.nCopies(3000, derived)) + ")";
+        assertThrows(ExecutionException.class, () -> execute(state, batch(many)));
+    }
+
+    /** Where the stack ends is not the same for all members */
+    @Test
+    public void aLongCascadeIsRefused() throws Exception {
+        var state = state(0, 0, "create table chain(id int primary key, p int references chain(id) on delete cascade)",
+                          "insert into chain values(0, null)",
+                          "insert into chain select x, x - 1 from system_range(1, 5000)",
+                          "insert into chain select 10000 + x, nullif(x - 1, -1) + 10000 from system_range(0, 100)");
+        var failure = assertThrows(ExecutionException.class,
+                                   () -> execute(state, batch("delete from chain where id = 0")));
+        assertTrue(failure.getCause().getMessage().contains("levels"), failure.getCause().getMessage());
+        execute(state, batch("delete from chain where id = 10000"));
     }
 
     /** A regular expression can take for ever, or all of the stack, and none of it can be counted */

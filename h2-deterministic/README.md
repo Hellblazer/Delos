@@ -41,7 +41,8 @@ asked for come in another order once a result goes to disk. A database in memory
 group have theirs in memory, or all have it in a file. `MAX_MEMORY_ROWS` and `h2.maxMemoryRows` change the limit: use the
 same for all members.
 `Parser` and `TableView` are copies that count, with `com.hellblazer.delos.h2.Nesting`, how deep a statement and the views
-it reads are nested, and how often their queries are planned.
+it reads are nested, how often their queries are planned, and how much work that is. `Optimizer` ends its search after a
+fixed amount of work and takes the best plan it has found.
 `com.hellblazer.delos.h2.Work` counts what a transaction does and collects. The copies that count are `TableFilter`,
 `IndexCursor`, `MetaIndex`, `MVTable`, `ValueDataType`, `Analyze`, `CommandContainer` and `Tokenizer`, `LocalResult` and
 `SelectGroups`, the aggregates and window functions, the functions that make or search text, and the values that hold

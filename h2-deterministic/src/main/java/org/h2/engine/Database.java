@@ -772,7 +772,7 @@ public final class Database implements DataHandler, CastDataProvider {
         if (before != null) {
             return before;
         }
-        long cost = 1 + (view.getQuerySQL().length() >> 6);
+        long cost = 1 + (view.getQuerySQL().length() >> 6) + Work.stepsOfPlanning(view.getPlanning());
         known.put(view, cost); // one can read itself
         if (!view.isInvalid()) {
             for (Table table : view.getTables()) {

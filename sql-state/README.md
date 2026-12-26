@@ -197,6 +197,10 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - a statement of more than 1000 levels with its chains (`a + b + c` is 2, `UNION` counts for 3) and the views it reads
 - views and derived tables that are planned more than 2000 times. One in the query of another is planned twice each time
   that the other is, so 10 levels of one table in each pass
+- joins and conditions that take too much work to plan, which grows with the tables, their indexes and the conditions. A
+  join of a few hundred tables is possible, thousands are not
+- statements that execute each other to more than 200 levels: the actions of foreign keys (`ON DELETE CASCADE` along a
+  chain of rows), triggers and functions
 - a transaction of more than 10 million steps. A step is about the work of looking at a row; a longer value, a sort, an
   index, a table in the schema that is changed and the like count for more. That takes a member one to eight seconds
 - a transaction that collects more than 128 MB: rows of results and groups, written values, and text and bytes that

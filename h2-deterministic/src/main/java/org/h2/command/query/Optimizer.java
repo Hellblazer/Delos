@@ -5,20 +5,24 @@
  */
 package org.h2.command.query;
 
+import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.List;
 import java.util.Random;
 import org.h2.engine.SessionLocal;
 import org.h2.expression.Expression;
+import org.h2.index.Index;
 import org.h2.table.Plan;
 import org.h2.table.PlanItem;
 import org.h2.table.TableFilter;
+import org.h2.util.HasSQL;
 import org.h2.util.Permutations;
 
 /**
  * The optimizer is responsible to find the best execution plan
  * for a given query.
  */
-class Optimizer {
+public class Optimizer {
 
     private static final int MAX_BRUTE_FORCE_FILTERS = 7;
     private static final int MAX_BRUTE_FORCE = 2000;
@@ -29,6 +33,15 @@ class Optimizer {
      * from the plan.
      */
     private static final int PLANS_PER_COST = 40;
+
+    /**
+     * Delos: the search for a plan ends when it has looked this often at a table or a condition. The best that was found is
+     * taken.
+     */
+    private static final long MAX_WORK = 1 << 20;
+
+    private long work;
+    private long conditions;
 
     private BitSet switched;
 
@@ -62,6 +75,45 @@ class Optimizer {
     }
 
     /**
+     * Delos: the work of finding a plan for the tables, at most
+     *
+     * @param conditions the size of all conditions
+     */
+    public static long planning(List<TableFilter> filters, long conditions) {
+        long one = 0;
+        for (TableFilter filter : filters) {
+            one += workOf(filter, conditions);
+        }
+        int count = filters.size();
+        if (count == 1) {
+            return one;
+        }
+        long plans = 1;
+        for (int i = 2; i <= Math.min(count, MAX_BRUTE_FORCE_FILTERS + 1); i++) {
+            plans *= i;
+        }
+        return one + Math.min(one + MAX_WORK, plans * one);
+    }
+
+    /** What is joined to a table is looked at once for each table that it is joined to */
+    private static long workOf(TableFilter filter, long conditions) {
+        long[] sum = new long[2];
+        filter.visit(f -> {
+            sum[0]++;
+            ArrayList<Index> indexes = f.getTable().getIndexes();
+            sum[1] += 1 + conditions + (f.getTable().getColumns().length >> 4) + (indexes == null ? 1 : indexes.size());
+        });
+        return sum[0] * sum[1];
+    }
+
+    private double costOf(Plan plan, TableFilter[] list, int count) {
+        for (int i = 0; i < count; i++) {
+            work += workOf(list[i], conditions);
+        }
+        return plan.calculateCost(session, allColumnsSet);
+    }
+
+    /**
      * How many filter to calculate using brute force. The remaining filters are
      * selected using a greedy algorithm which has a runtime of (1 + 2 + ... +
      * n) = (n * (n-1) / 2) for n filters. The brute force algorithm has a
@@ -82,6 +134,7 @@ class Optimizer {
     }
 
     private void calculateBestPlan() {
+        conditions = condition == null ? 0 : condition.getSQL(HasSQL.DEFAULT_SQL_FLAGS).length() >> 2;
         cost = -1;
         if (filters.length == 1) {
             testPlan(filters);
@@ -102,7 +155,7 @@ class Optimizer {
     }
 
     private boolean canStop(int x) {
-        return (x & 127) == 0
+        return bestPlan != null && work > MAX_WORK || (x & 127) == 0
                 // don't calculate for simple queries (no rows or so)
                 && cost >= 0
                 && x > cost * PLANS_PER_COST;
@@ -132,15 +185,16 @@ class Optimizer {
             for (int i = bruteForce; i < filters.length; i++) {
                 double costPart = -1.0;
                 int bestPart = -1;
+                boolean enough = work > MAX_WORK;
                 for (int j = 0; j < filters.length; j++) {
                     if (!filters[j].isUsed()) {
-                        if (i == filters.length - 1) {
+                        if (enough || i == filters.length - 1) {
                             bestPart = j;
                             break;
                         }
                         list[i] = filters[j];
                         Plan part = new Plan(list, i+1, condition);
-                        double costNow = part.calculateCost(session, allColumnsSet);
+                        double costNow = costOf(part, list, i + 1);
                         if (costPart < 0 || costNow < costPart) {
                             costPart = costNow;
                             bestPart = j;
@@ -183,7 +237,7 @@ class Optimizer {
 
     private boolean testPlan(TableFilter[] list) {
         Plan p = new Plan(list, list.length, condition);
-        double costNow = p.calculateCost(session, allColumnsSet);
+        double costNow = costOf(p, list, list.length);
         if (cost < 0 || costNow < cost) {
             cost = costNow;
             bestPlan = p;

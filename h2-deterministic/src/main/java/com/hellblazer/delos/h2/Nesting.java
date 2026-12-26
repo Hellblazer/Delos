@@ -33,12 +33,23 @@ public final class Nesting {
      */
     public static final int MAX_PLANS = 2000;
 
+    /**
+     * The work of planning a statement with all that it reads. A plan looks at each table, with its indexes and the
+     * conditions, so the work grows with the product of these, and with the count of plans that are tried
+     */
+    public static final long MAX_PLANNING = 1L << 31;
+
     /** The levels that a query counts for: it takes the parser and the execution more calls than an operator */
     private static final int QUERY = 3;
 
     private int depth;
     private int height;
     private int plans;
+    private long planning;
+
+    /** What was counted for the query around a derived table */
+    public record Outer(int plans, long planning) {
+    }
 
     /** What is read next is one level below. Give the result to {@link #leave(int)} after it */
     public int enter() {
@@ -70,27 +81,46 @@ public final class Nesting {
         check();
     }
 
-    /** What is read next is the query of a derived table. Give the result to {@link #leaveTable(int)} after it */
-    public int enterTable() {
-        var outer = plans;
+    /** What is read next is the query of a derived table. Give the result to {@link #leaveTable(Outer)} after it */
+    public Outer enterTable() {
+        var outer = new Outer(plans, planning);
         plans = 0;
+        planning = 0;
         return outer;
     }
 
-    public void leaveTable(int outer) {
+    public void leaveTable(Outer outer) {
         var inner = plans;
-        plans = outer;
-        table(height, inner);
+        var innerPlanning = planning;
+        plans = outer.plans;
+        planning = outer.planning;
+        table(height, inner, innerPlanning);
     }
 
-    /** What was read is a view, or will be one, with a query of this height, and as many plans for each time it is read */
-    public void table(int height, int plans) {
+    /**
+     * What was read is a view, or will be one, with a query of this height, and as many plans and as much work of planning
+     * for each time it is read
+     */
+    public void table(int height, int plans, long planning) {
         this.height = Math.max(this.height, height + QUERY);
         this.plans = (int) Math.min(Integer.MAX_VALUE, this.plans + 2L * plans + 1);
         check();
         if (this.plans > MAX_PLANS) {
             refuse("views and derived tables that are planned more than " + MAX_PLANS + " times");
         }
+        planning(2 * planning);
+    }
+
+    /** A query was read whose planning takes this much work */
+    public void planning(long work) {
+        planning = Math.min(Long.MAX_VALUE >> 2, planning + work);
+        if (planning > MAX_PLANNING) {
+            refuse("joins and conditions that take too much work to plan");
+        }
+    }
+
+    public long planning() {
+        return planning;
     }
 
     public int height() {
@@ -105,6 +135,7 @@ public final class Nesting {
         depth = 0;
         height = 0;
         plans = 0;
+        planning = 0;
     }
 
     private int enter(int levels) {

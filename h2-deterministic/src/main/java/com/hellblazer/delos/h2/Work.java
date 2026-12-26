@@ -44,6 +44,9 @@ public final class Work {
     /** The digits of a number, and the zeros between them and its point. A few characters can stand for a billion zeros */
     private static final int MAX_DIGITS = 20_000;
 
+    /** How far statements can execute each other */
+    private static final int MAX_DEPTH = 200;
+
     /** The memory of what stands for a large object */
     private static final int LOB = 140;
 
@@ -57,6 +60,7 @@ public final class Work {
     private       long bytes;
     private       long text;
     private       long weight = 1;
+    private int depth;
     private       int  paused;
 
     /**
@@ -239,6 +243,15 @@ public final class Work {
         }
     }
 
+    /** A statement, or a view that it reads, was parsed, and will take this much work to plan, see {@link Nesting} */
+    public static void planning(long work) {
+        steps(stepsOfPlanning(work));
+    }
+
+    public static long stepsOfPlanning(long work) {
+        return work >> 8;
+    }
+
     /** All text that was parsed. The difference between two calls is that of a statement with the views it reads */
     public static long parsed() {
         var work = counting();
@@ -256,6 +269,7 @@ public final class Work {
         if (work == null) {
             return 1;
         }
+        enter();
         var outer = work.weight;
         work.weight = 1 + (text + memory(parameters) >> 10);
         return outer;
@@ -265,6 +279,29 @@ public final class Work {
         var work = counting();
         if (work != null) {
             work.weight = outer;
+            leave();
+        }
+    }
+
+    /**
+     * A statement is executed, perhaps by another: the action of a foreign key, a trigger, a function. How far that can go
+     * before the stack ends is not the same for all members. Call {@link #leave()} after it, unless this fails
+     */
+    public static void enter() {
+        var work = counting();
+        if (work != null) {
+            if (work.depth >= MAX_DEPTH) {
+                throw refused("Statements and actions of foreign keys that execute each other to more than " + MAX_DEPTH
+                              + " levels");
+            }
+            work.depth++;
+        }
+    }
+
+    public static void leave() {
+        var work = counting();
+        if (work != null) {
+            work.depth--;
         }
     }
 
