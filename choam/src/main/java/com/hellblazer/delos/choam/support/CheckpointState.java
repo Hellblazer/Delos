@@ -110,8 +110,10 @@ public class CheckpointState {
     private byte[] segment(int index) {
         try {
             return state.get(index);
-        } catch (MVStoreException e) {
-            return null; // a page of a map that was removed
+        } catch (MVStoreException e) { // a page of a map that was removed, if the store is sound
+            LoggerFactory.getLogger(CheckpointState.class)
+                         .info("Cannot read segment: {} of: {}", index, checkpoint.getCount(), e);
+            return null;
         }
     }
 
