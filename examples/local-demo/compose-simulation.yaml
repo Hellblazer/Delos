@@ -79,7 +79,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 768M
+          memory: 1280M  # 512 MB of heap, and what the JVM and the consensus hold outside of it
         reservations:
           memory: 256M
 
@@ -129,7 +129,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 768M
+          memory: 1280M  # 512 MB of heap, and what the JVM and the consensus hold outside of it
 
   kernel2:
     image: delos-node:latest
@@ -176,7 +176,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 768M
+          memory: 1280M  # 512 MB of heap, and what the JVM and the consensus hold outside of it
 
   kernel3:
     image: delos-node:latest
@@ -223,7 +223,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 768M
+          memory: 1280M  # 512 MB of heap, and what the JVM and the consensus hold outside of it
 
   # Scalable member nodes - join after kernel is ready
   # Use: docker compose -f compose-simulation.yaml up -d --scale node=96 for 100-node cluster
@@ -272,7 +272,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 768M
+          memory: 1280M  # 512 MB of heap, and what the JVM and the consensus hold outside of it
       replicas: 1  # Use --scale node=96 for 100-node cluster
 
   # === Monitoring Stack ===

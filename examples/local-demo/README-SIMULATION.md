@@ -60,16 +60,26 @@ Runs automatically on every commit to `examples/local-demo/`:
 gh workflow run simulation-short.yml
 ```
 
-#### 24-Hour Soak Test
-Manual trigger for extended testing:
+#### 5-Hour Soak Test
+Manual trigger. GitHub ends a job on its own runners after 6 hours, so this is the longest run there:
 
 ```bash
-gh workflow run simulation-24h.yml \
-  --field node_count=50
+gh workflow run simulation-5h.yml
 ```
 
+#### Longer Runs on a Machine of Your Own
+Builds, starts the cluster, runs and stops the cluster, for example 24 hours with 50 nodes. The exit code is that of the
+simulation:
+
+```bash
+nohup examples/local-demo/simulate.sh 24 50 > simulation.log 2>&1 &
+```
+
+A node takes up to 1280 MB of memory. The folder must be one that Docker may share with containers (on a Mac, one below the
+home folder), and Docker needs free disk: nodes on a full disk stop with errors that do not name it.
+
 #### Full 168-Hour Simulation
-**Requires self-hosted runner** (see setup below):
+By hand with `simulate.sh 168 100`, or as a workflow, which **requires a self-hosted runner** (see setup below):
 
 ```bash
 gh workflow run simulation-168h.yml \
@@ -336,7 +346,7 @@ The 168-hour simulation requires a self-hosted runner due to GitHub-hosted runne
 
 **Solutions:**
 1. **168h simulation:** Must use self-hosted runner (see setup above)
-2. **24h simulation:** Increase `timeout-minutes` in workflow file
+2. **5h simulation:** Cannot be longer on a GitHub runner. Use `simulate.sh` for longer runs
 3. **1h simulation:** Check cluster startup time; may need more time for scaling
 
 ### Missing Artifacts
@@ -407,13 +417,13 @@ orchestrator.awaitCompletion();
 | Workflow | Reports | Metrics | Heap Dumps | Logs |
 |----------|---------|---------|------------|------|
 | 1h (short) | 30 days | 30 days | N/A | 7 days |
-| 24h (soak) | 90 days | 90 days | 30 days | 30 days |
+| 5h (soak) | 90 days | 90 days | 30 days | 30 days |
 | 168h (full) | 365 days | 365 days | 90 days | 90 days |
 
 ### Workflow Triggers
 
 - **Short (1h):** Automatic on push to `examples/local-demo/`
-- **Soak (24h):** Manual trigger via `workflow_dispatch`
+- **Soak (5h):** Manual trigger via `workflow_dispatch`
 - **Full (168h):** Manual trigger via `workflow_dispatch` (requires self-hosted runner)
 
 ### Notifications
@@ -474,7 +484,7 @@ docker run --rm -p 8080:8080 delos-node:latest
 
 **Q: Can I run 168h simulation on GitHub-hosted runners?**
 
-A: No. GitHub-hosted runners have a 6-hour timeout limit. You must use a self-hosted runner.
+A: No. GitHub-hosted runners have a 6-hour timeout limit. Run `simulate.sh` on a machine of your own, or use a self-hosted runner.
 
 **Q: How much disk space does a 168h run use?**
 
