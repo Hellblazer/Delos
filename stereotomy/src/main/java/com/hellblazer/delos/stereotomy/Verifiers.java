@@ -81,9 +81,26 @@ public interface Verifiers {
         return new FixedVerifiers(FixedVerifiers.fromKeyState_(states));
     }
 
+    /**
+     * @param named - the event that a statement of the identifier names as the one of its keys
+     * @return where that event stands in the log of the identifier. Those that keep no log take every one for current
+     */
+    default Standing standing(Identifier identifier, Establishment named) {
+        return Standing.CURRENT;
+    }
+
     Optional<Verifier> verifierFor(EventCoordinates coordinates);
 
     Optional<Verifier> verifierFor(Identifier identifier);
+
+    enum Standing {
+        /** The keys are the current ones */
+        CURRENT,
+        /** A later establishment event is known here, or another one in this place. Such a statement does not count */
+        REPLACED,
+        /** Later than the last establishment event that is known here */
+        LATER
+    }
 
     class DelegatedVerifiers implements Verifiers {
         private volatile Verifiers delegate;
@@ -94,6 +111,11 @@ public interface Verifiers {
 
         public void setDelegate(Verifiers delegate) {
             this.delegate = delegate;
+        }
+
+        @Override
+        public Standing standing(Identifier identifier, Establishment named) {
+            return delegate().standing(identifier, named);
         }
 
         @Override

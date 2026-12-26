@@ -1,0 +1,192 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.stereotomy;
+
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.stereotomy.Verifiers.Standing;
+import com.hellblazer.delos.stereotomy.event.Seal;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.security.SecureRandom;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * @author hal.hildebrand
+ */
+public class KnownKeysTest {
+    private static final int    ALL       = 100;
+    private static final int    OWNER     = 1;
+    private static final String STATEMENT = "This is mine";
+
+    private MemKERL    copy;
+    private KnownKeys  known;
+    private Controller owner;
+
+    @BeforeEach
+    public void before() throws Exception {
+        copy = new MemKERL(DigestAlgorithm.DEFAULT);
+        known = new KnownKeys(copy);
+        owner = new Controller(OWNER);
+    }
+
+    @Test
+    public void aReplacedKeyDoesNotCount() {
+        assertTrue(known.verifierFor(owner.identifier()).isEmpty());
+        assertTrue(learn(owner));
+        var kept = known.verifierFor(owner.identifier()).orElseThrow();
+        var old = owner.sign();
+        assertTrue(kept.verify(old, STATEMENT));
+
+        owner.id.rotate();
+        assertFalse(kept.verify(owner.sign(), STATEMENT), "the rotation is not known yet");
+        assertTrue(learn(owner));
+        assertTrue(kept.verify(owner.sign(), STATEMENT));
+        assertFalse(kept.verify(old, STATEMENT));
+        assertEquals(copy.getKeyState(owner.identifier()).getKeys(), kept.getKeys());
+    }
+
+    @Test
+    public void whereAnEstablishmentEventStands() throws Exception {
+        var first = owner.establishment();
+        assertEquals(Standing.LATER, known.standing(owner.identifier(), first));
+        learn(owner);
+        assertEquals(Standing.CURRENT, known.standing(owner.identifier(), first));
+        owner.interact();
+        assertFalse(learn(owner));
+        assertEquals(Standing.CURRENT, known.standing(owner.identifier(), first));
+
+        owner.id.rotate();
+        var second = owner.establishment();
+        assertEquals(Standing.LATER, known.standing(owner.identifier(), second));
+        learn(owner);
+        assertEquals(Standing.CURRENT, known.standing(owner.identifier(), second));
+        assertEquals(Standing.REPLACED, known.standing(owner.identifier(), first));
+
+        assertEquals(Standing.LATER, known.standing(owner.identifier(), new Establishment(7, second.digest())));
+        assertEquals(Standing.REPLACED, known.standing(owner.identifier(), new Establishment(1, second.digest())));
+    }
+
+    /** The other one has the next key too and commits to another one after it */
+    @Test
+    public void theFirstRotationIsKept() throws Exception {
+        var thief = new Controller(OWNER);
+        owner.id.rotate();
+        thief.rotateToOtherKeys();
+        assertNotEquals(owner.establishment(), thief.establishment());
+        learn(owner);
+        assertFalse(learn(thief));
+        assertEquals(Optional.of(owner.establishment()), known.establishment(owner.identifier()));
+        assertEquals(Standing.REPLACED, known.standing(owner.identifier(), thief.establishment()));
+    }
+
+    /** A thief has stored interactions here. That of the owner is refused, but the rotation comes before all of them */
+    @Test
+    public void aRotationIsTakenAfterAnEventThatIsRefused() throws Exception {
+        var thief = new Controller(OWNER);
+        thief.interact();
+        thief.interact();
+        learn(thief);
+        var interacting = new Controller(OWNER);
+        interacting.interact();
+        owner.id.rotate();
+        var log = KERL_.newBuilder()
+                       .addEvents(interacting.log().getEvents(1))
+                       .addEvents(owner.log().getEvents(1))
+                       .build();
+        assertTrue(known.learn(owner.identifier(), log));
+        assertEquals(Optional.of(owner.establishment()), known.establishment(owner.identifier()));
+    }
+
+    @Test
+    public void theEventsOfAnotherAreNotTaken() throws Exception {
+        assertFalse(known.learn(new Controller(OWNER + 1).identifier(), owner.log()));
+        assertTrue(known.establishment(owner.identifier()).isEmpty());
+        assertFalse(known.learn(owner.identifier(), KERL_.getDefaultInstance()));
+    }
+
+    @Test
+    public void theEventsThatTheKeysNeed() {
+        assertEquals(0, known.eventsAfter(owner.identifier(), null, ALL).getEventsCount());
+        learn(owner);
+        var first = owner.establishment().digest();
+        assertEquals(0, known.eventsAfter(owner.identifier(), first, ALL).getEventsCount());
+        owner.interact();
+        owner.id.rotate();
+        owner.id.rotate();
+        owner.interact(); // tells nothing of the keys
+        learn(owner);
+
+        var after = known.eventsAfter(owner.identifier(), first, ALL).getEventsList();
+        assertEquals(owner.log().getEventsList().subList(1, 4).stream().map(e -> e.getEventCase()).toList(),
+                     after.stream().map(e -> e.getEventCase()).toList());
+        assertEquals(after.subList(0, 2), known.eventsAfter(owner.identifier(), first, 2).getEventsList());
+        assertEquals(4, known.eventsAfter(owner.identifier(), null, ALL).getEventsCount());
+        assertEquals(4, known.eventsAfter(owner.identifier(), Digest.NONE, ALL).getEventsCount());
+
+        var other = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT));
+        assertTrue(other.learn(owner.identifier(), known.eventsAfter(owner.identifier(), null, ALL)));
+        assertEquals(Optional.of(owner.establishment()), other.establishment(owner.identifier()));
+    }
+
+    private boolean learn(Controller controller) {
+        return known.learn(controller.identifier(), controller.log());
+    }
+
+    /** Those with one seed have the same identifier and the same next key */
+    private static class Controller {
+        private final SecureRandom                                   entropy;
+        private final ControlledIdentifier<SelfAddressingIdentifier> id;
+        private final MemKERL                                        kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        private       int                                            interactions;
+
+        private Controller(int seed) throws Exception {
+            entropy = SecureRandom.getInstance("SHA1PRNG");
+            entropy.setSeed(new byte[] { 6, 6, (byte) seed });
+            id = new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier();
+        }
+
+        private Establishment establishment() {
+            return new KnownKeys(kerl).establishment(identifier()).orElseThrow();
+        }
+
+        private SelfAddressingIdentifier identifier() {
+            return id.getIdentifier();
+        }
+
+        private void interact() {
+            var seal = Seal.DigestSeal.construct(DigestAlgorithm.DEFAULT.digest(toString() + interactions++));
+            id.seal(InteractionSpecification.newBuilder().addAllSeals(List.of(seal)));
+        }
+
+        private KERL_ log() {
+            var log = KERL_.newBuilder();
+            kerl.kerl(identifier()).stream().map(KERL.EventWithAttachments::toKeyEvente).forEach(log::addEvents);
+            return log.build();
+        }
+
+        private void rotateToOtherKeys() {
+            entropy.setSeed(new byte[] { 1 });
+            id.rotate();
+        }
+
+        private JohnHancock sign() {
+            return id.getSigner().sign(STATEMENT);
+        }
+    }
+}
