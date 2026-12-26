@@ -8,9 +8,12 @@ package com.hellblazer.delos.stereotomy;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
+import com.hellblazer.delos.cryptography.ssl.ReplacedException;
 import com.hellblazer.delos.cryptography.ssl.UnprovenException;
 import com.hellblazer.delos.stereotomy.Stereotomy.Decoded;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import org.slf4j.Logger;
@@ -18,6 +21,7 @@ import org.slf4j.LoggerFactory;
 
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.List;
 
 import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifier.qb64;
 
@@ -57,7 +61,25 @@ public class StereotomyValidator implements CertificateValidator {
         if (verifier.isEmpty()) {
             throw new CertificateException(String.format("No verifier for identifier: %s", decoded.get().identifier()));
         }
-        throw new CertificateException(String.format("Cannot verify cert public key signature for %s", basicId));
+        var message = String.format("Cannot verify cert public key signature for %s", basicId);
+        if (isReplaced(decoder, shown, qb64Id)) {
+            throw new ReplacedException(message);
+        }
+        throw new CertificateException(message);
+    }
+
+    /** The last event shown signed the certificate, and a later one is known */
+    private boolean isReplaced(Decoded decoded, List<EstablishmentEvent> shown, String signed) {
+        if (shown.isEmpty()) {
+            return false;
+        }
+        var last = shown.getLast();
+        return last.getIdentifier().equals(decoded.identifier())
+        && verifiers.establishment(decoded.identifier())
+                    .filter(known -> Long.compareUnsigned(known.sequenceNumber(),
+                                                          last.getSequenceNumber().longValue()) > 0)
+                    .isPresent()
+        && new Verifier.DefaultVerifier(last.getKeys()).verify(decoded.signature(), signed);
     }
 
     /**

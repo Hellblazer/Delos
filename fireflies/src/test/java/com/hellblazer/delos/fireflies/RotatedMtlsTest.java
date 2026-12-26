@@ -142,9 +142,11 @@ public class RotatedMtlsTest {
             assertNotEquals(before.getX509Certificate(), after.getX509Certificate());
             assertEquals(after.getX509Certificate(), shownBy(endpoints.get(i), after));
 
-            // whoever has the old key is not let in any more
+            // whoever has the old key reaches nothing any more
             shownBy(other, after);
-            assertThrows(IOException.class, () -> shownBy(other, before));
+            var late = connected(other, before);
+            assertEquals(Status.Code.UNAUTHENTICATED, call(late));
+            late.shutdownNow();
             assertEquals(Status.Code.UNAUTHENTICATED, call(open));
             open.shutdownNow();
         }

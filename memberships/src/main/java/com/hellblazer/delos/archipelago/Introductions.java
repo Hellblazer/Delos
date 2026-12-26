@@ -29,18 +29,21 @@ import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.Inet6Address;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.nio.ByteBuffer;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
 /**
@@ -73,6 +76,7 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
     private final CertificateValidator       validator;
     private final Verifiers                  verifiers;
     private       int                        all; // guarded by underWay
+    private volatile boolean                 closed;
     private volatile Own                     own;
 
     Introductions(ControlledIdentifierMember member, Verifiers verifiers, CertificateValidator validator) {
@@ -85,6 +89,11 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
         return IntroductionGrpc.SERVICE_NAME.equals(method.getServiceName());
     }
 
+    /** Those that are under way end at their next question */
+    void close() {
+        closed = true;
+    }
+
     @Override
     public void events(EventsAfter request, StreamObserver<KERL_> responseObserver) {
         responseObserver.onNext(ownAfter(request));
@@ -95,16 +104,15 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
     @Override
     public StreamObserver<KERL_> introduce(StreamObserver<EventsAfter> asks) {
         var certificate = CALLER.get();
-        var address = ADDRESS.get() instanceof InetSocketAddress inet ? inet.getAddress() : "local";
-        var answers = new ArrayBlockingQueue<KERL_>(1);
+        var address = network(ADDRESS.get());
+        var answers = new Answers(asks);
         if (certificate == null || !enter(address)) {
             asks.onError((certificate == null ? Status.UNAUTHENTICATED : Status.RESOURCE_EXHAUSTED).asRuntimeException());
-            return new Answers(answers, null);
+            return answers;
         }
-        var context = Context.current();
-        var thread = Thread.ofVirtual().unstarted(context.wrap(() -> {
+        Thread.startVirtualThread(() -> {
             try {
-                var verdict = meet(certificate, asking(asks, answers));
+                var verdict = meet(certificate, answers::to);
                 if (verdict == FirstSight.Verdict.TAKE) {
                     validator.validateClient(new X509Certificate[] { certificate });
                     asks.onCompleted();
@@ -120,14 +128,22 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
             } finally {
                 leave(address);
             }
-        }));
-        thread.start();
-        return new Answers(answers, thread);
+        });
+        return answers;
+    }
+
+    /** Whoever has one address of IPv6 has all of its network */
+    static Object network(SocketAddress address) {
+        if (!(address instanceof InetSocketAddress inet)) {
+            return "local";
+        }
+        return inet.getAddress() instanceof Inet6Address six ? ByteBuffer.wrap(six.getAddress()).getLong()
+                                                             : inet.getAddress();
     }
 
     /** Introduces this member on the connection when the server has refused a call because it is not proven there */
     ClientInterceptor introducing() {
-        var last = new AtomicLong(System.nanoTime() - PAUSE);
+        var pause = new Pause();
         return new ClientInterceptor() {
             @Override
             public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(MethodDescriptor<ReqT, RespT> method,
@@ -143,10 +159,8 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
                             @Override
                             public void onClose(Status status, Metadata trailers) {
                                 if (status.getCode() == Status.Code.UNAUTHENTICATED && trailers.containsKey(UNPROVEN)) {
-                                    var before = last.get();
-                                    var now = System.nanoTime();
-                                    if (now - before >= PAUSE && last.compareAndSet(before, now)) {
-                                        introduceTo(next);
+                                    if (pause.start()) {
+                                        introduceTo(next, pause::end);
                                     }
                                 }
                                 super.onClose(status, trailers);
@@ -163,29 +177,40 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
      * good once the log is here.
      *
      * @param connect - a connection that takes the certificate of the server as it is
-     * @return false if that was tried for this server before, and did not help
+     * @return false if that was tried for this server before, and did not help. Or if the others that are asked about it
+     * have not answered for long
      */
     boolean fetch(Digest server, X509Certificate certificate, Function<CertificateValidator, MtlsClient> connect) {
         var attempt = servers.computeIfAbsent(server, _ -> new Attempt());
         if (attempt.start()) {
             Thread.startVirtualThread(() -> {
-                var proven = false;
+                var verdict = FirstSight.Verdict.REFUSE;
                 try {
-                    proven = fetch(certificate, connect);
+                    verdict = get(certificate, connect);
                 } catch (RuntimeException e) {
                     log.debug("Cannot get the log of: {} on: {}", server, member.getId(), e);
                 } finally {
-                    if (proven) {
+                    if (verdict == FirstSight.Verdict.TAKE) {
                         servers.remove(server, attempt);
                     }
-                    attempt.end(!proven);
+                    attempt.end(verdict == FirstSight.Verdict.REFUSE);
                 }
             });
         }
-        return !attempt.failed;
+        return attempt.isExcused();
     }
 
-    private boolean fetch(X509Certificate certificate, Function<CertificateValidator, MtlsClient> connect) {
+    /** The server may show another certificate soon. It is not waited for without an end */
+    boolean isExcused(Digest server) {
+        return servers.computeIfAbsent(server, _ -> new Attempt()).isExcused();
+    }
+
+    /** What was tried before says nothing about the next time */
+    void proven(Digest server) {
+        servers.remove(server);
+    }
+
+    private FirstSight.Verdict get(X509Certificate certificate, Function<CertificateValidator, MtlsClient> connect) {
         var client = connect.apply(new CertificateValidator() {
             @Override
             public void validateClient(X509Certificate[] chain) throws CertificateException {
@@ -201,44 +226,59 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
         });
         var end = Deadline.after(ALL.toNanos(), TimeUnit.NANOSECONDS);
         try {
-            var verdict = meet(certificate, after -> IntroductionGrpc.newBlockingStub(client.getChannel())
-                                                                     .withDeadline(end)
-                                                                     .events(asked(after)));
-            if (verdict != FirstSight.Verdict.TAKE) {
-                return false;
+            var verdict = meet(certificate, after -> {
+                open();
+                return IntroductionGrpc.newBlockingStub(client.getChannel()).withDeadline(end).events(asked(after));
+            });
+            if (verdict == FirstSight.Verdict.TAKE) {
+                validator.validateServer(new X509Certificate[] { certificate });
             }
-            validator.validateServer(new X509Certificate[] { certificate });
-            return true;
+            return verdict;
         } catch (CertificateException e) {
-            return false;
+            return FirstSight.Verdict.REFUSE;
         } finally {
             client.stop();
         }
     }
 
-    private void introduceTo(Channel channel) {
+    private void introduceTo(Channel channel, Runnable ended) {
         IntroductionGrpc.newStub(channel)
                         .withDeadlineAfter(ALL.toNanos(), TimeUnit.NANOSECONDS)
                         .introduce(new ClientResponseObserver<KERL_, EventsAfter>() {
                             private ClientCallStreamObserver<KERL_> answers;
+                            private boolean                         answered;
 
                             @Override
                             public void beforeStart(ClientCallStreamObserver<KERL_> requestStream) {
                                 answers = requestStream;
+                                answers.disableAutoRequestWithInitial(1);
+                                answers.setOnReadyHandler(this::next);
+                            }
+
+                            /** One that asks and does not read the answers is not listened to */
+                            private void next() {
+                                if (answered && answers.isReady()) {
+                                    answered = false;
+                                    answers.request(1);
+                                }
                             }
 
                             @Override
                             public void onNext(EventsAfter asked) {
                                 answers.onNext(ownAfter(asked));
+                                answered = true;
+                                next();
                             }
 
                             @Override
                             public void onError(Throwable t) {
+                                ended.run();
                                 log.info("Not introduced: {} : {}", member.getId(), t.toString());
                             }
 
                             @Override
                             public void onCompleted() {
+                                ended.run();
                                 answers.onCompleted();
                                 log.info("Introduced: {}", member.getId());
                             }
@@ -261,22 +301,6 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
         return Stereotomy.decode(certificate).map(Stereotomy.Decoded::identifier).orElseThrow();
     }
 
-    private static Function<Digest, KERL_> asking(StreamObserver<EventsAfter> asks, ArrayBlockingQueue<KERL_> answers) {
-        var end = System.nanoTime() + ALL.toNanos();
-        return after -> {
-            asks.onNext(asked(after));
-            try {
-                var answer = answers.poll(Math.min(ANSWER.toNanos(), end - System.nanoTime()), TimeUnit.NANOSECONDS);
-                if (answer == null) {
-                    throw Status.DEADLINE_EXCEEDED.asRuntimeException();
-                }
-                return answer;
-            } catch (InterruptedException e) {
-                throw Status.CANCELLED.asRuntimeException();
-            }
-        };
-    }
-
     private static EventsAfter asked(Digest after) {
         return after == null ? EventsAfter.getDefaultInstance()
                              : EventsAfter.newBuilder().setAfter(after.toDigeste()).build();
@@ -290,7 +314,13 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
         }
     }
 
-    private boolean enter(Object address) {
+    private void open() {
+        if (closed) {
+            throw Status.UNAVAILABLE.withDescription("Closed").asRuntimeException();
+        }
+    }
+
+    boolean enter(Object address) {
         synchronized (underWay) {
             if (all >= MAX_AT_ONCE || underWay.getOrDefault(address, 0) >= MAX_FROM_ONE_ADDRESS) {
                 return false;
@@ -301,7 +331,7 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
         }
     }
 
-    private void leave(Object address) {
+    void leave(Object address) {
         synchronized (underWay) {
             all--;
             underWay.computeIfPresent(address, (_, n) -> n == 1 ? null : n - 1);
@@ -336,9 +366,11 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
     private record Own(EventCoordinates keys, KERL_ events, List<Digest> digests) {
     }
 
+    /** Of the member to one server */
     private static class Attempt {
-        private volatile boolean failed;
-        private          boolean underWay;
+        private final long    since = System.nanoTime();
+        private       boolean failed;
+        private       boolean underWay;
 
         private synchronized boolean start() {
             if (underWay) {
@@ -352,21 +384,83 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
             this.failed = failed;
             underWay = false;
         }
+
+        private synchronized boolean isExcused() {
+            return !failed && System.nanoTime() - since < ALL.toNanos();
+        }
     }
 
-    /** One answer for each question. Whoever sends more, or goes away, ends it */
-    private record Answers(ArrayBlockingQueue<KERL_> answers, Thread asking) implements StreamObserver<KERL_> {
-        @Override
-        public void onNext(KERL_ answer) {
-            if (!answers.offer(answer)) {
-                onError(null);
+    /** One introduction at a time on a connection, and not one after the other without a pause */
+    private static class Pause {
+        private long    last = System.nanoTime() - PAUSE;
+        private boolean underWay;
+
+        private synchronized boolean start() {
+            var now = System.nanoTime();
+            if (underWay || now - last < PAUSE) {
+                return false;
+            }
+            last = now;
+            underWay = true;
+            return true;
+        }
+
+        private synchronized void end() {
+            underWay = false;
+        }
+    }
+
+    /**
+     * One answer for each question. Whoever sends more, or goes away, ends it. The thread that asks is not interrupted:
+     * it may be at work on the copy of the logs, and a file that is read by an interrupted thread is closed.
+     */
+    private class Answers implements StreamObserver<KERL_> {
+        private final StreamObserver<EventsAfter> asks;
+        private final long                        end = System.nanoTime() + ALL.toNanos();
+        private       CompletableFuture<KERL_>    expected; // guarded by this
+        private       boolean                     over;     // guarded by this
+
+        private Answers(StreamObserver<EventsAfter> asks) {
+            this.asks = asks;
+        }
+
+        private KERL_ to(Digest after) {
+            open();
+            var answer = new CompletableFuture<KERL_>();
+            synchronized (this) {
+                if (over) {
+                    throw Status.CANCELLED.asRuntimeException();
+                }
+                expected = answer;
+            }
+            asks.onNext(asked(after));
+            try {
+                return answer.get(Math.min(ANSWER.toNanos(), end - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException e) {
+                throw Status.DEADLINE_EXCEEDED.asRuntimeException();
+            } catch (ExecutionException e) {
+                throw Status.CANCELLED.asRuntimeException();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw Status.CANCELLED.asRuntimeException();
             }
         }
 
         @Override
-        public void onError(Throwable t) {
-            if (asking != null) {
-                asking.interrupt();
+        public synchronized void onNext(KERL_ answer) {
+            if (expected == null) {
+                over = true;
+            } else {
+                expected.complete(answer);
+                expected = null;
+            }
+        }
+
+        @Override
+        public synchronized void onError(Throwable t) {
+            over = true;
+            if (expected != null) {
+                expected.completeExceptionally(Status.CANCELLED.asRuntimeException());
             }
         }
 

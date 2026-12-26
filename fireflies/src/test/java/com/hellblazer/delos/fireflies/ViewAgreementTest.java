@@ -774,18 +774,40 @@ public class ViewAgreementTest {
     public void aMemberIsNotAccusedForRefusingReplacedKeys() {
         apart = true;
         var view = formed(8, 0.1).getFirst();
-        var successor = view.getContext().successor(0, view.getNode(), view.getContext()::isActive);
+        var ring = accusable(view);
+        var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
         var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
         org.mockito.Mockito.when(link.getMember()).thenReturn(successor);
         var refused = new io.grpc.StatusRuntimeException(io.grpc.Status.UNAUTHENTICATED);
         org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenThrow(refused);
 
-        view.gossip(link, 0, view.currentView());
-        view.handleSRE("update", 0, successor, view.currentView(), refused);
+        view.gossip(link, ring, view.currentView());
+        view.handleSRE("update", ring, successor, view.currentView(), refused);
         assertFalse(successor.isAccused());
 
-        view.handleSRE("update", 0, successor, view.currentView(),
+        view.handleSRE("update", ring, successor, view.currentView(),
                        new io.grpc.StatusRuntimeException(io.grpc.Status.PERMISSION_DENIED));
+        assertTrue(successor.isAccused());
+    }
+
+    /** It is there, and this node is asking for the rest of its log */
+    @Test
+    public void aMemberThatIsNotProvenYetIsNotAccused() {
+        apart = true;
+        var view = formed(8, 0.1).getFirst();
+        var ring = accusable(view);
+        var successor = view.getContext().successor(ring, view.getNode(), view.getContext()::isActive);
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(successor);
+        var unproven = io.grpc.Status.UNAVAILABLE.withCause(new javax.net.ssl.SSLHandshakeException("refused").initCause(
+        new com.hellblazer.delos.cryptography.ssl.UnprovenException("not proven"))).asRuntimeException();
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenThrow(unproven);
+
+        view.gossip(link, ring, view.currentView());
+        view.handleSRE("update", ring, successor, view.currentView(), unproven);
+        assertFalse(successor.isAccused());
+
+        view.handleSRE("update", ring, successor, view.currentView(), io.grpc.Status.UNAVAILABLE.asRuntimeException());
         assertTrue(successor.isAccused());
     }
 
@@ -1400,6 +1422,16 @@ public class ViewAgreementTest {
         node.followKeys();
         assertTrue(Utils.waitForCondition(10_000, () -> node.getNote().getEstablishment().sequenceNumber() == 1
         && said.getAsBoolean()));
+    }
+
+    /** @return a ring that the successor of the view's node has not disabled */
+    private static int accusable(View view) {
+        var context = view.getContext();
+        return java.util.stream.IntStream.range(0, context.getRingCount())
+                                         .filter(r -> !context.successor(r, view.getNode(), context::isActive)
+                                                              .isDisabled(r))
+                                         .findFirst()
+                                         .orElseThrow();
     }
 
     private static void exchange(List<View> views) {

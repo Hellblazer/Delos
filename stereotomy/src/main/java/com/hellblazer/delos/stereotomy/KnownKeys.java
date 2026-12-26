@@ -116,7 +116,7 @@ public class KnownKeys implements Verifiers {
 
     /**
      * Take the log of a stranger from one that has it, see {@link #meet(Identifier, KERL_, Predicate)}. An answer may
-     * hold only some of the events.
+     * hold only some of the events. There are {@value #MAX_ANSWERS} answers at most.
      *
      * @param source - gives the events that follow the one with the digest, or all if it is null
      */
@@ -124,7 +124,9 @@ public class KnownKeys implements Verifiers {
     public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source,
                                    Predicate<Verifiers> statement) {
         if (establishment(identifier).isPresent()) {
-            learn(identifier, source);
+            // Each time up to the next answer with other keys, and there may be more than one answer holds
+            for (int i = 0; i < MAX_ANSWERS && learn(identifier, source) && !statement.test(this); i++) {
+            }
             return FirstSight.Verdict.TAKE;
         }
         var stranger = new Stranger(identifier);

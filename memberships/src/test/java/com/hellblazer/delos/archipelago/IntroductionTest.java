@@ -12,6 +12,7 @@ import com.hellblazer.delos.archipelago.proto.EventsAfter;
 import com.hellblazer.delos.archipelago.proto.IntroductionGrpc;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
 import com.hellblazer.delos.cryptography.ssl.UnprovenException;
 import com.hellblazer.delos.membership.Member;
@@ -40,7 +41,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -49,8 +53,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -68,6 +74,7 @@ public class IntroductionTest {
     private final Map<Digest, String>  endpoints = new HashMap<>();
     private       Node                 a;
     private       Node                 b;
+    private       StreamObserver<KERL_> caller;
 
     @AfterEach
     public void after() {
@@ -114,9 +121,29 @@ public class IntroductionTest {
         assertNull(b.call(a), "both know each other now");
     }
 
-    /** They have known each other for long, and one of them was away */
+    /** One of them was away for long. An answer has 100 events */
     @Test
-    public void onlyWhatFollowsIsAskedFor() throws Exception {
+    public void oneThatIsFarBehindGetsAllAtOnce() throws Exception {
+        a.known.learn(b.member.getIdentifier().getIdentifier(), b.member.kerl());
+        b.known.learn(a.member.getIdentifier().getIdentifier(), a.member.kerl());
+        a.rotate(250);
+        b.rotate(250);
+        start();
+        var unproven = a.failure(b);
+        assertTrue(UnprovenException.isCauseOf(unproven));
+        assertTrue(Utils.waitForCondition(20_000, 50, () -> {
+            var failure = a.failure(b);
+            assertTrue(failure == null || UnprovenException.isCauseOf(failure)
+                       || failure.getStatus().getCode() == Status.Code.UNAUTHENTICATED, "accused: " + failure);
+            return failure == null;
+        }));
+        var before = b.known.establishment(a.member.getIdentifier().getIdentifier());
+        assertEquals(a.keys(), before.orElseThrow().sequenceNumber());
+    }
+
+    /** They have known each other, and both have rotated since */
+    @Test
+    public void bothAreBehind() throws Exception {
         a.known.learn(b.member.getIdentifier().getIdentifier(), b.member.kerl());
         b.known.learn(a.member.getIdentifier().getIdentifier(), a.member.kerl());
         a.rotate(MANY);
@@ -150,6 +177,97 @@ public class IntroductionTest {
         b.verdict = Verdict.TAKE;
         a.callUntilServed(b);
         assertEquals(1, b.served.get());
+    }
+
+    /** That others do not answer is not the fault of the server */
+    @Test
+    public void aServerIsExcusedWhileTheOthersDoNotAnswer() throws Exception {
+        b.rotate(MANY);
+        a.verdict = Verdict.RETRY;
+        start();
+        assertFalse(Utils.waitForCondition(4_000, 50, () -> !UnprovenException.isCauseOf(a.failure(b))));
+        assertTrue(a.compared.get() > 0);
+        a.verdict = Verdict.TAKE;
+        a.callUntilServed(b);
+    }
+
+    /** Each has the whole log verified, and those at one address share their places */
+    @Test
+    public void thereIsOneIntroductionAtATime() throws Exception {
+        a.rotate(MANY);
+        b.comparing = new CountDownLatch(1);
+        start();
+        assertFalse(Utils.waitForCondition(3_500, 50, () -> a.call(b) != Status.Code.UNAUTHENTICATED));
+        assertEquals(1, b.compared.get());
+        b.comparing.countDown();
+        a.callUntilServed(b);
+    }
+
+    /** It may be reading a file, which an interrupt closes for all */
+    @Test
+    public void whoeverGoesAwayDoesNotInterruptTheWork() throws Exception {
+        a.rotate(MANY);
+        b.comparing = new CountDownLatch(1);
+        start();
+        var ends = new ArrayList<Consumer<StreamObserver<KERL_>>>();
+        ends.add(StreamObserver::onCompleted);
+        ends.add(answers -> answers.onError(new IllegalStateException("gone")));
+        ends.add(answers -> {
+            for (int i = 0; i < 5; i++) {
+                answers.onNext(KERL_.getDefaultInstance());
+            }
+        });
+        for (int i = 0; i < ends.size(); i++) {
+            var expected = i + 1;
+            introduce(a, a.member.kerl());
+            assertTrue(Utils.waitForCondition(10_000, () -> b.compared.get() == expected));
+            ends.get(i).accept(caller);
+        }
+        Thread.sleep(500); // for the messages to arrive
+        b.comparing.countDown();
+        assertTrue(Utils.waitForCondition(5_000, () -> b.finished.get() == ends.size()));
+        assertEquals(0, b.interrupted.get());
+    }
+
+    /** The others can hear of a rotation before the member has made its new certificate */
+    @Test
+    public void nobodyIsAtFaultUntilTheNewCertificateIsThere() throws Exception {
+        a.known.learn(b.member.getIdentifier().getIdentifier(), b.member.kerl());
+        b.known.learn(a.member.getIdentifier().getIdentifier(), a.member.kerl());
+        start();
+        b.renewals = new ArrayList<>();
+        b.certificate.get();
+        b.member.getIdentifier().rotate();
+        a.known.learn(b.member.getIdentifier().getIdentifier(), b.member.kerl());
+        assertTrue(UnprovenException.isCauseOf(a.failure(b)), "the server would be accused");
+        assertEquals(Status.Code.UNAUTHENTICATED, b.call(a), "the server would be accused");
+        assertEquals(0, a.served.get() + b.served.get());
+
+        b.renewals.forEach(Runnable::run);
+        a.callUntilServed(b);
+        b.callUntilServed(a);
+    }
+
+    @Test
+    public void thePlacesAreLimited() throws Exception {
+        var introductions = new Introductions(a.member, a.known, CertificateValidator.NONE);
+        var networks = Introductions.MAX_AT_ONCE / Introductions.MAX_FROM_ONE_ADDRESS;
+        for (int n = 0; n <= networks; n++) {
+            for (int i = 0; i <= Introductions.MAX_FROM_ONE_ADDRESS; i++) {
+                assertEquals(n < networks && i < Introductions.MAX_FROM_ONE_ADDRESS,
+                             introductions.enter(network("10.0.0." + n)));
+            }
+        }
+        introductions.leave(network("10.0.0.0"));
+        assertTrue(introductions.enter(network("10.0.1.0")));
+        assertFalse(introductions.enter(network("10.0.1.1")));
+
+        assertEquals(network("2001:db8:0:1::1"), network("2001:db8:0:1:ffff::2"));
+        assertNotEquals(network("2001:db8:0:1::1"), network("2001:db8:0:2::1"));
+    }
+
+    private static Object network(String address) throws Exception {
+        return Introductions.network(new InetSocketAddress(InetAddress.getByName(address), 1));
     }
 
     @Test
@@ -227,7 +345,7 @@ public class IntroductionTest {
         channels.add(channel);
         var end = new CompletableFuture<Status.Code>();
         var answers = new CompletableFuture<StreamObserver<KERL_>>();
-        answers.complete(IntroductionGrpc.newStub(channel).introduce(new StreamObserver<>() {
+        caller = IntroductionGrpc.newStub(channel).introduce(new StreamObserver<>() {
             @Override
             public void onNext(EventsAfter ask) {
                 asked.incrementAndGet();
@@ -246,7 +364,8 @@ public class IntroductionTest {
             public void onCompleted() {
                 end.complete(Status.Code.OK);
             }
-        }));
+        });
+        answers.complete(caller);
         return end;
     }
 
@@ -265,9 +384,13 @@ public class IntroductionTest {
         private final MemberCertificate                                                certificate;
         private final RouterImpl.CommonCommunications<TestItService, TestIt>      comms;
         private final AtomicInteger                                                    compared = new AtomicInteger();
+        private volatile CountDownLatch                                                comparing;
+        private final AtomicInteger                                                    finished = new AtomicInteger();
+        private final AtomicInteger                                                    interrupted = new AtomicInteger();
         private final KnownKeys                                                        known;
         private final ControlledIdentifierMember                                       member;
         private final Router                                                           router;
+        private volatile List<Runnable>                                                renewals;
         private final AtomicInteger                                                    served   = new AtomicInteger();
         private volatile Verdict                                                       verdict  = Verdict.TAKE;
 
@@ -276,9 +399,24 @@ public class IntroductionTest {
             entropy.setSeed(new byte[] { 4, 3, (byte) seed });
             member = new ControlledIdentifierMember(
             new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
-            certificate = new MemberCertificate(member, Duration.ofDays(1));
+            certificate = new MemberCertificate(member, Duration.ofDays(1), SignatureAlgorithm.DEFAULT, Clock.systemUTC(),
+                                                renewal -> {
+                                                    if (renewals == null) {
+                                                        Thread.startVirtualThread(renewal);
+                                                    } else {
+                                                        renewals.add(renewal);
+                                                    }
+                                                });
             known = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT), (_, _) -> {
                 compared.incrementAndGet();
+                if (comparing != null) {
+                    try {
+                        comparing.await();
+                    } catch (InterruptedException e) {
+                        interrupted.incrementAndGet();
+                    }
+                }
+                finished.incrementAndGet();
                 return verdict;
             });
             var endpoint = EndpointProvider.allocatePort();

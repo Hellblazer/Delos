@@ -19,6 +19,7 @@ import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.cert.CertificateWithPrivateKey;
 import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
+import com.hellblazer.delos.cryptography.ssl.ReplacedException;
 import com.hellblazer.delos.cryptography.ssl.UnprovenException;
 import com.hellblazer.delos.cryptography.ssl.NodeKeyManagerFactory;
 import com.hellblazer.delos.cryptography.ssl.NodeTrustManagerFactory;
@@ -120,7 +121,8 @@ public class MtlsServer implements RouterSupplier {
 
     /**
      * @param verifiers - the keys that the validator of the endpoint provider goes by. With them a peer that has rotated
-     *                  more often than its certificate shows is asked for its key event log, and gives it to others
+     *                  more often than its certificate shows is asked for its key event log, and gives it to others.
+     *                  The interceptors that the router is given are asked about the service for that as well
      */
     public MtlsServer(ControlledIdentifierMember from, EndpointProvider epProvider, MemberCertificate certificate,
                       Verifiers verifiers) {
@@ -257,7 +259,15 @@ public class MtlsServer implements RouterSupplier {
             }
         };
         return new RouterImpl(from, serverBuilder, cacheBuilder.setFactory(factory()), identity, c -> {
-        }, validator);
+        }, validator) {
+            @Override
+            public void close(Duration await) {
+                if (introductions != null) {
+                    introductions.close();
+                }
+                super.close(await);
+            }
+        };
     }
 
     private ServerConnectionCache.ServerConnectionFactory factory() {
@@ -358,7 +368,10 @@ public class MtlsServer implements RouterSupplier {
         };
     }
 
-    /** One that is not proven can connect to introduce itself. All its other calls are refused, see {@link #currentKeys} */
+    /**
+     * One that is not proven can connect to introduce itself. And one with replaced keys, which would take a refused
+     * connection for a failure of this server. Their other calls are refused, see {@link #currentKeys}
+     */
     private CertificateValidator forClients() {
         var validator = epProvider.getValidator();
         if (introductions == null) {
@@ -369,8 +382,8 @@ public class MtlsServer implements RouterSupplier {
             public void validateClient(X509Certificate[] chain) throws CertificateException {
                 try {
                     validator.validateClient(chain);
-                } catch (UnprovenException e) {
-                    log.debug("Not proven yet: {} on: {}", chain[0].getSubjectX500Principal(), from.getId());
+                } catch (UnprovenException | ReplacedException e) {
+                    log.debug("Not the current keys: {} on: {}", chain[0].getSubjectX500Principal(), from.getId());
                 }
             }
 
@@ -405,11 +418,19 @@ public class MtlsServer implements RouterSupplier {
                 }
                 try {
                     validator.validateServer(chain);
+                    if (introductions != null) {
+                        introductions.proven(to.getId());
+                    }
                 } catch (UnprovenException e) {
                     if (introductions == null || !introductions.fetch(to.getId(), chain[0], taking -> new MtlsClient(
                     epProvider.addressFor(to), epProvider.getClientAuth(), epProvider.getAlias(),
                     contextSupplier.apply(from), taking))) {
                         throw new CertificateException(e.getMessage()); // no reason to wait for it any more
+                    }
+                    throw e;
+                } catch (ReplacedException e) {
+                    if (introductions != null && introductions.isExcused(to.getId())) {
+                        throw new UnprovenException(e.getMessage());
                     }
                     throw e;
                 }
