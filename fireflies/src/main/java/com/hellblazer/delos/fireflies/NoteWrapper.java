@@ -6,6 +6,7 @@
  */
 package com.hellblazer.delos.fireflies;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
@@ -69,6 +70,11 @@ public class NoteWrapper {
     /** The event that established the keys which the note is signed with, as the note names it */
     public EstablishmentSeal getEstablishment() {
         return establishment;
+    }
+
+    /** @return the run of the member that has made the note */
+    ByteString getRun() {
+        return note.getNote().getRun();
     }
 
     public BitSet getMask() {

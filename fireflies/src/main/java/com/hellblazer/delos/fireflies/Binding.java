@@ -243,9 +243,6 @@ class Binding {
                     .filter(offered::equals)
                     .forEach(e -> e.successors.addAll(offered.successors));
         round.trusts.add(offered);
-        if (view.run().equals(g.getAdmitted())) {
-            round.admitted.add(offered);
-        }
         round.logs.add(offered.diadem, g, successors);
         log.trace("Initial seed set count: {} view: {} from: {} on: {}", g.getInitialSeedSetCount(), round.view,
                   member.getId(), node.getId());
@@ -294,14 +291,9 @@ class Binding {
                                 .findFirst()
                                 .orElse(null);
         if (trust != null) {
-            // Of two runs of this member at most one can be told so by a majority
-            final var admitted = round.admitted.count(trust);
-            if (admitted < round.majority && !last && admitted + round.remaining.get() >= round.majority) {
-                return false; // else it would have to be silent in this view
-            }
             round.logs.adopt(); // before the notes are looked at
             var bound = new Bound(trust.crown, trust.chained, membersOf(trust.crown, trust.successors),
-                                  membersOf(trust.crown, round.seeds), admitted >= round.majority);
+                                  membersOf(trust.crown, round.seeds));
             if (round.gateway.complete(bound)) {
                 log.info("Gateway acquired: {} context: {} on: {}", trust.diadem, this.context.getId(),
                          node.getId());
@@ -377,7 +369,6 @@ class Binding {
                    .setView(v.toDigeste())
                    .setNote(node.getNote().getWrapped())
                    .setKeys(view.keysOf(node.getIdentifier()))
-                   .setRun(view.run())
                    .build();
     }
 
@@ -608,7 +599,7 @@ class Binding {
 
     record Bootstrapping(Digest diadem, HexBloom crown, Chained chained, Set<SignedNote> successors) {
         public Bootstrapping(BootstrapTrust trust) {
-            this(HexBloom.from(trust.getDiadem()), new Chained(Digest.from(trust.getLink()), trust.getHeight()),
+            this(HexBloom.from(trust.getDiadem()), Chained.of(trust),
                  new HashSet<>(trust.getSuccessorsList()));
             log.info("BOOTSTRAPPING FROM GATEWAY: diadem: {} compactWrapped: {} compact: {} crowns: {}",
                      diadem, crown.compactWrapped(), crown.compact(), crown.crowns().size());
@@ -641,34 +632,49 @@ class Binding {
      *
      * @param remaining - how many have not answered yet
      * @param abandon   - how many said that they are not to be asked
-     * @param admitted  - those of the trusts that came with the view that has admitted this run of the member
      */
     record Round(Digest view, int majority, AtomicInteger remaining, AtomicInteger abandon,
                  CompletableFuture<Bound> gateway, CompletableFuture<Boolean> complete,
-                 HashMultiset<Bootstrapping> trusts, HashMultiset<Bootstrapping> admitted, Set<SignedNote> seeds,
+                 HashMultiset<Bootstrapping> trusts, Set<SignedNote> seeds,
                  GatewayLogs logs) {
         Round(Digest view, int majority, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
             this(view, majority, new AtomicInteger(asked), new AtomicInteger(), gateway, new CompletableFuture<>(),
-                 HashMultiset.create(), HashMultiset.create(), new HashSet<>(), logs);
+                 HashMultiset.create(), new HashSet<>(), logs);
         }
     }
 
     /**
-     * The place of a view among all others of the group
+     * The place of a view among all others of the group, and who votes there on the next one
      *
-     * @param link   - of the view to all before it
-     * @param height - how many there are before it
+     * @param origin    - random, of the first view of the group
+     * @param height    - how many views there are before it
+     * @param history   - of the views from the first to this one
+     * @param observers - sorted by id
      */
-    record Chained(Digest link, long height) {
-        Chained next(Digest view) {
-            return new Chained(link.prefix(view), height + 1);
+    record Chained(Digest origin, long height, Digest history, List<Observing> observers) {
+        static Chained of(BootstrapTrust trust) {
+            return new Chained(Digest.from(trust.getOrigin()), trust.getHeight(), Digest.from(trust.getLink()),
+                               Observing.of(trust.getObserversList()));
+        }
+
+        Chained next(Digest view, List<Observing> observers) {
+            return new Chained(origin, height + 1, history.prefix(view), observers);
+        }
+
+        /**
+         * @return what the votes carry. It follows from all of the place, so nobody can have a member take one that it has
+         * voted in for another one
+         */
+        Digest link() {
+            return history.prefix(origin).prefix(height);
+        }
+
+        /** @return how the view lists the member, or null if it is no observer */
+        Observing listed(Digest member) {
+            return observers.stream().filter(o -> o.id().equals(member)).findFirst().orElse(null);
         }
     }
 
-    /**
-     * @param admitted - whether the view has admitted this run of the member, so that no earlier one can have voted in it
-     */
-    record Bound(HexBloom view, Chained chained, List<NoteWrapper> successors, List<NoteWrapper> initialSeedSet,
-                 boolean admitted) {
+    record Bound(HexBloom view, Chained chained, List<NoteWrapper> successors, List<NoteWrapper> initialSeedSet) {
     }
 }

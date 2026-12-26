@@ -17,7 +17,6 @@ import com.hellblazer.delos.fireflies.proto.ViewChange;
 
 import java.util.*;
 import java.util.function.IntSupplier;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -40,7 +39,6 @@ final class ViewVotes {
 
     private final IntSupplier                     majority;
     private final IntSupplier                     versions;
-    private final Predicate<Said>                 signed;
     private final Map<Digest, Said>               byName    = new HashMap<>();
     private final Map<Place, List<Said>>          places    = new HashMap<>();
     /** Named by a message that is here, and not here */
@@ -53,19 +51,17 @@ final class ViewVotes {
     /**
      * @param majority - how many observers have to say the same
      * @param versions - how many different things that one observer says on one level are kept at most
-     * @param signed   - whether a message is signed with the current keys of its observer
      */
-    ViewVotes(IntSupplier majority, IntSupplier versions, Predicate<Said> signed) {
+    ViewVotes(IntSupplier majority, IntSupplier versions) {
         this.majority = majority;
         this.versions = versions;
-        this.signed = signed;
     }
 
     static int levelOf(int attempt, boolean confirms) {
         return 2 * attempt + (confirms ? 1 : 0);
     }
 
-    /** @return the name of the change. The signature is not part of it, as an observer with new keys signs again */
+    /** @return the name of the change. The signature is not part of it, as there can be several good ones */
     static Digest nameOf(ViewChange change, DigestAlgorithm algorithm) {
         return algorithm.digest(change.toByteString());
     }
@@ -87,11 +83,8 @@ final class ViewVotes {
      * observer can vote in.
      */
     synchronized boolean takes(Said said) {
-        var present = byName.get(said.name);
-        if (present != null) {
-            // Signed again with new keys, but only if that is not a second thing that it says with these
-            return !present.signed.equals(said.signed) && !signed.test(present)
-            && (isNamed(said.name) || places.get(said.place()).stream().noneMatch(signed));
+        if (byName.containsKey(said.name)) {
+            return false;
         }
         if (!said.isWellFormed(majority.getAsInt()) || said.level > 0 && observersAt(said.level - 1) < majority.getAsInt()) {
             return false;
@@ -103,8 +96,7 @@ final class ViewVotes {
         if (wanted.contains(said.name) && isVouchedFor(said, others)) {
             return true;
         }
-        // Whoever had the keys that were replaced can have made the others
-        return (wanted.contains(said.name) || others.stream().noneMatch(signed)) && others.size() < versions.getAsInt();
+        return wanted.contains(said.name) && others.size() < versions.getAsInt();
     }
 
     /**
@@ -142,12 +134,9 @@ final class ViewVotes {
         return true;
     }
 
-    /** Take the message if there is none like it, or its signature if there is */
+    /** Take the message if it is not here */
     synchronized void put(Said said) {
-        var present = byName.get(said.name);
-        if (present != null) {
-            present.signed = said.signed;
-            present.hash = said.hash;
+        if (byName.containsKey(said.name)) {
             return;
         }
         byName.put(said.name, said);
@@ -228,12 +217,12 @@ final class ViewVotes {
         return byName.values().stream().anyMatch(s -> s.state == State.COUNTS && s.attempt() >= attempt);
     }
 
-    /** @return the last vote of the observer, one with its current keys if there is, or null */
+    /** @return the last vote of the observer, or null */
     synchronized SignedViewChange lastVoteOf(Digest observer) {
         return byName.values()
                      .stream()
                      .filter(s -> s.observer.equals(observer) && !s.isConfirmation())
-                     .max(Comparator.<Said>comparingInt(s -> s.level).thenComparing(signed::test))
+                     .max(Comparator.comparingInt(s -> s.level))
                      .map(s -> s.signed)
                      .orElse(null);
     }
@@ -347,8 +336,8 @@ final class ViewVotes {
         final            int              level;
         final            Digest           name;
         final            List<Digest>     names;
-        private volatile SignedViewChange signed;
-        private volatile Digest           hash;
+        final            SignedViewChange signed;
+        final            Digest           hash;
         /** That the vote is for or that the confirmation is of. Null for one of none, or that does not count yet */
         private volatile Ballot           ballot;
         private volatile State            state = State.WAITS;
@@ -395,7 +384,8 @@ final class ViewVotes {
         private boolean isWellFormed(int majority) {
             var change = signed.getChange();
             return names.size() == (level == 0 ? 0 : majority) && names.stream().distinct().count() == names.size()
-            && !(isConfirmation() && change.getJoinsCount() + change.getLeavesCount() > 0);
+            && (isConfirmation() ? change.getJoinsCount() + change.getLeavesCount() + change.getObserversCount() == 0
+                                 : change.getObserversCount() > 0);
         }
     }
 }

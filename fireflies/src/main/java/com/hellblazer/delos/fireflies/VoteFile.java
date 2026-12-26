@@ -21,7 +21,7 @@ import java.util.Optional;
 
 /**
  * Keeps the votes of one member in one context in a file. Do not restore an older copy of it: the member could then vote
- * for a second time. Without the file it is silent until it is admitted to the group again, which is safe.
+ * for a second time. Without the file it is silent until the next view, which is safe.
  * <p>
  * One process has the file at a time, from when it loads the votes until it closes this or ends. Another one finds nothing
  * and can store nothing, and so it is silent. This holds on one host only.
@@ -47,7 +47,7 @@ public class VoteFile implements VoteStore {
                 return Optional.empty();
             }
             var votes = CastVotes.parseFrom(Files.readAllBytes(file));
-            return votes.hasLink() ? Optional.of(votes) : Optional.empty();
+            return votes.getRun().isEmpty() ? Optional.empty() : Optional.of(votes);
         } catch (NoSuchFileException e) {
             return Optional.empty();
         } catch (IOException e) {

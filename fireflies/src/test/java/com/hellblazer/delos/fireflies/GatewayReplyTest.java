@@ -59,10 +59,8 @@ import static org.mockito.Mockito.when;
 public class GatewayReplyTest {
     private static final DigestAlgorithm ALGO = DigestAlgorithm.DEFAULT;
     private static final Digest          VIEW = ALGO.digest("view");
-    private static final ByteString      RUN  = ByteString.copyFromUtf8("this run");
 
     private final HashMultiset<Binding.Bootstrapping> trusts   = HashMultiset.create();
-    private final HashMultiset<Binding.Bootstrapping> admitted = HashMultiset.create();
     private final HashSet<SignedNote>                 seeds    = new HashSet<>();
     private final CompletableFuture<Binding.Bound>    gateway  = new CompletableFuture<>();
     private final CompletableFuture<Boolean>          complete = new CompletableFuture<>();
@@ -145,7 +143,7 @@ public class GatewayReplyTest {
         assertFalse(complete.isDone());
         reply(linked(ALGO.digest("link")), remaining);
 
-        assertEquals(ALGO.digest("link"), gateway.getNow(null).chained().link());
+        assertEquals(ALGO.digest("link"), gateway.getNow(null).chained().history());
     }
 
     /** Else the joining member could take a view that it has voted in for a later one */
@@ -354,32 +352,25 @@ public class GatewayReplyTest {
         assertEquals(false, complete.getNow(null));
     }
 
-    /** Else it could have voted in that view before it started again, and would not know what */
+    /** The list says whose votes count in the view, so one gateway cannot name others there */
     @Test
-    public void aMemberIsAdmittedWhenAMajoritySaysSo() {
-        var remaining = new AtomicInteger(4);
-        reply(admitting(RUN), remaining);
-        reply(admitting(ByteString.EMPTY), remaining);
-        assertFalse(complete.isDone(), "the others may still say that it is");
-        reply(admitting(RUN), remaining);
-
-        assertEquals(true, complete.getNow(null));
-        assertTrue(gateway.getNow(null).admitted());
-    }
-
-    @Test
-    public void aMemberIsNotAdmittedOnTheWordOfOneOrForAnotherRun() {
+    public void theGatewaysHaveToAgreeOnTheObservers() {
         var remaining = new AtomicInteger(3);
-        reply(admitting(RUN), remaining);
-        reply(admitting(ByteString.copyFromUtf8("the run before")), remaining);
-        reply(admitting(ByteString.EMPTY), remaining);
+        reply(listing("one run"), remaining);
+        reply(listing("another run"), remaining);
+        assertFalse(complete.isDone(), "one gateway is not enough");
+        reply(listing("one run"), remaining);
 
         assertEquals(true, complete.getNow(null));
-        assertFalse(gateway.getNow(null).admitted());
+        assertEquals(ByteString.copyFromUtf8("one run"),
+                     gateway.getNow(null).chained().listed(ALGO.digest("observer")).run());
     }
 
-    private static Gateway admitting(ByteString run) {
-        return gateway(diadem("one"), note()).toBuilder().setAdmitted(run).build();
+    private static Gateway listing(String run) {
+        var gateway = gateway(diadem("one"), note()).toBuilder();
+        gateway.getTrustBuilder()
+               .addObservers(new Observing(ALGO.digest("observer"), null, ByteString.copyFromUtf8(run)).toProto());
+        return gateway.build();
     }
 
     private KnownKeys keepingLogs() {
@@ -432,7 +423,7 @@ public class GatewayReplyTest {
 
     private void reply(ListenableFuture<Gateway> reply, AtomicInteger remaining) {
         binding.complete(new MockMember(ALGO.digest("gateway")),
-                         new Binding.Round(VIEW, 2, remaining, new AtomicInteger(), gateway, complete, trusts, admitted, seeds,
+                         new Binding.Round(VIEW, 2, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
                                            logs), reply);
     }
 
@@ -482,7 +473,6 @@ public class GatewayReplyTest {
         var node = mock(Node.class);
         when(node.getId()).thenReturn(ALGO.digest("joining"));
         var view = mock(View.class);
-        when(view.run()).thenReturn(RUN);
         return new Binding(view, List.of(), Duration.ofMillis(5),
                            (DynamicContext<Participant>) mock(DynamicContext.class), null, node,
                            Parameters.newBuilder().build(), null, ALGO, null);

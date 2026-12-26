@@ -32,9 +32,7 @@ public class ViewVotesTest {
     private static final DigestAlgorithm ALGO = DigestAlgorithm.DEFAULT;
     private static final Digest          VIEW = ALGO.digest("the view");
 
-    /** Those signed with keys that were replaced since */
-    private final Set<ByteString> replaced = new HashSet<>();
-    private final ViewVotes       votes    = votes();
+    private final ViewVotes votes = votes();
 
     /** Three equal votes are not enough. Three confirmations of them are */
     @Test
@@ -190,24 +188,19 @@ public class ViewVotesTest {
         assertTrue(votes.known().size() <= 20, "known: " + votes.known().size());
     }
 
-    /** The thief of a key was first. What the observer says with its new keys counts too */
+    /** They would decide who votes in the next view without that anybody has voted on it */
     @Test
-    public void anObserverIsHeardAgainWithNewKeys() {
-        add(votes(0, "a", "a", "a"));
-        var stolen = vote(3, 0, "b", List.of());
-        var own = vote(3, 0, "a", List.of());
-        assertTrue(votes.add(stolen));
-        assertFalse(votes.add(own));
-        replaced.add(stolen.signed().getSignature().getSignatures(0));
-        var again = said(own.signed().getChange(), "new");
-        assertTrue(votes.add(again));
-        assertEquals(again.signed(), votes.lastVoteOf(observer(3)));
-        assertFalse(votes.add(said(stolen.signed().getChange(), "new")), "a second vote in one attempt");
-        assertEquals(4, votes.observersAt(0));
+    public void aVoteNamesTheNextObservers() {
+        var vote = vote(0, 0, "a", List.of()).signed().getChange();
+        assertFalse(votes.add(said(vote.toBuilder().clearObservers().build(), "")));
+        var next = new Observing(observer(0), null, ByteString.copyFromUtf8("another run"));
+        var other = said(vote.toBuilder().clearObservers().addObservers(next.toProto()).build(), "");
+        assertNotEquals(vote(0, 0, "a", List.of()).ballot(), other.ballot());
 
-        // One that has confirmed the first is still understood
-        assertTrue(votes.add(confirmation(0, 0, List.of(vote(0, 0, "a", List.of()), vote(1, 0, "a", List.of()), stolen))));
-        assertEquals(1, votes.observersAt(1));
+        var said = votes(0, "a", "a", "a");
+        add(said);
+        var confirmation = confirmation(0, 0, said).signed().getChange().toBuilder();
+        assertFalse(votes.add(said(confirmation.addObservers(next.toProto()).build(), "")));
     }
 
     /** Whoever passes a vote on could add to what the signature does not cover */
@@ -274,7 +267,7 @@ public class ViewVotesTest {
 
     @Test
     public void oneObserverIsEnoughForAViewOfOne() {
-        var alone = new ViewVotes(() -> 1, () -> 4, _ -> true);
+        var alone = new ViewVotes(() -> 1, () -> 4);
         var vote = vote(0, 0, "a", List.of());
         assertTrue(alone.add(vote));
         assertNull(alone.won());
@@ -298,7 +291,7 @@ public class ViewVotesTest {
     }
 
     private ViewVotes votes() {
-        return new ViewVotes(() -> 3, () -> 4, s -> !replaced.contains(s.signed().getSignature().getSignatures(0)));
+        return new ViewVotes(() -> 3, () -> 4);
     }
 
     private void add(List<Said> said) {
@@ -321,7 +314,9 @@ public class ViewVotesTest {
     }
 
     private static Said vote(int observer, int attempt, String joining, List<Said> after) {
-        return said(change(observer, attempt, after).addJoins(ALGO.digest(joining).toDigeste()).build(), "");
+        return said(change(observer, attempt, after).addJoins(ALGO.digest(joining).toDigeste())
+                                                    .addObservers(new Observing(observer(0), null, ByteString.EMPTY).toProto())
+                                                    .build(), "");
     }
 
     private static Said confirmation(int observer, int attempt, List<Said> of) {

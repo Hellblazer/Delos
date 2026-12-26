@@ -816,8 +816,7 @@ public class ViewListenerTest {
         view.viewChange(() -> {
             view.viewManagement.addJoin(note);
             installed.set(view.viewManagement.installCore(
-            new ViewManagement.Ballot(view.currentView(), List.of(), List.of(joiner.getNodeId()),
-                                      DigestAlgorithm.DEFAULT)));
+            view.viewManagement.ballot(List.of(), List.of(joiner.getNodeId()))));
         });
         assertNotNull(installed.get(), "view was not installed");
         return installed.get();

@@ -20,7 +20,9 @@ import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.context.DynamicContextImpl;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.*;
+import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.cryptography.proto.Biff;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.fireflies.Binding.Bound;
 import com.hellblazer.delos.fireflies.ViewManagement.Ballot;
 import com.hellblazer.delos.fireflies.ViewVotes.Quorum;
@@ -43,6 +45,7 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.FirstSight;
 import com.hellblazer.delos.stereotomy.Verifiers;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
@@ -137,8 +140,10 @@ public class View {
     /** What this node has said itself on the present view, by level */
     private final    Map<Integer, Said>                          cast                = new ConcurrentHashMap<>();
     private final    VoteStore                                   voteStore;
-    /** Of this run of the member. Another one has another */
+    /** Of this run of the member. Another one has another, unless it knows what this one has said */
     private final    ByteString                                  run;
+    /** The first views of the groups that this run was in before the present one */
+    private volatile List<Digeste>                               left = List.of();
     /** What has installed the present view, for those that are still in the one before */
     private volatile HandedOn                                    handedOn;
     /** Whether the next vote waits for longer than it usually does, as many attempts have failed */
@@ -184,8 +189,7 @@ public class View {
 
     /**
      * @param voteStore - keeps what this member votes. It is for this member in this context alone. If it starts again in
-     *                  the same view it goes on from there, and without it says nothing until the group has admitted it
-     *                  again
+     *                  the same view it goes on from there, and without it says nothing until the next one
      * @throws IllegalArgumentException if the bias of the context is less than {@link #MINIMUM_BIAS}
      */
     public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
@@ -209,7 +213,7 @@ public class View {
         }
         this.delivery = delivery;
         this.voteStore = voteStore;
-        run = digestAlgo.random().toDigeste().toByteString();
+        run = runOf(voteStore, digestAlgo); // the first note names it
         scheduler = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
         this.metrics = metrics;
         this.params = params;
@@ -220,7 +224,7 @@ public class View {
         this.memberLogs = new MemberLogs(digestAlgo);
         this.node = new Node(member, endpoint);
         viewManagement = new ViewManagement(this, context, params, metrics, node, digestAlgo, scheduler);
-        votes = new ViewVotes(this::viewMajority, () -> Math.max(4, viewManagement.observers().size()), this::isSigned);
+        votes = new ViewVotes(this::viewMajority, () -> Math.max(4, viewManagement.observers().size()));
         announcedViewId = viewManagement.currentView();
         var service = new Service();
         this.comm = communications.create(node, context.getId(), service,
@@ -388,6 +392,7 @@ public class View {
         // Under the announcement monitor: an announcement in progress finishes first, and none is made afterwards
         synchronized (announcements) {
             if (!started.compareAndSet(true, false)) {
+                voteStore.close(); // it is loaded when the view is made
                 return;
             }
             stopped = true;
@@ -529,15 +534,73 @@ public class View {
                       accusation.getWrapped().getAccusation().toByteString());
     }
 
-    /** @return whether it is signed with the current keys of the observer */
-    private boolean isSigned(Said vote) {
-        return verify(new SelfAddressingIdentifier(vote.observer), JohnHancock.from(vote.signed().getSignature()),
-                      vote.signed().getChange().toByteString());
+    /**
+     * Whether the message is from the run that the view lists of its observer, and signed with the keys that it lists. If
+     * the event with these keys is not here it is asked for, and the message comes again by gossip
+     */
+    private boolean isAsListed(Said said) {
+        final var listed = viewManagement.listed(said.observer);
+        final var change = said.signed.getChange();
+        if (listed == null || listed.run().isEmpty() || !listed.run().equals(change.getRun())) {
+            return false;
+        }
+        final var identifier = new SelfAddressingIdentifier(said.observer);
+        final var signature = JohnHancock.from(said.signed.getSignature());
+        if (!verifiers.keepsLogs()) {
+            return verify(identifier, signature, change.toByteString());
+        }
+        if (listed.seal() == null) {
+            return false;
+        }
+        final var event = event(said.observer, listed.seal());
+        if (event == null) {
+            // Of one that holds it: the observer, or any other one, as more of them have named it than can be faulty
+            final var others = viewManagement.observers()
+                                             .stream()
+                                             .filter(id -> !id.equals(node.getId()))
+                                             .collect(Collectors.toCollection(ArrayList::new));
+            Collections.shuffle(others);
+            Stream.concat(Stream.of(said.observer), others.stream().limit(2)).distinct().forEach(from -> {
+                askForKeys(identifier, said.observer, from, () -> {
+                });
+            });
+            return false;
+        }
+        return new DefaultVerifier(event.getKeys()).verify(event.getSigningThreshold(), signature,
+                                                           change.toByteString());
+    }
+
+    /** @return the event of the log of the member, or null if it is not here */
+    EstablishmentEvent event(Digest member, EstablishmentSeal seal) {
+        return verifiers.establishmentEvent(new SelfAddressingIdentifier(member), seal.sequenceNumber())
+                        .filter(event -> EstablishmentSeal.of(event, digestAlgo).equals(seal))
+                        .orElse(null);
+    }
+
+    /** @return the last event with keys of the member that is here, or null if there is none or no logs are kept */
+    EstablishmentSeal lastEstablishment(Digest member) {
+        return verifiers.keepsLogs() ? verifiers.lastEstablishment(new SelfAddressingIdentifier(member)).orElse(null)
+                                     : null;
+    }
+
+    /** @return the run that the stored votes are of, or a new one */
+    private static ByteString runOf(VoteStore voteStore, DigestAlgorithm algorithm) {
+        final var stored = voteStore.load().map(CastVotes::getRun).filter(id -> !id.isEmpty());
+        if (stored.isPresent()) {
+            return stored.get();
+        }
+        final var next = algorithm.random().toDigeste().toByteString();
+        try {
+            voteStore.store(CastVotes.newBuilder().setRun(next).build());
+        } catch (RuntimeException e) {
+            log.error("Cannot store the run of this member, so that it cannot vote", e);
+        }
+        return next;
     }
 
     /**
      * The keys of this node were replaced, so what it signed before does not count any more with those that know. It signs
-     * again what it still says on the present view: its accusations, which get their time anew, and its votes.
+     * again its accusations, which get their time anew. For its votes the keys count that the view lists.
      */
     private void signAgain() {
         stable(() -> {
@@ -561,15 +624,6 @@ public class View {
                     }
                     own.forEach(a -> hold(a, accused));
                 }
-            });
-            // Not one that came by gossip in the name of this node: whoever had the key can have made that
-            cast.replaceAll((_, vote) -> {
-                if (isSigned(vote)) {
-                    return vote;
-                }
-                var again = new Said(node.signAgain(vote.signed()), digestAlgo);
-                votes.put(again);
-                return again;
             });
         });
     }
@@ -765,8 +819,8 @@ public class View {
         if (leaving.isEmpty() && joining.isEmpty()) {
             return null;
         }
-        return new Ballot(currentView(), leaving.elementSet().stream().sorted().toList(),
-                          joining.elementSet().stream().sorted().toList(), digestAlgo);
+        return viewManagement.agreed(leaving.elementSet().stream().sorted().toList(),
+                                     joining.elementSet().stream().sorted().toList(), votes);
     }
 
     /** @return how many equal votes of one attempt install a view */
@@ -846,12 +900,13 @@ public class View {
                                       .setCurrent(currentView().toDigeste())
                                       .setLink(viewManagement.link().toDigeste())
                                       .setAttempt(attempt)
+                                      .setRun(run)
                                       .setConfirms(true);
         quorum.names().stream().map(Digest::toDigeste).forEach(builder::addNames);
         final var change = builder.build();
         if (!initiate(SignedViewChange.newBuilder()
                                       .setChange(change)
-                                      .setSignature(node.sign(change.toByteString()).toSig())
+                                      .setSignature(node.signAsListed(change).toSig())
                                       .build())) {
             return false;
         }
@@ -1057,24 +1112,22 @@ public class View {
     /**
      * The gateways have given the view that this member starts in. It may have been there before, or in a later one that
      * they have not come to yet, and have voted.
-     *
-     * @param admitted - whether the view has admitted this run of the member, so that no other can have been in it
      */
-    void recall(boolean admitted) {
-        final var stored = voteStore.load().orElse(null);
-        final var last = admitted ? null : stored;
-        if (admitted) {
-            // Or it would not be known after a start that nothing was said
-            try {
-                voteStore.store(said(null));
-            } catch (RuntimeException e) {
-                log.error("Cannot store that nothing was said yet in: {} on: {}", currentView(), node.getId(), e);
-            }
-        } else if (last == null) {
-            log.warn("Silent until admitted again, as it is not known what was said in: {} before on: {}", currentView(),
+    void recall() {
+        final var stored = voteStore.load().filter(votes -> votes.getRun().equals(run)).orElse(null);
+        final var origin = viewManagement.origin().toDigeste();
+        if (stored == null || !stored.hasLink() || stored.getOrigin().equals(origin)) {
+            left = stored == null ? List.of() : stored.getLeftList();
+            viewManagement.remember(stored != null && stored.hasLink() ? stored : null);
+        } else if (stored.getLeftList().contains(origin)) {
+            log.warn("Silent, as it is not known what was said in this group before: {} on: {}", currentView(),
                      node.getId());
+            viewManagement.remember(stored.toBuilder().setHeight(Long.MAX_VALUE).build());
+        } else {
+            // The group was formed anew, and this member has said nothing in it
+            left = Stream.concat(stored.getLeftList().stream(), Stream.of(stored.getOrigin())).toList();
+            viewManagement.remember(null);
         }
-        viewManagement.remember(last, !admitted && last == null);
         resume();
     }
 
@@ -1087,9 +1140,6 @@ public class View {
         last.getFollowsList().stream().map(signed -> new Said(signed, digestAlgo)).forEach(votes::put);
         for (var signed : last.getSaidList()) {
             var said = new Said(signed, digestAlgo);
-            if (!isSigned(said)) {
-                said = new Said(node.signAgain(signed), digestAlgo);
-            }
             cast.put(said.level, said);
             votes.put(said);
         }
@@ -1104,6 +1154,9 @@ public class View {
             own.add(next);
         }
         return CastVotes.newBuilder()
+                        .setRun(run)
+                        .setOrigin(viewManagement.origin().toDigeste())
+                        .addAllLeft(left)
                         .setLink(viewManagement.link().toDigeste())
                         .setHeight(viewManagement.height())
                         .addAllSaid(own.stream().map(Said::signed).toList())
@@ -1916,7 +1969,7 @@ public class View {
             log.warn("Malformed view change: {} from: {} on: {}", inView, said.observer, node.getId());
             return false;
         }
-        if (!member.verify(JohnHancock.from(observation.getSignature()), observation.getChange().toByteString())) {
+        if (!isAsListed(said)) {
             return false;
         }
         log.trace("Observation, level: {} view change: {} from: {} on: {}", said.level, inView, said.observer,
@@ -2679,6 +2732,8 @@ public class View {
         private final    ControlledIdentifierMember wrapped;
         private final    AtomicBoolean              following = new AtomicBoolean();
         private volatile Keys                       keys;
+        /** Of the events since the one that the view lists. In memory only, so a restart loses those that were replaced */
+        private final    Map<EstablishmentSeal, Signer> signers = new ConcurrentHashMap<>();
         /** The last establishment event when this node signed again what it had said before */
         private volatile EventCoordinates           followed;
         /** The rings of the last accusations, the newest one first */
@@ -2754,8 +2809,28 @@ public class View {
             return sign(accusation.getWrapped().getAccusation());
         }
 
-        private SignedViewChange signAgain(SignedViewChange vote) {
-            return vote.toBuilder().setSignature(wrapped.sign(vote.getChange().toByteString()).toSig()).build();
+        /** Sign with the keys that the view lists for this node, whatever keys it has since */
+        JohnHancock signAsListed(com.hellblazer.delos.fireflies.proto.ViewChange change) {
+            var listed = viewManagement.listed(getId());
+            var signer = listed == null || listed.seal() == null ? null : signers.get(listed.seal());
+            return signer == null ? wrapped.sign(change.toByteString()) : signer.sign(change.toByteString());
+        }
+
+        /** @return whether this node can sign with the keys of the event. A rotation deletes those before it */
+        boolean holds(EstablishmentSeal seal) {
+            if (seal == null) {
+                return !verifiers.keepsLogs();
+            }
+            keys();
+            return signers.containsKey(seal);
+        }
+
+        /** The view lists this node with the event, or not at all if it is null. No later one lists an event before it */
+        void keep(EstablishmentSeal listed) {
+            keys();
+            if (listed != null) {
+                signers.keySet().removeIf(seal -> seal.sequenceNumber() < listed.sequenceNumber());
+            }
         }
 
         private AccusationWrapper sign(Accusation accusation) {
@@ -2822,8 +2897,10 @@ public class View {
             if (renew()) {
                 return true;
             }
-            // The next one needs an epoch that the others take. The check is theirs: what they take has to be answered
-            if (!follows(other, note) || other.getEpoch() >= Long.MAX_VALUE - 1 || !View.this.verify(other)) {
+            // The next one needs an epoch that the others take. The check is theirs: what they take has to be answered.
+            // Of two with the same epoch they keep the one that they have, and with it the run that is over
+            var sameEpoch = !other.getRun().equals(note.getRun()) && !follows(note, other);
+            if (!follows(other, note) && !sameEpoch || other.getEpoch() >= Long.MAX_VALUE - 1 || !View.this.verify(other)) {
                 return false;
             }
             nextNote(other.getEpoch() + 1, currentView());
@@ -2888,6 +2965,7 @@ public class View {
             return Note.newBuilder()
                        .setEpoch(epoch)
                        .setEndpoint(endpoint)
+                       .setRun(run)
                        .setIdentifier(getIdentifier().toIdent())
                        .setMask(ByteString.copyFrom(nextMask().toByteArray()));
         }
@@ -2916,6 +2994,10 @@ public class View {
             var last = wrapped.getIdentifier().getLastEstablishmentEvent();
             if (known == null || !known.event.equals(last)) {
                 known = new Keys(last, EstablishmentSeal.of(wrapped.getEvent(), digestAlgo));
+                var signer = wrapped.getIdentifier().getSigner();
+                if (signer != null && last.equals(wrapped.getIdentifier().getLastEstablishmentEvent())) {
+                    signers.put(known.establishment, signer); // else rotated meanwhile
+                }
                 verifiers.learn(getIdentifier(), wrapped.kerl());
                 keys = known;
             }

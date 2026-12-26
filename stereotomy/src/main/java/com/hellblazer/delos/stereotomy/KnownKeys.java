@@ -386,6 +386,17 @@ public class KnownKeys implements Verifiers {
         }
     }
 
+    @Override
+    public boolean keepsLogs() {
+        return true;
+    }
+
+    @Override
+    public Optional<EstablishmentEvent> establishmentEvent(Identifier identifier, long sequenceNumber) {
+        return answered(() -> Verifiers.establishmentIn(storeOf(identifier), identifier, sequenceNumber),
+                        Optional.empty());
+    }
+
     /** The establishment event of the current keys, or empty if the identifier is unknown or the store fails */
     @Override
     public Optional<EstablishmentSeal> establishment(Identifier identifier) {

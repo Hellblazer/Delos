@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.fireflies;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.fireflies.proto.CastVotes;
 import com.hellblazer.delos.fireflies.proto.SignedViewChange;
@@ -96,7 +97,7 @@ public class VoteFileTest {
     }
 
     private static CastVotes votes(int attempts) {
-        var votes = CastVotes.newBuilder().setLink(DigestAlgorithm.DEFAULT.digest("view").toDigeste());
+        var votes = CastVotes.newBuilder().setRun(ByteString.copyFromUtf8("a run")).setLink(DigestAlgorithm.DEFAULT.digest("view").toDigeste());
         for (int i = 0; i < attempts; i++) {
             votes.addSaid(SignedViewChange.newBuilder().setChange(ViewChange.newBuilder().setAttempt(i + 1)));
         }

@@ -77,6 +77,8 @@ message Note {
   bytes mask = 4;
   string endpoint = 5;
   EstablishedBy establishment = 6;
+  // Of the run of the member: random, and another one once it has started again and does not know what it voted
+  bytes run = 7;
 }
 
 message ViewChange {
@@ -93,6 +95,19 @@ message ViewChange {
   // What this follows from, by the digest of the ViewChange, which stays the same if it is signed again. A confirmation
   // names a majority of the votes of its attempt, and a vote a majority of the confirmations of the attempt before
   repeated crypto.Digeste names = 8;
+  // In a vote, the observers of the view that these changes make, sorted by id
+  repeated Observing observers = 9;
+  // Of the run of the observer that says this
+  bytes run = 10;
+}
+
+// An observer of a view. What it says on the next view counts only if it is signed with the keys of this event, whatever
+// keys it has since, and comes from this run of it
+message Observing {
+  crypto.Digeste observer = 1;
+  // None if no key event logs are kept
+  EstablishedBy establishment = 2;
+  bytes run = 3;
 }
 
 message SignedViewChange {
@@ -195,8 +210,6 @@ message Join {
   SignedNote note = 2;
   // The log of the one that joins, up to its current keys
   stereotomy.KERL_ keys = 3;
-  // Of the run of the member that asks: random, and another one once the member has started again
-  bytes run = 4;
 }
 
 // What a member has said on the next view, as it keeps it for when it starts again
@@ -208,6 +221,12 @@ message CastVotes {
   int64 height = 3;
   // By others, that what was said follows from. Nobody else may have it, and without it what was said does not count
   repeated SignedViewChange follows = 4;
+  // Of the member, for as long as this is kept
+  bytes run = 5;
+  // Of the first view of the group that it was said in
+  crypto.Digeste origin = 6;
+  // Of those that this member was in before. It does not know any more what it has said there
+  repeated crypto.Digeste left = 7;
 }
 
 message Gateway {
@@ -215,9 +234,6 @@ message Gateway {
   repeated SignedNote initialSeedSet = 2;
   // The logs of those that the notes are of, those of the successors first
   repeated stereotomy.KERL_ keys = 3;
-  // The run of the member that waited here for the view that has admitted it. Empty if none did. Another run of it may have
-  // been in this view already, and have voted
-  bytes admitted = 4;
 }
 
 message BootstrapTrust {
@@ -227,6 +243,9 @@ message BootstrapTrust {
   crypto.Digeste link = 3;
   // The number of views before it
   int64 height = 4;
+  // Random, of the first one of them
+  crypto.Digeste origin = 5;
+  repeated Observing observers = 6;
 }
 
 message JoinAcknowledgment {

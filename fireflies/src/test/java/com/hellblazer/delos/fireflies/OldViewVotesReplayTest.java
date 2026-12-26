@@ -253,6 +253,15 @@ public class OldViewVotesReplayTest {
                                2));
             view.introduced();
         }
+        for (var view : views) {
+            var listed = views.stream()
+                              .filter(v -> view.viewManagement.isObserver(v.getNode().getId()))
+                              .map(v -> new Observing(v.getNode().getId(), view.lastEstablishment(v.getNode().getId()), v.run()))
+                              .sorted(Comparator.comparing(Observing::id))
+                              .toList();
+            var origin = DigestAlgorithm.DEFAULT.getOrigin();
+            view.viewManagement.chained = new Binding.Chained(origin, 0, origin, listed);
+        }
         views.forEach(View::reset);
         for (var view : views) {
             for (var other : views) {

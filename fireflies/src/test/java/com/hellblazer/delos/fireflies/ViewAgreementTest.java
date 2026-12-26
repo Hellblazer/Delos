@@ -643,7 +643,7 @@ public class ViewAgreementTest {
             views.forEach(v -> assertTrue(v.addJoin(note)));
         }
         Collections.sort(joining);
-        var ballot = new ViewManagement.Ballot(view.currentView(), List.of(), joining, ALGO);
+        var ballot = view.viewManagement.ballot(List.of(), joining);
         views.forEach(v -> v.viewManagement.installCore(ballot));
         exchange(views);
         assertTrue(view.getContext().getRingCount() > before, "no more rings than before");
@@ -878,38 +878,82 @@ public class ViewAgreementTest {
         assertFalse(member.isAccused());
     }
 
-    /** What was voted with the keys before stays until the observer has said it again, or something else */
+    /** All count the same votes, whoever has heard of a rotation */
     @Test
-    public void anObserverVotesAgainWithItsNewKeys() throws Exception {
+    public void theKeysThatTheViewListsCountUntilTheNextOne() throws Exception {
         apart = true;
         var views = formed(8, 0.1);
         var o = observers(views);
-        split(views, o);
+        var one = joinOf(member(), views.getFirst()).getNote();
+        o.forEach(v -> v.addJoin(one));
         var view = o.getFirst();
         var observer = o.get(1);
         var first = vote(observer);
-        var other = signed(observer, vote(o.get(3)).getChange()
-                                                   .toBuilder()
-                                                   .setObserver(first.getChange().getObserver())
-                                                   .build());
-        assertNotEquals(first.getChange(), other.getChange());
-        assertTrue(view.add(other), "the thief of the key was first here");
-        assertFalse(view.add(first));
-
-        rotate(observer, () -> !voteOf(observer).equals(first));
-        var again = voteOf(observer);
-        assertEquals(first.getChange(), again.getChange());
-        assertFalse(view.add(again), "the rotation is not known here");
+        rotate(observer, () -> true);
         learn(view, observer);
         assertTrue(view.addToView(observer.getNode().getNote()));
-        assertEquals(other, view.observation(observer.getNode().getId()));
-        assertTrue(view.add(again));
-        assertEquals(again, view.observation(observer.getNode().getId()));
+        assertEquals(first, voteOf(observer));
+        assertFalse(view.add(signed(observer, first.getChange())), "keys that the view does not list");
+        assertTrue(view.add(first));
 
-        assertFalse(view.add(other));
-        assertFalse(view.add(first));
-        assertFalse(view.add(signed(observer, other.getChange())), "a second vote in one attempt");
-        assertEquals(again, view.observation(observer.getNode().getId()));
+        // It goes on with the keys before, and the next view lists the new ones
+        o.stream().filter(v -> v != view).forEach(v -> learn(v, observer));
+        o.forEach(this::vote);
+        for (int i = 0; i < 4 * View.MAX_UNDECIDED; i++) {
+            pass(o, o);
+            o.forEach(View::finalizeViewChange);
+            o.forEach(View::tick);
+        }
+        assertEquals(9, onlyView(o));
+        var listed = view.viewManagement.listed(observer.getNode().getId());
+        if (listed != null) {
+            assertEquals(1, listed.seal().sequenceNumber());
+            assertTrue(observer.viewManagement.mayVote());
+        }
+    }
+
+    /** Two have confirmed with its vote, and the third one hears of that only once it knows of the new keys */
+    @Test
+    public void aLiarThatRotatesDoesNotStopTheView() throws Exception {
+        apart = true;
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var honest = o.subList(0, 3);
+        var liar = o.get(3);
+        var one = joinOf(member(), views.getFirst()).getNote();
+        var two = joinOf(member(), views.getFirst()).getNote();
+        for (var v : o) {
+            assertTrue(v.addJoin(v == o.get(2) ? two : one));
+        }
+        o.forEach(this::vote);
+        var lie = voteOf(liar);
+        pass(honest, honest);
+        assertTrue(o.get(0).add(lie));
+        assertTrue(o.get(1).add(lie));
+        rotate(liar, () -> true);
+        for (var v : honest) {
+            learn(v, liar);
+            assertTrue(v.addToView(liar.getNode().getNote()));
+        }
+        confirm(honest);
+        var before = honest.getFirst().currentView();
+        for (int i = 0; i < 6_000 && honest.stream().anyMatch(v -> v.currentView().equals(before)); i++) {
+            if (i % 7 == 0) {
+                pass(honest, honest);
+            }
+            honest.forEach(View::tick);
+        }
+        assertEquals(9, onlyView(honest));
+    }
+
+    /** It is gone with the memory, and nobody takes a vote with the new one */
+    @Test
+    public void anObserverThatRotatesAndStartsAgainIsSilentUntilTheNextView() throws Exception {
+        apart = true;
+        var r = restart();
+        rotate(r.before, () -> true);
+        var again = restarted(r.before, stores.get(r.before.getNode().getId()));
+        assertFalse(again.viewManagement.mayVote());
     }
 
     /** A member that has replaced its own keys is refused on the connections that it made before */
@@ -952,51 +996,6 @@ public class ViewAgreementTest {
 
         view.handleSRE("update", ring, successor, view.currentView(), io.grpc.Status.UNAVAILABLE.asRuntimeException());
         assertTrue(successor.isAccused());
-    }
-
-    /** Whoever had the key can have made them */
-    @Test
-    public void aMemberSignsAgainOnlyWhatItHasSaidItself() throws Exception {
-        apart = true;
-        var views = formed(8, 0.1);
-        var o = observers(views);
-        split(views, o);
-        var observer = o.get(1);
-        var other = vote(o.get(3)).getChange()
-                                  .toBuilder()
-                                  .setObserver(observer.getNode().getId().toDigeste())
-                                  .build();
-        observe(observer, o.get(0), o.get(2), o.get(3));
-        var own = vote(observer);
-        var foreign = signed(observer, other.toBuilder()
-                                            .clearJoins()
-                                            .setConfirms(true)
-                                            .addAllNames(Stream.of(0, 2, 3)
-                                                               .map(i -> ViewVotes.nameOf(vote(o.get(i)).getChange(), ALGO)
-                                                                                  .toDigeste())
-                                                               .toList())
-                                            .build());
-        assertTrue(observer.add(foreign));
-
-        var node = observer.getNode();
-        var member = observer.getContext().getMember(o.get(0).getNode().getId());
-        for (int ring = 0; ring < observer.getContext().getRingCount(); ring++) {
-            assertFalse(observer.add(node.accuse(member, ring)));
-        }
-        assertFalse(member.isAccused());
-
-        var lacking = Gossip.newBuilder()
-                            .setObservations(ViewChangeGossip.newBuilder()
-                                                             .setBff(new BloomFilter.DigestBloomFilter(1, 10,
-                                                                                                       0.01).toBff()))
-                            .build();
-        rotate(observer, () -> !observer.updatesForDigests(lacking).getObservationsList().contains(own));
-        assertTrue(observer.updatesForDigests(lacking).getObservationsList().contains(foreign),
-                   "signed what it has not said");
-        assertTrue(observer.updatesForDigests(lacking)
-                           .getObservationsList()
-                           .stream()
-                           .anyMatch(v -> v.getChange().equals(own.getChange()) && !v.equals(own)));
     }
 
     /** One that calls again waits for the second call. The first may be of a connection that is gone */
@@ -1294,6 +1293,8 @@ public class ViewAgreementTest {
                                    .setObserver(view.getNode().getId().toDigeste())
                                    .setCurrent(view.currentView().toDigeste())
                                    .setLink(view.viewManagement.link().toDigeste())
+                                   .setRun(view.run())
+                                   .addObservers(view.viewManagement.chained.observers().getFirst().toProto())
                                    .setAttempt(attempt);
             for (int i = 0; i < 15_000; i++) {
                 change.addJoins(ALGO.digest("joiner: " + i).toDigeste());
@@ -1504,6 +1505,10 @@ public class ViewAgreementTest {
     private static int onlyView(List<View> views) {
         assertEquals(1, views.stream().map(View::currentView).distinct().count(), "the members have different views");
         assertEquals(1, views.stream().map(v -> v.getContext().size()).distinct().count());
+        assertEquals(1, views.stream().map(v -> v.viewManagement.chained).distinct().count());
+        views.forEach(v -> assertEquals(v.viewManagement.observers(),
+                                        new HashSet<>(v.viewManagement.chained.observers().stream().map(Observing::id).toList()),
+                                        "the vote has listed other observers"));
         return views.getFirst().getContext().size();
     }
 
@@ -1603,6 +1608,14 @@ public class ViewAgreementTest {
                                2));
             view.introduced();
         }
+        for (var view : views) {
+            var listed = views.stream()
+                              .filter(v -> view.viewManagement.isObserver(v.getNode().getId()))
+                              .map(v -> new Observing(v.getNode().getId(), view.lastEstablishment(v.getNode().getId()), v.run()))
+                              .sorted(Comparator.comparing(Observing::id))
+                              .toList();
+            view.viewManagement.chained = new Binding.Chained(ALGO.getOrigin(), 0, ALGO.getOrigin(), listed);
+        }
         views.forEach(View::reset);
         exchange(views);
         return views;
@@ -1691,18 +1704,18 @@ public class ViewAgreementTest {
     }
 
     /** Start the member of the view again, in the view that the others are in, as if the gateways had just answered */
-    private View restarted(View before, VoteStore store, boolean admitted) throws Exception {
-        return restarted(before, store, admitted, boundOf(before), before.viewManagement.observers());
+    private View restarted(View before, VoteStore store) throws Exception {
+        return restarted(before, store, boundOf(before), before.viewManagement.observers());
     }
 
     /** What the gateways say as long as they are in the view that this one is in now */
     private static Binding.Bound boundOf(View view) {
-        return new Binding.Bound(HexBloom.from(view.viewManagement.diadem.get().toHexBloome()), new Binding.Chained(view.viewManagement.link(), view.viewManagement.height()),
+        return new Binding.Bound(HexBloom.from(view.viewManagement.diadem.get().toHexBloome()), view.viewManagement.chained,
                                  view.getContext().allMembers().filter(p -> !p.getId().equals(view.getNode().getId()))
-                                     .map(Participant::getNote).toList(), List.of(), false);
+                                     .map(Participant::getNote).toList(), List.of());
     }
 
-    private View restarted(View before, VoteStore store, boolean admitted, Binding.Bound in, Set<Digest> observing) throws Exception {
+    private View restarted(View before, VoteStore store, Binding.Bound in, Set<Digest> observing) throws Exception {
         var member = members.get(before.getNode().getId());
         before.stop();
         DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(0.1).setCardinality(4).build();
@@ -1719,7 +1732,7 @@ public class ViewAgreementTest {
         view.viewManagement.start(joined, false);
         view.started.set(true);
         view.viewManagement.join(Duration.ofHours(1), 0)
-                           .accept(new Binding.Bound(in.view(), in.chained(), in.successors(), List.of(), admitted), null);
+                           .accept(in, null);
         joined.get(10, TimeUnit.SECONDS);
         assertEquals(in.view().compact(), view.currentView());
         assertEquals(in.successors().size() + 1, view.getContext().size());
@@ -1749,7 +1762,7 @@ public class ViewAgreementTest {
     @Test
     public void anObserverThatStartsAgainGoesOnFromItsVote() throws Exception {
         var r = restart();
-        var again = restarted(r.before, stores.get(r.before.getNode().getId()), false);
+        var again = restarted(r.before, stores.get(r.before.getNode().getId()));
         again.addJoin(r.other);
 
         assertEquals(r.voted, vote(again));
@@ -1783,7 +1796,7 @@ public class ViewAgreementTest {
         confirm(r.observers);
         var confirmed = confirmationOf(r.before, 0);
 
-        var again = restarted(r.before, stores.get(r.before.getNode().getId()), false);
+        var again = restarted(r.before, stores.get(r.before.getNode().getId()));
         again.addJoin(r.other);
         for (int i = 0; i < 2 * View.MAX_UNDECIDED; i++) {
             again.finalizeViewChange();
@@ -1798,34 +1811,123 @@ public class ViewAgreementTest {
         assertEquals(9, onlyView(observers));
     }
 
+    /** The vote for the next view lists its new run, if the others have a note of it */
     @Test
-    public void anObserverThatHasForgottenIsSilentInTheNextViewToo() throws Exception {
+    public void anObserverThatHasForgottenIsSilentUntilTheNextView() throws Exception {
         for (var store : List.of(VoteStore.NONE, new Kept())) {
-            var r = restart();
-            var again = restarted(r.before, store, false);
-            again.addJoin(r.other);
-            assertNull(vote(again));
+            for (var heard : List.of(true, false)) {
+                var r = restart();
+                var again = restarted(r.before, store);
+                again.addJoin(r.other);
+                assertNull(vote(again));
 
-            var observers = r.observers.stream().filter(v -> v != r.before).toList();
-            var views = with(r.views, r.before, again);
-            observers.forEach(v -> {
-                v.addJoin(r.other);
-                vote(v);
-            });
-            pass(observers, views);
-            for (int i = 0; i < 2 * View.MAX_UNDECIDED; i++) {
+                var observers = r.observers.stream().filter(v -> v != r.before).toList();
+                var views = with(r.views, r.before, again);
+                if (heard) {
+                    assertTrue(again.getNode().outrun(r.before.getNode().getNote()));
+                    observers.forEach(v -> assertTrue(v.addToView(again.getNode().getNote())));
+                }
+                observers.forEach(v -> {
+                    v.addJoin(r.other);
+                    vote(v);
+                });
+                pass(observers, views);
+                for (int i = 0; i < 2 * View.MAX_UNDECIDED; i++) {
+                    again.finalizeViewChange();
+                }
+                assertNull(confirmationOf(again, 0));
+                confirm(observers);
+                pass(observers, views);
+                observers.forEach(View::finalizeViewChange);
                 again.finalizeViewChange();
-            }
-            assertNull(confirmationOf(again, 0));
-            confirm(observers);
-            pass(observers, views);
-            observers.forEach(View::finalizeViewChange);
-            again.finalizeViewChange();
-            assertEquals(9, onlyView(with(r.observers, r.before, again)));
+                assertEquals(9, onlyView(with(r.observers, r.before, again)));
 
-            again.addJoin(joinOf(member(), again).getNote());
-            assertNull(vote(again));
+                again.addJoin(joinOf(member(), again).getNote());
+                var listed = again.viewManagement.listed(again.getNode().getId());
+                if (listed != null) {
+                    var vote = vote(again);
+                    assertEquals(heard, vote != null);
+                    if (heard) {
+                        observers.forEach(v -> assertTrue(v.add(vote)));
+                    }
+                }
+            }
         }
+    }
+
+    /** They tell it that its new run is listed, or that the view is another one, so that it votes a second time */
+    @Test
+    public void gatewaysThatLieCannotMakeASecondVoteCount() throws Exception {
+        var r = restart();
+        var in = boundOf(r.before);
+        var kept = new Kept();
+        var run = ALGO.digest("the next run").toDigeste().toByteString();
+        kept.kept = CastVotes.newBuilder().setRun(run).build();
+        var id = r.before.getNode().getId();
+        var listed = in.chained().observers().stream().map(o -> o.id().equals(id) ? new Observing(id, o.seal(), run) : o).toList();
+        var chained = in.chained();
+        var again = restarted(r.before, kept,
+                              new Binding.Bound(in.view(), new Binding.Chained(chained.origin(), chained.height(), chained.history(), listed),
+                                                in.successors(), List.of()), r.before.viewManagement.observers());
+        again.addJoin(r.other);
+        var second = vote(again);
+        assertNotNull(second);
+        r.observers.stream().filter(v -> v != r.before).forEach(v -> {
+            assertFalse(v.add(second));
+            assertTrue(v.add(r.voted));
+        });
+
+        // With its votes it takes a view of another height for one that it has said nothing in
+        var other = restart();
+        var its = boundOf(other.before);
+        var higher = new Binding.Chained(its.chained().origin(), 1, its.chained().history(), its.chained().observers());
+        var misled = restarted(other.before, stores.get(other.before.getNode().getId()),
+                               new Binding.Bound(its.view(), higher, its.successors(), List.of()),
+                               other.before.viewManagement.observers());
+        misled.addJoin(other.other);
+        var vote = vote(misled);
+        assertNotNull(vote);
+        other.observers.stream().filter(v -> v != other.before).forEach(v -> assertFalse(v.add(vote)));
+    }
+
+    /** It says something in a new group, and then comes back to the one before, where it does not know any more what it said */
+    @Test
+    public void anObserverThatWasInAnotherGroupSinceIsSilent() throws Exception {
+        var r = restart();
+        var in = boundOf(r.before);
+        var store = stores.get(r.before.getNode().getId());
+        var observing = r.before.viewManagement.observers();
+        var anew = new Binding.Chained(ALGO.digest("a new group"), 0, in.chained().history(), in.chained().observers());
+        var there = restarted(r.before, store, new Binding.Bound(in.view(), anew, in.successors(), List.of()), observing);
+        there.addJoin(r.other);
+        assertNotNull(vote(there));
+        var back = restarted(there, store, in, observing);
+        back.addJoin(r.other);
+        assertNull(vote(back));
+        var again = restarted(back, store, new Binding.Bound(in.view(), anew, in.successors(), List.of()), observing);
+        assertNotNull(again.observation(again.getNode().getId()), "what it said in the last group is still here");
+    }
+
+    /** Some have heard that an observer has started again, and others not. They come to one list */
+    @Test
+    public void observersThatKnowOfDifferentRunsAgree() throws Exception {
+        var r = restart();
+        var again = restarted(r.before, VoteStore.NONE);
+        assertTrue(again.getNode().outrun(r.before.getNode().getNote()));
+        var observers = r.observers.stream().filter(v -> v != r.before).toList();
+        assertTrue(observers.getFirst().addToView(again.getNode().getNote()));
+        observers.forEach(v -> {
+            v.addJoin(r.other);
+            vote(v);
+        });
+        for (int i = 0; i < 6_000 && observers.stream().anyMatch(v -> v.getContext().size() == 8); i++) {
+            if (i % 7 == 0) {
+                pass(observers, observers);
+            }
+            observers.forEach(View::tick);
+        }
+        assertEquals(9, onlyView(observers));
+        assertEquals(1, observers.stream().map(v -> v.viewManagement.chained).distinct().count());
     }
 
     private record Ahead(List<View> views, List<View> observers, View before, Binding.Bound in, Set<Digest> observing,
@@ -1857,7 +1959,7 @@ public class ViewAgreementTest {
     public void anObserverThatStartsAgainInTheViewBeforeSaysNothingElseThere() throws Exception {
         var a = ahead();
         assertNotNull(a.second);
-        var again = restarted(a.before, stores.get(a.before.getNode().getId()), false, a.in, a.observing);
+        var again = restarted(a.before, stores.get(a.before.getNode().getId()), a.in, a.observing);
         again.addJoin(joinOf(member(), again).getNote());
         var vote = vote(again);
         assertTrue(vote == null || vote.equals(a.first), "a second vote in the view before");
@@ -1867,7 +1969,7 @@ public class ViewAgreementTest {
     public void anObserverThatHasForgottenSaysNothingElseInTheNextView() throws Exception {
         var a = ahead();
         assertNotNull(a.second);
-        var again = restarted(a.before, VoteStore.NONE, false, a.in, a.observing);
+        var again = restarted(a.before, VoteStore.NONE, a.in, a.observing);
         assertNull(vote(again));
         pass(a.observers.stream().filter(v -> v != a.before).toList(), List.of(again));
         again.finalizeViewChange();
@@ -1881,7 +1983,7 @@ public class ViewAgreementTest {
     @Test
     public void anObserverGoesOnFromItsVoteInTheNextViewOnceItIsThereAgain() throws Exception {
         var a = ahead();
-        var again = restarted(a.before, stores.get(a.before.getNode().getId()), false, a.in, a.observing);
+        var again = restarted(a.before, stores.get(a.before.getNode().getId()), a.in, a.observing);
         assertNull(vote(again));
         pass(a.observers.stream().filter(v -> v != a.before).toList(), List.of(again));
         again.finalizeViewChange();
@@ -1910,22 +2012,24 @@ public class ViewAgreementTest {
         confirm(List.of(before));
         assertNotNull(confirmationOf(before, 0).ballot());
 
-        var again = restarted(before, stores.get(before.getNode().getId()), false);
+        var again = restarted(before, stores.get(before.getNode().getId()));
         assertEquals(1, again.votes.observersAt(1), "it does not count here");
         var others = List.of(o.get(1), o.get(2));
         pass(List.of(again), others);
         others.forEach(v -> assertEquals(1, v.votes.observersAt(1)));
     }
 
-    /** Else a member that stops before its first vote would have to leave */
+    /** Else a member that stops before its first vote would be silent */
     @Test
-    public void aMemberKeepsThatItHasSaidNothingYet() throws Exception {
-        var r = restart();
-        var store = new Kept();
-        var admitted = restarted(r.before, store, true);
-        var again = restarted(admitted, store, false);
-        again.addJoin(r.other);
-        assertNotNull(vote(again));
+    public void aMemberThatHasSaidNothingYetVotesAfterARestart() throws Exception {
+        var views = formed(8, 0.1);
+        var before = observers(views).getFirst();
+        var again = restarted(before, stores.get(before.getNode().getId()));
+        var join = joinOf(member(), again).getNote();
+        again.addJoin(join);
+        var vote = vote(again);
+        assertNotNull(vote);
+        assertTrue(observers(views).get(1).add(vote));
     }
 
     /** Three of four are needed. One has lost its votes, and another one is gone: the two others cannot change the view */
@@ -1934,7 +2038,7 @@ public class ViewAgreementTest {
         var views = formed(4, 0.1);
         var observers = observers(views);
         assertEquals(4, observers.size());
-        var again = restarted(views.getFirst(), VoteStore.NONE, false);
+        var again = restarted(views.getFirst(), VoteStore.NONE);
         var alive = List.of(again, views.get(1), views.get(2));
         var join = joinOf(member(), views.get(1)).getNote();
         alive.forEach(v -> v.addJoin(join));
@@ -1954,15 +2058,6 @@ public class ViewAgreementTest {
             all.forEach(View::finalizeViewChange);
         }
         assertEquals(5, onlyView(all));
-    }
-
-    /** One that the view has just admitted was not in it before */
-    @Test
-    public void aNewMemberVotesWithoutAnyVotesKept() throws Exception {
-        var r = restart();
-        var admitted = restarted(r.before, VoteStore.NONE, true);
-        admitted.addJoin(r.other);
-        assertNotNull(vote(admitted));
     }
 
     @Test

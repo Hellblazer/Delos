@@ -12,9 +12,8 @@ import com.hellblazer.delos.fireflies.proto.CastVotes;
 import java.util.Optional;
 
 /**
- * Keeps what a member has said on the next view while it is stopped. A member that starts again in the same view, and has
- * forgotten that, could say something else and so help to split the view. Without a store it says nothing any more until it
- * has left the group and is admitted again, and is missing until then: it can have been in a later view than the others.
+ * Keeps what a member has said on the next view while it is stopped, and the id of its run. A member that starts again with
+ * these goes on from there. Without them it is another run, and what it says does not count until a view lists that one.
  *
  * @author hal.hildebrand
  */
