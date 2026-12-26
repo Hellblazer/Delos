@@ -17,11 +17,13 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.proto.Biff;
 import com.hellblazer.delos.cryptography.proto.Digeste;
+import com.hellblazer.delos.demesne.proto.Delegate;
 import com.hellblazer.delos.demesne.proto.DelegationUpdate;
 import com.hellblazer.delos.demesne.proto.SignedDelegate;
 import com.hellblazer.delos.membership.ReservoirSampler;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.model.comms.Delegation;
+import com.hellblazer.delos.model.comms.DelegationClient;
 import com.hellblazer.delos.model.comms.DelegationServer;
 import com.hellblazer.delos.model.comms.DelegationService;
 import com.hellblazer.delos.stereotomy.KERL;
@@ -79,6 +81,12 @@ public class DelegatedDomain extends Domain {
     private static final String DELEGATES_MAP_TEMPLATE = "delegates-%s";
     private final static Logger log                    = LoggerFactory.getLogger(DelegatedDomain.class);
 
+    /** One gossips with one member after the other, so each has to answer in this time */
+    private static final Duration CALL_TIMEOUT = Duration.ofSeconds(5);
+
+    /** Far more than the signatures of a delegate take */
+    private static final int MAX_DELEGATION = 16 * 1024;
+
     private final MVMap<Digeste, SignedDelegate>      delegates;
     @SuppressWarnings("unused")
     private final Map<Digeste, Digest>                delegations = new HashMap<>();
@@ -118,7 +126,8 @@ public class DelegatedDomain extends Domain {
         delegates = store.openMap(DELEGATES_MAP_TEMPLATE.formatted(identifier));
         comms = params.communications()
                       .create(member, params.context().getId(), delegation(), "delegates", r -> new DelegationServer(
-                      (RoutingClientIdentity) params.communications().getClientIdentityProvider(), r, null));
+                      (RoutingClientIdentity) params.communications().getClientIdentityProvider(), r, null),
+                              channel -> new DelegationClient(channel, CALL_TIMEOUT, null), null);
         this.gossipInterval = gossipInterval;
         var executor = new ScheduledThreadPoolExecutor(1, Thread.ofVirtual().factory());
         executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
@@ -235,14 +244,42 @@ public class DelegatedDomain extends Domain {
     private void merge(List<SignedDelegate> offered) {
         offered.stream()
                .limit(maxTransfer)
+               .filter(DelegatedDomain::plain)
                .filter(sd -> !delegates.containsKey(sd.getDelegate().getDelegate()))
                .filter(this::verified)
                .forEach(sd -> delegates.putIfAbsent(sd.getDelegate().getDelegate(), sd));
     }
 
     /**
+     * Whether the delegation is written in the one way there is. A digest can be written in others, with more in it than
+     * is read, and each would be another key here, for the same delegate
+     */
+    private static boolean plain(SignedDelegate signed) {
+        if (signed.getSerializedSize() > MAX_DELEGATION) {
+            return false;
+        }
+        var delegation = signed.getDelegate();
+        try {
+            return signed.equals(SignedDelegate.newBuilder()
+                                               .setDelegate(Delegate.newBuilder()
+                                                                    .setContext(plain(delegation.getContext()))
+                                                                    .setDelegator(plain(delegation.getDelegator()))
+                                                                    .setDelegate(plain(delegation.getDelegate())))
+                                               .setSignature(JohnHancock.from(signed.getSignature()).toSig())
+                                               .build());
+        } catch (RuntimeException e) {
+            log.debug("Refused delegation that cannot be read", e);
+            return false;
+        }
+    }
+
+    private static Digeste plain(Digeste digest) {
+        return Digest.from(digest).toDigeste();
+    }
+
+    /**
      * A delegation is taken when it is for this context, the delegate is a member of it and signed the delegation, and
-     * the key log says that the delegator did delegate to it
+     * the inception of the delegate names the delegator. Whether the delegator has agreed is not looked at
      */
     private boolean verified(SignedDelegate signed) {
         var delegation = signed.getDelegate();

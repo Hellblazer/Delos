@@ -8,6 +8,7 @@
 package com.hellblazer.delos.model;
 
 import com.google.protobuf.Empty;
+import com.google.protobuf.UnknownFieldSet;
 import com.hellblazer.delos.archipelago.Enclave.RoutingClientIdentity;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
@@ -29,6 +30,8 @@ import com.hellblazer.delos.demesne.proto.SubContext;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.model.comms.Delegation;
+import com.hellblazer.delos.model.comms.DelegationServer;
+import com.hellblazer.delos.model.comms.DelegationService;
 import com.hellblazer.delos.model.demesnes.comm.OuterContextServer;
 import com.hellblazer.delos.model.demesnes.comm.OuterContextService;
 import com.hellblazer.delos.stereotomy.ControlledIdentifier;
@@ -43,6 +46,7 @@ import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.thoth.Thoth;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
+import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,6 +62,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -82,7 +87,9 @@ public class DelegatedDomainGossipTest {
     @TempDir
     Path directory;
 
+    private final String    prefix = UUID.randomUUID().toString();
     private ExecutorService executor;
+    private MemKERL         kerl;
     private Router          router;
     private Stereotomy      stereotomy;
     private Digest          contextId;
@@ -94,7 +101,7 @@ public class DelegatedDomainGossipTest {
         executor = Executors.newVirtualThreadPerTaskExecutor();
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
-        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        kerl = new MemKERL(DigestAlgorithm.DEFAULT);
         stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
         contextId = DigestAlgorithm.DEFAULT.getLast();
         var member = new ControlledIdentifierMember(stereotomy.newIdentifier());
@@ -103,7 +110,7 @@ public class DelegatedDomainGossipTest {
         for (int i = 0; i < 4; i++) {
             context.activate(new ControlledIdentifierMember(stereotomy.newIdentifier()));
         }
-        router = spy(new LocalServer(UUID.randomUUID().toString(), member).router(
+        router = spy(new LocalServer(prefix, member).router(
         ServerConnectionCache.newBuilder().setTarget(30), executor));
         doReturn(mock(RoutingClientIdentity.class)).when(router).getClientIdentityProvider();
         var runtime = RuntimeParameters.newBuilder()
@@ -228,6 +235,122 @@ public class DelegatedDomainGossipTest {
         domain.stop();
 
         answers.forEach(answer -> assertEquals(List.of(offered.getLast()), answer.getUpdateList()));
+    }
+
+    /** The name of a delegate can be written in endless ways, each of which was kept, and passed on */
+    @Test
+    public void aDelegateIsKeptOnce() throws Exception {
+        var controller = stereotomy.newIdentifier();
+        var good = delegateOf(controller);
+        context.activate(good);
+        var from = controller.getIdentifier().getDigest();
+        var offered = new ArrayList<SignedDelegate>();
+        for (int i = 1; i < 5; i++) {
+            var more = UnknownFieldSet.newBuilder()
+                                      .addField(99, UnknownFieldSet.Field.newBuilder().addVarint(i).build())
+                                      .build();
+            var plain = signed(contextId, from, good.getId(), good);
+            var named = good.getId().toDigeste().toBuilder().setUnknownFields(more).build();
+            var delegation = plain.getDelegate().toBuilder().setDelegate(named).build();
+            offered.add(plain.toBuilder()
+                             .setDelegate(delegation)
+                             .setSignature(good.sign(delegation.toByteString()).toSig())
+                             .build());
+            offered.add(plain.toBuilder().setUnknownFields(more).build());
+        }
+        offered.add(signed(contextId, from, good.getId(), good));
+        var rounds = new AtomicInteger();
+        gossipOver(link -> {
+            rounds.incrementAndGet();
+            return DelegationUpdate.newBuilder()
+                                   .setHave(new DigestBloomFilter(1, 10, 0.00125).toBff())
+                                   .addAllUpdate(offered)
+                                   .build();
+        });
+
+        domain.start();
+        await(() -> rounds.get() > 3);
+
+        assertEquals(List.of(offered.getLast()), List.copyOf(delegatesOf(domain).values()));
+    }
+
+    /** With the clients and servers there are, and not with mocks of them */
+    @Test
+    public void membersGiveEachOtherWhatTheyHave() throws Exception {
+        var controller = stereotomy.newIdentifier();
+        var good = delegateOf(controller);
+        onlyWith(good);
+        var delegation = signed(contextId, controller.getIdentifier().getDigest(), good.getId(), good);
+        delegatesOf(domain).put(delegation.getDelegate().getDelegate(), delegation);
+        var otherRouter = spy(new LocalServer(prefix, good).router(ServerConnectionCache.newBuilder().setTarget(30),
+                                                                   executor));
+        doReturn(mock(RoutingClientIdentity.class)).when(otherRouter).getClientIdentityProvider();
+        var other = new DelegatedDomain(good, Parameters.newBuilder(), directory.resolve("other"),
+                                        RuntimeParameters.newBuilder()
+                                                         .setFoundation(FoundationSeal.getDefaultInstance())
+                                                         .setContext(context)
+                                                         .setCommunications(otherRouter), 10, Duration.ofMillis(5),
+                                        0.00125, kerl);
+        otherRouter.start();
+        try {
+            domain.start();
+            other.start();
+            var received = delegatesOf(other);
+            await(() -> received.size() == 1);
+            assertEquals(delegation, received.get(delegation.getDelegate().getDelegate()));
+        } finally {
+            other.stop();
+            otherRouter.close(Duration.ofSeconds(0));
+        }
+    }
+
+    /** The one thread that gossips waited for good */
+    @Test
+    public void aMemberThatNeverAnswersDoesNotStopTheGossip() throws Exception {
+        var silent = new ControlledIdentifierMember(stereotomy.newIdentifier());
+        onlyWith(silent);
+        var asked = new AtomicInteger();
+        var end = new CountDownLatch(1);
+        var silentRouter = new LocalServer(prefix, silent).router(ServerConnectionCache.newBuilder().setTarget(30),
+                                                                  executor);
+        DelegationService service = new DelegationService() {
+            @Override
+            public DelegationUpdate gossip(Biff identifiers, Digest from) {
+                asked.incrementAndGet();
+                try {
+                    end.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return DelegationUpdate.getDefaultInstance();
+            }
+
+            @Override
+            public void update(DelegationUpdate update, Digest from) {
+            }
+        };
+        silentRouter.create(silent, contextId, service, "delegates", r -> new DelegationServer(mock(RoutingClientIdentity.class), r, null));
+        silentRouter.start();
+        try {
+            domain.start();
+            await(() -> asked.get() > 1);
+        } finally {
+            end.countDown();
+            silentRouter.close(Duration.ofSeconds(0));
+        }
+    }
+
+    // Each is the successor of the other then
+    private void onlyWith(Member other) {
+        context.allMembers().filter(m -> !m.equals(domain.getMember())).toList().forEach(context::remove);
+        context.activate(other);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static MVMap<Digeste, SignedDelegate> delegatesOf(DelegatedDomain domain) throws Exception {
+        var field = DelegatedDomain.class.getDeclaredField("delegates");
+        field.setAccessible(true);
+        return (MVMap<Digeste, SignedDelegate>) field.get(domain);
     }
 
     private ControlledIdentifierMember delegateOf(ControlledIdentifier<SelfAddressingIdentifier> controller) {
