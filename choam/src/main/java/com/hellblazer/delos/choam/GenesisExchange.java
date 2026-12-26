@@ -17,6 +17,7 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock.NullBlock;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
@@ -31,7 +32,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
+import static com.hellblazer.delos.choam.support.BatchVerificationHelper.MAX_ATTEMPTS_PER_WITNESS;
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
 import static com.hellblazer.delos.cryptography.QualifiedBase64.signature;
 
@@ -297,10 +300,10 @@ public class GenesisExchange {
         }
     }
 
-    /** Each certification is verified and kept, so there are no more of them than founders */
+    /** Each certification is verified and kept, so there are no more of each founder than are ever looked at */
     private boolean isOfThis(CertifiedBlock genesis) {
         var certifications = genesis.getCertificationsList();
-        return certifications.size() <= founding.founders().size()
+        return certifications.size() <= founding.founders().size() * MAX_ATTEMPTS_PER_WITNESS
         && certifications.stream().allMatch(c -> c.getSerializedSize() <= MAX_CERTIFICATION)
         && Founding.isGenesisOf(id, genesis.getBlock(), algorithm);
     }
@@ -591,7 +594,7 @@ public class GenesisExchange {
     /** @param heard a genesis that did not come from a founder, or null */
     private void accept(HashedCertifiedBlock heard) {
         var candidates = new HashMap<Digest, HashedCertifiedBlock>();
-        var reports = new HashMap<Digest, Integer>();
+        var reports = new HashMap<Digest, List<CertifiedBlock>>();
         if (vote != null) {
             candidates.put(vote.hash, vote);
         }
@@ -602,13 +605,14 @@ public class GenesisExchange {
         answers.values().stream().filter(FoundingAnswer::hasAccepted).forEach(a -> {
             var block = new HashedCertifiedBlock(algorithm, a.getAccepted());
             candidates.putIfAbsent(block.hash, block);
-            reports.merge(block.hash, 1, Integer::sum);
+            reports.computeIfAbsent(block.hash, _ -> new ArrayList<>()).add(a.getAccepted());
             vouch(block);
         });
         for (var candidate : candidates.values()) {
             var by = certified.getOrDefault(candidate.hash, Map.of());
-            if (by.size() >= founding.quorum() || reports.getOrDefault(candidate.hash, 0) > tolerance()) {
-                accept(candidate, by);
+            var reported = reports.getOrDefault(candidate.hash, List.of());
+            if (by.size() >= founding.quorum() || reported.size() > tolerance()) {
+                accept(candidate, by, reported);
                 break;
             }
         }
@@ -626,11 +630,13 @@ public class GenesisExchange {
         }
     }
 
-    private void accept(HashedCertifiedBlock genesis, Map<Digest, Certification> by) {
+    private void accept(HashedCertifiedBlock genesis, Map<Digest, Certification> by, List<CertifiedBlock> reported) {
         var block = CertifiedBlock.newBuilder().setBlock(genesis.block);
-        // by the word of those that accepted it, if this member does not know enough of the founders
-        block.addAllCertifications(
-        by.size() >= founding.quorum() ? by.values() : genesis.certifiedBlock.getCertificationsList());
+        block.addAllCertifications(by.values());
+        if (by.size() < founding.quorum()) {
+            // By the word of those that accepted it, as this member does not know enough of the founders
+            block.addAllCertifications(unverified(by.keySet(), reported));
+        }
         accepted = new HashedCertifiedBlock(algorithm, block.build());
         log.info("Genesis: {} certified by: {} of founding: {} on: {}", accepted.hash, by.keySet(), id, member);
         if (vote != null && !vote.hash.equals(accepted.hash)) {
@@ -638,6 +644,29 @@ public class GenesisExchange {
                       member);
         }
         Thread.ofVirtual().start(Utils.wrapped(found, log));
+    }
+
+    /**
+     * The certifications of the other founders that the members report. One of these members can be faulty, so what each
+     * says is kept, for those that can verify it, up to as many of each founder as they look at.
+     */
+    private List<Certification> unverified(Set<Digest> verified, List<CertifiedBlock> reported) {
+        var others = founding.founders()
+                             .stream()
+                             .filter(f -> !verified.contains(f))
+                             .map(Digest::toDigeste)
+                             .collect(Collectors.toSet());
+        var kept = new LinkedHashMap<Digeste, Set<Certification>>();
+        for (var block : reported) {
+            var seen = new HashSet<Digeste>();
+            block.getCertificationsList()
+                 .stream()
+                 .filter(c -> others.contains(c.getId()) && seen.add(c.getId()))
+                 .map(c -> Map.entry(kept.computeIfAbsent(c.getId(), _ -> new LinkedHashSet<>()), c))
+                 .filter(e -> e.getKey().size() < MAX_ATTEMPTS_PER_WITNESS)
+                 .forEach(e -> e.getKey().add(e.getValue()));
+        }
+        return kept.values().stream().flatMap(Set::stream).toList();
     }
 
     /** @return whether it is the certification of this founder for the block */

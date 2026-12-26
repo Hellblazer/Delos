@@ -40,9 +40,9 @@ public class BlockProcessorImpl implements BlockProcessor {
     private static final Logger log = LoggerFactory.getLogger(BlockProcessorImpl.class);
     private static final int MAX_EMPTY_POLLS      = 10; // ~5 seconds at 500ms poll + 100ms sleep
     private static final int WAIT_MS              = 10; // pause when the lowest pending block is above the next height
-    private static final int WAITS_PER_EMPTY_POLL = 60; // waits that last as long as one empty poll
     private static final int POLL_MS              = 100; // short, so that the consumer soon sees that it is to stop
-    private static final int POLLS_PER_WAIT       = 5;   // for a block, before the wait counts as an empty one
+    private static final int WAIT_FOR_BLOCK_MS    = 500; // before the wait counts as an empty poll
+    private static final int EMPTY_POLL_MS        = 600; // with the pause after it
     private static final Duration STOP_WAIT       = Duration.ofSeconds(5);
 
     private final AtomicReference<HashedCertifiedBlock> head;
@@ -157,7 +157,7 @@ public class BlockProcessorImpl implements BlockProcessor {
      * 4. Ends once this is no longer started
      */
     private void consumer() {
-        int waits = 0;
+        var counted = System.nanoTime(); // when a poll was last counted as empty, or a block advanced the head
         boolean waiting = false; // the queue holds only blocks above the next height
         // The block held that did not advance the head. Another copy may have the certifications that this one lacks
         CertifiedBlock refused = null;
@@ -186,9 +186,10 @@ public class BlockProcessorImpl implements BlockProcessor {
                 if (next == null) {
                     waiting = false;
                     noProgress();
-                    if (!pause(100)) {
+                    if (!pause(EMPTY_POLL_MS - WAIT_FOR_BLOCK_MS)) {
                         return;
                     }
+                    counted = System.nanoTime();
                     continue;
                 }
                 final var before = head.get();
@@ -202,17 +203,20 @@ public class BlockProcessorImpl implements BlockProcessor {
                     emptyPolls.set(0);
                     pollsSinceProgress = 0;
                     waiting = false;
+                    counted = System.nanoTime();
                 } else if (before.height() == null || next.height().compareTo(before.height()) > 0) {
-                    // The block is waiting for the one below it, and is back in the queue. Only a block that advances
-                    // the head is progress; a queue of waiting blocks is as stalled as an empty one. It is a new stall,
-                    // though: a node that was idle until now has lost nothing.
+                    // The block is waiting for the one below it, and is back in the queue, or it was refused. Only a
+                    // block that advances the head is progress; a queue of waiting blocks is as stalled as an empty one.
+                    // It is a new stall if one has been reported already. If not, the count goes on, by the time and not
+                    // by the blocks: whoever sends blocks of no use must not put off the report.
                     if (!waiting) {
                         waiting = true;
-                        waits = 0;
-                        emptyPolls.set(0);
+                        if (emptyPolls.get() >= MAX_EMPTY_POLLS) {
+                            emptyPolls.set(0);
+                        }
                     }
-                    if (++waits == WAITS_PER_EMPTY_POLL) {
-                        waits = 0;
+                    if (System.nanoTime() - counted >= TimeUnit.MILLISECONDS.toNanos(EMPTY_POLL_MS)) {
+                        counted = System.nanoTime();
                         noProgress();
                     }
                     if (!pause(WAIT_MS)) {
@@ -225,15 +229,26 @@ public class BlockProcessorImpl implements BlockProcessor {
         }
     }
 
-    /** @return the next pending block, or null if none came in the time, or this is to stop */
+    /**
+     * A block at or below the head is of no use, and does not end the wait. Otherwise whoever keeps sending such blocks
+     * could keep this node from noticing that it has missed one.
+     *
+     * @return the next pending block, or null if none came in the time, or this is to stop
+     */
     private HashedCertifiedBlock poll() throws InterruptedException {
-        for (int i = 0; i < POLLS_PER_WAIT && started.get(); i++) {
-            var next = pending.poll(POLL_MS, TimeUnit.MILLISECONDS);
-            if (next != null) {
+        var end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_FOR_BLOCK_MS);
+        for (var left = end - System.nanoTime(); left > 0 && started.get(); left = end - System.nanoTime()) {
+            var next = pending.poll(Math.min(left, TimeUnit.MILLISECONDS.toNanos(POLL_MS)), TimeUnit.NANOSECONDS);
+            if (next != null && !isPast(next)) {
                 return next;
             }
         }
         return null;
+    }
+
+    private boolean isPast(HashedCertifiedBlock block) {
+        var height = head.get().height();
+        return height != null && block.height().compareTo(height) <= 0;
     }
 
     /** @return the block after the head if it is in the store, or null. A store that fails must not end the consumer */
@@ -276,7 +291,7 @@ public class BlockProcessorImpl implements BlockProcessor {
             if (listener != null) {
                 try {
                     var event = new StallDetectedEvent(head.get().height(),
-                                                       Duration.ofMillis(count * 600L), // poll + sleep time
+                                                       Duration.ofMillis(count * (long) EMPTY_POLL_MS),
                                                        count, params.context());
                     listener.accept(event);
                 } catch (Throwable t) {

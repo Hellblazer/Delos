@@ -44,6 +44,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * 4. Wrong signer is rejected
  */
 public class TransactionSignatureTest {
+    private static final com.hellblazer.delos.cryptography.Digest VIEW = DigestAlgorithm.DEFAULT.getOrigin();
+
     private Session session;
     private Parameters params;
     private ControlledIdentifierMember member1;
@@ -93,7 +95,7 @@ public class TransactionSignatureTest {
     @Test
     public void theHashDoesNotDependOnTheSignature() throws Exception {
         Message content = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("test")).build();
-        var txn = Session.transactionOf(member1.getId(), 0, content, member1);
+        var txn = Session.transactionOf(member1.getId(), 0, VIEW, content, member1);
         var hash = CHOAM.hashOf(txn, DigestAlgorithm.DEFAULT);
 
         var longer = txn.getSignature().toBuilder().addSignatures(ByteString.EMPTY).build();
@@ -106,9 +108,12 @@ public class TransactionSignatureTest {
         assertFalse(Session.verify(Transaction.newBuilder(txn).setSignature(relabelled).build(), member1));
         assertFalse(Session.verify(Transaction.newBuilder(txn).setSignature(unknown).build(), member1));
 
-        assertNotEquals(hash, CHOAM.hashOf(Session.transactionOf(member1.getId(), 1, content, member1),
+        var ofAnotherView = Session.transactionOf(member1.getId(), 0, DigestAlgorithm.DEFAULT.getLast(), content, member1);
+        assertNotEquals(hash, CHOAM.hashOf(ofAnotherView, DigestAlgorithm.DEFAULT));
+        assertFalse(Session.verify(txn.toBuilder().setView(ofAnotherView.getView()).build(), member1));
+        assertNotEquals(hash, CHOAM.hashOf(Session.transactionOf(member1.getId(), 1, VIEW, content, member1),
                                            DigestAlgorithm.DEFAULT));
-        assertNotEquals(hash, CHOAM.hashOf(Session.transactionOf(member2.getId(), 0, content, member2),
+        assertNotEquals(hash, CHOAM.hashOf(Session.transactionOf(member2.getId(), 0, VIEW, content, member2),
                                            DigestAlgorithm.DEFAULT));
     }
 
@@ -121,7 +126,7 @@ public class TransactionSignatureTest {
 
         // Create a valid transaction first to get the structure right
         Message txMessage = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("test")).build();
-        Transaction validTxn = Session.transactionOf(member1.getId(), 0, txMessage, member1);
+        Transaction validTxn = Session.transactionOf(member1.getId(), 0, VIEW, txMessage, member1);
 
         // Now create an invalid transaction with wrong signature
         Transaction invalidTxn = Transaction.newBuilder(validTxn)
@@ -136,24 +141,9 @@ public class TransactionSignatureTest {
 
     @Test
     public void testWrongSignerRejected() throws Exception {
-        // Create a transaction claiming to be from member1 but signed by member2
-        ByteBuffer buff = ByteBuffer.allocate(4);
-        buff.putInt(0);
-        buff.flip();
-
-        final var member1Digeste = member1.getId().toDigeste();
-
-        // Sign as member2
-        var sig = member2.sign(member1Digeste.toByteString().asReadOnlyByteBuffer(),
-                               buff,
-                               ByteString.copyFromUtf8("test").asReadOnlyByteBuffer());
-
-        Transaction txn = Transaction.newBuilder()
-                                    .setSource(member1Digeste)  // Claims to be from member1
-                                    .setNonce(0)
-                                    .setContent(ByteString.copyFromUtf8("test"))
-                                    .setSignature(sig.toSig())  // But signed by member2
-                                    .build();
+        // Claims to be from member1, but is signed by member2
+        var content = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("test")).build();
+        var txn = Session.transactionOf(member1.getId(), 0, VIEW, content, member2);
 
         // This should be rejected - signature doesn't match claimed source
         assertFalse(Session.verify(txn, member1),
@@ -166,7 +156,7 @@ public class TransactionSignatureTest {
         Message txMessage = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("test")).build();
         
         // Create a valid transaction
-        Transaction validTxn = Session.transactionOf(member1.getId(), 0, txMessage, member1);
+        Transaction validTxn = Session.transactionOf(member1.getId(), 0, VIEW, txMessage, member1);
         
         // Should verify successfully
         assertTrue(Session.verify(validTxn, member1),

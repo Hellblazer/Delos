@@ -54,8 +54,8 @@ public enum FeatureFlags {
      *
      * When enabled: Persists transaction nonces across session restarts
      * using sliding window (10,000 nonces per source) with block height
-     * expiration (H to H+10,000). A member then does not reuse a nonce after a restart. No member checks the nonce of
-     * a transaction, so this does not reject a replayed one.
+     * expiration (H to H+10,000). A session begins with a random nonce, so nothing depends on this. No member checks
+     * the nonce of a transaction.
      *
      * Location: Session.java:49
      * Prerequisite: Nonce migration tool (Delos-g4sh) must complete first

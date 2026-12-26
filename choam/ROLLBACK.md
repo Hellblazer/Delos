@@ -97,9 +97,10 @@ a consensus key is never a validator, and the quorum of keys is always required.
 
 ### Feature 2: Nonce Persistence (NONCE_PERSISTENCE)
 
-**What it does**: Persists nonces across restarts to prevent replay attacks
+**What it does**: Persists the nonce counter of a member across restarts. Replayed transactions are rejected without it, see
+[ADR-0022](../docs/adr/0022-a-transaction-executes-once.md)
 
-**Rollback impact**: Nonces reset on restart, replay attacks become possible
+**Rollback impact**: None on what is executed. A session begins with a random nonce
 
 **Steps**:
 
@@ -111,7 +112,7 @@ a consensus key is never a validator, and the quorum of keys is always required.
 2. **Verify rollback**:
    ```bash
    # Check nonce behavior after restart
-   # Nonces should reset to 0 (old behavior restored)
+   # The counter starts again from a random number
    ```
 
 3. **Data migration rollback** (if needed):

@@ -291,9 +291,6 @@ public class CHOAM implements ConsensusEngine {
      * <p>
      * Any member of the context counts, and not only those on the committee. Every member passes blocks on, and the
      * neighbors that a node gossips with are picked without regard to the committee.
-     * <p>
-     * A member that keeps sending blocks which are dropped can put off the report of a stall. It lasts until a genuine
-     * later block waits in the queue.
      */
     private boolean noBlockIsDue() {
         return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy()
@@ -1357,12 +1354,13 @@ public class CHOAM implements ConsensusEngine {
         } finally {
             viewStateLock.unlock();
         }
-        session.enter(blockChainState.getView());
+        session.setView(blockChainState.getView());
     }
 
     /**
      * Ask the other members for the chain of the group, as a member that hears no block does: a quiet group makes few. This
-     * completes once all have been asked. Those that do not answer are not counted, see {@link ChainReports#answered()}.
+     * completes once all have been asked, or enough to know that the group is past its first checkpoint. Those that do not
+     * answer are not counted, see {@link ChainReports#answered()}.
      */
     public CompletableFuture<ChainReports> askForChain() {
         var others = params.context()
@@ -1376,9 +1374,15 @@ public class CHOAM implements ConsensusEngine {
         var asked = new CompletableFuture<ChainReports>();
         var request = Synchronize.newBuilder().setHeight(ULong.MAX.longValue()).build();
         new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
-                            scheduler).iterate(link -> link.sync(request), (reply, _, _, member) -> {
-            reply.ifPresent(initial -> reports.add(member.getId(), initial));
-            return true;
+                            scheduler).iterate(link -> {
+            var at = System.nanoTime();
+            return new Asked(link.sync(request), at);
+        }, (reply, _, _, member) -> {
+            reply.filter(a -> a.answer != null).ifPresent(a -> reports.add(member.getId(), a.answer, a.at));
+            if (reports.isSettled()) {
+                asked.complete(reports);
+            }
+            return !asked.isDone();
         }, () -> asked.complete(reports), params.gossipDuration());
         return asked;
     }
@@ -1584,10 +1588,10 @@ public class CHOAM implements ConsensusEngine {
                 return SubmitResult.newBuilder().setResult(Result.NO_COMMITTEE).build();
             }
             try {
-                return c.submitTxn(stx.transaction());
+                return c.submitTxn(stx.transaction(), stx.refusedBy());
             } catch (StatusRuntimeException e) {
                 return SubmitResult.newBuilder()
-                                   .setResult(Result.ERROR_SUBMITTING)
+                                   .setResult(Result.UNAVAILABLE)
                                    .setErrorMsg(e.getStatus().toString())
                                    .build();
             }
@@ -1682,9 +1686,7 @@ public class CHOAM implements ConsensusEngine {
     /**
      * Submit a transaction from a client. The transaction must have the submitter as its source, and its signature.
      * <p>
-     * A member can therefore not replay the transaction of another member. The source itself can, and so can a Byzantine
-     * committee member through its own units: a committed transaction that is submitted again is executed again, on every
-     * member.
+     * The committee takes the transactions of its view only, and puts each into a block once at most.
      *
      * @return the SubmitResult describing the outcome
      */
@@ -1745,4 +1747,7 @@ public class CHOAM implements ConsensusEngine {
         return stateSnapshotCapture.captureStateSnapshot();
     }
 
+    /** What a member has answered, or null, and when it was asked */
+    private record Asked(Initial answer, long at) {
+    }
 }

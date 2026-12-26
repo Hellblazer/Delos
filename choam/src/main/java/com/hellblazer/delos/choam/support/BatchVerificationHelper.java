@@ -43,7 +43,7 @@ public class BatchVerificationHelper {
      * A block can list a witness any number of times. A genuine certification listed later than this for its witness
      * does not count.
      */
-    private static final int MAX_ATTEMPTS_PER_WITNESS = 3;
+    public static final int MAX_ATTEMPTS_PER_WITNESS = 3;
 
     private final BLSProvider provider;
     private final BatchVerificationMetrics metrics;

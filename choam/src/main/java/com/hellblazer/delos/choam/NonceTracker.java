@@ -12,8 +12,8 @@ import com.hellblazer.delos.cryptography.Digest;
 import java.io.File;
 
 /**
- * Interface for tracking the nonces a member gives its transactions. {@link #validateNonce} has no caller: CHOAM does
- * not reject a replayed transaction.
+ * Interface for tracking the nonces a member gives its transactions. {@link #validateNonce} has no caller: a
+ * committee tells a transaction it has already by its hash.
  * <p>
  * Implementations:
  * - PersistentNonceStore: Persists nonces to disk (MVStore)

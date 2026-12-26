@@ -84,12 +84,12 @@ public class AnchorElection {
         elected.cancel(true);
     }
 
-    /** Ask a sample of the members, then act on the answers */
+    /** Ask a sample of the members at the same time, so that those that do not answer delay it once, then act on the answers */
     private <T> void ask(Function<Terminal, T> request,
                          Consumer<Map<Member, T>> then) {
         var answers = new HashMap<Member, T>();
         new SliceIterator<>("Anchor[%s]".formatted(params.member().getId()), params.member(),
-                            params.context().bftSubset(params.digestAlgorithm().random()), comms, scheduler).iterate(
+                            params.context().bftSubset(params.digestAlgorithm().random()), comms, scheduler).atOnce().iterate(
         link -> params.member().equals(link.getMember()) ? null : request.apply(link), (reply, _, _, member) -> {
             synchronized (answers) {
                 reply.ifPresent(answer -> answers.put(member, answer));

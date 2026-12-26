@@ -45,6 +45,7 @@ import java.util.stream.Collectors;
  */
 public class Bootstrapper {
     private static final Logger log = LoggerFactory.getLogger(Bootstrapper.class);
+    /* Passes in a row that bring no block of the chain */
     private static final int    MAX_ANCHOR_ATTEMPTS      = 5;
     private static final int    MAX_VIEW_CHAIN_ATTEMPTS  = 5;
     private static final int    MAX_SAMPLE_ATTEMPTS      = 10;
@@ -211,6 +212,10 @@ public class Bootstrapper {
               .forEach(b -> {
                   var above = store.getBlock(b.height().add(1));
                   if (above != null && above.getPrevious().equals(b.hash)) {
+                      var held = store.getBlock(b.height());
+                      if (held == null || !held.hash.equals(b.hash)) {
+                          anchorAttempts.set(0);
+                      }
                       keep(b);
                   } else {
                       log.debug("Ignoring block: {} height: {} not in the chain of anchor: {} on: {}", b.hash,
@@ -236,6 +241,7 @@ public class Bootstrapper {
                 if (offer == null) {
                     return;
                 }
+                viewChainAttempts.set(0);
                 keep(offer);
                 below = offer;
             }

@@ -355,12 +355,13 @@ void cancelAll()
 ```
 
 **Retry logic**:
-- A submission a committee member refuses (rate limited, buffer full, no committee, unreachable) is sent again with
-  exponential backoff until the timeout. An accepted transaction is not sent again
-- View changes: submissions pending from an earlier view are cancelled, not routed to the new committee
+- A transaction a committee member refuses (rate limited, buffer full, no committee, unreachable) is offered to another
+  with exponential backoff until the timeout. One that was taken is offered to another after 3 seconds without a result,
+  and then after twice as long each time. The committee puts it into a block once at most
+- View changes: what the view did not execute is submitted in the next one, as a new transaction
 - With `retries`, any failure or cancellation submits a new transaction
 
-**What is not promised**: delivery, submission order or exactly-once application. See
+**What is not promised**: delivery or submission order, and with `retries` that only one attempt is applied. See
 [What a submitted transaction is promised](../../docs/API_REFERENCE.md#what-a-submitted-transaction-is-promised)
 
 **Thread model**: Async API returns futures
