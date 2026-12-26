@@ -94,6 +94,8 @@ public class DelegationSealDhtTest extends AbstractDhtTest {
         var claim = outsider.newDelegatedIdentifier(delegator.getIdentifier(), IdentifierSpecification.newBuilder());
 
         assertThrows(DhtException.class, () -> logs.get(1).append(claim));
+        // the replicas have answered, so none of them has failed
+        dhts.values().forEach(dht -> assertEquals(0, dht.getByzantineProvider().getTrackedMemberCount()));
         for (var log : logs) {
             assertNull(log.getKeyState(claim.getIdentifier()));
         }

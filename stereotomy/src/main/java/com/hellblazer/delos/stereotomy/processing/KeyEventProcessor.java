@@ -238,6 +238,13 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
                                                       .equals(current.getLastEstablishmentEvent())) {
             return Collections.emptyList();
         }
+        // Before the interactions are verified, as there can be many of them and anyone can send rotations without a seal
+        if (rotation instanceof DelegatedRotationEvent) {
+            var delegator = state.getDelegatingIdentifier().orElse(null);
+            if (delegator == null || delegations.seal(kerl, delegator, rotation).isEmpty()) {
+                throw new MissingSealException(rotation, delegator);
+            }
+        }
         var recovered = verified(state, run);
         log.info("Rotation: {} supersedes the interactions up to: {}, and brings: {} of its own",
                  rotation.getCoordinates(), current.getCoordinates(), interactions.size());

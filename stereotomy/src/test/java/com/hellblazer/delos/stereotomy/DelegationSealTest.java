@@ -127,6 +127,17 @@ public class DelegationSealTest {
         assertNotNull(log.append(claim));
     }
 
+    /** Without a delegator there is nobody to ask for a seal */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void onlyADelegateHasDelegatedRotations(String kind) throws Exception {
+        var log = log(kind);
+        var identifier = new StereotomyImpl(new MemKeyStore(), log, entropy(1)).newIdentifier();
+        var rotation = identifier.delegateRotate(RotationSpecification.newBuilder());
+        assertThrows(InvalidKeyEventException.class, () -> log.append(rotation));
+        assertThrows(InvalidKeyEventException.class, () -> log.append(List.of(rotation), List.of()));
+    }
+
     /** What the seal is for: this event, and not another of the same delegate */
     @ParameterizedTest
     @ValueSource(strings = { "memory", "database" })

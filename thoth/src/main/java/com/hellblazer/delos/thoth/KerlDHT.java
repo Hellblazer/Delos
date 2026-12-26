@@ -1648,7 +1648,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         @Override
         public List<KeyState_> append(KERL_ kerl_) {
             log.debug("appending kerl on: {}", member.getId());
-            return appendSealed(kerl_.getEventsList().stream().map(e -> ProtobufEventFactory.from(e).event()), k -> k.append(kerl_));
+            return appendSealed(kerl_.getEventsList().stream().map(e -> ProtobufEventFactory.from(e).event()),
+                                k -> k.append(kerl_));
         }
 
         @Override
