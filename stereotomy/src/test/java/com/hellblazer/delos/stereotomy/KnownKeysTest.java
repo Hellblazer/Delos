@@ -478,6 +478,25 @@ public class KnownKeysTest {
         }));
     }
 
+    /** Whether a view has taken it in, or not yet */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void oneThatIsFarBehindGetsAllThatItNeeds(boolean kept) throws Exception {
+        var id = owner.identifier();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
+        if (kept) {
+            known.keep(List.of(id));
+        }
+        for (int i = 0; i < 10; i++) {
+            owner.interact();
+            owner.id.rotate();
+        }
+        var source = new KnownKeys(owner.kerl);
+        assertEquals(Verdict.TAKE, known.meet(id, after -> source.eventsAfter(id, after, 3), saidBy(owner)));
+        assertEquals(Optional.of(owner.establishment()), known.establishment(id));
+    }
+
     /** The rotation follows the interactions of the owner, and the copy has others in their place */
     @ParameterizedTest
     @ValueSource(ints = { 1, 2, 3, ALL })

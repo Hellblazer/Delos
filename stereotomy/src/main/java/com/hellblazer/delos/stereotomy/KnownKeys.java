@@ -528,13 +528,14 @@ public class KnownKeys implements Verifiers {
                     if (place >= 0 && place < log.getEventsCount() && log.getEvents((int) place).equals(e)) {
                         continue;
                     }
-                    size += e.getSerializedSize();
-                    if (size > maxStrangers / 4 || !identifier.equals(event.getIdentifier())
+                    var bytes = size + e.getSerializedSize();
+                    if (bytes > maxStrangers / 4 || !identifier.equals(event.getIdentifier())
                     || place != log.getEventsCount() || end != null && !end.equals(event.getPriorEventDigest())) {
                         return false;
                     }
                     kerl.append(event);
                     log.addEvents(e);
+                    size = bytes;
                     end = event.hash(kerl.getDigestAlgorithm());
                     if (event instanceof EstablishmentEvent) {
                         keys = (int) place;
