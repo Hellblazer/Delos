@@ -26,7 +26,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>
  * <b>Invariants:</b>
  * <ul>
- *   <li>Pending views bounded: pendingViews.size() < 100</li>
+ *   <li>Pending views bounded: at most {@link ImmutablePendingViews#MAX_VIEWS}</li>
  *   <li>View transition atomicity: snapshot() sees old or new state, never partial</li>
  * </ul>
  * </p>

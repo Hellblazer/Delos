@@ -35,6 +35,13 @@ import java.util.Map;
 public record ImmutablePendingViews(Map<Digest, PendingView> views) {
 
     /**
+     * The most that are kept, the newest. A member proposes all it has, in one message, and while no next committee can be
+     * formed each change of the membership adds one. The members choose a view that a majority of them knows, so this must
+     * be far more than the views by which one of them can be behind another.
+     */
+    public static final int MAX_VIEWS = 100;
+
+    /**
      * Empty immutable pending views.
      */
     public static final ImmutablePendingViews EMPTY = new ImmutablePendingViews(Map.of());
@@ -64,6 +71,9 @@ public record ImmutablePendingViews(Map<Digest, PendingView> views) {
         // A view announced again, as when a member leaves and returns, is the newest
         newViews.remove(diadem);
         newViews.put(diadem, new PendingView(diadem, context));
+        if (newViews.size() > MAX_VIEWS) {
+            newViews.pollFirstEntry();
+        }
         return new ImmutablePendingViews(newViews);
     }
 

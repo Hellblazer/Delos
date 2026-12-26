@@ -74,6 +74,24 @@ public class ImmutablePendingViewsOrderTest {
         assertEquals(a, views.advance().last().diadem());
     }
 
+    /** As while no next committee can be formed, however long that takes */
+    @Test
+    public void onlyTheNewestAreKept() {
+        var views = ImmutablePendingViews.EMPTY;
+        var announced = new ArrayList<Digest>();
+        for (int i = 0; i < 3 * ImmutablePendingViews.MAX_VIEWS; i++) {
+            announced.add(diadem("one of many " + i));
+            views = views.add(announced.getLast(), context);
+        }
+        var newest = announced.subList(announced.size() - ImmutablePendingViews.MAX_VIEWS, announced.size());
+        assertEquals(newest, proposed(views));
+
+        // one that is there already takes no other's place
+        views = views.add(newest.getFirst(), context);
+        assertEquals(ImmutablePendingViews.MAX_VIEWS, views.size());
+        assertEquals(newest.getFirst(), views.last().diadem());
+    }
+
     private ImmutablePendingViews all() {
         var views = ImmutablePendingViews.EMPTY;
         for (var diadem : diadems) {
