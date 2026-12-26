@@ -381,6 +381,53 @@ public class DelegationForkTest {
         assertNotNull(receiver.getKeyState(delegate.getIdentifier()));
     }
 
+    /** What is stored between a rotation and the fork is not sent, and there can be any amount of it */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    public void theRotationAfterALongRunOfInteractionsIsTaken(boolean delegated) throws Exception {
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
+        var delegator = new StereotomyImpl(keys, log, entropy(1)).newIdentifier();
+        var owner = delegated ? delegator.newIdentifier(IdentifierSpecification.newBuilder()) : delegator;
+        for (int i = 0; i < 100; i++) {
+            owner.seal(InteractionSpecification.newBuilder());
+        }
+        var thiefLog = new MemKERL(ALGORITHM);
+        copy(log, thiefLog, delegator.getIdentifier());
+        copy(log, thiefLog, owner.getIdentifier());
+        var thief = new StereotomyImpl(stolen(keys, log, owner.getIdentifier()), thiefLog, entropy(5)).controlOf(
+        owner.getIdentifier());
+        KeyEvent falsehood;
+        if (delegated) {
+            falsehood = thief.delegateRotate(RotationSpecification.newBuilder());
+            delegator.seal(seals(falsehood));
+        } else {
+            falsehood = thiefLog.getKeyEvent(thief.seal(seals(log.getKeyEvent(owner.getCoordinates()))));
+        }
+        var node = node();
+        copy(log, node.kerl(), delegator.getIdentifier());
+        copy(log, node.kerl(), owner.getIdentifier());
+        node.kerl().append(falsehood);
+        assertEquals(falsehood.hash(ALGORITHM), node.kerl().getKeyState(owner.getIdentifier()).getDigest());
+
+        var interaction = log.getKeyEvent(owner.seal(InteractionSpecification.newBuilder()));
+        KeyEvent own;
+        if (delegated) {
+            var rotation = owner.delegateRotate(RotationSpecification.newBuilder());
+            var sealing = delegator.seal(seals(rotation));
+            owner.commit(rotation, ProtobufEventFactory.INSTANCE.attachment(rotation, new AttachmentImpl(
+            Seal.EventSeal.construct(sealing.getIdentifier(), sealing.getDigest(),
+                                     sealing.getSequenceNumber().longValue()))));
+            copy(log, node.kerl(), delegator.getIdentifier());
+            own = rotation;
+        } else {
+            owner.rotate();
+            own = log.getKeyEvent(log.getKeyState(owner.getIdentifier()).getCoordinates());
+        }
+        node.space().update(List.of(item(interaction), item(own)), node.kerl());
+        assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(owner.getIdentifier()).getDigest());
+    }
+
     private enum NotTaken {
         /** each goes on from the one before, and none has a seal */
         UNSEALED,

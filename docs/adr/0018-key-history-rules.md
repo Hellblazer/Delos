@@ -40,7 +40,7 @@ The inception and the rotations of a delegated identifier need a seal in the log
 Two rotations of a delegate can follow the same event, for example if somebody has stolen its next key. The seals decide.
 
 - A rotation whose seal is gone gives way to one that has a seal.
-- Of two that are sealed the one sealed later counts, unless the other had a follower that was sealed before that. What counts is the last event of the delegator that names the rotation, so sealing it once more makes it the later one. So an old key cannot undo a rotation that the delegate has gone on from.
+- Of two that are sealed the one sealed later counts, unless the other had a follower that was sealed before that. So an old key cannot undo a rotation that the delegate has gone on from. What counts is the last event of the delegator that names the rotation, so sealing it once more makes it the later one.
 
 KERI has the same rule but goes by what a log holds when the later rotation arrives. Here the order of the seals decides, so that logs which are told in different orders come to the same state.
 

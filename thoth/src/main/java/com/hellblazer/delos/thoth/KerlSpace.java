@@ -100,7 +100,9 @@ public class KerlSpace {
     static final int MAX_ITEM_BYTES   = 4 * 1024 * 1024 - 64 * 1024;
     /** The answers that the whole log of one identifier is gathered from, at most */
     static final int MAX_LOG_REPLIES  = 8;
-    /** How much is done for the rotations of one identifier in an update, for each event of it that has come */
+    /** The rotations of one identifier that are tried in an update, however much is stored between them and the fork */
+    static final int MAX_TRIES        = 8;
+    /** How much is done for more rotations than that, for each event of the identifier that has come */
     static final int MAX_WORK         = 8;
     /** What the event of a position is, at most: the base64 of a digest of any algorithm */
     static final int MAX_EVENT_TEXT   = 128;
@@ -396,6 +398,7 @@ public class KerlSpace {
                 .forEach(e -> byDigest.put(e.hash(algorithm), e));
         var refused = new HashSet<Digest>();
         var left = (long) MAX_WORK * arrivals.size();
+        var tries = 0;
         for (var arrival : arrivals) {
             var rotation = arrival.event();
             if (!(rotation instanceof RotationEvent) || holds(rotation, kerl)) {
@@ -405,13 +408,13 @@ public class KerlSpace {
             if (!byDigest.containsKey(digest) || refused.contains(digest)) {
                 continue; // the log is the same as when it was refused
             }
+            if (tries++ >= MAX_TRIES && left < 0) {
+                log.info("Too many rotations of: {} on: {}", rotation.getIdentifier(), member);
+                return;
+            }
             try {
                 var chain = chain(rotation, byDigest, refused, kerl);
                 left -= chain.size();
-                if (left < 0) {
-                    log.info("Too many rotations of: {} on: {}", rotation.getIdentifier(), member);
-                    return;
-                }
                 if (chain.size() > 1 || !chain.isEmpty() && rotation instanceof DelegatedRotationEvent) {
                     kerl.append(chain, Collections.emptyList());
                 }
