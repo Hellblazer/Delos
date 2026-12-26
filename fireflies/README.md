@@ -83,6 +83,11 @@ gives use a byzantine fault tolerant way of cheaply getting trustworthy votes.  
 and change the view accordingly, but only the bft meber subset voted.  Besides being quite secure and highly available, using this
 scheme is incredibly cheap as this BFT Subset cardinality is way, way less - in general - than the cardinality of the group.
 
+Votes alone do not change the view. The observers confirm that they have seen a quorum of the votes, and a quorum of these
+confirmations changes it. The observers stay the same until the view changes. An observer keeps what it says in a
+`VoteStore`. Without one, an observer that starts again says nothing until it has left and is admitted again. See
+[ADR-0023](../docs/adr/0023-observers-confirm-the-votes.md).
+
 In the original Rapid paper, a 3/4+1 consensus is used and Fireflies had that for a while as well.  However, this would
 not scale to the extent we would like - e.g. 1,000,000 members.  So using the BFT subset, we're reusing the fundamental
 BFT Ring Structure of the Fireflies context  _itself_  which I also find highly satisfying.  So for 1,000,000 members
