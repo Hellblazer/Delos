@@ -623,7 +623,9 @@ public class MVBlockStore implements BlockStore {
 
     @Override
     public void sync() {
-        blocks.store.sync();
+        // Not the sync alone: a commit returns at once if the thread in the background has just taken the changes, and
+        // that writes them on yet another thread. This waits for both
+        blocks.store.executeFilestoreOperation(blocks.store::sync);
     }
 
     /*

@@ -21,6 +21,7 @@ import com.hellblazer.delos.choam.support.CheckpointState;
 import com.hellblazer.delos.choam.support.ChoamMetrics;
 import com.hellblazer.delos.choam.support.ExponentialBackoffPolicy;
 import com.hellblazer.delos.choam.support.HashedBlock;
+import com.hellblazer.delos.choam.support.WholeChunks;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DelegatedContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -175,7 +176,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 builder.autoCompactFillRate(autoCompactFillRate);
             }
             if (fileName != null) {
-                builder.fileName(fileName.getAbsolutePath());
+                builder.fileName(WholeChunks.name(fileName));
             }
             if (encryptionKey != null) {
                 builder.encryptionKey(encryptionKey);

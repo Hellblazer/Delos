@@ -1351,6 +1351,15 @@
       "type": "deterministic.org.h2.schema.UserDefinedFunction[]"
     },
     {
+      "type": "com.hellblazer.delos.choam.support.WholeChunks",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
       "type": "deterministic.org.h2.store.fs.async.FilePathAsync",
       "methods": [
         {
