@@ -459,6 +459,16 @@ public class KnownKeys implements Verifiers {
         return last.map(e -> new Shown(e.getKeys(), e.getSigningThreshold()));
     }
 
+    /**
+     * The verifier for a certificate whose events are in order, but do not go on from what is known here. Anyone can make
+     * such events for any identifier. The log of the identifier shows whether they are its own.
+     */
+    @Override
+    public Optional<Verifier> unproven(Identifier identifier, List<EstablishmentEvent> shown) {
+        return ShownKeys.unproven(identifier, shown, establishment(identifier).orElse(null))
+                        .map(e -> new Shown(e.getKeys(), e.getSigningThreshold()));
+    }
+
     private static KeyEvent previous(KERL kerl, KeyEvent event) {
         return event.getSequenceNumber().longValue() == 0 ? null : kerl.getKeyEvent(event.getPrevious());
     }

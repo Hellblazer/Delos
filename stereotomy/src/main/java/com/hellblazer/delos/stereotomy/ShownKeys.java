@@ -126,6 +126,30 @@ final class ShownKeys {
         }
     }
 
+    /**
+     * @param known - the last one known here, or null if the identifier is not known
+     * @return the last one shown, if the events are in order but events between the one known and the first are missing
+     */
+    static Optional<EstablishmentEvent> unproven(Identifier identifier, List<EstablishmentEvent> shown,
+                                                 EstablishmentSeal known) {
+        try {
+            if (shown.isEmpty() || shown.getFirst().getSequenceNumber().longValue() <= (known == null ? 0
+                                                                                                       : known.sequenceNumber())) {
+                return Optional.empty();
+            }
+            EstablishmentEvent last = null;
+            for (var event : shown) {
+                if (!identifier.equals(event.getIdentifier()) || last != null && !follows(event, last)) {
+                    return Optional.empty();
+                }
+                last = event;
+            }
+            return Optional.of(last);
+        } catch (RuntimeException e) { // whatever it is, they are not valid
+            return Optional.empty();
+        }
+    }
+
     private static boolean follows(EstablishmentEvent event, EstablishmentEvent last) {
         var delegated = last instanceof DelegatedInceptionEvent || last instanceof DelegatedRotationEvent;
         var signature = event.getAuthentication();

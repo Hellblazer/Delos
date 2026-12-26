@@ -9,6 +9,7 @@ package com.hellblazer.delos.stereotomy;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
+import com.hellblazer.delos.cryptography.ssl.UnprovenException;
 import com.hellblazer.delos.stereotomy.Stereotomy.Decoded;
 import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
@@ -45,13 +46,18 @@ public class StereotomyValidator implements CertificateValidator {
         }
         final var qb64Id = qb64(basicId);
         Decoded decoder = decoded.get();
-        var verifier = verifiers.verifierFor(decoded.get().identifier(), ShownKeys.in(cert));
+        var shown = ShownKeys.in(cert);
+        var verifier = verifiers.verifierFor(decoded.get().identifier(), shown);
+        if (verifier.isPresent() && verifier.get().verify(decoder.signature(), qb64Id)) {
+            return;
+        }
+        if (verifiers.unproven(decoder.identifier(), shown).filter(v -> v.verify(decoder.signature(), qb64Id)).isPresent()) {
+            throw new UnprovenException("The events before those shown are not known: " + decoder.identifier());
+        }
         if (verifier.isEmpty()) {
             throw new CertificateException(String.format("No verifier for identifier: %s", decoded.get().identifier()));
         }
-        if (!verifier.get().verify(decoder.signature(), qb64Id)) {
-            throw new CertificateException(String.format("Cannot verify cert public key signature for %s", basicId));
-        }
+        throw new CertificateException(String.format("Cannot verify cert public key signature for %s", basicId));
     }
 
     /**
@@ -66,16 +72,19 @@ public class StereotomyValidator implements CertificateValidator {
         var current = verifiers.establishment(identifier).orElse(null);
         if (current == null) {
             if (last == null) {
-                checked.put(cert, new Checked(identifier, null, null));
+                // Nothing says that the keys were replaced. But a server lets one connect that is not proven
+                last = verifiers.unproven(identifier, ShownKeys.in(cert)).isPresent() ? check(cert, identifier, null)
+                                                                                      : new Checked(identifier, null,
+                                                                                                    null);
+                checked.put(cert, last);
             }
-            return; // nothing says that the keys were replaced
-        }
-        if (last == null || !current.equals(last.keys)) {
+        } else if (last == null || !current.equals(last.keys)) {
             last = check(cert, identifier, current);
             checked.put(cert, last);
         }
         if (last.refused != null) {
-            throw new CertificateException(last.refused);
+            throw last.refused instanceof UnprovenException ? new UnprovenException(last.refused.getMessage())
+                                                            : new CertificateException(last.refused.getMessage());
         }
     }
 
@@ -84,8 +93,8 @@ public class StereotomyValidator implements CertificateValidator {
             validate(cert);
             return new Checked(identifier, keys, null);
         } catch (CertificateException e) {
-            log.info("The keys of: {} were replaced since it connected: {}", identifier, e.getMessage());
-            return new Checked(identifier, keys, String.valueOf(e.getMessage()));
+            log.info("The connection of: {} does not count: {}", identifier, e.getMessage());
+            return new Checked(identifier, keys, e);
         }
     }
 
@@ -100,6 +109,6 @@ public class StereotomyValidator implements CertificateValidator {
     }
 
     /** @param refused - why, or null if the certificate counts with these keys */
-    private record Checked(Identifier identifier, EstablishmentSeal keys, String refused) {
+    private record Checked(Identifier identifier, EstablishmentSeal keys, CertificateException refused) {
     }
 }

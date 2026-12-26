@@ -142,6 +142,11 @@ public interface Verifiers {
         return verifierFor(identifier);
     }
 
+    /** @see KnownKeys#unproven(Identifier, List) */
+    default Optional<Verifier> unproven(Identifier identifier, List<EstablishmentEvent> shown) {
+        return Optional.empty();
+    }
+
     enum Standing {
         /** The keys are the current ones */
         CURRENT,
@@ -169,6 +174,11 @@ public interface Verifiers {
         @Override
         public Optional<EstablishmentSeal> establishment(Identifier identifier) {
             return delegate().establishment(identifier);
+        }
+
+        @Override
+        public Optional<Verifier> unproven(Identifier identifier, List<EstablishmentEvent> shown) {
+            return delegate().unproven(identifier, shown);
         }
 
         @Override

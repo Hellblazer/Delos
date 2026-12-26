@@ -99,8 +99,8 @@ public class RotatedMtlsTest {
             certificates.add(certificate);
             var provider = new StandardEpProvider(endpoint, ClientAuth.REQUIRE, new StereotomyValidator(keys),
                                                   m -> ((Participant) m).endpoint());
-            var router = new MtlsServer(member, provider, certificate).router(ServerConnectionCache.newBuilder(),
-                                                                              executor);
+            var router = new MtlsServer(member, provider, certificate, keys).router(ServerConnectionCache.newBuilder(),
+                                                                                    executor);
             router.start();
             comms.add(router);
             DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
@@ -148,6 +148,32 @@ public class RotatedMtlsTest {
             assertEquals(Status.Code.UNAUTHENTICATED, call(open));
             open.shutdownNow();
         }
+        views.forEach(v -> assertEquals(CARDINALITY, v.getContext().activeCount()));
+        views.forEach(v -> assertEquals(view, v.getCurrentViewId()));
+    }
+
+    /** Their certificates do not show all, the first is the one that the others join by */
+    @Test
+    public void membersWithManyRotationsFormAView() throws Exception {
+        for (var member : List.of(members.getFirst(), members.getLast())) {
+            for (int i = 0; i < 60; i++) {
+                member.getIdentifier().rotate();
+            }
+        }
+        form();
+        var view = views.getFirst().getCurrentViewId();
+        // and one that the others know is far ahead of them all at once
+        var member = members.get(2);
+        for (int i = 0; i < 60; i++) {
+            member.getIdentifier().rotate();
+        }
+        var expected = member.getEvent().getSequenceNumber().longValue();
+        assertTrue(Utils.waitForCondition(30_000, () -> views.stream()
+                                                            .allMatch(v -> v.getContext()
+                                                                            .getMember(member.getId())
+                                                                            .getNote()
+                                                                            .getEstablishment()
+                                                                            .sequenceNumber() == expected)));
         views.forEach(v -> assertEquals(CARDINALITY, v.getContext().activeCount()));
         views.forEach(v -> assertEquals(view, v.getCurrentViewId()));
     }

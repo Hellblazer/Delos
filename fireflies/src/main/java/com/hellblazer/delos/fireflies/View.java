@@ -11,6 +11,7 @@ import com.google.common.collect.Multiset;
 import com.google.common.collect.Multiset.Entry;
 import com.google.common.collect.Ordering;
 import com.google.protobuf.ByteString;
+import com.hellblazer.delos.cryptography.ssl.UnprovenException;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.Router.ServiceRouting;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
@@ -417,6 +418,15 @@ public class View {
             log.info("Accuse: {} on ring: {} view: {} context: {} (timer started): {} on: {}", accused.getId(), ring,
                      currentView(), context.getId(), e.getMessage(), node.getId());
         });
+    }
+
+    private void unavailable(Participant member, int ring, Digest view, StatusRuntimeException e) {
+        if (UnprovenException.isCauseOf(e)) {
+            // It is there. This node is asking for its key event log
+            log.debug("Not proven yet: {} view: {} on: {}", member.getId(), currentView(), node.getId());
+        } else {
+            failed(member, ring, view, e);
+        }
     }
 
     /**
@@ -1300,7 +1310,7 @@ public class View {
                 // but these are also permanent when a server is intentionally shut down
                 log.trace("Communication unavailable for gossip view: {} from: {} on: {}", currentView(), p.getId(),
                           node.getId());
-                failed(p, ring, view, sre);
+                unavailable(p, ring, view, sre);
                 break;
             default:
                 log.debug("Error gossiping: {} view: {} from: {} on: {}", sre.getStatus(), currentView(), p.getId(),
@@ -2047,7 +2057,7 @@ public class View {
             // but these are also permanent when a server is intentionally shut down
             log.trace("Unavailable: {} view: {} from: {} on: {}", type, currentView(), member.getId(),
                       node.getId());
-            failed(member, ring, view, sre);
+            unavailable(member, ring, view, sre);
             break;
         default:
             log.debug("Error {}: {} from: {} on: {}", type, sre.getStatus(), member.getId(), node.getId());

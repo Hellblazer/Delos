@@ -19,6 +19,7 @@ import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.cert.CertificateWithPrivateKey;
 import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
+import com.hellblazer.delos.cryptography.ssl.UnprovenException;
 import com.hellblazer.delos.cryptography.ssl.NodeKeyManagerFactory;
 import com.hellblazer.delos.cryptography.ssl.NodeTrustManagerFactory;
 import com.hellblazer.delos.cryptography.ssl.TlsInterceptor;
@@ -26,6 +27,7 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.membership.stereotomy.MemberCertificate;
 import com.hellblazer.delos.stereotomy.Stereotomy;
+import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.protocols.ClientIdentity;
 import io.grpc.*;
@@ -74,6 +76,8 @@ public class MtlsServer implements RouterSupplier {
     private final Function<Member, ClientContextSupplier> contextSupplier;
     private final EndpointProvider                        epProvider;
     private final Member                                  from;
+    /** Null if this member does not get to know others by their connections */
+    private final Introductions                           introductions;
     private final Context.Key<SSLSession>                 sslSessionContext = Context.key("SSLSession");
     private final ServerContextSupplier                   supplier;
     /** What the server of each connection showed */
@@ -82,11 +86,13 @@ public class MtlsServer implements RouterSupplier {
 
     public MtlsServer(Member from, EndpointProvider epProvider, Function<Member, ClientContextSupplier> contextSupplier,
                       ServerContextSupplier supplier) {
-        this(from, epProvider, contextSupplier, supplier, () -> null);
+        this(from, epProvider, contextSupplier, supplier, () -> null, null);
     }
 
     private MtlsServer(Member from, EndpointProvider epProvider, Function<Member, ClientContextSupplier> contextSupplier,
-                       ServerContextSupplier supplier, Supplier<CertificateWithPrivateKey> certificate) {
+                       ServerContextSupplier supplier, Supplier<CertificateWithPrivateKey> certificate,
+                       Introductions introductions) {
+        this.introductions = introductions;
         this.certificate = certificate;
         this.from = from;
         this.epProvider = epProvider;
@@ -109,6 +115,15 @@ public class MtlsServer implements RouterSupplier {
      * the certificate of the current keys, and those that this member opened with another one are not used again.
      */
     public MtlsServer(ControlledIdentifierMember from, EndpointProvider epProvider, MemberCertificate certificate) {
+        this(from, epProvider, certificate, null);
+    }
+
+    /**
+     * @param verifiers - the keys that the validator of the endpoint provider goes by. With them a peer that has rotated
+     *                  more often than its certificate shows is asked for its key event log, and gives it to others
+     */
+    public MtlsServer(ControlledIdentifierMember from, EndpointProvider epProvider, MemberCertificate certificate,
+                      Verifiers verifiers) {
         this(from, epProvider, _ -> (clientAuth, alias, validator, _) -> forClient(clientAuth, alias, certificate,
                                                                                     validator),
              new ServerContextSupplier() {
@@ -126,7 +141,8 @@ public class MtlsServer implements RouterSupplier {
                                       .map(id -> ((SelfAddressingIdentifier) id).getDigest())
                                       .orElseThrow(() -> new IllegalArgumentException("Not the certificate of a member"));
                  }
-             }, certificate);
+             }, certificate,
+             verifiers == null ? null : new Introductions(from, verifiers, epProvider.getValidator()));
     }
 
     public static SslContext forClient(ClientAuth clientAuth, String alias, X509Certificate certificate,
@@ -215,7 +231,7 @@ public class MtlsServer implements RouterSupplier {
                                                              .withOption(ChannelOption.SO_REUSEADDR, true)
                                                              .sslContext(supplier.forServer(ClientAuth.REQUIRE,
                                                                                             epProvider.getAlias(),
-                                                                                            epProvider.getValidator(),
+                                                                                            forClients(),
                                                                                             PROVIDER_JSSE))
                                                              .fallbackHandlerRegistry(new MutableHandlerRegistry())
                                                              .withChildOption(ChannelOption.TCP_NODELAY, true)
@@ -225,6 +241,9 @@ public class MtlsServer implements RouterSupplier {
             serverBuilder.intercept(i);
         });
         serverBuilder.intercept(currentKeys()); // the last one is asked first
+        if (introductions != null) {
+            serverBuilder.addService(introductions);
+        }
         ClientIdentity identity = new ClientIdentity() {
 
             @Override
@@ -278,7 +297,9 @@ public class MtlsServer implements RouterSupplier {
         var shown = new AtomicReference<X509Certificate>();
         var channel = new MtlsClient(address, epProvider.getClientAuth(), epProvider.getAlias(),
                                      contextSupplier.apply(from),
-                                     expecting(to, epProvider.getValidator(), shown)).getChannel();
+                                     expecting(to, epProvider.getValidator(), shown),
+                                     introductions == null ? List.of() : List.of(
+                                     introductions.introducing())).getChannel();
         servers.put(channel, shown);
         return channel;
     }
@@ -301,16 +322,61 @@ public class MtlsServer implements RouterSupplier {
             public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(ServerCall<ReqT, RespT> call, Metadata headers,
                                                                          ServerCallHandler<ReqT, RespT> next) {
                 var session = call.getAttributes().get(Grpc.TRANSPORT_ATTR_SSL_SESSION);
+                var trailers = new Metadata();
                 try {
-                    if (session != null && isValid((X509Certificate) session.getPeerCertificates()[0])) {
-                        return next.startCall(call, headers);
+                    if (session != null) {
+                        var certificate = (X509Certificate) session.getPeerCertificates()[0];
+                        var introduction = introductions != null && Introductions.isIntroduction(
+                        call.getMethodDescriptor());
+                        try {
+                            epProvider.getValidator().validateAgain(certificate);
+                            if (!introduction) {
+                                return next.startCall(call, headers);
+                            }
+                        } catch (UnprovenException e) {
+                            if (!introduction) {
+                                trailers.put(Introductions.UNPROVEN, "");
+                                throw e;
+                            }
+                        }
+                        return Contexts.interceptCall(Context.current()
+                                                             .withValues(Introductions.CALLER, certificate,
+                                                                         Introductions.ADDRESS, call.getAttributes()
+                                                                                                    .get(
+                                                                                                    Grpc.TRANSPORT_ATTR_REMOTE_ADDR)),
+                                                      call, headers, next);
                     }
                 } catch (SSLPeerUnverifiedException e) {
                     log.debug("No certificate on: {}", from.getId(), e);
+                } catch (CertificateException e) {
+                    log.debug("Refused a call on: {} : {}", from.getId(), e.getMessage());
                 }
-                call.close(Status.UNAUTHENTICATED.withDescription("Not the current keys"), new Metadata());
+                call.close(Status.UNAUTHENTICATED.withDescription("Not the current keys"), trailers);
                 return new ServerCall.Listener<>() {
                 };
+            }
+        };
+    }
+
+    /** One that is not proven can connect to introduce itself. All its other calls are refused, see {@link #currentKeys} */
+    private CertificateValidator forClients() {
+        var validator = epProvider.getValidator();
+        if (introductions == null) {
+            return validator;
+        }
+        return new CertificateValidator() {
+            @Override
+            public void validateClient(X509Certificate[] chain) throws CertificateException {
+                try {
+                    validator.validateClient(chain);
+                } catch (UnprovenException e) {
+                    log.debug("Not proven yet: {} on: {}", chain[0].getSubjectX500Principal(), from.getId());
+                }
+            }
+
+            @Override
+            public void validateServer(X509Certificate[] chain) throws CertificateException {
+                validator.validateServer(chain);
             }
         };
     }
@@ -337,7 +403,16 @@ public class MtlsServer implements RouterSupplier {
                 if (!to.getId().equals(actual)) {
                     throw new CertificateException("Server is: " + actual + ", expected: " + to.getId());
                 }
-                validator.validateServer(chain);
+                try {
+                    validator.validateServer(chain);
+                } catch (UnprovenException e) {
+                    if (introductions == null || !introductions.fetch(to.getId(), chain[0], taking -> new MtlsClient(
+                    epProvider.addressFor(to), epProvider.getClientAuth(), epProvider.getAlias(),
+                    contextSupplier.apply(from), taking))) {
+                        throw new CertificateException(e.getMessage()); // no reason to wait for it any more
+                    }
+                    throw e;
+                }
                 shown.set(chain[0]);
             }
         };

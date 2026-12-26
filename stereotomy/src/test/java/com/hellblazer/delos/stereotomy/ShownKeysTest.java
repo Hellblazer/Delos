@@ -9,6 +9,7 @@ package com.hellblazer.delos.stereotomy;
 
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.ssl.UnprovenException;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
@@ -140,6 +141,53 @@ public class ShownKeysTest {
         assertTrue(certificate.getEncoded().length < 20 * 1024, "size: " + certificate.getEncoded().length);
         assertTrue(ShownKeys.in(certificate).size() < 105);
         validator.validate(certificate);
+    }
+
+    /** Whoever sees that asks for the log. Until then no call counts */
+    @Test
+    public void moreRotationsThanACertificateShowsLeaveItUnproven() throws Exception {
+        var identifier = owner.id.getIdentifier();
+        for (int i = 0; i < 60; i++) {
+            owner.id.rotate();
+        }
+        var certificate = owner.certificate();
+        for (var at : List.of("not known", "far behind")) {
+            assertThrows(UnprovenException.class, () -> validator.validate(certificate), at);
+            assertThrows(UnprovenException.class, () -> validator.validateAgain(certificate), at);
+            assertThrows(UnprovenException.class, () -> validator.validateAgain(certificate), at);
+            known.learn(identifier, KERL_.newBuilder().addEvents(owner.log().getEvents(0)).build());
+        }
+        known.learn(identifier, owner.log());
+        validator.validateAgain(certificate);
+        validator.validate(certificate);
+
+        var shown = ShownKeys.in(certificate);
+        assertTrue(ShownKeys.unproven(identifier, shown, null).isPresent());
+        assertTrue(ShownKeys.unproven(identifier, List.of(), null).isEmpty());
+        assertTrue(ShownKeys.unproven(new Owner(2).id.getIdentifier(), shown, null).isEmpty());
+        assertTrue(ShownKeys.unproven(identifier, List.of(shown.get(0), shown.get(2)), null).isEmpty());
+        assertTrue(ShownKeys.unproven(identifier, shown, known.establishment(identifier).orElseThrow()).isEmpty(),
+                   "nothing is missing");
+    }
+
+    /** Anyone can show the events of another */
+    @Test
+    public void theLastEventShownHasToHaveSignedTheCertificate() throws Exception {
+        for (int i = 0; i < 60; i++) {
+            owner.id.rotate();
+        }
+        var before = owner.certificate();
+        owner.id.rotate();
+        var after = ShownKeys.in(owner.certificate());
+        var mixed = new StereotomyValidator(new Verifiers.DelegatedVerifiers(known) {
+            @Override
+            public Optional<com.hellblazer.delos.cryptography.Verifier> unproven(
+            com.hellblazer.delos.stereotomy.identifier.Identifier identifier, List<EstablishmentEvent> shown) {
+                return super.unproven(identifier, after);
+            }
+        });
+        var refused = assertThrows(CertificateException.class, () -> mixed.validate(before));
+        assertFalse(refused instanceof UnprovenException);
     }
 
     @Test

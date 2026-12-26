@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+option java_multiple_files = true;
+option java_package = "com.hellblazer.delos.archipelago.proto";
+option java_outer_classname = "IntroductionProto";
+option objc_class_prefix = "In";
+
+import "crypto.proto";
+import "stereotomy.proto";
+
+package introduction;
+
+// For a member that has rotated its keys more often than its certificate can show, so that a peer that does not know the
+// rotations before cannot tell whether the certificate is good. The only service that such a peer can call.
+service Introduction {
+  // The caller gives its own key event log, in the parts that the server asks for
+  rpc introduce (stream stereotomy.KERL_) returns (stream EventsAfter) {}
+  // The log of the server itself
+  rpc events (EventsAfter) returns (stereotomy.KERL_) {}
+}
+
+message EventsAfter {
+  // The last event that is known, not set if there is none
+  crypto.Digeste after = 1;
+}
