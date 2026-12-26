@@ -23,6 +23,8 @@ import com.hellblazer.delos.cryptography.*;
 import com.hellblazer.delos.cryptography.proto.Biff;
 import com.hellblazer.delos.fireflies.Binding.Bound;
 import com.hellblazer.delos.fireflies.ViewManagement.Ballot;
+import com.hellblazer.delos.fireflies.ViewVotes.Quorum;
+import com.hellblazer.delos.fireflies.ViewVotes.Said;
 import com.hellblazer.delos.fireflies.comm.entrance.Entrance;
 import com.hellblazer.delos.fireflies.comm.entrance.EntranceClient;
 import com.hellblazer.delos.fireflies.comm.entrance.EntranceServer;
@@ -130,14 +132,14 @@ public class View {
     private final    FireflyMetrics                              metrics;
     private final    Executor                                    delivery;
     private final    Node                                        node;
-    /** The votes on the next view, by observer and attempt. All are kept until it is installed, for those that are behind */
-    private final    Map<Digest, NavigableMap<Integer, SVU>>     observations        = new ConcurrentSkipListMap<>();
-    /** The votes that this node has made itself on the present view, by attempt */
-    private final    Map<Integer, SVU>                           cast                = new ConcurrentHashMap<>();
+    /** What the observers have said on the next view. All is kept until it is installed, for those that are behind */
+    final            ViewVotes                                   votes;
+    /** What this node has said itself on the present view, by level */
+    private final    Map<Integer, Said>                          cast                = new ConcurrentHashMap<>();
+    /** What has installed the present view, for those that are still in the one before */
+    private volatile HandedOn                                    handedOn;
     /** Whether the next vote waits for longer than it usually does, as many attempts have failed */
     private volatile boolean                                     holdingBack         = false;
-    /** The attempts with votes that have not been counted */
-    final            NavigableSet<Integer>                       uncounted           = new ConcurrentSkipListSet<>();
     private final    Parameters                                  params;
     private final    ConcurrentMap<Digest, RoundScheduler.Timer> pendingRebuttals    = new ConcurrentSkipListMap<>();
     private final    RoundScheduler                              roundTimers;
@@ -199,6 +201,7 @@ public class View {
         this.memberLogs = new MemberLogs(digestAlgo);
         this.node = new Node(member, endpoint);
         viewManagement = new ViewManagement(this, context, params, metrics, node, digestAlgo, scheduler);
+        votes = new ViewVotes(this::viewMajority, () -> Math.max(4, viewManagement.observers().size()), this::isSigned);
         announcedViewId = viewManagement.currentView();
         var service = new Service();
         this.comm = communications.create(node, context.getId(), service,
@@ -507,9 +510,9 @@ public class View {
     }
 
     /** @return whether it is signed with the current keys of the observer */
-    private boolean isSigned(SVU vote) {
-        return verify(new SelfAddressingIdentifier(vote.observer), JohnHancock.from(vote.viewChange.getSignature()),
-                      vote.viewChange.getChange().toByteString());
+    private boolean isSigned(Said vote) {
+        return verify(new SelfAddressingIdentifier(vote.observer), JohnHancock.from(vote.signed().getSignature()),
+                      vote.signed().getChange().toByteString());
     }
 
     /**
@@ -539,18 +542,15 @@ public class View {
                     own.forEach(a -> hold(a, accused));
                 }
             });
-            var votes = observations.get(node.getId());
-            if (votes != null) {
-                // Not one that came by gossip in the name of this node: whoever had the key can have made that
-                cast.replaceAll((attempt, vote) -> {
-                    if (isSigned(vote)) {
-                        return vote;
-                    }
-                    var again = new SVU(node.signAgain(vote.viewChange), digestAlgo);
-                    votes.replace(attempt, vote, again);
-                    return again;
-                });
-            }
+            // Not one that came by gossip in the name of this node: whoever had the key can have made that
+            cast.replaceAll((_, vote) -> {
+                if (isSigned(vote)) {
+                    return vote;
+                }
+                var again = new Said(node.signAgain(vote.signed()), digestAlgo);
+                votes.put(again);
+                return again;
+            });
         });
     }
 
@@ -700,43 +700,28 @@ public class View {
 
     /** @return the last vote of the observer on the next view, or null if there is none here */
     SignedViewChange observation(Digest observer) {
-        var votes = observations.get(observer);
-        var last = votes == null ? null : votes.lastEntry();
-        return last == null ? null : last.getValue().viewChange;
+        return votes.lastVoteOf(observer);
     }
 
     /** @return the votes held of the attempt at the next view */
-    private List<SVU> votesOf(int attempt) {
-        return observations.values().stream().map(votes -> votes.get(attempt)).filter(Objects::nonNull).toList();
+    private List<Said> votesOf(int attempt) {
+        return votes.at(ViewVotes.levelOf(attempt, false));
     }
 
     private void clearObservations() {
-        observations.clear();
+        votes.clear();
         cast.clear();
-        uncounted.clear();
     }
 
-    /**
-     * Count the votes that have come since the last time. The attempts are counted each by itself. One that is behind may
-     * find the view that the others have installed in an earlier attempt.
-     *
-     * @return the ballot that has won, or null if there is none. It is found again if it is not installed
-     */
-    private Entry<Ballot> won(int majority) {
-        for (var attempt : uncounted) {
-            var max = leading(votesOf(attempt));
-            if (max != null && max.getCount() >= majority) {
-                return max;
-            }
-            uncounted.remove(attempt);
-        }
-        return null;
+    /** @return the majority of the confirmations of the attempt that the vote of the next one follows, or null */
+    Quorum confirmations(int attempt) {
+        return votes.confirmations(attempt);
     }
 
     /** @return the ballot with the most votes, or null if there are none */
-    private Entry<Ballot> leading(List<SVU> votes) {
+    private Entry<Ballot> leading(List<Said> votes) {
         HashMultiset<Ballot> ballots = HashMultiset.create();
-        votes.forEach(svu -> tally(svu, ballots));
+        votes.forEach(vote -> ballots.add(vote.ballot()));
         return ballots.entrySet()
                       .stream()
                       .max(Ordering.natural().onResultOf(Multiset.Entry::getCount))
@@ -744,9 +729,9 @@ public class View {
     }
 
     /** @return the ballot for the changes that so many of the votes are for as install a view, or null if there are none */
-    private Ballot agreed(List<SVU> votes) {
+    private Ballot agreed(List<Said> votes) {
         var ballots = HashMultiset.<Ballot>create();
-        votes.forEach(svu -> tally(svu, ballots));
+        votes.forEach(vote -> ballots.add(vote.ballot()));
         var leaving = HashMultiset.<Digest>create();
         var joining = HashMultiset.<Digest>create();
         ballots.forEach(ballot -> {
@@ -785,7 +770,67 @@ public class View {
 
     /** @return whether there is a vote of the attempt, or of a later one */
     boolean hasVotesFrom(int attempt) {
-        return observations.values().stream().anyMatch(votes -> votes.ceilingKey(attempt) != null);
+        return votes.hasFrom(attempt);
+    }
+
+    /**
+     * @return the attempt that this member takes part in, or -1 if it does in none. An observer that knows of no change has
+     * no vote, but once there is a majority without it, it confirms like the others
+     */
+    private int attemptIn() {
+        final var next = viewManagement.nextAttempt();
+        return viewManagement.votedIn() >= 0 || !viewManagement.isObserver() || viewManagement.knowsOfChange()
+               || votes.votes(next) == null ? viewManagement.votedIn() : next;
+    }
+
+    private boolean hasConfirmed(int attempt) {
+        return cast.containsKey(ViewVotes.levelOf(attempt, true));
+    }
+
+    /** @return how many of the observers have not voted in the attempt, or not confirmed, as far as known here */
+    private int missing(int attempt, boolean confirms) {
+        return viewManagement.observers().size() - votes.observersAt(ViewVotes.levelOf(attempt, confirms));
+    }
+
+    /**
+     * What is missing here of the attempt may decide it, so this member waits for that. Not forever, as an observer that
+     * is silent never says anything, and not if the others go on without it
+     */
+    private boolean awaits(int attempt, boolean confirms) {
+        final var passed = confirms ? hasVotesFrom(attempt + 1) : votes.confirmations(attempt) != null;
+        return missing(attempt, confirms) > 0 && !passed && ++undecided <= MAX_UNDECIDED;
+    }
+
+    /**
+     * Confirm a majority of the votes of the attempt that this member takes part in, once in each. At once if they are all
+     * for one ballot
+     *
+     * @return whether it did
+     */
+    private boolean confirm() {
+        final var attempt = attemptIn();
+        if (attempt < 0 || hasConfirmed(attempt)) {
+            return false;
+        }
+        final var quorum = votes.votes(attempt);
+        if (quorum == null || quorum.ballot() == null && awaits(attempt, false)) {
+            return false;
+        }
+        undecided = 0;
+        final var builder = com.hellblazer.delos.fireflies.proto.ViewChange.newBuilder()
+                                      .setObserver(node.getId().toDigeste())
+                                      .setCurrent(currentView().toDigeste())
+                                      .setLink(viewManagement.link().toDigeste())
+                                      .setAttempt(attempt)
+                                      .setConfirms(true);
+        quorum.names().stream().map(Digest::toDigeste).forEach(builder::addNames);
+        final var change = builder.build();
+        initiate(SignedViewChange.newBuilder()
+                                 .setChange(change)
+                                 .setSignature(node.sign(change.toByteString()).toSig())
+                                 .build());
+        log.debug("Confirmed: {} attempt: {} view: {} on: {}", quorum.ballot(), attempt, currentView(), node.getId());
+        return true;
     }
 
     /**
@@ -799,14 +844,18 @@ public class View {
         var installResult = new AtomicReference<ViewManagement.InstallResult>();
         viewChange(() -> recovering(() -> {
             removeTimer(View.FINALIZE_VIEW_CHANGE);
-            final var majority = viewMajority();
-            final var won = won(majority);
+            var won = votes.won();
+            while (won == null && confirm()) {
+                won = votes.won();
+            }
             if (won != null) {
-                log.info("View consensus successful: {} required: {} cardinality: {} for: {} on: {}", won, majority,
-                         viewManagement.cardinality(), currentView(), node.getId());
+                log.info("View consensus successful: {} confirmed by: {} cardinality: {} for: {} on: {}", won.ballot(),
+                         won.said().size(), viewManagement.cardinality(), currentView(), node.getId());
                 undecided = 0;
+                final var proof = new HandedOn(currentView(), votes.proofOf(won));
                 // Capture result from atomic consensus operation, complete outside lock
-                installResult.set(viewManagement.installCore(won.getElement()));
+                installResult.set(viewManagement.installCore(won.ballot()));
+                handedOn = proof;
                 // Not before, or a member that failed to install the view could vote twice in one attempt
                 viewManagement.clearVote();
                 // These votes were on the view that is now installed
@@ -817,7 +866,7 @@ public class View {
                 scheduleViewChange();
                 return;
             }
-            final var attempt = viewManagement.votedIn();
+            final var attempt = attemptIn();
             if (attempt < 0) {
                 // This member has not voted, and waits for the votes of the others. It may yet have to vote, as an observer
                 // since or for a change it did not know of
@@ -829,34 +878,24 @@ public class View {
                 scheduleFinalizeViewChange(1);
                 return;
             }
-            final var votes = votesOf(attempt);
-            if (votes.size() < majority) {
-                log.info("Do not have majority: {} attempt: {} required: {} observers: {} for: {} on: {}", votes.size(),
-                         attempt, majority, viewManagement.observersList(), currentView(), node.getId());
-                scheduleFinalizeViewChange(1);
-                return;
-            }
-            // Another member may hold the votes that are missing here, and install the view they agree on. So this member
-            // waits for them. Not forever, as an observer that is silent never votes. Its next vote is then for that view.
-            // It waits too if none can have won, as those that count the same votes agree on what to vote for next
-            final var max = leading(votes);
-            final var missing = viewManagement.observers()
-                                              .stream()
-                                              .filter(o -> votes.stream().noneMatch(svu -> svu.observer.equals(o)))
-                                              .count();
-            final var mayHaveWon = max.getCount() + missing >= majority;
-            if (missing > 0 && ++undecided <= MAX_UNDECIDED) {
-                log.info("View consensus undecided: {} attempt: {} missing: {} required: {} for: {} on: {}",
-                         max.getCount(), attempt, missing, majority, currentView(), node.getId());
+            if (!hasConfirmed(attempt) || votes.confirmations(attempt) == null || awaits(attempt, true)) {
+                log.info("View consensus undecided, attempt: {} votes: {} confirmations: {} required: {} for: {} on: {}",
+                         attempt, votes.observersAt(ViewVotes.levelOf(attempt, false)),
+                         votes.observersAt(ViewVotes.levelOf(attempt, true)), viewMajority(), currentView(),
+                         node.getId());
                 scheduleFinalizeViewChange(1);
                 return;
             }
             undecided = 0;
+            final var said = votesOf(attempt);
+            final var max = leading(said);
             log.info("View consensus failed: {}, attempt: {} required: {} cardinality: {} for: {} on: {}", max, attempt,
-                     majority, viewManagement.cardinality(), currentView(), node.getId());
-            // If none can have won, any vote will do. Observers that have shunned different members, and vote for all that
-            // they know each time, would never agree. So they vote for the changes that enough of them know
-            viewManagement.voteAgain(mayHaveWon ? max.getElement() : agreed(votes));
+                     viewMajority(), viewManagement.cardinality(), currentView(), node.getId());
+            // If a ballot was confirmed the next vote is for that one. Else any will do. Observers that have shunned
+            // different members, and vote for all that they know each time, would never agree. So they vote for what may
+            // have a majority with the votes that are missing here, or for the changes that enough of them know
+            viewManagement.voteAgain(attempt + 1, max.getCount() + missing(attempt, false) >= viewMajority()
+                                                  ? max.getElement() : agreed(said));
             if (hasVotesFrom(attempt + 1)) {
                 scheduleViewChange(1); // the others are ahead
             } else if (!isViewChangeScheduledOrOngoing()) {
@@ -942,7 +981,7 @@ public class View {
 
     boolean hasMajorityObservations(boolean bootstrap) {
         // Votes of a later attempt are only here with a majority of the first
-        return bootstrap && context.size() == 1 || votesOf(0).size() >= viewMajority();
+        return bootstrap && context.size() == 1 || votes.votes(0) != null;
     }
 
     boolean hasPendingRebuttals() {
@@ -954,7 +993,7 @@ public class View {
     }
 
     boolean isObservationsEmpty() {
-        return observations.isEmpty();
+        return votes.isEmpty();
     }
 
     /**
@@ -967,10 +1006,9 @@ public class View {
     }
 
     void initiate(SignedViewChange viewChange) {
-        var svu = new SVU(viewChange, digestAlgo);
-        cast.put(svu.attempt, svu);
-        observations.computeIfAbsent(node.getId(), _ -> new ConcurrentSkipListMap<>()).put(svu.attempt, svu);
-        uncounted.add(svu.attempt);
+        var said = new Said(viewChange, digestAlgo);
+        cast.put(said.level, said);
+        votes.put(said);
     }
 
     void introduced() {
@@ -1730,66 +1768,56 @@ public class View {
     }
 
     /**
-     * Add an observation if it is for the current view, by its id and its link, and the first here of the observer in its attempt. An observer
-     * votes again only on a majority of votes of the attempt before, so without those here the vote is not taken yet. It
-     * comes again by gossip. This bounds the attempts that a faulty observer can vote in.
+     * Add what an observer has said on the next view if it is for the current view, by its id and its link.
      *
-     * @param observation
+     * @see ViewVotes#takes(Said)
      */
     boolean add(SignedViewChange observation) {
-        var svu = new SVU(observation, digestAlgo);
-        if (!viewManagement.isObserver(svu.observer)) {
-            log.trace("Invalid observer: {} current: {} on: {}", svu.observer, currentView(), node.getId());
+        final Said said;
+        final Digest inView;
+        try {
+            said = new Said(observation, digestAlgo);
+            inView = Digest.from(observation.getChange().getCurrent());
+        } catch (RuntimeException e) {
+            log.debug("Unreadable vote on: {}", node.getId(), e);
             return false;
         }
-        final var inView = Digest.from(observation.getChange().getCurrent());
+        if (!viewManagement.isObserver(said.observer)) {
+            log.trace("Invalid observer: {} current: {} on: {}", said.observer, currentView(), node.getId());
+            return false;
+        }
         if (!viewManagement.isOnCurrentView(observation.getChange())) {
             if (inView.equals(currentView())) {
                 // An old vote, or one of the two has missed views and has to join again
-                log.debug("Vote on a view: {} with another history from: {} on: {}", inView, svu.observer,
+                log.debug("Vote on a view: {} with another history from: {} on: {}", inView, said.observer,
                           node.getId());
             } else {
-                log.trace("Invalid view change: {} current: {} from {} on: {}", inView, currentView(), svu.observer,
+                log.trace("Invalid view change: {} current: {} from {} on: {}", inView, currentView(), said.observer,
                           node.getId());
             }
             return false;
         }
-        final var cast = observations.get(svu.observer);
-        final var present = cast == null ? null : cast.get(svu.attempt);
-        // The observer signs its votes again once its keys were replaced
-        if (present != null && (present.viewChange.equals(observation) || isSigned(present))) {
-            if (!present.viewChange.getChange().equals(observation.getChange())) {
-                log.debug("Another vote of attempt: {} view: {} from: {} on: {}", svu.attempt, inView, svu.observer,
-                          node.getId());
-            }
+        if (!votes.takes(said)) {
+            log.trace("Not taken, level: {} view: {} from: {} on: {}", said.level, inView, said.observer, node.getId());
             return false;
         }
-        if (svu.attempt < 0 || svu.attempt > 0 && votesOf(svu.attempt - 1).size() < viewMajority()) {
-            log.trace("Vote without a majority of the attempt before: {} view: {} from: {} on: {}", svu.attempt, inView,
-                      svu.observer, node.getId());
-            return false;
-        }
-        final var member = context.getMember(svu.observer); // which may be shunned since it has voted
+        final var member = context.getMember(said.observer); // which may be shunned since it has voted
         if (member == null) {
             log.trace("Cannot validate view change: {} current: {} from: {} on: {}", inView, currentView(),
-                      svu.observer, node.getId());
+                      said.observer, node.getId());
             return false;
         }
-        final var signature = JohnHancock.from(observation.getSignature());
-        if (!member.verify(signature, observation.getChange().toByteString())) {
+        // The signature does not cover itself, so whoever passes it on could add to it
+        if (!ViewVotes.isPlain(observation) || !namesMembers(observation.getChange())) {
+            log.warn("Malformed view change: {} from: {} on: {}", inView, said.observer, node.getId());
             return false;
         }
-        if (!namesMembers(observation.getChange())) {
-            log.warn("Malformed view change: {} from: {} on: {}", inView, svu.observer, node.getId());
+        if (!member.verify(JohnHancock.from(observation.getSignature()), observation.getChange().toByteString())) {
             return false;
         }
-        log.trace("Observation: {} view change: {} from: {} on: {}", svu.attempt, inView, svu.observer, node.getId());
-        final var votes = observations.computeIfAbsent(svu.observer, _ -> new ConcurrentSkipListMap<>());
-        if (present == null ? votes.putIfAbsent(svu.attempt, svu) != null : !votes.replace(svu.attempt, present, svu)) {
-            return false;
-        }
-        uncounted.add(svu.attempt);
-        return true;
+        log.trace("Observation, level: {} view change: {} from: {} on: {}", said.level, inView, said.observer,
+                  node.getId());
+        return votes.add(said);
     }
 
     boolean addJoin(SignedNote sn) {
@@ -1971,7 +1999,7 @@ public class View {
      * @return the bloom filter containing the digests of known observations
      */
     private BloomFilter<Digest> getObservationsBff(long seed, double p) {
-        var hashes = votes().map(svu -> svu.hash).collect(Utils.toShuffledList());
+        var hashes = votes.known().stream().collect(Utils.toShuffledList());
         var n = Math.max(params.minimumBiffCardinality(), hashes.size());
         BloomFilter<Digest> bff = new BloomFilter.DigestBloomFilter(seed, n, 1.0 / (double) n);
         hashes.forEach(bff::add);
@@ -2276,8 +2304,7 @@ public class View {
         ViewChangeGossip.Builder builder = ViewChangeGossip.newBuilder();
 
         // Add all updates that this view has that aren't reflected in the inbound bff
-        within(MAX_VOTE_BYTES, votes().filter(svu -> !bff.contains(svu.hash)).map(SVU::viewChange)).forEach(
-        builder::addUpdates);
+        within(MAX_VOTE_BYTES, lackedBy(bff, votes.toPassOn())).forEach(builder::addUpdates);
         return builder;
     }
 
@@ -2381,24 +2408,27 @@ public class View {
         return fitting;
     }
 
-    /** @return all votes held, those of the first attempt first, as one of the next is only taken after them */
-    private Stream<SVU> votes() {
-        return observations.values().stream().flatMap(votes -> votes.values().stream()).sorted();
+    private static Stream<SignedViewChange> lackedBy(BloomFilter<Digest> bff, List<Said> said) {
+        return said.stream().filter(s -> !bff.contains(s.hash())).map(Said::signed);
     }
 
-    private void tally(SVU svu, HashMultiset<Ballot> ballots) {
-        var vc = svu.viewChange;
-        // Use TreeSet to maintain sorted order and eliminate duplicate members in single pass
-        final var leaving = new TreeSet<Digest>(Ordering.natural());
-        for (var digest : vc.getChange().getLeavesList()) {
-            leaving.add(Digest.from(digest));
+    /**
+     * The member has not installed the present view yet, and those that have do not vote on the one before any more. It
+     * gets what has installed it here.
+     *
+     * @return the reply, or null if the member is not one that is just behind
+     */
+    private Gossip handOn(Digest from, SayWhat request) {
+        final var last = handedOn;
+        if (last == null || !last.view.equals(Digest.from(request.getView())) || last.view.equals(currentView())
+        || shunned.contains(from) || !context.isMember(from)) {
+            return null;
         }
-        final var joining = new TreeSet<Digest>(Ordering.natural());
-        for (var digest : vc.getChange().getJoinsList()) {
-            joining.add(Digest.from(digest));
-        }
-        ballots.add(new Ballot(Digest.from(vc.getChange().getCurrent()), new ArrayList<>(leaving),
-                               new ArrayList<>(joining), digestAlgo));
+        final var updates = within(MAX_VOTE_BYTES,
+                                   lackedBy(BloomFilter.from(request.getGossip().getObservationBff()), last.proof));
+        return updates.isEmpty() ? null : Gossip.newBuilder()
+                                                .setObservations(ViewChangeGossip.newBuilder().addAllUpdates(updates))
+                                                .build();
     }
 
     /**
@@ -2439,8 +2469,7 @@ public class View {
         if (!biff.equals(Biff.getDefaultInstance())) {
             BloomFilter<Digest> obsvBff = BloomFilter.from(biff);
             // The first attempts first, as the member takes no other before. The rest follows with the next gossip
-            within(MAX_VOTE_BYTES, votes().filter(svu -> !obsvBff.contains(svu.hash)).map(SVU::viewChange)).forEach(
-            builder::addObservations);
+            within(MAX_VOTE_BYTES, lackedBy(obsvBff, votes.toPassOn())).forEach(builder::addObservations);
         }
 
         biff = gossip.getJoins().getBff();
@@ -2534,17 +2563,8 @@ public class View {
         return verifiers.verifierFor(id).map(value -> value.verify(threshold, signature, message)).orElse(false);
     }
 
-    private record SVU(Digest observer, SignedViewChange viewChange, int attempt, Digest hash)
-    implements Comparable<SVU> {
-        public SVU(SignedViewChange signedViewChange, DigestAlgorithm algo) {
-            this(Digest.from(signedViewChange.getChange().getObserver()), signedViewChange,
-                 signedViewChange.getChange().getAttempt(), algo.digest(signedViewChange.toByteString()));
-        }
-
-        @Override
-        public int compareTo(SVU o) {
-            return Integer.compare(attempt, o.attempt);
-        }
+    /** What has installed a view, and the view it was said on */
+    private record HandedOn(Digest view, List<Said> proof) {
     }
 
     public record Seed(SelfAddressingIdentifier identifier, String endpoint) {
@@ -3122,6 +3142,10 @@ public class View {
                 if (!context.validRing(ring)) {
                     //                    log.debug("invalid gossip ring: {} from: {} on: {}", ring, from, node.getId());
                     throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription("invalid ring"));
+                }
+                final var behind = started.get() ? handOn(from, request) : null;
+                if (behind != null) {
+                    return behind;
                 }
                 validate(from, request);
 

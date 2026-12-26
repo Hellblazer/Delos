@@ -237,15 +237,21 @@ public class ViewManagement {
         nextBallot.set(null);
     }
 
-    /** Give the vote up, and vote in the next attempt. For the ballot, or for the changes known here if it is null */
-    void voteAgain(Ballot ballot) {
+    /** Vote in the attempt. For the ballot, or for the changes known here if it is null */
+    void voteAgain(int attempt, Ballot ballot) {
         vote.set(null);
+        this.attempt.set(attempt);
         nextBallot.set(ballot);
     }
 
     /** @return the attempt of the next vote of this member */
     int nextAttempt() {
         return attempt.get();
+    }
+
+    /** @return whether this member would vote for a change. Else it has no vote of its own, and confirms those of the others */
+    boolean knowsOfChange() {
+        return nextBallot.get() != null || !joins.isEmpty() || view.streamShunned().findAny().isPresent();
     }
 
     /** @return the attempt that the present vote of this member is in, or -1 if it has none */
@@ -325,8 +331,6 @@ public class ViewManagement {
             lastShunnedRound.set(view.currentRound());
 
             final var lost = observers.contains(member.id);
-            // Always, as another member that is shunned at the same time may have it chosen still
-            resetObservers();
             view.hasten(30);
             if (lost) {
                 log.trace("Lost observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
@@ -417,10 +421,17 @@ public class ViewManagement {
                           joins.size(), view.streamShunned().count(), node.getId());
                 return;
             }
-            final var again = nextBallot.get();
-            if (again == null && joins.isEmpty() && shunnedCount == 0) {
+            if (!knowsOfChange()) {
                 return; // It knows of no change but by the votes of the others, and has none of its own to vote for
             }
+            final var after = attempt.get() == 0 ? null : view.confirmations(attempt.get() - 1);
+            if (attempt.get() > 0 && after == null) {
+                log.error("No majority has confirmed the attempt before: {} view: {} on: {}", attempt.get(),
+                          currentView(), node.getId());
+                return;
+            }
+            // What one has confirmed may be installed already
+            final var again = after != null && after.ballot() != null ? after.ballot() : nextBallot.get();
             log.debug("Initiating (observer) view change vote: {} joins: {} leaves: {} observers: {} on: {}",
                       currentView(), joins.size(), view.streamShunned().count(), observersList(), node.getId());
             final var builder = ViewChange.newBuilder()
@@ -433,6 +444,9 @@ public class ViewManagement {
                                                                                                          .toList());
             (again == null ? view.streamShunned() : again.leaving().stream()).map(Digest::toDigeste)
                                                                              .forEach(builder::addLeaves);
+            if (after != null) {
+                after.names().stream().map(Digest::toDigeste).forEach(builder::addNames);
+            }
             ViewChange change = builder.build();
             vote.set(change);
             var signature = node.sign(change.toByteString());
@@ -1287,12 +1301,6 @@ public class ViewManagement {
                                  .toList(), MAX_KEYS_SIZE);
     }
 
-    /** @return whether so many of the observers are shunned that the rest cannot agree on a view */
-    private boolean tooFewOf(Set<Digest> observers) {
-        var active = observers.stream().filter(context::isActive).count();
-        return active < Math.min(observers.size(), view.viewMajority());
-    }
-
     private Set<Digest> idsOf(Collection<Participant> members) {
         return members.stream()
                       .map(Member::getId)
@@ -1301,18 +1309,13 @@ public class ViewManagement {
     }
 
     /**
-     * The observers of a view follow from its members, whether these are shunned here or not. Members shun at different
-     * times, and if each replaced an observer when it does, a vote of the one that is replaced would count for some and
-     * that of its replacement for others, and they could install different views. A shunned observer is one that is
-     * silent, and a vote that it has cast counts. Only when more are shunned than the vote can do without are they
-     * replaced, as there would never be another view otherwise. Then too the observers follow from the members and
-     * those that are shunned, not from the order in which they were, so those that shun the same agree on them.
+     * The observers of a view follow from its members, and stay the same as long as it does, whoever is shunned. Members
+     * shun at different times, and if each replaced an observer when it does, a vote of the one that is replaced would
+     * count for some and that of its replacement for others, and they could install different views. A shunned observer is
+     * one that is silent, and what it has said counts. If more are silent than the vote can do without, the view stays.
      */
     private synchronized void resetObservers() {
         var of = idsOf(context.bftSubset(diadem.get().compact()));
-        if (tooFewOf(of)) {
-            of = idsOf(context.bftSubset(diadem.get().compact(), context::isActive));
-        }
         observers = of.isEmpty() ? Set.of(node.getId()) // bootstrap case
                                  : of;
         if (observers.size() > 1 && observers.size() < context.getRingCount()) {
@@ -1374,6 +1377,13 @@ public class ViewManagement {
 
         Ballot(Digest view, List<Digest> leaving, List<Digest> joining, DigestAlgorithm algo) {
             this(view, leaving, joining, Objects.hash(view, joining, leaving));
+        }
+
+        /** @return what the vote is for: each member once, in order */
+        static Ballot of(ViewChange vote, DigestAlgorithm algo) {
+            return new Ballot(Digest.from(vote.getCurrent()),
+                              vote.getLeavesList().stream().map(Digest::from).distinct().sorted().toList(),
+                              vote.getJoinsList().stream().map(Digest::from).distinct().sorted().toList(), algo);
         }
 
         @Override

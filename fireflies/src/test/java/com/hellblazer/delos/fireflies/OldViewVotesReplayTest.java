@@ -108,7 +108,7 @@ public class OldViewVotesReplayTest {
         views.forEach(v -> oldVotes.forEach(v::add));
         // Gossip hands out the votes while they are held, so finding none later means something
         views.forEach(v -> assertEquals(oldVotes.size(), gossipedVotes(v).size()));
-        views.forEach(View::finalizeViewChange);
+        finish(views);
         final var joined = onlyView(views, 9);
         assertNotEquals(first, joined);
         views.forEach(v -> assertTrue(v.isObservationsEmpty()));
@@ -120,7 +120,7 @@ public class OldViewVotesReplayTest {
         final var leaveVotes = observersThen.stream().map(this::vote).toList();
         leaveVotes.forEach(v -> assertEquals(List.of(joiner.getId().toDigeste()), v.getChange().getLeavesList()));
         views.forEach(v -> leaveVotes.forEach(v::add));
-        views.forEach(View::finalizeViewChange);
+        finish(views);
         final var again = onlyView(views, 8);
         assertEquals(first, again, "the id of the view does not come back");
         assertEquals(1, views.stream().map(v -> v.viewManagement.link()).distinct().count());
@@ -181,6 +181,19 @@ public class OldViewVotesReplayTest {
         var vote = view.observation(view.getNode().getId());
         assertNotNull(vote);
         return vote;
+    }
+
+    /** The observers confirm the votes, and all hear of it */
+    private static void finish(List<View> views) {
+        views.forEach(View::finalizeViewChange);
+        var said = views.stream()
+                        .flatMap(v -> v.votes.toPassOn().stream())
+                        .sorted(Comparator.comparingInt(s -> s.level))
+                        .map(ViewVotes.Said::signed)
+                        .distinct()
+                        .toList();
+        views.forEach(v -> said.forEach(v::add));
+        views.forEach(View::finalizeViewChange);
     }
 
     private static Digest onlyView(List<View> views, int size) {

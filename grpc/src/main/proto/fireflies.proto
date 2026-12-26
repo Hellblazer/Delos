@@ -87,6 +87,12 @@ message ViewChange {
   repeated crypto.Digeste leaves = 5;
   // Of the current view to those before it. The id of a view is the same whenever it has the same members
   crypto.Digeste link = 6;
+  // Whether this confirms votes of the attempt, and is no vote itself. It has no joins and leaves: what it confirms follows
+  // from the votes it names
+  bool confirms = 7;
+  // What this follows from, by the digest of the ViewChange, which stays the same if it is signed again. A confirmation
+  // names a majority of the votes of its attempt, and a vote a majority of the confirmations of the attempt before
+  repeated crypto.Digeste names = 8;
 }
 
 message SignedViewChange {
