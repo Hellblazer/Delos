@@ -46,7 +46,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class IdempotentRetryClusterTest extends AbstractLifecycleTest {
 
-    private static final int      ROUNDS  = 5;
+    private static final int      ROUNDS  = 10;
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     private final Map<Member, KeyedExecutor> executors = new ConcurrentHashMap<>();
@@ -71,15 +71,22 @@ public class IdempotentRetryClusterTest extends AbstractLifecycleTest {
             // Hold the submitter's block processing so that the write is still in flight when the view changes
             var release = executor.hold();
             var result = mutator.execute(mutator.batch("update probe set v = v + 1"), 5, TIMEOUT, key);
+            var view = choam.blockChainState().getView().hash;
             try {
                 // Cancelled before it is in a block, the committee may drop it
-                assertTrue(Utils.waitForCondition(10_000, 10, () -> members.stream()
-                                                                           .filter(m -> !m.equals(submitter))
-                                                                           .allMatch(
-                                                                           m -> !executors.get(m)
-                                                                                          .attempts(key)
-                                                                                          .isEmpty())),
-                           "the others execute it, round: " + round);
+                var others = members.stream().filter(m -> !m.equals(submitter)).toList();
+                assertTrue(Utils.waitForCondition(10_000, 10, () -> others.stream()
+                                                                          .noneMatch(m -> executors.get(m)
+                                                                                                   .attempts(key)
+                                                                                                   .isEmpty())
+                || others.stream().anyMatch(m -> !view.equals(viewOf(m)))), "the others execute it, round: " + round);
+                if (others.stream().anyMatch(m -> !view.equals(viewOf(m)))) {
+                    // The block held may be the one of the next view. The others then no longer take what is of this one,
+                    // and the write is submitted again once the submitter has come to that view
+                    release.countDown();
+                    assertArrayEquals(new int[] { 1 }, result.get(60, TimeUnit.SECONDS), "round: " + round);
+                    continue;
+                }
                 var height = updaters.get(submitter).getCurrentBlock().height().longValue() + 1;
                 session.setView(new HashedCertifiedBlock(DigestAlgorithm.DEFAULT, CertifiedBlock.newBuilder()
                                                                                                 .setBlock(
@@ -140,6 +147,10 @@ public class IdempotentRetryClusterTest extends AbstractLifecycleTest {
         var executor = new KeyedExecutor(machine.getExecutor());
         executors.put(member, executor);
         return executor;
+    }
+
+    private Digest viewOf(Member member) {
+        return choams.get(member.getId()).blockChainState().getView().hash;
     }
 
     private int value(Member member) throws SQLException {
