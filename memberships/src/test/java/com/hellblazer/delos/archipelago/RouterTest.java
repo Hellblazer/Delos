@@ -16,6 +16,7 @@ import com.hellblazer.delos.test.proto.TestItGrpc;
 import com.hellblazer.delos.test.proto.TestItGrpc.TestItBlockingStub;
 import com.hellblazer.delos.test.proto.TestItGrpc.TestItImplBase;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
@@ -24,10 +25,14 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * @author hal.hildebrand
@@ -84,6 +89,46 @@ public class RouterTest {
         assertEquals("Hello Server B", msg.getContents().toStringUtf8());
 
         router.close(Duration.ofSeconds(0));
+    }
+
+    /** A call that is never answered has no deadline here, so only the end of a router ends it */
+    @Test
+    public void closingEndsTheCallsUnderWay() throws Exception {
+        var ctx = DigestAlgorithm.DEFAULT.getOrigin().prefix(0x666);
+        for (var closesCaller : List.of(true, false)) {
+            var asked = new CountDownLatch(1);
+            var name = UUID.randomUUID().toString();
+            var silent = router(0, name, name);
+            silent.create(new SigningMemberImpl(Utils.getMember(0), ULong.MIN), ctx, (request, observer) -> asked.countDown(),
+                          "A", Server::new, TestItClient::new, null);
+            var caller = router(1, UUID.randomUUID().toString(), name);
+            RouterImpl.CommonCommunications<TestItService, TestIt> comms = caller.create(
+            new SigningMemberImpl(Utils.getMember(1), ULong.MIN), ctx, (request, observer) -> {
+            }, "A", Server::new, TestItClient::new, null);
+            silent.start();
+            caller.start();
+            try {
+                var client = comms.connect(new SigningMemberImpl(Utils.getMember(0), ULong.MIN));
+                var call = new FutureTask<>(() -> client.ping(Any.getDefaultInstance()));
+                Thread.ofVirtual().start(call);
+                assertTrue(asked.await(10, TimeUnit.SECONDS));
+
+                (closesCaller ? caller : silent).close(Duration.ofMillis(10));
+                var failed = assertThrows(ExecutionException.class, () -> call.get(10, TimeUnit.SECONDS));
+                assertInstanceOf(StatusRuntimeException.class, failed.getCause());
+            } finally {
+                caller.close(Duration.ZERO);
+                silent.close(Duration.ZERO);
+            }
+        }
+    }
+
+    private static RouterImpl router(int member, String name, String peer) {
+        return new RouterImpl(new SigningMemberImpl(Utils.getMember(member), ULong.MIN),
+                              InProcessServerBuilder.forName(name),
+                              ServerConnectionCache.newBuilder()
+                                                   .setFactory(to -> InProcessChannelBuilder.forName(peer).build()),
+                              null);
     }
 
     public interface TestIt {
