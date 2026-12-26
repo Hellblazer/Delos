@@ -1357,6 +1357,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         if (validationPipeline.isSignatureFailureProven(destination)) {
             byzantineProvider.recordSignatureFailure(respondingMember.getId(),
                                                      "Response signature verification failed");
+        } else {
+            byzantineProvider.recordUnknownKeys(respondingMember.getId());
         }
     }
 

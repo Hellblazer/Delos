@@ -1843,11 +1843,10 @@ public class View {
         return viewManagement.addJoin(note);
     }
 
-    /** Whether the member has joined with the note, and this node has none of it for the present view */
+    /** Whether the member has joined with the note, and this node has none of it */
     private boolean isMissing(NoteWrapper note) {
         var member = context.getMember(note.getId());
-        var held = member == null ? null : member.getNote();
-        return (held == null || !currentView().equals(held.currentView())) && viewManagement.isOfJoin(note);
+        return (member == null || member.getNote() == null) && viewManagement.isOfJoin(note);
     }
 
     /**

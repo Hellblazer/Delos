@@ -33,8 +33,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>Quorum failures: Members failing to participate in DHT quorums</li>
  *   <li>Operation timeouts: Members consistently timing out on operations</li>
  *   <li>Connection failures: Connection failures before remote member identification (environmental anomalies)</li>
+ *   <li>Unknown keys: Responses signed with keys that are not known here, as the signature says</li>
  * </ul>
- * The last three also happen to correct members. However many there are, they add up to a score of 0.5 at most.
+ * The last four also happen to correct members. However many there are, they add up to a score of 0.5 at most.
  * </p>
  * <p>
  * <b>Thread Safety</b>:
@@ -70,7 +71,7 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
     private final Clock                           clock;
 
     private enum Kind {
-        VALIDATION(3, true), SIGNATURE(3, true), QUORUM(2, false), TIMEOUT(1, false), CONNECTION(1, false);
+        VALIDATION(3, true), SIGNATURE(3, true), UNKNOWN_KEYS(2, false), QUORUM(2, false), TIMEOUT(1, false), CONNECTION(1, false);
 
         private final int     weight;
         private final boolean proven;
@@ -115,8 +116,8 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
             var score = score(true) + Math.min(MAX_UNPROVEN_SCORE, score(false));
             return new LayerAnomalyState(IntelligenceConfig.LAYER_THOTH,
                                          Math.min(1.0, (double) score / MAX_FAILURE_SCORE), now, List.copyOf(signals),
-                                         "Member %s failures: validation=%d, signature=%d, quorum=%d, timeout=%d, connection=%d".formatted(
-                                         memberId, count(Kind.VALIDATION), count(Kind.SIGNATURE), count(Kind.QUORUM),
+                                         "Member %s failures: validation=%d, signature=%d, unknown keys=%d, quorum=%d, timeout=%d, connection=%d".formatted(
+                                         memberId, count(Kind.VALIDATION), count(Kind.SIGNATURE), count(Kind.UNKNOWN_KEYS), count(Kind.QUORUM),
                                          count(Kind.TIMEOUT), count(Kind.CONNECTION)));
         }
 
@@ -268,6 +269,15 @@ public class ThothByzantineStateProvider implements ByzantineStateProvider {
      */
     public void recordSignatureFailure(Digest memberId, String reason) {
         recordSignatureFailure(new SelfAddressingIdentifier(memberId), reason);
+    }
+
+    /**
+     * Record a response whose signature does not verify, but says that it was made with keys that are not known here. The
+     * member may have new ones, or it may only say so.
+     */
+    public void recordUnknownKeys(Digest memberId) {
+        record(new SelfAddressingIdentifier(memberId), Kind.UNKNOWN_KEYS, "UNKNOWN_KEYS");
+        log.debug("Recorded a signature with unknown keys for {}", memberId);
     }
 
     /**

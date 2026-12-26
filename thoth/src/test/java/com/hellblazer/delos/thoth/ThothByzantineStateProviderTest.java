@@ -241,6 +241,7 @@ class ThothByzantineStateProviderTest {
             provider.recordQuorumFailure(identifier);
             provider.recordTimeout(identifier);
             provider.recordConnectionFailure(identifier, "none");
+            provider.recordUnknownKeys(DigestAlgorithm.DEFAULT.digest("slow"));
         }
         assertThat(provider.getMemberState(identifier).orElseThrow().anomalyScore()).isEqualTo(0.5)
                                                                                    .isLessThan(
@@ -248,6 +249,14 @@ class ThothByzantineStateProviderTest {
         provider.recordSignatureFailure(identifier, "forged");
         provider.recordSignatureFailure(identifier, "forged");
         assertThat(provider.getMemberState(identifier).orElseThrow().anomalyScore()).isEqualTo(1.0);
+    }
+
+    /** Whoever forges a signature also writes which keys it was made with, so that must cost it something */
+    @Test
+    void aSignatureWithUnknownKeysCounts() {
+        var id = DigestAlgorithm.DEFAULT.digest("forger");
+        provider.recordUnknownKeys(id);
+        assertThat(provider.getMemberState(new SelfAddressingIdentifier(id)).orElseThrow().anomalyScore()).isEqualTo(0.2);
     }
 
     @Test

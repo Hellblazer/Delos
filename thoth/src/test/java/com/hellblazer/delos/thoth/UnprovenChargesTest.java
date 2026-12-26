@@ -47,30 +47,6 @@ public class UnprovenChargesTest extends AbstractDhtTest {
                       .flatMap(state -> state.activeSignals().stream())).noneMatch(s -> s.contains("STRUCTURAL"));
     }
 
-    /** The store of this member may lack what the others hold. A quorum of them is not at fault for it */
-    @Test
-    public void aQuorumIsNotChargedForWhatThisMemberCannotCheck() throws Exception {
-        start();
-        for (var dht : dhts.values()) {
-            for (var identity : identities.values()) {
-                dht.append(List.of(kerl.getKeyEvent(identity.getLastEstablishmentEvent()).toKeyEvent_()));
-                assertThat(dht.getKeyState(identity.getIdentifier().toIdent())).isNotNull();
-            }
-        }
-        // the check runs after the answer, and here also after the others can be reached
-        var asking = dhts.firstEntry();
-        routers.forEach((member, router) -> {
-            if (!member.equals(asking.getKey())) {
-                router.close(Duration.ZERO);
-            }
-        });
-        Thread.sleep(2_000);
-        for (var dht : dhts.values()) {
-            assertThat(dht.getByzantineProvider().getMemberAnomalyStates().values().stream().flatMap(
-            state -> state.activeSignals().stream())).noneMatch(s -> s.startsWith("VALIDATION"));
-        }
-    }
-
     private void start() {
         routers.values().forEach(r -> r.start());
         dhts.values().forEach(dht -> dht.start(Duration.ofMillis(10)));

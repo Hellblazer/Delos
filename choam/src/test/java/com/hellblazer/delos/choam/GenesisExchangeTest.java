@@ -48,6 +48,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -170,24 +171,160 @@ public class GenesisExchangeTest {
     /** One that comes late knows only the keys that the others have by then, and there is no genesis without it */
     @Test
     public void aFounderReplacesItsKeysBeforeTheLastOneComes() {
+        startAllButTheLast();
+        nodes.get(0).stop();
+        ((ControlledIdentifierMember) members.get(1)).getIdentifier().rotate();
+        startTheLast();
+        assertFounded(List.of(nodes.get(1), nodes.get(2), nodes.get(3)));
+    }
+
+    /** The last one cannot verify what it has said, but the others have */
+    @Test
+    public void aFounderReplacesItsKeysAndLeavesBeforeTheLastOneComes() {
+        startAllButTheLast();
+        ((ControlledIdentifierMember) members.get(1)).getIdentifier().rotate();
+        nodes.get(1).stop();
+        startTheLast();
+        assertFounded(List.of(nodes.get(0), nodes.get(2), nodes.get(3)));
+    }
+
+    /** Nobody has countersigned its join by then. It cannot make another one, but says with its new keys that it is its own */
+    @Test
+    public void aFounderReplacesItsKeysBeforeItsJoinIsFixed() {
+        var early = new Node(1, 4);
+        early.start();
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> !early.joinsOf(early).isEmpty()));
+        ((ControlledIdentifierMember) members.get(1)).getIdentifier().rotate();
+        for (int i : new int[] { 0, 2, 3 }) {
+            var node = new Node(i, 4);
+            node.knowPresentKeysOf(1);
+            node.start();
+        }
+        assertFounded(nodes.values());
+    }
+
+    /** One of them can be faulty, so its word alone does not fix a join */
+    @Test
+    public void theWordOfOneFounderFixesNoJoin() throws Exception {
+        var founding = founding(4);
+        var node = new Node(0, 4);
+        node.start();
+        var join = join(members.get(1), founding);
+        var made = members.subList(1, 4)
+                          .stream()
+                          .map(m -> countersignature(members.get(2), members.get(1), join, founding).toBuilder()
+                                                                                                    .setId(m.getId()
+                                                                                                            .toDigeste())
+                                                                                                    .build())
+                          .toArray(Certification[]::new);
+        for (int i = 0; i < 3; i++) {
+            node.exchange.adopt(members.get(2).getId(), answerWith(join, made), System.nanoTime());
+        }
+        assertEquals(List.of(), node.joinsOf(new Node(1, 4)));
+        node.exchange.adopt(members.get(3).getId(), answerWith(join, made), System.nanoTime());
+        assertEquals(1, node.joinsOf(nodes.get(1)).size());
+    }
+
+    private void startAllButTheLast() {
         for (int i = 0; i < 3; i++) {
             new Node(i, 4).start();
         }
-        var gone = nodes.get(0);
-        var first = List.of(nodes.get(0), nodes.get(1), nodes.get(2));
+        var first = List.copyOf(nodes.values());
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 1,
                                           () -> first.stream().allMatch(n -> first.stream().allMatch(n::fixed))));
-        gone.stop();
-        ((ControlledIdentifierMember) members.get(1)).getIdentifier().rotate();
+    }
 
+    private void startTheLast() {
         var last = new Node(3, 4);
-        members.subList(0, 3).forEach(m -> {
-            last.context.remove(m); // or the one that is there stays
-            last.context.activate(new WithPresentKeys((ControlledIdentifierMember) m));
-            assertInstanceOf(WithPresentKeys.class, last.context.getMember(m.getId()));
-        });
+        last.knowPresentKeysOf(0, 1, 2);
         last.start();
-        assertFounded(List.of(nodes.get(1), nodes.get(2), last));
+    }
+
+    /** Whoever has a key that a founder has replaced can write what it has not said. It must not make that its own */
+    @Test
+    public void aFounderDoesNotSignWhatOthersSayInItsName() {
+        var node = new Node(1, 4);
+        var self = (ControlledIdentifierMember) members.get(1);
+        var faulty = members.get(2);
+        var founding = founding(4);
+        node.start();
+        var one = join(faulty, founding);
+        node.exchange.adopt(faulty.getId(), answerWith(one, countersignature(faulty, faulty, one, founding)),
+                            System.nanoTime());
+        var two = join(faulty, founding);
+        var another = join(self, founding);
+        var forged = List.of(countersignature(self, faulty, two, founding), countersignature(self, self, another, founding));
+        self.getIdentifier().rotate();
+        node.exchange.adopt(faulty.getId(), answerWith(two, countersignature(faulty, faulty, two, founding),
+                                                       countersignature(members.get(3), faulty, two, founding),
+                                                       forged.getFirst()), System.nanoTime());
+        node.exchange.adopt(faulty.getId(), answerWith(another, forged.getLast(),
+                                                       countersignature(faulty, self, another, founding),
+                                                       countersignature(members.get(3), self, another, founding)),
+                            System.nanoTime());
+
+        var present = new WithPresentKeys(self);
+        for (var founder : List.of(faulty, self)) {
+            Supplier<List<Join>> signed = () -> node.ask()
+                                                    .getJoinsList()
+                                                    .stream()
+                                                    .filter(j -> founderOf(j).equals(founder.getId()))
+                                                    .filter(j -> isCountersigned(j, present, founding))
+                                                    .map(FoundingJoin::getJoin)
+                                                    .toList();
+            assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> !signed.get().isEmpty()));
+            assertEquals(1, signed.get().size());
+            assertFalse(List.of(two, another).contains(signed.get().getFirst()));
+        }
+    }
+
+    /** Nor does it take a certification in its name for its own, unless it has made it with its present keys */
+    @Test
+    public void aFounderDoesNotTakeItsCertificationFromOthers() throws Exception {
+        for (int i = 0; i < 4; i++) {
+            new Node(i, 4).start();
+        }
+        assertFounded(nodes.values());
+        var genesis = nodes.get(0).genesis();
+        nodes.values().forEach(Node::stop);
+
+        var node = new Node(3, 4, new File(directory.toFile(), "again"), Integer.MAX_VALUE, true);
+        node.cut = true;
+        node.start();
+        var by = members.subList(0, 4).stream().map(m -> certification(m, genesis)).toList();
+        ((ControlledIdentifierMember) members.get(3)).getIdentifier().rotate();
+        node.exchange.heard(new HashedCertifiedBlock(ALGO, CertifiedBlock.newBuilder()
+                                                                         .setBlock(genesis.block)
+                                                                         .addAllCertifications(by.subList(1, 4))
+                                                                         .build()));
+        assertNull(node.genesis());
+        var again = new ArrayList<>(by.subList(1, 3));
+        again.add(certification(members.get(3), genesis));
+        node.exchange.heard(new HashedCertifiedBlock(ALGO, CertifiedBlock.newBuilder()
+                                                                         .setBlock(genesis.block)
+                                                                         .addAllCertifications(again)
+                                                                         .build()));
+        assertNotNull(node.genesis());
+    }
+
+    private static Certification certification(SigningMember by, HashedCertifiedBlock block) {
+        return Certification.newBuilder()
+                            .setId(by.getId().toDigeste())
+                            .setSignature(by.sign(block.block.getHeader().toByteString()).toSig())
+                            .build();
+    }
+
+    private static boolean isCountersigned(FoundingJoin join, Member by, Founding founding) {
+        var signed = Countersigned.newBuilder()
+                                  .setPurpose("the join of a founder")
+                                  .setFounding(founding.digest(ALGO).toDigeste())
+                                  .setFounder(founderOf(join).toDigeste())
+                                  .setJoin(ALGO.digest(join.getJoin().toByteString()).toDigeste())
+                                  .build();
+        return join.getCountersignaturesList()
+                   .stream()
+                   .anyMatch(c -> c.getId().equals(by.getId().toDigeste())
+                   && by.verify(JohnHancock.from(c.getSignature()), signed.toByteString()));
     }
 
     /**
@@ -346,8 +483,16 @@ public class GenesisExchangeTest {
         forger.faulty = true;
         forger.lies = (to, _) -> answerWith(joins.get(to), countersignature(faulty, faulty, joins.get(to), founding));
         for (int i = 0; i < 3; i++) {
-            new Node(i, 4).start();
+            var node = new Node(i, 4);
+            // each sees the join that is for it before those that the others pass on
+            node.unreachable.addAll(Set.of(0, 1, 2));
+            node.start();
         }
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> IntStream.range(0, 3)
+                                                                         .allMatch(i -> nodes.get(i)
+                                                                                             .joinsOf(forger)
+                                                                                             .size() == 1)));
+        IntStream.range(0, 3).forEach(i -> nodes.get(i).unreachable.clear());
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 1, () -> IntStream.range(0, 3)
                                                                          .allMatch(i -> nodes.get(i)
                                                                                              .joinsOf(forger)
@@ -593,11 +738,19 @@ public class GenesisExchangeTest {
     }
 
     @Test
-    public void aJoinThatItsFounderHasNotSigned() throws Exception {
+    public void aJoinThatItsFounderHasNotCountersigned() throws Exception {
         var founding = founding(4);
-        var forged = join(members.get(3), founding).toBuilder();
-        forged.getMemberBuilder().setSignature(members.get(2).sign(forged.getMember().getVm().toByteString()).toSig());
-        assertNotCountersigned(forged, founding);
+        var founder = members.get(3);
+        var join = join(founder, founding); // which has the signatures of the founder in it
+        var forged = countersignature(members.get(2), founder, join, founding).toBuilder()
+                                                                              .setId(founder.getId().toDigeste())
+                                                                              .build();
+        var node = new Node(0, 4);
+        node.start();
+        node.exchange.adopt(members.get(2).getId(),
+                            answerWith(join, forged, countersignature(members.get(2), founder, join, founding)),
+                            System.nanoTime());
+        assertEquals(List.of(), node.joinsOf(new Node(3, 4)));
     }
 
     /** Without the key the founder's units have no value for the vote on timing units */
@@ -855,6 +1008,15 @@ public class GenesisExchangeTest {
 
         private void start() {
             exchange.start();
+        }
+
+        private void knowPresentKeysOf(int... founders) {
+            for (var i : founders) {
+                var member = members.get(i);
+                context.remove(member); // or the one that is there stays
+                context.activate(new WithPresentKeys((ControlledIdentifierMember) member));
+                assertInstanceOf(WithPresentKeys.class, context.getMember(member.getId()));
+            }
         }
 
         private void stop() {
