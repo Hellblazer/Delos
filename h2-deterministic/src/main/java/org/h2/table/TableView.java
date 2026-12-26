@@ -49,6 +49,9 @@ public final class TableView extends QueryExpressionTable {
     private long planning;
     /** Delos: the version of the schema that these three are of */
     private long measured = -1;
+    /** Delos: its query is being compiled, and was asked for again meanwhile */
+    private boolean compiling;
+    private boolean leadsBack;
 
     public TableView(Schema schema, int id, String name, String querySQL,
             ArrayList<Parameter> params, Column[] columnTemplates, SessionLocal session,
@@ -71,6 +74,9 @@ public final class TableView extends QueryExpressionTable {
      */
     public void replace(String querySQL,  Column[] newColumnTemplates, SessionLocal session,
             boolean recursive, boolean force, boolean literalsChecked) {
+        if (leadsBack(querySQL)) {
+            throw DbException.getUnsupportedException("the view " + getTraceSQL() + " reading itself");
+        }
         String oldQuerySQL = this.querySQL;
         Column[] oldColumnTemplates = this.columnTemplates;
         boolean oldRecursive = this.allowRecursive;
@@ -96,7 +102,44 @@ public final class TableView extends QueryExpressionTable {
         initColumnsAndTables(session, literalsChecked);
     }
 
+    /**
+     * Delos: whether what this query reads, or what that reads, is this view. Compiling such a view does not end, nor does
+     * compiling those that read it
+     */
+    private boolean leadsBack(String sql) {
+        leadsBack = false;
+        database.forgetMeasures();
+        database.aside(session -> {
+            try {
+                compileViewQuery(session, sql, false);
+            } catch (DbException e) {
+                // then the view will be invalid, and those that read it
+            }
+        });
+        database.forgetMeasures();
+        return leadsBack;
+    }
+
+    /** Delos: count again what the view takes, when that is asked for */
+    public void forgetMeasure() {
+        measured = -1;
+    }
+
     private Query compileViewQuery(SessionLocal session, String sql, boolean literalsChecked) {
+        if (compiling && !isTemporary()) {
+            leadsBack = true;
+            throw DbException.get(ErrorCode.VIEW_IS_INVALID_2, getTraceSQL(), "it reads itself");
+        }
+        boolean outer = compiling;
+        compiling = true;
+        try {
+            return compileQuery(session, sql, literalsChecked);
+        } finally {
+            compiling = outer;
+        }
+    }
+
+    private Query compileQuery(SessionLocal session, String sql, boolean literalsChecked) {
         Prepared p;
         boolean inView = session.isParsingCreateView();
         session.setParsingCreateView(true);

@@ -27,6 +27,7 @@ public final class JSONStringSource extends JSONTextSource {
      * @return the result of the target
      */
     public static <R> R parse(String string, JSONTarget<R> target) {
+        Work.steps(string.length() >> 8); // Delos
         new JSONStringSource(string, target).parse();
         return target.getResult();
     }

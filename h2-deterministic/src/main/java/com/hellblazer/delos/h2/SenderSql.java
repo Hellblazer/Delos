@@ -40,6 +40,23 @@ public record SenderSql(String reserved, boolean codeAllowed, Work work) {
 
     private static final Set<String> OWN_COLUMNS = Set.of("CATALOG_NAME", "LAST_MODIFICATION", "STORAGE_TYPE");
 
+    /** What says how a statement is read and what it means. The other settings are of the process, its memory and its time */
+    private static final Set<String> SETTINGS = Set.of("@", "BUILTIN_ALIAS_OVERRIDE", "CATALOG", "COLLATION",
+                                                       "DEFAULT_NULL_ORDERING", "IGNORECASE", "IGNORE_CATALOGS",
+                                                       "MAX_LENGTH_INPLACE_LOB", "MODE", "NON_KEYWORDS",
+                                                       "REFERENTIAL_INTEGRITY", "SCHEMA", "SCHEMA_SEARCH_PATH",
+                                                       "TIME ZONE", "TRUNCATE_LARGE_LENGTH", "VARIABLE_BINARY");
+
+    /**
+     * Refuse a setting that is of the process: one makes each statement wait, another ends it by the clock, and with a
+     * third the rows of a result are not counted. Migrations of a group that allows code may use them
+     */
+    public static void sets(String setting) {
+        if (!SETTINGS.contains(setting)) {
+            bringsCode("SET " + setting);
+        }
+    }
+
     /** Refuse a change of the schema, or of what is in it, if it is the reserved one */
     public static void changes(Schema schema) {
         var rules = CURRENT.get();

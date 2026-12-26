@@ -17,6 +17,7 @@ import org.h2.engine.SessionLocal;
 import org.h2.engine.StoredExpressions;
 import org.h2.expression.Expression;
 import org.h2.expression.ExpressionVisitor;
+import org.h2.expression.StoredWork;
 import org.h2.expression.ValueExpression;
 import org.h2.message.DbException;
 import org.h2.result.Row;
@@ -66,6 +67,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
     private int columnId;
     private boolean nullable = true;
     private Expression defaultExpression;
+    private final StoredWork work = new StoredWork();
     private Expression onUpdateExpression;
     private SequenceOptions identityOptions;
     private boolean defaultOnNull;
@@ -392,6 +394,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         if (localDefaultExpression == null) {
             value = ValueNull.INSTANCE;
         } else {
+            work.count(session, localDefaultExpression); // Delos
             if (isGeneratedAlways) {
                 synchronized (this) {
                     generatedTableFilter.set(row);

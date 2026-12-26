@@ -419,6 +419,7 @@ public class SqlStateMachine {
 
     public static boolean publish(Connection connection, String channel, String jsonBody) {
         Work.write(1 + (channel.length() + jsonBody.length() >> 10));
+        Work.collect(2L * (channel.length() + jsonBody.length())); // it is kept until the block ends
         var rules = SenderSql.CURRENT.get();
         SenderSql.CURRENT.remove(); // this is how a sender gets an event into the reserved schema
         try (PreparedStatement statement = connection.prepareStatement(PUBLISH_INSERT)) {
@@ -1309,7 +1310,8 @@ public class SqlStateMachine {
             }
             updateCurrent(executing.height, executing.blkHash, index, txnHash);
         } catch (Throwable e) {
-            var ofMember = runsJava(tx) ? null : errorOfMember(e, 0);
+            // a script is of a group that allows code: elsewhere it is refused, and the error is not from one
+            var ofMember = (founding || codeAllowed) && runsJava(tx) ? null : errorOfMember(e, 0);
             if (ofMember != null) {
                 throw ofMember;
             }
@@ -1338,7 +1340,6 @@ public class SqlStateMachine {
         }
     }
 
-    /** @return true if the transaction brings Java code */
     /**
      * @return the error of the virtual machine that the failure comes from, if any. The database wraps it, and a batch has it
      * as its next exception. It is of this member and not of the transaction, which is limited long before
@@ -1354,6 +1355,7 @@ public class SqlStateMachine {
         return error != null || !(e instanceof SQLException sql) ? error : errorOfMember(sql.getNextException(), depth + 1);
     }
 
+    /** @return true if the transaction brings Java code */
     private static boolean runsJava(Txn txn) {
         return txn.hasScript() || txn.hasBatched() && txn.getBatched()
                                                          .getTransactionsList()

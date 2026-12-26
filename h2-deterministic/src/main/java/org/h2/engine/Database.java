@@ -727,6 +727,7 @@ public final class Database implements DataHandler, CastDataProvider {
                 }
             }
         }
+        views.forEach(TableView::forgetMeasure);
         if (views.isEmpty() || !lost && views.stream().noneMatch(TableView::isInvalid)) {
             return;
         }
@@ -740,6 +741,17 @@ public final class Database implements DataHandler, CastDataProvider {
             }
             recompileInvalidViews();
         });
+    }
+
+    /** Delos: count again what each view takes, when that is asked for */
+    public void forgetMeasures() {
+        for (Schema schema : schemas.values()) {
+            for (Table table : schema.getAllTablesAndViews(null)) {
+                if (table instanceof TableView view) {
+                    view.forgetMeasure();
+                }
+            }
+        }
     }
 
     /** Delos: do what is of the database, and not of the statement that brings it about, nor of the rules for its sender */

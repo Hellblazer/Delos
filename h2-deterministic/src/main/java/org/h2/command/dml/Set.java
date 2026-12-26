@@ -86,6 +86,7 @@ public class Set extends Prepared {
     public long update() {
         Database database = getDatabase();
         String name = SetTypes.getTypeName(type);
+        SenderSql.sets(name); // Delos
         switch (type) {
         case SetTypes.ALLOW_LITERALS: {
             SenderSql.ends("SET ALLOW_LITERALS");

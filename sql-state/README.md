@@ -188,6 +188,7 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
   the database could not be opened again
 - `_ROWID_` of a table whose primary key is not an integer, or was added after rows. A member that restores a checkpoint
   numbers the rows of such a table again. Where the row id is the primary key, it can be used
+- `PREPARE`, whose statement would be compiled once and executed uncounted
 - dropping a primary key while a unique or foreign key constraint of the same table uses its index. Drop that constraint
   first, and add it again after
 
@@ -202,8 +203,11 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - views nested deeper, or taking more to plan, than a statement may. A view is kept as text with a pair of parentheses
   for each operator, so a chain of more than about 100 operators such as `+` is refused in one. A view that exceeds the
   limits because one below it was replaced is invalid until that is changed
+- a view replaced by one that reads itself, also through others
 - statements that execute each other to more than 200 levels: the actions of foreign keys (`ON DELETE CASCADE` along a
-  chain of rows), triggers and functions
+  chain of rows), triggers, functions and `EXECUTE IMMEDIATE`. The checks of domains that convert to each other, the `%` of
+  a `LIKE` pattern and geometry collections inside of each other count as levels too
+- arrays, rows and JSON inside of each other to more than 100 levels, and as long a chain of domains
 - a transaction of more than 10 million steps. A step is about the work of looking at a row; a longer value, a sort, an
   index, a table in the schema that is changed and the like count for more. That takes a member one to eight seconds
 - a transaction that collects more than 128 MB: rows of results and groups, written values, and text and bytes that
@@ -236,7 +240,10 @@ or reaches what is outside of the database and not the same on all members:
   `CURRENT_CATALOG`, `DATABASE`, `DATABASE_PATH`, `MEMORY_FREE`, `MEMORY_USED`, `SESSION_ID`, `TRANSACTION_ID`, `LOCK_MODE`,
   `LOCK_TIMEOUT`, `AUTOCOMMIT`, `READONLY`, `DISK_SPACE_USED`, `ESTIMATED_ENVELOPE`, `DB_OBJECT_ID` and `DB_OBJECT_SQL`, and
   in the modes of other databases `FROM_UNIXTIME` and `PG_GET_INDEXDEF` and its kind
-- `SET AUTHENTICATOR`, whose settings each member reads from its own files
+- `SET` of anything but variables and `BUILTIN_ALIAS_OVERRIDE`, `CATALOG`, `COLLATION`, `DEFAULT_NULL_ORDERING`,
+  `IGNORECASE`, `IGNORE_CATALOGS`, `MAX_LENGTH_INPLACE_LOB`, `MODE`, `NON_KEYWORDS`, `REFERENTIAL_INTEGRITY`, `SCHEMA`,
+  `SCHEMA_SEARCH_PATH`, `TIME ZONE`, `TRUNCATE_LARGE_LENGTH` and `VARIABLE_BINARY`. The others are of the process, its time
+  or its memory
 - regular expressions: `REGEXP`, `~` and `!~`, `REGEXP_LIKE`, `REGEXP_REPLACE` and
   `REGEXP_SUBSTR`. One can take for ever, or all of the stack, and cannot be counted. A group that allows them takes that
   risk, and its members must run the same version of Java

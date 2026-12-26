@@ -5,6 +5,7 @@
  */
 package org.h2.constraint;
 
+import org.h2.expression.StoredWork;
 import java.util.HashSet;
 
 import org.h2.api.ErrorCode;
@@ -36,6 +37,7 @@ public class ConstraintDomain extends Constraint {
     private Domain domain;
 
     private Expression expr;
+    private final StoredWork work = new StoredWork();
 
     private DomainColumnResolver resolver;
 
@@ -120,6 +122,7 @@ public class ConstraintDomain extends Constraint {
      */
     public void check(SessionLocal session, Value value) {
         Value v;
+        work.count(session, expr); // Delos
         synchronized (this) {
             resolver.setValue(value);
             v = expr.getValue(session);

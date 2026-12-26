@@ -340,6 +340,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
                 queryCache.clear();
             }
         }
+        cancelAtNs = 0L; // the time limit of a statement that is over
         database.unsetExclusiveSession(this);
         if (variables != null && !variables.isEmpty()) {
             for (var name : getVariableNames()) {

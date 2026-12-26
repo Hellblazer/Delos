@@ -47,6 +47,9 @@ public final class Work {
     /** How far statements can execute each other */
     private static final int MAX_DEPTH = 200;
 
+    /** How far arrays, rows and domains can be in each other. Comparing and converting them goes down as far */
+    private static final int MAX_NESTED = 100;
+
     /** The memory of what stands for a large object */
     private static final int LOB = 140;
 
@@ -106,6 +109,14 @@ public final class Work {
         }
     }
 
+    /** This is as far down in others of its kind. Gives the depth back */
+    public static int nested(int depth) {
+        if (depth > MAX_NESTED && counting() != null) {
+            throw refused("Arrays, rows or domains that are in each other to more than " + MAX_NESTED + " levels");
+        }
+        return depth;
+    }
+
     /** The values are collected in memory */
     public static void collect(Value... values) {
         var work = counting();
@@ -134,6 +145,25 @@ public final class Work {
         var work = counting();
         if (work != null) {
             work.addSteps(memory(values) >> 10);
+        }
+    }
+
+    /** A value is read by an expression, as it can be for each row */
+    public static Value read(Value value) {
+        if (value != null) {
+            var type = value.getValueType();
+            if (type < Value.BOOLEAN || type > Value.ENUM) { // the others are small
+                read(new Value[] { value });
+            }
+        }
+        return value;
+    }
+
+    /** A value is gone through in a way that takes this many times as long as to compare it */
+    public static void process(Value value, int times) {
+        var work = counting();
+        if (work != null && value != null) {
+            work.addSteps(times * (memory(value) >> 10));
         }
     }
 
@@ -284,14 +314,15 @@ public final class Work {
     }
 
     /**
-     * A statement is executed, perhaps by another: the action of a foreign key, a trigger, a function. How far that can go
+     * A statement is executed, perhaps by another: the action of a foreign key, a trigger, a function. Or a part of a
+     * pattern or a geometry is gone through, in another one. How far that can go
      * before the stack ends is not the same for all members. Call {@link #leave()} after it, unless this fails
      */
     public static void enter() {
         var work = counting();
         if (work != null) {
             if (work.depth >= MAX_DEPTH) {
-                throw refused("Statements and actions of foreign keys that execute each other to more than " + MAX_DEPTH
+                throw refused("Statements, actions of foreign keys, checks or patterns that go through each other to more than " + MAX_DEPTH
                               + " levels");
             }
             work.depth++;

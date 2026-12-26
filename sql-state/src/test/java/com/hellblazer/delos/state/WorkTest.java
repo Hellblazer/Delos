@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.h2.Work;
 import com.hellblazer.delos.state.proto.BatchedTransaction;
 import com.hellblazer.delos.state.proto.SenderRules;
+import com.hellblazer.delos.state.proto.Script;
 import com.hellblazer.delos.state.proto.Txn;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
@@ -30,6 +31,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.StringJoiner;
+import java.util.stream.IntStream;
+import java.util.stream.Collectors;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 
@@ -228,6 +231,138 @@ public class WorkTest {
         }
     }
 
+    /** What goes down in calls, or is executed by another statement, or is of the process: none may end or hold a member */
+    @Test
+    public void whatIsNotInTheStatementItselfIsLimitedToo() throws Exception {
+        var state = state(false, 0, 0, TABLE);
+        execute(state, batch("create table w(id int, s varchar)", "create table e(id int)"));
+        var big = "set @a = repeat('x', 1000000)";
+
+        refused(state, "levels", "set @s = 'execute immediate @s'", "execute immediate @s");
+        refused(state, "after the genesis", "set lazy_query_execution 1");
+        refused(state, "after the genesis", "set throttle 25000");
+        refused(state, "after the genesis", "set query_timeout 1");
+        refused(state, "after the genesis", "set cache_size 100000000");
+        refused(state, "PREPARE", "prepare q as insert into e select 1");
+
+        var nested = new ArrayList<String>(List.of("set @v = 1"));
+        nested.addAll(Collections.nCopies(20_000, "set @v = array[@v]"));
+        refused(state, "in each other", nested.toArray(String[]::new));
+        refused(state, "in each other", "create table j1 as select ((repeat('[', 100000) || repeat(']', 100000)) format json)[1] "
+                                        + "as x");
+
+        var domains = new ArrayList<String>(List.of("create domain d0 as int check (value > 0)"));
+        for (int i = 1; i < 2_000; i++) {
+            domains.add("create domain d%d as d%d check (value > 0)".formatted(i, i - 1));
+        }
+        refused(state, "in each other", domains.toArray(String[]::new));
+        // each converts to the one before in its check
+        var checks = new ArrayList<String>(List.of("create domain c0 as int check (value > 0)"));
+        for (int i = 1; i < 2_000; i++) {
+            checks.add("create domain c%d as int check (cast(value as c%d) > 0)".formatted(i, i - 1));
+        }
+        checks.add("insert into e select cast(1 as c1999)");
+        refused(state, "levels", checks.toArray(String[]::new));
+
+        refused(state, "bytes", big, "set @x = '\"' || @a || '\"'",
+                "create table p as select count(delos_internal.publish('c', @x)) c from system_range(1, 2400)");
+        refused(state, "steps", "alter table w add check (greatest(" + IntStream.range(0, 60_000)
+                                                                               .mapToObj(i -> "id + " + i)
+                                                                               .collect(Collectors.joining(", ")) + ") >= 0)",
+                "insert into w select x, '' from system_range(1, 100000)");
+        for (var condition : List.of("hash('SHA-512', @a) is null", "@a is json", "@a = @b")) {
+            refused(state, "steps", big, "set @b = repeat('x', 1000000)",
+                    "insert into e select x from system_range(1, 5000000) where " + condition);
+        }
+
+        // short texts, many ways to match
+        refused(state, "steps", "insert into e select x from system_range(1, 100000) where repeat('a', 63) like '"
+                                + "%a".repeat(9) + "%b'");
+        refused(state, "levels", "insert into e select x from system_range(1, 2) where repeat('a', 30000) like '"
+                                 + "%a".repeat(30_000) + "'");
+        refused(state, "conversion", "insert into w select 1, cast('" + "GEOMETRYCOLLECTION (".repeat(20_000) + "POINT (1 1)"
+                                 + ")".repeat(20_000) + "' as geometry)");
+        refused(state, "conversion", "insert into w select 1, cast(cast(x'" + "000000000700000001".repeat(20_000)
+                                 + "00000000013ff00000000000003ff0000000000000' as varbinary) as geometry)");
+        refused(state, "regular expression",
+                "execute immediate 'insert into e select id from w where s regexp ''^(.*a){10}$'''");
+
+        // as many ways to the first role as 2 to the power of 60
+        var roles = new ArrayList<String>(List.of("create role a0", "create role b0"));
+        for (int i = 1; i < 60; i++) {
+            for (var role : List.of("a", "b")) {
+                roles.add("create role %s%d".formatted(role, i));
+                roles.add("grant a%d to %s%d".formatted(i - 1, role, i));
+                roles.add("grant b%d to %s%d".formatted(i - 1, role, i));
+            }
+        }
+        execute(state, batch(roles.toArray(String[]::new)));
+        assertThrows(ExecutionException.class, () -> execute(state, batch("grant a59 to a0")));
+    }
+
+    private void refused(SqlStateMachine state, String why, String... sql) throws Exception {
+        var before = System.nanoTime();
+        var failure = assertThrows(ExecutionException.class, () -> execute(state, batch(sql)), sql[sql.length - 1]);
+        var seconds = Duration.ofNanos(System.nanoTime() - before).toSeconds();
+        assertTrue(String.valueOf(failure.getCause().getMessage()).contains(why),
+                   sql[sql.length - 1].lines().findFirst().map(s -> s.substring(0, Math.min(100, s.length()))).orElse("") + ": "
+                   + String.valueOf(failure.getCause().getMessage()).substring(0, Math.min(300, String.valueOf(
+                   failure.getCause().getMessage()).length())));
+        assertTrue(seconds < 20, "seconds: " + seconds);
+        execute(state, one(state, "select count(*) from e"));
+    }
+
+    @Test
+    public void aStatementThatIsExecutedByAnotherIsFollowedByTheViews() throws Exception {
+        var state = state(0, 0, TABLE);
+        execute(state, batch("create view v as select n from t"));
+        execute(state, batch("execute immediate 'alter table t alter column n rename to m'"));
+        var failure = assertThrows(ExecutionException.class, () -> execute(state, one(state, "select * from v")));
+        assertTrue(failure.getCause().getMessage().contains("invalid"), failure.getCause().getMessage());
+    }
+
+    /** The copy that H2 makes goes again, and the table is what it was */
+    @Test
+    public void aTableIsWholeAfterItsChangeWasRefused() throws Exception {
+        var state = state(0, 0, "create table big(id int primary key, s varchar)");
+        for (int i = 0; i < 4; i++) {
+            execute(state, batch("insert into big select x + %d, space(900) from system_range(1, 20000)".formatted(i * 20000)));
+        }
+        assertThrows(ExecutionException.class, () -> execute(state, batch("alter table big add column n int")));
+        execute(state, batch("create table result as select count(*) c from information_schema.tables where table_name like "
+                             + "'%COPY%'", "create table rows as select count(*) c, max(length(s)) l from big"));
+        try (var connection = state.newConnection(); var statement = connection.createStatement()) {
+            for (var expected : Map.of("select c from result", 0, "select c from rows", 80000).entrySet()) {
+                var result = statement.executeQuery(expected.getKey());
+                assertTrue(result.next());
+                assertEquals(expected.getValue(), result.getInt(1), expected.getKey());
+            }
+        }
+    }
+
+    /** Compiling it would not end, and the end of the stack stops a member */
+    @Test
+    public void aViewCannotReadItself() throws Exception {
+        var state = state(0, 0, TABLE);
+        execute(state, batch("create view low as select id, n from t", "create view a0 as select id, n from low",
+                             "create view a1 as select x.id, y.n from a0 x join low y on x.id = y.id"));
+        for (var query : List.of("select id, n from low", "select id, n from a0", "select id, n from a1",
+                                 "select id, n from t where n in (select n from a1)",
+                                 "select id, (select max(n) from a0) as n from t",
+                                 "select id, n from (select id, n from a0) union all select id, n from t")) {
+            for (var kind : List.of("view", "force view")) {
+                var failure = assertThrows(ExecutionException.class,
+                                           () -> execute(state, batch("create or replace " + kind + " low as " + query)));
+                assertTrue(failure.getCause().getMessage().contains("reading itself"), failure.getCause().getMessage());
+                execute(state, one(state, "select n from a1 where id = 5"));
+            }
+        }
+        execute(state, batch("create force view s as select * from s"));
+        assertThrows(ExecutionException.class, () -> execute(state, one(state, "select * from s")));
+        execute(state, batch("create or replace view low as select id, n + 1 as n from t"));
+        execute(state, one(state, "select n from a1 where id = 5"));
+    }
+
     @Test
     public void theLimitsAreExact() throws Exception {
         var sql = "insert into t select x + 5000, 2, 'more' from system_range(1, 500)";
@@ -399,6 +534,48 @@ public class WorkTest {
     }
 
     /** The founder is told. In a genesis that has it nevertheless, it changes nothing */
+    /** Nor does a script that is refused make the error one of the transaction */
+    @Test
+    public void aMemberOutOfMemoryStopsWithARefusedScriptToo() throws Exception {
+        var state = state(false, 0, 0, TABLE[0], "create alias too_much for '" + WorkTest.class.getName() + ".tooMuch'");
+        var txn = Txn.newBuilder()
+                     .setBatched(BatchedTransaction.newBuilder()
+                                                   .addTransactions(batch("insert into t values(1, too_much(), '')"))
+                                                   .addTransactions(Txn.newBuilder().setScript(Script.getDefaultInstance())))
+                     .build();
+        var failure = assertThrows(IllegalStateException.class, () -> execute(state, txn));
+        assertInstanceOf(OutOfMemoryError.class, failure.getCause());
+    }
+
+    /** In a group that allows it: the time limit is of the transaction that sets it */
+    @Test
+    public void aTimeLimitDoesNotReachTheNextTransaction() throws Exception {
+        var state = state(true, 0, 0, TABLE);
+        execute(state, batch("set query_timeout 50", "update t set n = 1 where id = 1"));
+        Thread.sleep(100);
+        execute(state, batch("update t set n = (select count(*) from t a join t b on b.id = a.n) where id < 20"));
+    }
+
+    @Test
+    public void aRestoredMemberHasTheLimitsOfTheGroup() throws Exception {
+        var first = state(50_000, 2_000_000, TABLE);
+        var height = ULong.valueOf(heights.get(first));
+        var file = first.getCheckpointer().apply(height);
+        var restored = machine("mem:" + System.nanoTime());
+        restored.getBootstrapper()
+                .accept(CheckpointRestoreTest.block(height.longValue()),
+                        CheckpointRestoreTest.checkpoint(Files.readAllBytes(file.toPath())));
+        heights.put(restored, heights.get(first));
+        for (var state : List.of(first, restored)) {
+            for (var sql : Map.of("create table x as select sum(x) c from system_range(1, 100000)", "50000 steps",
+                                  "create table y as select space(1000) || x s from system_range(1, 3000)",
+                                  "2000000 bytes").entrySet()) {
+                var failure = assertThrows(ExecutionException.class, () -> execute(state, batch(sql.getKey())));
+                assertTrue(failure.getCause().getMessage().contains(sql.getValue()), failure.getCause().getMessage());
+            }
+        }
+    }
+
     @Test
     public void aLimitBelowZeroIsRefused() throws Exception {
         for (var limits : List.of(new long[] { -1, 0 }, new long[] { 0, -1 }, new long[] { Long.MAX_VALUE, 0 })) {

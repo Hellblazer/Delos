@@ -374,6 +374,7 @@ public final class CompareLike extends Condition {
 
     private boolean compareAt(String s, int pi, int si, int sLen,
             char[] pattern, int[] types) {
+        Work.steps(1); // Delos
         for (; pi < patternLength; pi++) {
             switch (types[pi]) {
             case MATCH:
@@ -391,12 +392,17 @@ public final class CompareLike extends Condition {
                     return true;
                 }
                 Work.steps(sLen - si >> 6); // Delos: each % in the pattern can go through the rest of the text again
-                while (si < sLen) {
-                    if (compare(pattern, s, pi, si) &&
-                            compareAt(s, pi, si, sLen, pattern, types)) {
-                        return true;
+                Work.enter(); // Delos: one call further down for each %
+                try {
+                    while (si < sLen) {
+                        if (compare(pattern, s, pi, si) &&
+                                compareAt(s, pi, si, sLen, pattern, types)) {
+                            return true;
+                        }
+                        si++;
                     }
-                    si++;
+                } finally {
+                    Work.leave();
                 }
                 return false;
             default:

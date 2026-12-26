@@ -27,6 +27,7 @@ public final class JSONBytesSource extends JSONTextSource {
      * @return the result of the target
      */
     public static <R> R parse(byte[] bytes, JSONTarget<R> target) {
+        Work.steps(bytes.length >> 8); // Delos
         int length = bytes.length;
         Charset charset = null;
         if (length >= 4) {

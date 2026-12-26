@@ -132,6 +132,7 @@ public final class HashFunction extends FunctionN {
     }
 
     private static MessageDigest hashImpl(Value value, String algorithm) {
+        Work.process(value, 2); // Delos
         MessageDigest md;
         try {
             md = MessageDigest.getInstance(algorithm);

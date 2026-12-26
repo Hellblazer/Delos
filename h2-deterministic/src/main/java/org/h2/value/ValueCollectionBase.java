@@ -26,8 +26,18 @@ public abstract class ValueCollectionBase extends Value {
     /** Delos: the memory, 0 if it was not counted. An array can have another many times, and that one a third */
     private final long size;
 
+    /** Delos: how far arrays and rows are in each other */
+    private final int depth;
+
     ValueCollectionBase(Value[] values) {
         this.values = values;
+        int inner = 0;
+        for (Value value : values) {
+            if (value instanceof ValueCollectionBase) {
+                inner = Math.max(inner, ((ValueCollectionBase) value).depth);
+            }
+        }
+        depth = Work.nested(inner + 1);
         size = Work.made(values); // Delos
     }
 
