@@ -25,9 +25,9 @@ import java.util.Set;
  * return divergent (minority) responses or fail quorum validation.
  * </p>
  * <p>
- * Thread Safety: Used within SliceIterator handler callbacks which are
- * called sequentially. No concurrent access within a single quorum operation.
- * Safe without synchronization.
+ * Thread Safety: synchronized. The SliceIterator handler callbacks which add are
+ * called one after another, but a caller whose time is up reads while they may
+ * still be adding.
  * </p>
  *
  * @param <T> Response type (KeyState_, Empty, etc.)
@@ -44,7 +44,7 @@ public class QuorumResponseTracker<T> {
      * @param response Response value
      * @param provider Member that provided this response (null safe)
      */
-    public void add(T response, Member provider) {
+    public synchronized void add(T response, Member provider) {
         responseCounts.add(response);
         if (provider != null) {
             responseProviders.computeIfAbsent(response, _ -> new HashSet<>()).add(provider);
@@ -64,7 +64,7 @@ public class QuorumResponseTracker<T> {
      * @param provider          Member that provided this response (null safe)
      * @param byzantineProvider Provider to record equivocation signals
      */
-    public void add(T response, Member provider, ThothByzantineStateProvider byzantineProvider) {
+    public synchronized void add(T response, Member provider, ThothByzantineStateProvider byzantineProvider) {
         if (provider != null && byzantineProvider != null) {
             var previousResponse = memberResponses.get(provider);
             if (previousResponse != null && !previousResponse.equals(response)) {
@@ -82,7 +82,7 @@ public class QuorumResponseTracker<T> {
      * @param member Member to check
      * @return true if member has provided at least one response
      */
-    public boolean hasResponse(Member member) {
+    public synchronized boolean hasResponse(Member member) {
         return memberResponses.containsKey(member);
     }
 
@@ -92,7 +92,7 @@ public class QuorumResponseTracker<T> {
      * @param member Member to query
      * @return The response from this member, or null if no response
      */
-    public T getResponse(Member member) {
+    public synchronized T getResponse(Member member) {
         return memberResponses.get(member);
     }
 
@@ -101,7 +101,7 @@ public class QuorumResponseTracker<T> {
      *
      * @return Entry with max count, or null if no responses
      */
-    public Entry<T> maxEntry() {
+    public synchronized Entry<T> maxEntry() {
         return responseCounts.entrySet()
                              .stream()
                              .max(Ordering.natural().onResultOf(Entry::getCount))
@@ -113,7 +113,7 @@ public class QuorumResponseTracker<T> {
      *
      * @return Max count, or 0 if no responses
      */
-    public int maxCount() {
+    public synchronized int maxCount() {
         var max = maxEntry();
         return max == null ? 0 : max.getCount();
     }
@@ -124,7 +124,7 @@ public class QuorumResponseTracker<T> {
      * @param value Response value to query
      * @return Immutable set of members (empty if no providers)
      */
-    public Set<Member> providersOf(T value) {
+    public synchronized Set<Member> providersOf(T value) {
         return Set.copyOf(responseProviders.getOrDefault(value, Set.of()));
     }
 
@@ -133,7 +133,7 @@ public class QuorumResponseTracker<T> {
      *
      * @return Immutable map of response -> members
      */
-    public Map<T, Set<Member>> allResponsesWithProviders() {
+    public synchronized Map<T, Set<Member>> allResponsesWithProviders() {
         return Map.copyOf(responseProviders);
     }
 
@@ -143,7 +143,7 @@ public class QuorumResponseTracker<T> {
      * @param value Response value to query
      * @return Count of this response
      */
-    public int count(T value) {
+    public synchronized int count(T value) {
         return responseCounts.count(value);
     }
 
@@ -152,7 +152,7 @@ public class QuorumResponseTracker<T> {
      *
      * @return true if no responses recorded
      */
-    public boolean isEmpty() {
+    public synchronized boolean isEmpty() {
         return responseCounts.isEmpty();
     }
 
@@ -161,7 +161,7 @@ public class QuorumResponseTracker<T> {
      *
      * @return Total response count
      */
-    public int size() {
+    public synchronized int size() {
         return responseCounts.size();
     }
 }

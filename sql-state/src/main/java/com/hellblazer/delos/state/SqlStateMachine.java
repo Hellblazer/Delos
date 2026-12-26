@@ -32,6 +32,7 @@ import deterministic.org.h2.api.ErrorCode;
 import deterministic.org.h2.engine.ReadOnlySession;
 import deterministic.org.h2.engine.SessionLocal;
 import deterministic.org.h2.jdbc.JdbcConnection;
+import deterministic.org.h2.jdbc.JdbcResultSet;
 import deterministic.org.h2.message.DbException;
 import deterministic.org.h2.util.*;
 import deterministic.org.h2.value.Value;
@@ -51,6 +52,7 @@ import org.slf4j.LoggerFactory;
 import javax.sql.rowset.CachedRowSet;
 import javax.sql.rowset.RowSetFactory;
 import javax.sql.rowset.RowSetProvider;
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -66,7 +68,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.zip.GZIPOutputStream;
 
 /**
  * This is ye Jesus Nut of sql state via distribute linear logs. We use H2 as a the local materialized view that is
@@ -185,6 +186,8 @@ public class SqlStateMachine {
     private final BlockClock                    clock          = new BlockClock();
     private final ScriptCompiler                compiler       = new ScriptCompiler();
     private volatile JdbcConnection             connection;
+    // of the session when it was opened
+    private volatile SessionLocal.Settings      settings;
     private final AtomicReference<Current>      currentBlock   = new AtomicReference<>();
     private final AtomicReference<Current>      executingBlock = new AtomicReference<>();
     private final TxnExec                       executor       = new TxnExec();
@@ -334,6 +337,7 @@ public class SqlStateMachine {
     public SqlStateMachine(Digest id, String url, Properties info, File cpDir) {
         // Validate JVM compatibility before any initialization
         validateJvmCompatibility();
+        ThreadLocalFactories.require();
 
         this.id = id;
         this.url = url;
@@ -353,6 +357,9 @@ public class SqlStateMachine {
         // of the script of a checkpoint and decide which index a query uses, so they must not depend on when a member
         // started. Our session does not take them, because of the lock it looks for. This says so, whatever it looks for.
         this.info.setProperty("ANALYZE_AUTO", "0");
+        // The plan of a statement depends on how many rows the tables have when it is made, and it decides the order of
+        // rows that are not sorted. A plan that is kept is one that a member which has just started does not have.
+        this.info.setProperty("QUERY_CACHE_SIZE", "0");
         files = StateFiles.of(url, this.info);
         unclean = files != null && files.unclean();
         if (files != null) {
@@ -449,6 +456,7 @@ public class SqlStateMachine {
             } catch (SQLException e) {
                 log.error("Unable to set autocommit to false on: {}", id, e);
             }
+            settings = ((SessionLocal) c.getSession()).getSettings();
             ((SessionLocal) c.getSession()).setServices(new SessionServices() {
                 @Override
                 public <T> T call(String serviceName, Object... parameters) throws ServiceNotFoundException {
@@ -620,16 +628,8 @@ public class SqlStateMachine {
                 //                }
                 File checkpoint = new File(checkpointDirectory, String.format("checkpoint-%s--%s.gzip", height, rndm));
                 try (FileInputStream fis = new FileInputStream(temp);
-                     FileOutputStream fos = new FileOutputStream(checkpoint);
-                     GZIPOutputStream gzos = new GZIPOutputStream(fos)) {
-
-                    byte[] buffer = new byte[6 * 1024];
-                    for (int read = fis.read(buffer); read > 0; read = fis.read(buffer)) {
-                        gzos.write(buffer, 0, read);
-                    }
-                    gzos.finish();
-                    gzos.flush();
-                    fos.flush();
+                     var fos = new BufferedOutputStream(new FileOutputStream(checkpoint))) {
+                    PortableGzip.compress(fis, fos);
                 } catch (IOException e) {
                     log.error("unable to checkpoint: {} on: {}", height, id, e);
                     if (checkpoint.exists()) {
@@ -872,7 +872,7 @@ public class SqlStateMachine {
                     return new CallResult(out, results, executingBlock.get().height, ByteString.EMPTY);
                 }
                 for (int j = 1; j <= call.getOutParametersCount(); j++) {
-                    out.add(exec.getObject(j));
+                    out.add(LocalTimes.object(exec, j));
                 }
 
                 addResultSets(exec, results);
@@ -895,12 +895,12 @@ public class SqlStateMachine {
         var rows = exec.getResultSet();
         if (rows != null || !ledger.enabled()) {
             var rowset = factory.createCachedRowSet();
-            rowset.populate(rows);
+            rowset.populate(rows == null ? null : LocalTimes.of(rows));
             results.add(rowset);
         }
         while (exec.getMoreResults()) {
             var rowset = factory.createCachedRowSet();
-            rowset.populate(exec.getResultSet());
+            rowset.populate(LocalTimes.of(exec.getResultSet()));
             results.add(rowset);
         }
     }
@@ -947,6 +947,7 @@ public class SqlStateMachine {
 
     private List<ResultSet> acceptPreparedStatement(Statement statement) throws SQLException {
         String sql = statement.getSql();
+        var args = statement.getArgs();
         if (sql == null || sql.isEmpty()) {
             log.warn("Empty or null SQL in statement on: {}", id);
             return Collections.emptyList();
@@ -959,6 +960,12 @@ public class SqlStateMachine {
         return execute(sql, exec -> {
             List<ResultSet> results = new ArrayList<>();
             try {
+                if (!args.getArgs().isEmpty()) { // empty if the sender did not set them
+                    int p = 1;
+                    for (Value v : new StreamTransfer(args.getVersion(), getSession()).read(args.getArgs())) {
+                        setArgument(exec, p++, v);
+                    }
+                }
                 switch (statement.getExecution()) {
                 case EXECUTE:
                     exec.execute();
@@ -1016,10 +1023,10 @@ public class SqlStateMachine {
         }
 
         Object returnValue = new JavaMethod(call).getValue(instance, getSession(), args);
-        if (returnValue instanceof ResultSet) {
+        if (returnValue instanceof ResultSet rows) {
             CachedRowSet rowset = factory.createCachedRowSet();
 
-            rowset.populate((ResultSet) returnValue);
+            rowset.populate(rows instanceof JdbcResultSet ? LocalTimes.of(rows) : rows);
             return rowset;
         }
         return returnValue;
@@ -1149,7 +1156,8 @@ public class SqlStateMachine {
 
     private void exception(@SuppressWarnings("rawtypes") CompletableFuture onCompletion, Throwable e) {
         if (onCompletion != null) {
-            onCompletion.completeExceptionally(e); // the sender may have given up on it
+            // the sender may have given up on it, and what it does with the failure is not for the thread that executes blocks
+            Thread.ofVirtual().start(() -> onCompletion.completeExceptionally(e));
         }
     }
 
@@ -1222,6 +1230,7 @@ public class SqlStateMachine {
                     case IDEMPOTENCY -> acceptIdempotencyConfig(tx.getIdempotency());
                     default -> null;
                 };
+                resetSession();
                 if (results instanceof CallResult call && !tx.getIdempotencyNote().isEmpty()) {
                     results = new CallResult(call.outValues, call.results, call.height, tx.getIdempotencyNote());
                 }
@@ -1236,6 +1245,7 @@ public class SqlStateMachine {
             }
             // Whatever a sender can bring about fails the transaction alone. If the database is lost, this throws
             rollback();
+            resetSession();
             updateCurrent(executing.height, executing.blkHash, index, txnHash);
             // Strips what differs between members (thread IDs, memory addresses, timestamps). The class of the failure
             // can be the sender's: from here on none of its methods are called, as they could throw as well
@@ -1341,6 +1351,15 @@ public class SqlStateMachine {
             throw new IllegalStateException("Cannot clean published events on: " + id, e);
         }
 
+    }
+
+    // What a transaction sets for the session, and does not store, is not in a checkpoint and is lost when a member stops
+    private void resetSession() {
+        try {
+            getSession().reset(settings);
+        } catch (DbException e) {
+            throw new IllegalStateException("Unable to reset the session on: " + id, e);
+        }
     }
 
     /** @throws IllegalStateException if it cannot: the next commit would keep a part of the transaction that failed */

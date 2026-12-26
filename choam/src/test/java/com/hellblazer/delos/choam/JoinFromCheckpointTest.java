@@ -37,6 +37,8 @@ import com.hellblazer.delos.choam.support.*;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.HexBloom;
+import com.hellblazer.delos.choam.support.CheckpointAssemblerTest;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
@@ -78,9 +80,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -151,7 +155,6 @@ public class JoinFromCheckpointTest {
         committee.forEach(m -> keys.put(m, SignatureAlgorithm.DEFAULT.generateKeyPair(entropy)));
         context = new StaticContext<>(ALGO.getOrigin(), 0.2, new ArrayList<Member>(members), 3);
         params = Parameters.newBuilder()
-                           .setGenesisViewId(ALGO.getOrigin())
                            .setGossipDuration(Duration.ofMillis(5))
                            .setMaxSyncAttempts(3)
                            // so that a checkpoint takes more than one reply to assemble
@@ -160,6 +163,7 @@ public class JoinFromCheckpointTest {
                                                                      .setGossipDuration(Duration.ofMillis(5))
                                                                      .build());
         params.getProducer().ethereal().setSigner(members.getLast());
+        params.setFounding(Founding.of(committee, ALGO.getOrigin(), ALGO.getOrigin()));
 
         store = new MVBlockStore(ALGO, new MVStore.Builder().open());
         chainState = new BlockChainStateHolder(ALGO, 100);
@@ -169,7 +173,8 @@ public class JoinFromCheckpointTest {
         var origin = new HashedCertifiedBlock.NullBlock(ALGO);
         head = view = new HashedCertifiedBlock(ALGO, CertifiedBlock.newBuilder()
                                                                    .setBlock(
-                                                                   CHOAM.genesis(ALGO.getOrigin(), joins(keys), origin,
+                                                                   CHOAM.genesis(memberParams.genesisViewId(),
+                                                                                 founders(memberParams.genesisViewId()), origin,
                                                                                  origin, memberParams, origin,
                                                                                  CHOAM.toGenesisData(List.of(
                                                                                  StringValue.of("schema")))))
@@ -204,7 +209,6 @@ public class JoinFromCheckpointTest {
                           TerminalClient.getCreate(null), Terminal.getLocalLoopback(member, voter));
             router.start();
         }
-        params.setGenerateGenesis(false);
         joinerRouter = router(prefix, members.getLast());
         joinerRouter.start();
     }
@@ -342,6 +346,37 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
+    /** The view it has joined can be a long one, so it does not wait for the next with what it submits */
+    @Test
+    public void submitsInTheViewItHasJoined() throws Exception {
+        var submitted = new LinkedBlockingQueue<Transaction>();
+        for (int i = 0; i < committee.size(); i++) {
+            var member = committee.get(i);
+            var router = routers.get(i);
+            Submitter submitter = (transaction, _) -> {
+                submitted.add(transaction);
+                return SubmitResult.newBuilder().setResult(SubmitResult.Result.PUBLISHED).build();
+            };
+            router.create(member, context.getId(), submitter, TransSubmission.class.getCanonicalName(),
+                          r -> new TxnSubmitServer(router.getClientIdentityProvider(), null, r),
+                          TxnSubmitClient.getCreate(null), TxnSubmission.getLocalLoopback(member, submitter));
+        }
+        var blocks = LongStream.range(LATEST, LAST).mapToObj(this::block).toList();
+        var before = new MVBlockStore(ALGO, new MVStore.Builder().open());
+        LongStream.range(0, LAST).mapToObj(this::block).forEach(before::put);
+        store = before; // the last block begins the next view, which is not yet
+        joinWith(blocks);
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains(LAST - 1L)),
+                   "applied: " + applied + " " + joiner.logState());
+        assertFalse(failed(), "Protocol failure, applied: " + applied);
+
+        joiner.getSession().submit(StringValue.of("early"), Duration.ofSeconds(5));
+        var transaction = submitted.poll(5, TimeUnit.SECONDS);
+        assertNotNull(transaction, "Not submitted");
+        assertEquals(StringValue.of("early"), StringValue.parseFrom(transaction.getContent()));
+        assertFalse(applied.contains((long) LAST), "The next view has begun");
+    }
+
     /** The members have accepted a further checkpoint than the block the joiner heard of. It joins from the latest */
     @Test
     public void heardOfABlockBeforeTheCheckpointEveryVoterHasReached() {
@@ -411,6 +446,40 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
+    /** The first member asked sends each segment under the index of another, every time */
+    @Test
+    public void joinsWhenAMemberSwapsTheSegments() {
+        firstAskedSends(s -> {
+            var swapped = CheckpointSegments.newBuilder();
+            for (int i = 0; i < s.getSegmentsCount(); i++) {
+                swapped.addSegments(s.getSegments(i)
+                                     .toBuilder()
+                                     .setIndex(s.getSegments((i + 1) % s.getSegmentsCount()).getIndex()));
+            }
+            return swapped.build();
+        });
+    }
+
+    /** The first member asked sends segments of its own making, every time, that the crown of the checkpoint does not tell from the genuine ones */
+    @Test
+    public void joinsWhenAMemberMakesUpSegments() {
+        var crown = HexBloom.from(block(LATEST).block.getCheckpoint().getCrown());
+        var made = CheckpointSegments.newBuilder().addSegments(CheckpointAssemblerTest.madeUp(0, crown)).build();
+        firstAskedSends(_ -> made);
+    }
+
+    /** The joiner picks whom it asks, so it is not known before */
+    private void firstAskedSends(UnaryOperator<CheckpointSegments> lie) {
+        var liar = new AtomicReference<Voter>();
+        voters.values().forEach(v -> v.sent = segments -> {
+            liar.compareAndSet(null, v);
+            return liar.get() == v ? lie.apply(segments) : segments;
+        });
+        joinAt(LATEST);
+        assertReplayedFrom(LATEST);
+        assertNotNull(liar.get());
+    }
+
     /** The joiner samples some of the members, so the forger is the first it asks */
     private AtomicBoolean forgeFirstReply() {
         var forged = new AtomicBoolean();
@@ -469,21 +538,6 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
-    @Test
-    public void asksMembersForCertificationsOfGenesis() {
-        certifyGenesis();
-        voters.values().forEach(v -> {
-            v.reached(0);
-            v.initial = i -> i.toBuilder().setGenesis(uncertified(block(0)).certifiedBlock).build();
-        });
-        joinAt(2);
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
-                   joiner.logState());
-        assertFalse(failed());
-        assertEquals(LongStream.rangeClosed(0, LAST).boxed().toList(), List.copyOf(applied));
-        assertEquals(ledger, List.copyOf(replica));
-    }
-
     /** Linked to the chain, and not certified by anyone. The members say which blocks they hold */
     @Test
     public void takesABlockTheMembersHoldWhenTheAnchorIsNotCertified() {
@@ -527,14 +581,6 @@ public class JoinFromCheckpointTest {
         });
         joinWith(List.of(anchor, block(LAST)));
         assertReplayedFrom(PRECEDING);
-    }
-
-    /** A node that may form a genesis with others sets up for that, and must do it again for every anchor */
-    @Test
-    public void founderTakesTheNextAnchor() {
-        params.setGenerateGenesis(true);
-        joinWith(List.of(forgedAnchor(block(LATEST + 1).certifiedBlock), block(LAST)));
-        assertReplayedFrom(LATEST);
     }
 
     /**
@@ -624,15 +670,6 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
-    private void certifyGenesis() {
-        var genesis = block(0).certifiedBlock.toBuilder();
-        committee.forEach(m -> genesis.addCertifications(
-        Certification.newBuilder()
-                     .setId(m.getId().toDigeste())
-                     .setSignature(m.sign(genesis.getBlock().getHeader().toByteString()).toSig())));
-        store.put(new HashedCertifiedBlock(ALGO, genesis.build()));
-    }
-
     private static HashedCertifiedBlock uncertified(HashedCertifiedBlock block) {
         return new HashedCertifiedBlock(ALGO, block.certifiedBlock.toBuilder().clearCertifications().build());
     }
@@ -646,10 +683,29 @@ public class JoinFromCheckpointTest {
                      .build();
     }
 
-    /** No view change has happened when this checkpoint is made: its view is the one the genesis block sets up */
+    /** The group is at the first checkpoint. If this member joined from that it would wait for the next view */
+    @Test
+    public void goesOnFromTheGenesisInTheFirstInterval() {
+        voters.values().forEach(v -> v.reached(1));
+        joinAt(2);
+        assertReplayed(List.of(), 0);
+    }
+
+    /**
+     * No view change has happened when this checkpoint is made: its view is the one the genesis block sets up. Two of the
+     * four members do not tell how far they are, which is too few to go on from the genesis.
+     */
     @Test
     public void restoresCheckpointInGenesisView() {
-        voters.values().forEach(v -> v.reached(1));
+        var i = new AtomicInteger();
+        voters.values().forEach(v -> {
+            v.reached(1);
+            if (i.getAndIncrement() < 2) {
+                v.initial = _ -> {
+                    throw new IllegalStateException("too slow to answer");
+                };
+            }
+        });
         joinAt(2);
         assertReplayedFrom(1);
     }
@@ -696,14 +752,12 @@ public class JoinFromCheckpointTest {
         return client;
     }
 
-    /** The genesis block of this chain carries no certifications */
+    /** The founders can have left, or have new keys. More members report this genesis than can be faulty */
     @Test
-    public void joinsOnceGenesisIsCertified() {
+    public void joinsThoughGenesisIsNotCertified() {
+        assertEquals(0, block(0).certifiedBlock.getCertificationsCount());
         voters.values().forEach(v -> v.reached(0));
         joinAt(2);
-        assertRefusesAnchors();
-        certifyGenesis();
-        assertTrue(joiner.blockChainState().addPending(block(LAST)));
         assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> failed() || applied.contains((long) LAST)),
                    joiner.logState());
         assertFalse(failed());
@@ -797,7 +851,7 @@ public class JoinFromCheckpointTest {
     private int roundsHeld(HashedCertifiedBlock block) {
         var member = members.getFirst();
         var gossip = params.build(runtime(member).build()).combine();
-        var buffer = new MessageBuffer(10, 0.125, 10, 1024 * 1024, gossip.getMaxAge(context),
+        var buffer = new MessageBuffer(10, 0.125, 10, 1024 * 1024, () -> gossip.getMaxAge(context),
                                        BoundedEpidemicGossip.defaultMessageAdapter(context, ALGO), null,
                                        member.getId(), context.getId(), _ -> {
         });
@@ -831,62 +885,101 @@ public class JoinFromCheckpointTest {
         assertFails(List.of(LATEST + 1L));
     }
 
-    /**
-     * A member restarted with nothing, in a quiet group: it hears no block for longer than it waits before forming a
-     * genesis. The members report a chain, so it keeps waiting for a block of it.
-     */
+    /** A member started with nothing, in a quiet group. It hears no block, so it asks the members for their chain */
     @Test
-    public void formsNoGenesisWhileMembersReportAChain() {
-        params.setGenerateGenesis(true);
-        var asked = new AtomicInteger();
-        voters.values().forEach(v -> v.initial = i -> {
-            asked.incrementAndGet();
-            return i;
-        });
+    public void joinsAQuietGroup() {
         joinWith(List.of());
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 || regenerating()), joiner.logState());
-        assertFalse(regenerating(), "formed a genesis beside the chain of the members: " + joiner.logState());
-
-        joiner.blockChainState().addPending(block(LAST)); // the next block of the group
         assertReplayedFrom(LATEST);
     }
 
-    /** A new group: no member has a chain to report, so they form one */
+    /** What the members say when asked is all that tells this member that there is a chain */
     @Test
-    public void formsAGenesisWhenNoMemberReportsAChain() {
-        params.setGenerateGenesis(true);
-        voters.values().forEach(v -> v.initial = _ -> Initial.getDefaultInstance());
-        joinWith(List.of());
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::regenerating), joiner.logState());
-    }
-
-    /**
-     * The members with the chain are slow to answer. The others answer that they have none, but they are not a quorum:
-     * the member does not form a genesis, and joins the chain when its holders are heard from.
-     */
-    @Test
-    public void formsNoGenesisWhileTheMembersWithTheChainAreSilent() {
-        params.setGenerateGenesis(true);
+    public void waitsForAChain() {
         var asked = new AtomicInteger();
-        answerWithoutAChain(2, asked);
+        answerWithoutAChain(voters.size(), asked);
         joinWith(List.of());
-        // several rounds of asking everyone
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size() || regenerating()),
-                   joiner.logState());
-        assertFalse(regenerating(), "formed a genesis without a quorum of answers: " + joiner.logState());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size()), joiner.logState());
+        assertTrue(applied.isEmpty());
 
-        joiner.blockChainState().addPending(block(LAST));
         voters.values().forEach(v -> v.initial = i -> i);
         assertReplayedFrom(LATEST);
     }
 
-    /** With this member, three of the others are a quorum of five */
+    /** The members with the chain are slow to answer */
     @Test
-    public void formsAGenesisWhenAQuorumHasNoChain() {
-        params.setGenerateGenesis(true);
-        answerWithoutAChain(3, new AtomicInteger());
+    public void waitsWhileTheMembersWithTheChainAreSilent() {
+        var asked = new AtomicInteger();
+        answerWithoutAChain(2, asked);
         joinWith(List.of());
-        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, this::regenerating), joiner.logState());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size()), joiner.logState());
+        assertTrue(applied.isEmpty());
+
+        voters.values().forEach(v -> v.initial = i -> i);
+        assertReplayedFrom(LATEST);
+    }
+
+    /**
+     * Those that answer say that they have made no checkpoint, and do not have the block after the genesis. This member
+     * must not go on from the genesis, as it could not join from the checkpoint then.
+     */
+    @Test
+    public void takesNoGenesisWithoutTheBlockAfterIt() {
+        var asked = new AtomicInteger();
+        var i = new AtomicInteger();
+        voters.values().forEach(v -> {
+            var answers = i.getAndIncrement() < 2;
+            v.initial = initial -> {
+                asked.incrementAndGet();
+                if (!answers) {
+                    throw new IllegalStateException("too slow to answer");
+                }
+                return initial;
+            };
+            v.anchorChain = blocks -> blocks.toBuilder()
+                                            .clearBlocks()
+                                            .addAllBlocks(blocks.getBlocksList()
+                                                                .stream()
+                                                                .filter(b -> b.getBlock().getHeader().getHeight() != 1)
+                                                                .toList())
+                                            .build();
+            if (answers) {
+                v.reached(0);
+            }
+        });
+        joinWith(List.of());
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> asked.get() >= 3 * voters.size()), joiner.logState());
+        assertTrue(applied.isEmpty());
+
+        voters.values().forEach(v -> {
+            v.initial = initial -> initial;
+            v.reached(LATEST);
+        });
+        assertReplayedFrom(LATEST);
+    }
+
+    /** It makes this member join, so it has to be certified by the founders, and follow the genesis */
+    @Test
+    public void takesNoOtherFirstBlock() throws Exception {
+        answerWithoutAChain(voters.size(), new AtomicInteger());
+        joinWith(List.of());
+        assertEquals(block(1).hash, joiner.askForFirstBlock(block(0)).get(10, TimeUnit.SECONDS).orElseThrow().hash);
+        assertTrue(joiner.askForFirstBlock(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock)))
+                         .get(10, TimeUnit.SECONDS)
+                         .isEmpty());
+
+        voters.values().forEach(v -> v.anchorChain = b -> uncertified(b));
+        assertTrue(joiner.askForFirstBlock(block(0)).get(10, TimeUnit.SECONDS).isEmpty());
+        voters.values().forEach(v -> v.anchorChain = b -> forged(b));
+        assertTrue(joiner.askForFirstBlock(block(0)).get(10, TimeUnit.SECONDS).isEmpty());
+        voters.values().forEach(v -> v.anchorChain = _ -> Blocks.newBuilder().addBlocks(block(2).certifiedBlock).build());
+        assertTrue(joiner.askForFirstBlock(block(0)).get(10, TimeUnit.SECONDS).isEmpty());
+    }
+
+    /** One member cannot send this one after a chain that nobody else has */
+    @Test
+    public void aGenesisHeardByGossipIsNoAnchor() {
+        joinWith(List.of(new HashedCertifiedBlock(ALGO, forged(block(0).certifiedBlock))));
+        assertReplayedFrom(LATEST);
     }
 
     /** So many members answer that they have no chain, and the rest do not answer */
@@ -902,10 +995,6 @@ public class JoinFromCheckpointTest {
                 return Initial.getDefaultInstance();
             };
         });
-    }
-
-    private boolean regenerating() {
-        return joiner.getCurrentState() == Mercantile.REGENERATING;
     }
 
     /** A node that is refused recovery, since it has no block to recover from, goes on with the bootstrap it is in */
@@ -1585,6 +1674,17 @@ public class JoinFromCheckpointTest {
                                 .setRestorer(RuntimeParameters.NOOP_RESTORER);
     }
 
+    /** The joins of the first view, which name it */
+    private Map<Digest, Join> founders(Digest founding) {
+        var joins = joins(keys);
+        joins.replaceAll((_, j) -> {
+            var join = j.toBuilder();
+            join.getMemberBuilder().getVmBuilder().setView(founding.toDigeste());
+            return join.build();
+        });
+        return joins;
+    }
+
     private static Map<Digest, Join> joins(Map<Member, KeyPair> keys) {
         var joins = new HashMap<Digest, Join>();
         keys.forEach((m, k) -> joins.put(m.getId(), Join.newBuilder()
@@ -1677,6 +1777,7 @@ public class JoinFromCheckpointTest {
         private       UnaryOperator<Initial> forgery     = i -> i;
         private       UnaryOperator<Blocks>  anchorChain = b -> b;
         private       UnaryOperator<Blocks>  viewChain   = b -> b;
+        private       UnaryOperator<CheckpointSegments> sent = s -> s;
         private       CheckpointManagerImpl  segments    = checkpoints;
         private       CountDownLatch         withhold    = new CountDownLatch(0);
         private volatile boolean             asked;
@@ -1748,10 +1849,15 @@ public class JoinFromCheckpointTest {
             if (state == null) {
                 return CheckpointSegments.getDefaultInstance();
             }
-            return CheckpointSegments.newBuilder()
-                                     .addAllSegments(state.fetchSegments(
-                                     BloomFilter.from(request.getCheckpointSegments()), 10))
-                                     .build();
+            return sent.apply(CheckpointSegments.newBuilder()
+                                                .addAllSegments(state.fetchSegments(
+                                                BloomFilter.from(request.getCheckpointSegments()), 10))
+                                                .build());
+        }
+
+        @Override
+        public FoundingAnswer found(FoundingQuery query, Digest from) {
+            return FoundingAnswer.getDefaultInstance();
         }
 
         @Override

@@ -314,6 +314,30 @@ public class KERLServer extends KERLServiceImplBase {
     }
 
     @Override
+    public void getKeyStateWithEndorsementsAndValidations(EventCoords request,
+                                                          StreamObserver<KeyStateWithEndorsementsAndValidations_> responseObserver) {
+        var start = metrics != null ? System.nanoTime() : 0L;
+        if (metrics != null) {
+            final var serializedSize = request.getSerializedSize();
+            metrics.recordInboundBandwidth(serializedSize);
+            metrics.recordInboundGetKeyStateRequest(serializedSize);
+        }
+        routing.evaluate(responseObserver, s -> {
+            var response = s.getKeyStateWithEndorsementsAndValidations(request);
+            if (metrics != null) {
+                metrics.recordGetKeyStateServiceDuration(System.nanoTime() - start);
+            }
+            var state = response == null ? KeyStateWithEndorsementsAndValidations_.getDefaultInstance() : response;
+            responseObserver.onNext(state);
+            responseObserver.onCompleted();
+            if (metrics != null) {
+                metrics.recordOutboundBandwidth(state.getSerializedSize());
+                metrics.recordOutboundGetKeyStateResponse(state.getSerializedSize());
+            }
+        });
+    }
+
+    @Override
     public void getValidations(EventCoords request, StreamObserver<Validations> responseObserver) {
         var start = metrics != null ? System.nanoTime() : 0L;
         if (metrics != null) {

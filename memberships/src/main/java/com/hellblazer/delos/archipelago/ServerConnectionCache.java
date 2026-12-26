@@ -58,7 +58,7 @@ public class ServerConnectionCache {
     private final CallCredentials                                  credentials;
     private final AtomicBoolean                                    open       = new AtomicBoolean(true);
     private final ConnectionCircuitBreaker                         circuitBreaker;
-    private final ConcurrentHashMap<Member, CompletableFuture<ManagedChannel>> connecting = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Member, Attempt>             connecting = new ConcurrentHashMap<>();
     private final ExecutorService                                  connectionExecutor;
     private final Duration                                         connectionTimeout;
 
@@ -87,6 +87,15 @@ public class ServerConnectionCache {
             throw new IllegalStateException("not open on: " + member);
         }
 
+        // Not a failure of the member, which is called as soon as it has said where it is
+        if (isNowhere(to)) {
+            log.debug("No endpoint yet for: {} on: {}", to.getId(), member);
+            if (metrics != null) {
+                metrics.recordFailedConnection();
+            }
+            return null;
+        }
+
         // ================================================================
         // PHASE 1: Circuit breaker fast-fail (NO LOCK)
         // ================================================================
@@ -105,11 +114,17 @@ public class ServerConnectionCache {
         // ================================================================
         // Lock scope: HashMap.get() + ConcurrentHashMap.computeIfAbsent()
         // Duration: ~1 microsecond (no I/O, no blocking)
-        CompletableFuture<ManagedChannel> future;
+        var endpoint = endpointOf(to);
+        Attempt attempt;
         lock.lock();
         try {
             // Fast path: cache hit
             var cached = cache.get(to);
+            if (cached != null && endpoint != null && cached.endpoint != null && !endpoint.equals(cached.endpoint)) {
+                log.info("Moved: {} from: {} to: {} on: {}", to.getId(), cached.endpoint, endpoint, member);
+                retire(cached);
+                cached = null;
+            }
             if (cached != null) {
                 if (cached.incrementBorrow()) {
                     log.debug("Increment borrow to: {} channel to: {} on: {}", cached.borrowed,
@@ -134,8 +149,7 @@ public class ServerConnectionCache {
             // The lambda is non-blocking: it only schedules work on the virtual
             // thread executor. The actual factory.connectTo() runs asynchronously
             // AFTER the lock is released.
-            future = connecting.computeIfAbsent(to,
-                                                target_ -> connect(to));
+            attempt = connecting.computeIfAbsent(to, _ -> new Attempt(endpoint, connect(to)));
         } finally {
             lock.unlock();
         }
@@ -152,7 +166,7 @@ public class ServerConnectionCache {
         // so only ONE factory.connectTo() call is made per member.
         ManagedChannel channel;
         try {
-            channel = future.orTimeout(connectionTimeout.toMillis(), TimeUnit.MILLISECONDS)
+            channel = attempt.channel.orTimeout(connectionTimeout.toMillis(), TimeUnit.MILLISECONDS)
                             .exceptionally(t -> {
                                 if (t instanceof java.util.concurrent.TimeoutException) {
                                     log.error("Connection timeout ({}) for: {} on: {}", connectionTimeout, to.getId(),
@@ -174,7 +188,7 @@ public class ServerConnectionCache {
         if (channel == null) {
             // CAS remove: only remove if our future is still the current entry.
             // A newer future may have been created by a concurrent thread.
-            connecting.remove(to, future);
+            connecting.remove(to, attempt);
             circuitBreaker.recordFailure(to);
             if (metrics != null) {
                 metrics.recordFailedConnection();
@@ -216,17 +230,17 @@ public class ServerConnectionCache {
                     }
                     queue.remove(existing);
                 }
-                connecting.remove(to);
+                connecting.remove(to, attempt);
                 return new ManagedServerChannel(context, existing, credentials);
             }
 
             // We are the first thread to register this connection, unless another waiter on this attempt cached the
             // channel and it has since been closed. Such a channel is not cached again.
             if (!channel.isShutdown()) {
-                var conn = new ReleasableManagedChannel(to, channel, member);
+                var conn = new ReleasableManagedChannel(to, channel, member, attempt.endpoint);
                 cache.put(to, conn);
                 conn.incrementBorrow();
-                connecting.remove(to); // Cleanup pending entry
+                connecting.remove(to, attempt); // Cleanup pending entry
 
                 if (metrics != null) {
                     metrics.incrementCreateConnection();
@@ -238,11 +252,41 @@ public class ServerConnectionCache {
                 log.debug("New connection cached for: {} on: {}", to.getId(), member);
                 return new ManagedServerChannel(context, conn, credentials);
             }
-            connecting.remove(to, future);
+            connecting.remove(to, attempt);
         } finally {
             lock.unlock();
         }
         return borrow(context, to); // Connect afresh, without the lock
+    }
+
+    private String endpointOf(Member to) {
+        try {
+            return factory.endpointFor(to);
+        } catch (Throwable t) {
+            log.debug("No endpoint for: {} on: {}", to.getId(), member, t);
+            return null;
+        }
+    }
+
+    private boolean isNowhere(Member to) {
+        try {
+            return factory.isNowhere(to);
+        } catch (Throwable t) {
+            log.debug("Cannot tell the endpoint of: {} on: {}", to.getId(), member, t);
+            return false;
+        }
+    }
+
+    /** Those that have borrowed the channel end their calls on it */
+    private void retire(ReleasableManagedChannel connection) {
+        cache.remove(connection.member);
+        queue.remove(connection);
+        connection.channel.shutdown();
+        if (metrics != null) {
+            metrics.decrementOpenConnections();
+            metrics.recordCloseConnection();
+            metrics.recordChannelOpenDuration(Duration.between(connection.created, Instant.now(clock)).toNanos());
+        }
     }
 
     /**
@@ -284,7 +328,7 @@ public class ServerConnectionCache {
 
         // Cancel all in-progress connections.
         // Future.cancel(true) may interrupt the virtual thread running connectTo().
-        connecting.forEach((member_, future) -> future.cancel(true));
+        connecting.forEach((_, attempt) -> attempt.channel.cancel(true));
         connecting.clear();
 
         // Shut down the virtual thread executor with timeout to prevent indefinite hang.
@@ -326,7 +370,9 @@ public class ServerConnectionCache {
         lock(() -> {
             if (connection.decrementBorrow()) {
                 log.debug("Releasing connection to: {} on: {}", connection.member.getId(), member);
-                queue.add(connection);
+                if (cache.get(connection.member) == connection) { // and has not been retired
+                    queue.add(connection);
+                }
                 if (metrics != null) {
                     metrics.recordRelease();
                 }
@@ -403,6 +449,26 @@ public class ServerConnectionCache {
 
     public interface ServerConnectionFactory {
         ManagedChannel connectTo(Member to);
+
+        /**
+         * Where the member is now. A connection made when it was elsewhere is not used again
+         *
+         * @return null if not known
+         */
+        default String endpointFor(Member to) {
+            return null;
+        }
+
+        /** @return whether the member has not said yet where it is. That does not count as a failure to connect */
+        default boolean isNowhere(Member to) {
+            return false;
+        }
+    }
+
+    /**
+     * @param endpoint where the member was when the attempt began, or null
+     */
+    private record Attempt(String endpoint, CompletableFuture<ManagedChannel> channel) {
     }
 
     public static class Builder implements Cloneable {
@@ -519,28 +585,21 @@ public class ServerConnectionCache {
         private final    Instant        created;
         private final    Member         member;
         private final    Digest         from;
+        private final    String         endpoint;
         private volatile Instant        lastUsed;
 
-        public ReleasableManagedChannel(Member member, ManagedChannel channel, Digest from) {
+        public ReleasableManagedChannel(Member member, ManagedChannel channel, Digest from, String endpoint) {
             this.member = member;
             this.channel = channel;
             created = Instant.now(clock);
             lastUsed = Instant.now(clock);
             this.from = from;
+            this.endpoint = endpoint;
         }
 
         @Override
         public int compareTo(ReleasableManagedChannel o) {
             return Integer.compare(borrowed.get(), o.borrowed.get());
-        }
-
-        @Override
-        public boolean equals(Object obj) {
-            if (this == obj)
-                return true;
-            if ((obj == null) || (getClass() != obj.getClass()))
-                return false;
-            return member.equals(((ReleasableManagedChannel) obj).member);
         }
 
         @Override
@@ -556,11 +615,6 @@ public class ServerConnectionCache {
         @Override
         public Member getMember() {
             return member;
-        }
-
-        @Override
-        public int hashCode() {
-            return member.hashCode();
         }
 
         public boolean isCloseable() {

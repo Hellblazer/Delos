@@ -167,10 +167,10 @@ public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, Str
     static final int firstVotingRound = 1;
 
     /**
-     * Computes and caches vote for unit u atomically using computeIfAbsent.
-     * This ensures thread-safe memoization - only one thread computes the vote,
-     * all others wait and receive the cached result. Critical for Byzantine
-     * fault tolerance to prevent wasted computation on malicious inputs.
+     * Computes and caches the vote of unit u. It depends on the units below u alone,
+     * so threads that compute it at the same time come to the same vote. It is not
+     * computed inside the map, as it may need the votes of units below that are not
+     * cached yet, and a map cannot be changed while it computes an entry.
      *
      * @param u the unit to vote on
      * @return the vote result (POPULAR, UNPOPULAR, or UNDECIDED)
@@ -188,46 +188,51 @@ public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, Str
             votingMemo.clear();
         }
 
-        // CRITICAL (Delos-pac9): Atomic compute-and-cache using computeIfAbsent
-        // Guarantees only one thread computes the vote, preventing TOCTOU races
-        // and duplicate expensive computations under Byzantine attack scenarios
-        return votingMemo.computeIfAbsent(u.hash(), hash -> {
-            AtomicReference<Vote> result = new AtomicReference<>(Vote.UNDECIDED);
+        var cached = votingMemo.get(u.hash());
+        if (cached != null) {
+            return cached;
+        }
+        var vote = computeVote(u, roundDiff);
+        votingMemo.put(u.hash(), vote);
+        return vote;
+    }
 
-            if (roundDiff == firstVotingRound) {
-                result.set(initialVote(uc, u));
-                return result.get();
-            }
+    private Vote computeVote(Unit u, int roundDiff) {
+        AtomicReference<Vote> result = new AtomicReference<>(Vote.UNDECIDED);
 
-            var commonVote = lazyCommonVote(u.level() - 1);
-            AtomicReference<Vote> lastVote = new AtomicReference<>();
-            voteUsingPrimeAncestors(uc, u, dag, (uc, uPrA) -> {
-                result.set(voteUsing(uPrA));
-                if (result.get() == Vote.UNDECIDED) {
-                    result.set(commonVote.get());
-                }
-                if (lastVote.get() != null) {
-                    if (lastVote.get() != result.get()) {
-                        log.trace("Undecided, last Vote: {} != result: {} for candidate: {} prime ancestor: {} on: {}",
-                                  lastVote.get(), result.get(), uc, u, logLabel);
-                        lastVote.set(Vote.UNDECIDED);
-                        return new R(result.get(), true);
-                    }
-                } else {
-                    lastVote.set(result.get());
-                }
-                return new R(result.get(), false);
-
-            });
-            if (lastVote.get() == null) {
-                log.trace("Undecided, no last vote for candidate: {} prime ancestor: {} on: {}", lastVote.get(), uc, u,
-                          logLabel);
-                return Vote.UNDECIDED;
-            }
-            log.trace("Vote result: {} candidate: {} prime ancestor: {} on: {}", lastVote.get(), uc, u, logLabel);
-            result.set(lastVote.get());
+        if (roundDiff == firstVotingRound) {
+            result.set(initialVote(uc, u));
             return result.get();
+        }
+
+        var commonVote = lazyCommonVote(u.level() - 1);
+        AtomicReference<Vote> lastVote = new AtomicReference<>();
+        voteUsingPrimeAncestors(uc, u, dag, (uc, uPrA) -> {
+            result.set(voteUsing(uPrA));
+            if (result.get() == Vote.UNDECIDED) {
+                result.set(commonVote.get());
+            }
+            if (lastVote.get() != null) {
+                if (lastVote.get() != result.get()) {
+                    log.trace("Undecided, last Vote: {} != result: {} for candidate: {} prime ancestor: {} on: {}",
+                              lastVote.get(), result.get(), uc, u, logLabel);
+                    lastVote.set(Vote.UNDECIDED);
+                    return new R(result.get(), true);
+                }
+            } else {
+                lastVote.set(result.get());
+            }
+            return new R(result.get(), false);
+
         });
+        if (lastVote.get() == null) {
+            log.trace("Undecided, no last vote for candidate: {} prime ancestor: {} on: {}", lastVote.get(), uc, u,
+                      logLabel);
+            return Vote.UNDECIDED;
+        }
+        log.trace("Vote result: {} candidate: {} prime ancestor: {} on: {}", lastVote.get(), uc, u, logLabel);
+        result.set(lastVote.get());
+        return result.get();
     }
 
     private Supplier<Vote> lazyCommonVote(int level) {

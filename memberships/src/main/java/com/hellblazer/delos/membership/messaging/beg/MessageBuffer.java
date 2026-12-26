@@ -26,6 +26,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -57,7 +58,7 @@ public class MessageBuffer {
     private final double           falsePositiveRate;
     private final int              maxMessages;
     private final int              maxMessageSize;
-    private final int              maxAge;
+    private final IntSupplier      maxAge;
     private final int              highWaterMark;
     private final MessageAdapter   adapter;
     private final BegMetrics       metrics;
@@ -68,6 +69,8 @@ public class MessageBuffer {
     private final Semaphore          garbageCollecting = new Semaphore(1);
     private final AtomicInteger      round             = new AtomicInteger();
     private final Map<Digest, State> state             = new ConcurrentHashMap<>();
+    /** What was dropped before its time, with its age. Others still have it, and it must not be delivered again */
+    private final Map<Digest, Evicted> evicted           = new ConcurrentHashMap<>();
     private final Semaphore          tickGate          = new Semaphore(1);
     // Per-source message count for rate limiting (Delos-d1an Byzantine defense)
     private final Map<Digest, AtomicInteger> sourceMessageCount = new ConcurrentHashMap<>();
@@ -79,10 +82,11 @@ public class MessageBuffer {
      *
      * @param formerHash the hash by which members of an earlier build know the message, or null. It is computed when a
      *                   filter needs it, and so not for a duplicate
+     * @param from       the member that brought the message first, which need not be its source
      */
-    record State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg, AtomicInteger age) {
-        State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg) {
-            this(hash, formerHash, msg, new AtomicInteger(msg.getAge()));
+    record State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg, AtomicInteger age, Digest from) {
+        State(Digest hash, Supplier<Digest> formerHash, AgedMessage msg, Digest from) {
+            this(hash, formerHash, msg, new AtomicInteger(msg.getAge()), from);
         }
 
         /**
@@ -100,7 +104,7 @@ public class MessageBuffer {
      * @param falsePositiveRate bloom filter false positive rate
      * @param maxMessages      max messages per receive batch
      * @param maxMessageSize   max message size in bytes
-     * @param maxAge           max age before expiry (rounds)
+     * @param maxAge           max age before expiry (rounds), which grows with the members
      * @param adapter          message adapter for verification/hashing
      * @param metrics          metrics recorder (may be null)
      * @param memberId         local member ID for logging
@@ -108,7 +112,7 @@ public class MessageBuffer {
      * @param deliveryCallback callback to deliver verified messages
      */
     public MessageBuffer(int bufferSize, double falsePositiveRate, int maxMessages, int maxMessageSize,
-                         int maxAge, MessageAdapter adapter, BegMetrics metrics,
+                         IntSupplier maxAge, MessageAdapter adapter, BegMetrics metrics,
                          Digest memberId, Digest contextId, Consumer<List<Msg>> deliveryCallback) {
         this.bufferSize = bufferSize;
         this.falsePositiveRate = falsePositiveRate;
@@ -126,6 +130,7 @@ public class MessageBuffer {
 
     public void clear() {
         state.clear();
+        evicted.clear();
         sourceMessageCount.clear();
     }
 
@@ -138,12 +143,13 @@ public class MessageBuffer {
     public BloomFilter<Digest> forReconcilliation() {
         long seed = Entropy.nextBitsStreamLong();
         if (adapter.formerHasher() == null) {
-            var biff = new DigestBloomFilter(seed, bufferSize, falsePositiveRate);
+            var biff = new DigestBloomFilter(seed, bufferSize + evicted.size(), falsePositiveRate);
             // Bloom filter doesn't require ordering - skip shuffle (Delos-2ft7)
             state.keySet().forEach(biff::add);
+            evicted.keySet().forEach(biff::add);
             return biff;
         }
-        var biff = new DigestBloomFilter(seed, 2 * bufferSize + 1, falsePositiveRate);
+        var biff = new DigestBloomFilter(seed, 2 * (bufferSize + evicted.size()) + 1, falsePositiveRate);
         biff.add(PRESENT_HASHES.prefix(seed));
         state.values().forEach(s -> {
             biff.add(s.hash.prefix(seed));
@@ -152,14 +158,24 @@ public class MessageBuffer {
                 biff.add(former);
             }
         });
+        evicted.forEach((hash, e) -> {
+            biff.add(hash.prefix(seed));
+            if (e.formerHash != null) {
+                biff.add(e.formerHash);
+            }
+        });
         return biff;
     }
 
-    public void receive(List<AgedMessage> messages) {
+    /**
+     * @param from the member that brings the messages
+     */
+    public void receive(List<AgedMessage> messages, Digest from) {
         if (messages.isEmpty()) {
             return;
         }
         log.trace("receiving: {} msgs on: {}", messages.size(), memberId);
+        final var maxAge = this.maxAge.getAsInt();
         // Log DoS protection filtering if active
         int inputSize = messages.size();
         if (inputSize > maxMessages) {
@@ -209,7 +225,7 @@ public class MessageBuffer {
                             return true;
                         })
                         // Create state with hash
-                        .map(this::stateOf)
+                        .map(am -> stateOf(am, from))
                         // Insert-first dedup using putIfAbsent (Delos-l1bl)
                         .filter(s -> {
                             var existing = state.putIfAbsent(s.hash, s);
@@ -220,6 +236,14 @@ public class MessageBuffer {
                                 if (incomingAge < previousAge) {
                                     existing.age.updateAndGet(prev -> Math.min(prev, incomingAge));
                                 }
+                                if (metrics != null) {
+                                    metrics.incrementDedupCount();
+                                }
+                                return false;
+                            }
+                            // Looked up after the message is in, as one is in here before it is out of the other
+                            if (evicted.containsKey(s.hash)) {
+                                state.remove(s.hash, s);
                                 if (metrics != null) {
                                     metrics.incrementDedupCount();
                                 }
@@ -275,6 +299,7 @@ public class MessageBuffer {
         }
         if (!verified) {
             state.remove(s.hash, s);
+            evicted.remove(s.hash); // dropped before it was verified: the genuine one may have the same hash
             if (metrics != null) {
                 metrics.incrementVerificationFailure();
             }
@@ -284,10 +309,10 @@ public class MessageBuffer {
         return true;
     }
 
-    private State stateOf(AgedMessage message) {
+    private State stateOf(AgedMessage message, Digest from) {
         var content = message.getContent();
         return new State(adapter.hasher().apply(content), Suppliers.memoize(
-        () -> adapter.formerHasher() == null ? null : adapter.formerHasher().apply(content))::get, message);
+        () -> adapter.formerHasher() == null ? null : adapter.formerHasher().apply(content))::get, message, from);
     }
 
     /**
@@ -337,6 +362,7 @@ public class MessageBuffer {
     }
 
     public Iterable<? extends AgedMessage> reconcile(BloomFilter<Digest> biff, Digest from) {
+        final var maxAge = this.maxAge.getAsInt();
         // PriorityQueue sorts by age - no need to shuffle first (Delos-2ft7)
         var lacked = lackedBy(biff);
         PriorityQueue<State> mailBox = new PriorityQueue<>(
@@ -359,7 +385,7 @@ public class MessageBuffer {
 
     public AgedMessage send(ByteString msg, SigningMember member) {
         AgedMessage message = AgedMessage.newBuilder().setContent(adapter.wrapper().apply(member, msg)).build();
-        var s = stateOf(message);
+        var s = stateOf(message, memberId);
         var hash = s.hash;
         state.put(hash, s);
         log.trace("Send message:{} on: {}", hash, member.getId());
@@ -380,6 +406,7 @@ public class MessageBuffer {
             return;
         }
         try {
+            final var maxAge = this.maxAge.getAsInt();
             var trav = state.entrySet().iterator();
             int gcd = 0;
             while (trav.hasNext()) {
@@ -392,6 +419,7 @@ public class MessageBuffer {
                     next.age.incrementAndGet();
                 }
             }
+            evicted.values().removeIf(e -> e.age.getAndIncrement() >= maxAge);
             if (gcd != 0)
                 log.trace("GC'ing: {} on: {}", gcd, memberId);
         } finally {
@@ -413,6 +441,7 @@ public class MessageBuffer {
             if (size() > bufferSize) {
                 log.warn("Buffer overflow: {} > {} after compact for: {} on: {} ", size(), bufferSize,
                          contextId, memberId);
+                evict();
             }
             int freed = startSize - state.size();
             if (freed > 0) {
@@ -427,7 +456,48 @@ public class MessageBuffer {
         }
     }
 
+    /**
+     * Drop messages until the buffer has its size, each time the oldest of the member that brought the most. The source
+     * of a message may not be known, or be made up, so a member that floods another uses up its own share and not that
+     * of the rest. What is dropped has been delivered here; others may no longer get it from this member. Its hash is
+     * kept for as long as the message would have been, or another member would bring it and it would be delivered again.
+     */
+    private void evict() {
+        var byMember = new HashMap<Digest, PriorityQueue<Aged>>();
+        for (var s : state.values()) {
+            byMember.computeIfAbsent(s.from, _ -> new PriorityQueue<>(Comparator.comparingInt(Aged::age).reversed()))
+                    .add(new Aged(s, s.age.get()));
+        }
+        for (int excess = size() - bufferSize; excess > 0; excess--) {
+            var most = Collections.max(byMember.values(), Comparator.comparingInt(PriorityQueue::size)).poll();
+            if (most == null) {
+                return;
+            }
+            var s = most.state;
+            evicted.put(s.hash, new Evicted(s.formerHash.get(), new AtomicInteger(most.age)));
+            state.remove(s.hash, s);
+        }
+        var excess = evicted.size() - bufferSize;
+        if (excess > 0) {
+            evicted.entrySet()
+                   .stream()
+                   .map(e -> new AbstractMap.SimpleEntry<>(e.getKey(), e.getValue().age.get()))
+                   .sorted(Map.Entry.<Digest, Integer>comparingByValue().reversed())
+                   .limit(excess)
+                   .forEach(e -> evicted.remove(e.getKey()));
+        }
+    }
+
+    /** What is left of a message that was dropped before its time. At most as many are kept as the buffer has messages */
+    private record Evicted(Digest formerHash, AtomicInteger age) {
+    }
+
+    /** The age as it was: that of the state changes while they are put in order */
+    private record Aged(State state, int age) {
+    }
+
     private void purgeTheAged() {
+        final var maxAge = this.maxAge.getAsInt();
         // Direct iteration is O(n), vs O(n log n) for PriorityQueue (Delos-2ft7)
         var iterator = state.values().iterator();
         while (iterator.hasNext()) {

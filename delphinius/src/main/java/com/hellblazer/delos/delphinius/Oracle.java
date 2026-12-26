@@ -175,7 +175,8 @@ public interface Oracle {
     }
 
     /**
-     * Check multiple assertions at a specific timestamp in a single batch operation.
+     * Check multiple assertions at a specific timestamp in a single batch operation. If any of them is one that
+     * {@link #check(Assertion, ULong)} refuses, the batch is refused.
      *
      * @param assertions the list of assertions to check
      * @param valid the timestamp at which to check validity
@@ -187,9 +188,19 @@ public interface Oracle {
 
     /**
      * Check the assertion is true at the valid time
+     * <p>
+     * No history of mappings is kept. A grant made to exactly this subject on exactly this object, open at the time, is
+     * answered true. Anything else is answered only for a time since which no mapping was made or removed, and no
+     * subject or object was deleted with its grants, as then today's state answers for it; otherwise the check is
+     * refused, whether the answer would have been true or false. The time of a recent write, taken as a token, is such a
+     * time until something is mapped, removed or deleted after it.
+     * <p>
+     * Rows deleted by SQL of one's own, and not by this interface, give no time. All such checks are refused then, until
+     * the next change with a time, which is taken for the time of the deletion too.
      *
      * @param valid - the time stamp at which the assertion is valid
      * @return true if the assertion is made, false if not
+     * @throws PastCheckRefusedException if the answer needs history that is not kept
      */
     boolean check(Assertion assertion, ULong valid) throws SQLException;
 
@@ -225,6 +236,8 @@ public interface Oracle {
      * @param readZookie timestamp when content was read (the "zookie" from read operation)
      * @return result containing authorization decision and reason
      * @throws SQLException on database error
+     * @throws PastCheckRefusedException if the read check at readZookie needs history that is not kept, see
+     *                                   {@link #check(Assertion, ULong)}
      */
     default ContentChangeResult checkContentChange(Assertion readAssertion, Assertion writeAssertion,
                                                    ULong readZookie) throws SQLException {

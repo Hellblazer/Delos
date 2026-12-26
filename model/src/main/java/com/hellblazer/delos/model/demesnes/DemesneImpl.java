@@ -185,11 +185,10 @@ public class DemesneImpl implements Demesne {
 
     @Override
     public void viewChange(Digest viewId, List<EventCoordinates> joining, List<Digest> leaving) {
-        final var current = domain;
-        joining.forEach(coords -> ((DynamicContext) current.getContext()).activate(
+        joining.forEach(coords -> context.activate(
         new IdentifierMember(coords.getIdentifier().getDigest(kerl.getDigestAlgorithm()),
                              new KerlVerifier<>(coords.getIdentifier(), kerl))));
-        leaving.forEach(id -> ((DynamicContext) current.getContext()).remove(id));
+        leaving.forEach(context::remove);
     }
 
     private Path commDirectory() {

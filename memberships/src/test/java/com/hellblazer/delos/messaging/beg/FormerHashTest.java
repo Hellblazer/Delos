@@ -133,7 +133,7 @@ public class FormerHashTest {
     }
 
     private static MessageBuffer buffer(MessageAdapter adapter, int size, double falsePositiveRate) {
-        return new MessageBuffer(size, falsePositiveRate, 100, 1024, 10, adapter, null, ID, ID, _ -> {
+        return new MessageBuffer(size, falsePositiveRate, 100, 1024, () -> 10, adapter, null, ID, ID, _ -> {
         });
     }
 
@@ -141,11 +141,90 @@ public class FormerHashTest {
         return buffer(adapter, 100, 0.0000125);
     }
 
+    /** One that floods the buffer uses up its own share of it */
+    @Test
+    public void aFullBufferDropsTheOldestOfTheOneThatBroughtTheMost() {
+        var honest = DigestAlgorithm.DEFAULT.digest("honest");
+        var flooding = DigestAlgorithm.DEFAULT.digest("flooding");
+        var buffer = buffer(present(), 100, 0.0000125);
+        receive(buffer, honest, "a:1", "a:2");
+        buffer.tick();
+        for (int i = 0; i < 5; i++) {
+            var round = i;
+            receive(buffer, flooding, IntStream.range(0, 90).mapToObj(m -> round + ":" + m).toArray(String[]::new));
+            assertTrue(buffer.size() <= 100, "holds " + buffer.size());
+            buffer.tick();
+        }
+        var held = sent(buffer, buffer(present(), 100, 0.0000125));
+        assertEquals(100, held.size());
+        assertTrue(held.containsAll(List.of("a:1", "a:2")));
+        assertEquals(90, held.stream().filter(m -> m.startsWith("4:")).count());
+        assertEquals(8, held.stream().filter(m -> m.startsWith("3:")).count());
+    }
+
+    /** Others still have what a full buffer dropped, and bring it again */
+    @Test
+    public void whatAFullBufferDroppedIsNotDeliveredAgain() {
+        for (var adapter : List.of(present(), new MessageAdapter(_ -> true, WHOLE,
+                                                                 _ -> List.of(ID), (_, any) -> any,
+                                                                 AgedMessageOrBuilder::getContent))) {
+            var delivered = new ArrayList<String>();
+            var buffer = new MessageBuffer(10, 0.0000125, 100, 1024, () -> 3, adapter, null, ID, ID,
+                                           messages -> messages.forEach(m -> delivered.add(m.content().toStringUtf8())));
+            var other = buffer(adapter, 100, 0.0000125);
+            var messages = IntStream.range(0, 15).mapToObj(i -> "m:" + i).toArray(String[]::new);
+            receive(buffer, messages);
+            receive(other, messages);
+            assertEquals(10, buffer.size());
+
+            assertEquals(List.of(), sent(other, buffer), "asks for what it had");
+            receive(buffer, messages);
+            assertEquals(15, delivered.size());
+            assertEquals(10, buffer.size());
+
+            // no longer than any other message
+            IntStream.range(0, 4).forEach(_ -> buffer.tick());
+            receive(buffer, messages);
+            assertEquals(30, delivered.size());
+        }
+    }
+
+    /** A forgery with the hash of a message can be dropped while it is verified. The message itself is still new */
+    @Test
+    public void aForgeryThatWasDroppedDoesNotShutOutTheMessage() {
+        var delivered = new ArrayList<String>();
+        var buffer = new MessageBuffer[1];
+        var others = IntStream.range(0, 15)
+                              .mapToObj(i -> AgedMessage.newBuilder()
+                                                        .setContent(ByteString.copyFromUtf8("m" + i + ":1"))
+                                                        .build())
+                              .toList();
+        var adapter = new MessageAdapter(content -> {
+            if (!content.toStringUtf8().equals("a:forged")) {
+                return true;
+            }
+            buffer[0].receive(others, ID);
+            return false;
+        }, FORMER, _ -> List.of(ID), (_, any) -> any, AgedMessageOrBuilder::getContent);
+        buffer[0] = new MessageBuffer(10, 0.0000125, 100, 1024, () -> 5, adapter, null, ID, ID,
+                                      messages -> messages.forEach(m -> delivered.add(m.content().toStringUtf8())));
+
+        buffer[0].receive(
+        List.of(AgedMessage.newBuilder().setAge(4).setContent(ByteString.copyFromUtf8("a:forged")).build()), ID);
+        assertEquals(15, delivered.size());
+        receive(buffer[0], "a:genuine");
+        assertEquals("a:genuine", delivered.getLast());
+    }
+
     private static void receive(MessageBuffer buffer, String... messages) {
+        receive(buffer, ID, messages);
+    }
+
+    private static void receive(MessageBuffer buffer, Digest from, String... messages) {
         buffer.receive(List.of(messages)
                            .stream()
                            .map(m -> AgedMessage.newBuilder().setContent(ByteString.copyFromUtf8(m)).build())
-                           .toList());
+                           .toList(), from);
     }
 
     private static List<String> sent(MessageBuffer from, MessageBuffer to) {

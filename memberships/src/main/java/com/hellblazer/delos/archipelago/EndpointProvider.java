@@ -41,6 +41,21 @@ public interface EndpointProvider {
 
     SocketAddress addressFor(Member to);
 
+    /**
+     * Where the member is now, as it says so itself. This is asked for each time the member is called, so it does not
+     * look up a host name.
+     *
+     * @return null if that is not known without a look up. A connection to the member is then kept when it moves
+     */
+    default String endpointFor(Member to) {
+        return null;
+    }
+
+    /** @return whether the member has not said yet where it is, so there is nowhere to connect to */
+    default boolean isNowhere(Member to) {
+        return false;
+    }
+
     String getAlias();
 
     SocketAddress getBindAddress();

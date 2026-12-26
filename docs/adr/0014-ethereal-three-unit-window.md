@@ -42,9 +42,13 @@ A member which hears a peer name a later epoch asks for the next epoch with noth
 
 ### Epochs kept live
 
-A member keeps epoch `e`, with its `Adder` and `Dag`, while it holds `e`. That is until it opens `e+2`: `Ethereal.newEpoch` removes epoch `e-2` when it opens `e`. At most two epochs are held at once.
+A member keeps epoch `e`, with its `Adder` and `Dag`, while it holds `e`. That is until it opens `e + epochsHeld`: `Ethereal.newEpoch` removes epoch `e - epochsHeld` when it opens `e`. `Config.epochsHeld` is 5 unless set otherwise, and is to be the same for all members.
 
-Once its share of the end of `e` is published (`Creator.epochDone`), a member keeps making units of `e` for up to `Creator.LEVELS_PAST_LAST = 64` levels past `lastLevel()`. These units carry no data. A member still ordering `e` needs a quorum of parents to publish its own share, and this is how it gets them.
+So a member that lags by fewer epochs than that can get all it lacks from the others, and catches up. In its gossip a member names the two newest epochs and the first it has not wholly ordered (`Ethereal.isNamed`), so a message does not grow with the epochs held. It answers for any epoch it holds.
+
+A member can get units of an epoch before it makes units of that epoch itself. Its `Creator` ignores them then, and is given them again when it gets there (`Ethereal.insert`, `giveAgain`).
+
+The share goes in a unit above `lastLevel()`, as no share at that level counts: a member that orders `e` before it makes its own unit there leaves that one empty. Once its share of the end of `e` is published (`Creator.epochDone`), a member keeps making units of `e` for up to `Creator.LEVELS_PAST_SHARE = 64` levels past the unit with the share. The count starts at the share because a member can order `e` long after `lastLevel()`, and the others need its units after that as well. These units carry no data. A member still ordering `e` needs a quorum of parents to publish its own share, and this is how it gets them.
 
 A member which has left `e` has a round that follows the height that f+1 members have reached in the DAG (`Adder.follow`). A single member therefore moves the round at most one step past the honest members.
 
@@ -58,7 +62,7 @@ It deals its own first unit of `e+1`, which it makes after finishing `e` (`Ether
 
 Or more than f distinct members have sent a verified first unit of `e+1` (`Ethereal.epochFor`, `dealerOf`), where f is `Config.toleranceLevel()`. Each dealing must verify under its creator's key, come from a creator not already counted and not blacklisted, and be a height-0 unit of `e+1` carrying an epoch proof. Signatures are checked only until the count is reached.
 
-A bare epoch number opens nothing except epoch 0 (`Ethereal.retreiveEpoch`). An epoch that is three or more epochs ahead of the current one is counted separately and does not open anything (see halting below).
+A bare epoch number opens nothing except epoch 0 (`Ethereal.retreiveEpoch`). An epoch out of reach, `epochsHeld` or more after the first that is not wholly ordered here, is also counted separately (see halting below).
 
 The rule rests on the number of distinct members, one of which is honest, and not on the epoch proof.
 
@@ -68,11 +72,11 @@ A member is halted when either of these happens:
 
 An epoch closes before all of its preblocks were ordered here (`EpochOrder.closed`).
 
-Or more than f members' first units of an epoch three or more ahead of the current one arrive (`Ethereal.countFarDealers`, `OUT_OF_REACH = 3`). One of those members is honest, and an honest member three epochs on has closed the epoch after this one, so this member cannot reach the next epoch.
+Or more than f members' first units of an epoch arrive which is `epochsHeld` or more after the first that is not wholly ordered here (`Ethereal.countFarDealers`). One of those members is honest, and has dropped the epoch this member lacks. Another may still hold it, so the member goes on asking for it until it drops the epoch itself.
 
 On halting, `Ethereal` calls the action set by `whenHalted`, once, with the epoch the member does not get past. The member then:
 
-logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordered here, no preblock of it or of a later epoch is produced. In the other case the member may still finish its current epoch, and goes no further;
+logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordered here, no preblock of it or of a later epoch is produced. In the other case the member may still get what it lacks from a member that is less far on;
 
 answers new transactions with `UNAVAILABLE` (`Producer.submit`), so a client tries again with another member or in the next view;
 
@@ -86,9 +90,9 @@ Per epoch, the window holds at most three waiting units per creator, so the wait
 
 A unit beyond the window is not allocated at all.
 
-At most two epochs are held. Their vote maps are bounded as described in ADR-0015.
+At most `epochsHeld` epochs are held. Their vote maps are bounded as described in ADR-0015.
 
-The bounds above are read from the code. Resident memory was not measured.
+The bounds above are read from the code. Resident memory was not measured. By calculation the units of one epoch take up to about 70 MB with full batches of 2 MB, four members and eleven levels.
 
 ## Invariants
 
@@ -96,7 +100,7 @@ A change must keep these true.
 
 1. A unit at or beyond `firstMissing[c] + WINDOW` is not stored, not voted on, and not marked failed.
 2. `firstMissing[c]` never decreases within an epoch.
-3. At most two epochs are held: the current one and the one before it.
+3. At most `epochsHeld` epochs are held: the current one and those just before it.
 4. A member opens `e+1` only by its own first unit after finishing `e`, or by more than f verified first units of `e+1` from distinct, non-blacklisted creators.
 5. Preblocks of epoch `e` are delivered before any preblock of `e+1`.
 6. A halted member signals once. After an epoch that closed unordered it produces no preblock of that epoch or of a later one.
@@ -146,7 +150,7 @@ A member whose DAG has a gap at some creator's height does not take that creator
 
 Under the f+1 rule, a member that is alone at the end of an epoch waits for its own unit of the next epoch, or for f+1 dealings from others. The owner chose this rule over a threshold key.
 
-Keeping epochs live means a member does more work for `e` after it has finished `e`, up to 64 levels past the last level, and keeps two epochs in memory.
+Keeping epochs live means a member does more work for `e` after it has finished `e`, up to 64 levels past the last level, and keeps `epochsHeld` epochs in memory.
 
 Upgrade effect. No `.proto` file changes in the commits listed below, so the wire format is the same. The rules do change which units a member accepts and which it sends, so members of one committee should be upgraded together. An old member that opens an epoch from a bare number, or sends units beyond the window, can run ahead of upgraded members (inferred; not tested in a mixed committee).
 
@@ -193,6 +197,6 @@ Commits on this branch, oldest first:
 - `357ea0da` `Producer` decides the final preblock on its own queue
 - `d2b051c6` halted member's producer answers `UNAVAILABLE`
 
-Code: `Adder.java` (`WINDOW`, `beyondWindow`, `missing`, `prevoteThenCatchUp`, `follow`), `Ethereal.java` (`newEpoch`, `epochFor`, `dealerOf`, `countFarDealers`, `retreiveEpoch`), `EpochOrder.java`, `Creator.java` (`epochDone`, `LEVELS_PAST_LAST`), `choam/.../Producer.java` (`submit`), `choam/.../HaltWatch.java`.
+Code: `Adder.java` (`WINDOW`, `beyondWindow`, `missing`, `prevoteThenCatchUp`, `follow`), `Ethereal.java` (`newEpoch`, `epochFor`, `dealerOf`, `countFarDealers`, `retreiveEpoch`), `EpochOrder.java`, `Creator.java` (`epochDone`, `LEVELS_PAST_SHARE`), `choam/.../Producer.java` (`submit`), `choam/.../HaltWatch.java`.
 
 Related: ADR-0004 (CHOAM consensus design), ADR-0013 (Thoth BFT integration, format reference).

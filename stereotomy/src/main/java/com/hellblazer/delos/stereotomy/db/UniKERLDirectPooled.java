@@ -67,6 +67,13 @@ public class UniKERLDirectPooled {
             }
         }
 
+        /**
+         * @return the connection of this log, for what is written along with it
+         */
+        public Connection connection() {
+            return connection;
+        }
+
         @Override
         public KeyState append(KeyEvent event) {
             return kerl.append(event);

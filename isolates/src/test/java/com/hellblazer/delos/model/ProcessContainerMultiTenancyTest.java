@@ -12,6 +12,7 @@ import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import java.util.concurrent.Executors;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.proto.FoundationSeal;
 import com.hellblazer.delos.context.DynamicContextImpl;
@@ -63,7 +64,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public class ProcessContainerMultiTenancyTest {
     private static final boolean IS_CI       = Boolean.parseBoolean(System.getenv().getOrDefault("CI", "false"));
     private static final int     CARDINALITY = 5;
-    private static final Digest  GENESIS_VIEW_ID = DigestAlgorithm.DEFAULT.digest(
+    private static final Digest  GENESIS_NONCE = DigestAlgorithm.DEFAULT.digest(
     "Give me food or give me slack or kill me".getBytes());
 
     private final ArrayList<ProcessContainerDomain> containers = new ArrayList<>();
@@ -106,6 +107,9 @@ public class ProcessContainerMultiTenancyTest {
                                   .mapToObj(i -> stereotomy.newIdentifier())
                                   .collect(Collectors.toMap(controlled -> controlled.getIdentifier().getDigest(),
                                                             controlled -> controlled));
+        params.setFoundWithoutStore(true)
+              .setFounding(
+              new Founding(List.copyOf(identities.keySet()), Domain.settings(params, null), GENESIS_NONCE));
 
         var sealed = FoundationSeal.newBuilder().build();
         final var group = DigestAlgorithm.DEFAULT.getOrigin();
@@ -149,7 +153,7 @@ public class ProcessContainerMultiTenancyTest {
                                                 .setFalsePositiveRate(0.00125);
 
         long startTime = System.currentTimeMillis();
-        SelfAddressingIdentifier subdomainId = container.spawn(prototypeBuilder);
+        SelfAddressingIdentifier subdomainId = container.spawn(prototypeBuilder).getId();
         long spawnLatency = System.currentTimeMillis() - startTime;
 
         assertNotNull(subdomainId, "Subdomain identifier should not be null");
@@ -343,11 +347,8 @@ public class ProcessContainerMultiTenancyTest {
     private Parameters.Builder params() {
         final var gossipDuration = Duration.ofMillis(IS_CI ? 10 : 5);
         return Parameters.newBuilder()
-                         .setGenerateGenesis(true)
-                         .setGenesisViewId(GENESIS_VIEW_ID)
                          .setBootstrap(
                          Parameters.BootstrapParameters.newBuilder().setGossipDuration(gossipDuration).build())
-                         .setGenesisViewId(DigestAlgorithm.DEFAULT.getOrigin())
                          .setGossipDuration(gossipDuration)
                          .setProducer(Parameters.ProducerParameters.newBuilder()
                                                                    .setGossipDuration(gossipDuration)

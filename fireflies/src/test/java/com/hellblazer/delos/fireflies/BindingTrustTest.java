@@ -14,6 +14,7 @@ import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.fireflies.View.Participant;
@@ -187,6 +188,21 @@ public class BindingTrustTest {
 
         assertTrue(joined.isCompletedExceptionally());
         assertFalse(view.started.get());
+    }
+
+    /** The first redirect is the one gone by, so one that says nothing must not be taken for it */
+    @Test
+    public void aRedirectToNoViewIsPassedOver() throws Exception {
+        var requests = new AtomicInteger();
+        var seed = members.get(1);
+        serve(seed, (_, _) -> {
+        }, () -> {
+            requests.incrementAndGet();
+            return Redirect.newBuilder().setCardinality(4).setView(Digeste.newBuilder().setType(99).addHash(1)).build();
+        });
+        view.start(joined, Duration.ofMillis(10), List.of(seedOf(seed)));
+
+        assertTrue(Utils.waitForCondition(10_000, () -> requests.get() >= 3), "seeds asked: " + requests);
     }
 
     @Test

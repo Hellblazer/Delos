@@ -29,7 +29,6 @@ import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
-import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled.ClosableKERL;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
@@ -48,13 +47,12 @@ import com.hellblazer.delos.thoth.grpc.reconciliation.Reconciliation;
 import com.hellblazer.delos.thoth.grpc.reconciliation.ReconciliationClient;
 import com.hellblazer.delos.thoth.grpc.reconciliation.ReconciliationServer;
 import com.hellblazer.delos.thoth.grpc.reconciliation.ReconciliationService;
+import com.hellblazer.delos.thoth.exception.DhtException;
 import com.hellblazer.delos.thoth.exception.DhtQuorumException;
 import com.hellblazer.delos.thoth.exception.DhtResourceException;
+import com.hellblazer.delos.thoth.exception.DhtTimeoutException;
 import com.hellblazer.delos.thoth.metrics.KerlDhtMetrics;
-import com.hellblazer.delos.ring.QuorumException;
-import com.hellblazer.delos.thoth.proto.Intervals;
 import com.hellblazer.delos.thoth.proto.Update;
-import com.hellblazer.delos.thoth.proto.Updating;
 import liquibase.Liquibase;
 import liquibase.Scope;
 import liquibase.Scope.Attr;
@@ -64,10 +62,6 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 import liquibase.ui.ConsoleUIService;
 import liquibase.ui.UIService;
 import org.h2.jdbcx.JdbcConnectionPool;
-import org.jooq.DSLContext;
-import org.jooq.SQLDialect;
-import org.jooq.exception.DataAccessException;
-import org.jooq.impl.DSL;
 import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -86,9 +80,6 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
-import static com.hellblazer.delos.stereotomy.schema.tables.Identifier.IDENTIFIER;
-import static com.hellblazer.delos.thoth.schema.Tables.IDENTIFIER_LOCATION_HASH;
-import static com.hellblazer.delos.utils.Utils.b64;
 
 /**
  * KerlDHT provides the replicated state store for KERLs.
@@ -106,6 +97,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private final ThothByzantineStateProvider                                 byzantineProvider;
     private final ByzantineIntelligenceCoordinator                            byzantineCoordinator;
     private final DhtValidationPipeline                                       validationPipeline;
+    private final ValidationConflicts                                         conflicts;
     private final CachingKERL                                                 cache;
     private final JdbcConnectionPool                                          connectionPool;
     private final DelegatedContext<Member>                                    context;
@@ -163,36 +155,46 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         initializeSchema();
         var kerlAdapter = new KERLAdapter(this, digestAlgorithm);
         this.cache = new CachingKERL(f -> {
+            // What the members did not answer is not for the cache to turn into an answer: see Unanswered
+            Object answer;
             try {
-                return f.apply(kerlAdapter);
+                answer = f.apply(kerlAdapter);
+            } catch (DhtException e) {
+                throw e;
             } catch (Exception e) {
                 log.error("Cache operation failed on: {}", member.getId(), e);
                 throw new DhtResourceException("Cache operation failed", e);
             }
+            if (answer == null && !started.get()) {
+                throw new DhtResourceException("Not started, so nothing was asked, on: %s".formatted(member.getId()));
+            }
+            return answer;
         });
         kerl = new CachingKERL(f -> {
             try (var k = kerlPool.create()) {
-                return f.apply(wrap.apply(this, wrap(k)));
+                return f.apply(wrap.apply(this, k));
             } catch (Exception e) {
                 log.error("KERL operation failed on: {}", member.getId(), e);
-                throw new DhtResourceException("KERL operation failed", e);
+                throw new IllegalStateException("KERL operation failed", e);
             }
         });
+        this.conflicts = new ValidationConflicts(kerl, asKERL(), validationExecutor);
         this.ani = new Ani(member.getId(), asKERL());
         this.validationPipeline = new DhtValidationPipeline(ani, asKERL(), operationTimeout, byzantineProvider,
                                                              this.dhtMetrics, scheduler);
         dhtComms = communications.create(member, context.getId(), service, service.getClass().getCanonicalName(),
-                                         r -> new DhtServer(r, metrics, member), DhtClient.getCreate(metrics),
+                                         r -> new DhtServer(r, metrics, member), DhtClient.getCreate(operationTimeout, metrics),
                                          DhtClient.getLocalLoopback(service, member));
-        this.reconciliation = new DhtReconciliationService(started::get, member, this.context, kerlPool,
-                                                            kerlSpace, kerl, fpr, validationPipeline,
-                                                            this.dhtMetrics, kerlPool.getDigestAlgorithm());
+        this.reconciliation = new DhtReconciliationService(started::get, member, this.context, kerlSpace,
+                                                            kerl, fpr, validationPipeline, conflicts,
+                                                            this.dhtMetrics, kerlPool.getDigestAlgorithm(), scheduler);
         reconcileComms = communications.create(member, context.getId(), reconciliation,
                                                reconciliation.getClass().getCanonicalName(),
                                                r -> new ReconciliationServer(r,
                                                                              communications.getClientIdentityProvider(),
                                                                              metrics),
-                                               ReconciliationClient.getCreate(context.getId(), metrics),
+                                               ReconciliationClient.getCreate(context.getId(), operationTimeout,
+                                                                              metrics),
                                                ReconciliationClient.getLocalLoopback(reconciliation, member));
         reconciliation.bind(reconcileComms);
         this.metricsCollector = new DhtMetricsCollector(this.dhtMetrics, connectionPool, scheduler,
@@ -238,25 +240,6 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         return metricsCollector.getHealthSnapshot();
     }
 
-    public static void updateLocationHash(Identifier identifier, DigestAlgorithm digestAlgorithm, DSLContext dsl) {
-        dsl.transaction(config -> {
-            var context = DSL.using(config);
-            var identBytes = b64(identifier.toIdent());
-            // Braindead, but correct
-            var id = context.select(IDENTIFIER.ID).from(IDENTIFIER).where(IDENTIFIER.PREFIX.eq(identBytes)).fetchOne();
-            if (id == null) {
-                throw new IllegalStateException("Identifier: %s not found".formatted(identifier));
-            }
-
-            var hashed = digestAlgorithm.digest(identBytes);
-            context.insertInto(IDENTIFIER_LOCATION_HASH, IDENTIFIER_LOCATION_HASH.IDENTIFIER,
-                               IDENTIFIER_LOCATION_HASH.DIGEST)
-                   .values(id.value1(), b64(hashed.getBytes()))
-                   .onDuplicateKeyIgnore()
-                   .execute();
-        });
-    }
-
     public KeyState_ append(AttachmentEvent event) {
         if (event == null) {
             throw new IllegalArgumentException("append(AttachmentEvent) requires non-null event");
@@ -282,7 +265,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append events"),
                              () -> completeIt(result, gathered, "appendEvent"), operationsFrequency);
-            List<KeyState_> s = result.get().getKeyStatesList();
+            List<KeyState_> s = await(result, gathered, "append").getKeyStatesList();
             return s.isEmpty() ? KeyState_.getDefaultInstance() : s.getFirst();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -341,7 +324,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl"),
                              () -> completeIt(result, gathered, "appendKERL"), operationsFrequency);
-            var keyStates = result.get().getKeyStatesList();
+            var keyStates = await(result, gathered, "append").getKeyStatesList();
             dhtMetrics.recordWriteLatency("appendKERL", System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess("appendKERL");
             return keyStates;
@@ -403,7 +386,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl"),
                              () -> completeIt(result, gathered, "appendEvent"), operationsFrequency);
-            var ks = result.get();
+            var ks = await(result, gathered, "append");
             dhtMetrics.recordWriteLatency("appendEvent", System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess("appendEvent");
             return ks.getKeyStatesCount() == 0 ? KeyState_.getDefaultInstance() : ks.getKeyStatesList().getFirst();
@@ -452,9 +435,6 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             log.debug("Operation rejected - DHT stopped: {} on: {}", "append(List<KeyEvent_>, List<AttachmentEvent>)", member.getId());
             return Collections.emptyList();
         }
-        if (events.isEmpty()) {
-            return Collections.emptyList();
-        }
         List<KeyState_> states = new ArrayList<>();
         events.stream().map(this::append).forEach(states::add);
 
@@ -493,7 +473,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl"),
                              () -> completeIt(result, gathered, "appendAttachments"), operationsFrequency);
-            return result.get();
+            return await(result, gathered, "appendAttachments");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new DhtResourceException("appendAttachments interrupted", e);
@@ -537,7 +517,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl"),
                              () -> completeIt(result, gathered, "appendValidations"), operationsFrequency);
-            var empty = result.get();
+            var empty = await(result, gathered, "appendValidations");
             dhtMetrics.recordWriteLatency("appendValidations", System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess("appendValidations");
             return empty;
@@ -610,7 +590,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
         try {
-            var attachment = result.get();
+            var attachment = await(result, gathered, "getAttachment");
             dhtMetrics.recordReadLatency("getAttachment", System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess("getAttachment");
             return attachment;
@@ -657,7 +637,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
         try {
-            var k = result.get();
+            var k = await(result, gathered, "getKERL");
             dhtMetrics.recordReadLatency("getKerl", System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess("getKerl");
             return k;
@@ -703,8 +683,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler);
         result = iter.voteAsync(link -> link.getKeyEvent(coordinates), event -> nameOf(event, digestAlgorithm()),
                                 context.size() == 1 ? 1 : context.majority(), operationsFrequency, operationTimeout);
-        return awaitQuorumRead(result, startNanos, "getKeyEvent", operation,
-                               KeyEvent_.getDefaultInstance(), "Get key event failed");
+        return awaitQuorumRead(result, gathered, startNanos, "getKeyEvent", operation,
+                               "Get key event failed");
     }
 
     /**
@@ -769,8 +749,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                                       futureSailor, digest, isTimedOut,
                                                                                       destination, operation, requestId),
                          () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-            return awaitQuorumRead(result, startNanos, "getKeyStateCoords", operation,
-                                   KeyState_.getDefaultInstance(), "Get key state failed");
+            return awaitQuorumRead(result, gathered, startNanos, "getKeyStateCoords", operation,
+                                   "Get key state failed");
         } finally {
             // Clean up request context after operation completes
             validationPipeline.removeRequestContext(requestId);
@@ -808,8 +788,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, startNanos, "getKeyStateSeq", operation,
-                               KeyState_.getDefaultInstance(), "Get key state by sequence failed");
+        return awaitQuorumRead(result, gathered, startNanos, "getKeyStateSeq", operation,
+                               "Get key state by sequence failed");
     }
 
     @Override
@@ -839,8 +819,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, startNanos, "getKeyState", operation,
-                               KeyState_.getDefaultInstance(), "Get key state by identifier failed");
+        return awaitQuorumRead(result, gathered, startNanos, "getKeyState", operation,
+                               "Get key state by identifier failed");
     }
 
     @Override
@@ -876,8 +856,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, startNanos, "getKeyStateSeqNum", operation,
-                               KeyState_.getDefaultInstance(), "Get key state by sequence number failed");
+        return awaitQuorumRead(result, gathered, startNanos, "getKeyStateSeqNum", operation,
+                               "Get key state by sequence number failed");
     }
 
     @Override
@@ -907,8 +887,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, startNanos, "getKeyStateWithAttachments", operation,
-                               null, "Get key state with attachments failed");
+        return awaitQuorumRead(result, gathered, startNanos, "getKeyStateWithAttachments", operation,
+                               "Get key state with attachments failed");
     }
 
     @Override
@@ -938,8 +918,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, startNanos, "getKeyStateWithEndorsementsAndValidations", operation,
-                               null, "Get key state with endorsements and validations failed");
+        return awaitQuorumRead(result, gathered, startNanos, "getKeyStateWithEndorsementsAndValidations", operation,
+                               "Get key state with endorsements and validations failed");
     }
 
     @Override
@@ -969,8 +949,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, identifier,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, startNanos, "getValidations", operation,
-                               null, "Get validations failed");
+        return awaitQuorumRead(result, gathered, startNanos, "getValidations", operation,
+                               "Get validations failed");
     }
 
     public ThothByzantineStateProvider getByzantineStateProvider() {
@@ -1046,6 +1026,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         dhtComms.deregister(context.getId());
         reconcileComms.deregister(context.getId());
 
+        // a round of reconciliation uses the pool, which is about to go
+        reconciliation.stop(shutdownTimeout.dividedBy(2));
+
         // 3. Wait for in-flight validations (use half of shutdown timeout to allow time for executors)
         if (!inFlightValidations.isEmpty()) {
             log.debug("Waiting for {} in-flight validations", inFlightValidations.size());
@@ -1095,10 +1078,41 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
     }
 
-    private <T> T awaitQuorumRead(CompletableFuture<T> result, long startNanos, String metricName,
-                                   String operation, T defaultValue, String errorMessage) {
+    /**
+     * The iteration over a slice stops without saying so once the time for the operation is up, so the wait ends here:
+     * with what a majority has answered by then, and with an exception if none has
+     */
+    private <T> T await(CompletableFuture<T> result, QuorumResponseTracker<T> gathered, String operation)
+    throws InterruptedException, ExecutionException {
         try {
-            var value = result.get();
+            return result.get(operationTimeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            return timeUp(result, gathered, operation);
+        } catch (ExecutionException e) {
+            // the iteration over the slice has a time of its own, which can be up first
+            if (e.getCause() instanceof TimeoutException) {
+                return timeUp(result, gathered, operation);
+            }
+            throw e;
+        }
+    }
+
+    private <T> T timeUp(CompletableFuture<T> result, QuorumResponseTracker<T> gathered, String operation) {
+        var max = gathered.maxEntry();
+        if (max != null && max.getCount() >= (context.size() == 1 ? 1 : context.majority())) {
+            result.complete(max.getElement());
+            return max.getElement();
+        }
+        log.warn("No majority in time for: {} on: {}", operation, member.getId());
+        var timedOut = new DhtTimeoutException(operationTimeout, operation);
+        result.completeExceptionally(timedOut);
+        throw timedOut;
+    }
+
+    private <T> T awaitQuorumRead(CompletableFuture<T> result, QuorumResponseTracker<T> gathered, long startNanos,
+                                  String metricName, String operation, String errorMessage) {
+        try {
+            var value = await(result, gathered, operation);
             dhtMetrics.recordReadLatency(metricName, System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess(metricName);
             return value;
@@ -1106,17 +1120,12 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             Thread.currentThread().interrupt();
             dhtMetrics.recordReadLatency(metricName, System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumFailure(metricName);
-            return null;
+            throw new DhtResourceException("%s interrupted".formatted(operation), e);
         } catch (ExecutionException e) {
             dhtMetrics.recordReadLatency(metricName, System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumFailure(metricName);
-            if (e.getCause() instanceof CompletionException ce) {
-                log.warn("error {} : {} on: {}", operation, ce.getMessage(), member.getId());
-                return defaultValue;
-            }
-            if (e.getCause() instanceof QuorumException qe) {
-                log.debug("Quorum not reached for {}: {} on: {}", operation, qe.getMessage(), member.getId());
-                return defaultValue;
+            if (e.getCause() instanceof DhtException unanswered) {
+                throw unanswered;
             }
             throw new DhtResourceException(errorMessage, e.getCause());
         }
@@ -1346,52 +1355,6 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
     }
 
-    private void updateLocationHash(Identifier identifier) {
-        try (var connection = connectionPool.getConnection()) {
-            var dsl = DSL.using(connection, SQLDialect.H2);
-            updateLocationHash(identifier, kerl.getDigestAlgorithm(), dsl);
-        } catch (SQLException e) {
-            log.error("Cannot update location hash for: {} on: {}", identifier, member.getId());
-            throw new IllegalStateException(
-            "Cannot update location hash S for: %s on: %s".formatted(identifier, member.getId()));
-        } catch (DataAccessException e) {
-            log.trace("Duplicate location hash for: {} on: {}", identifier, member.getId());
-        }
-    }
-
-    private DelegatedKERL wrap(ClosableKERL k) {
-        return new DelegatedKERL(k) {
-
-            @Override
-            public KeyState append(KeyEvent event) {
-                KeyState ks = super.append(event);
-                if (ks != null) {
-                    updateLocationHash(ks.getCoordinates().getIdentifier());
-                }
-                return ks;
-            }
-
-            @Override
-            public List<KeyState> append(KeyEvent... events) {
-                List<KeyState> lks = super.append(events);
-                if (!lks.isEmpty()) {
-                    updateLocationHash(lks.getFirst().getCoordinates().getIdentifier());
-                }
-                return lks;
-            }
-
-            @Override
-            public List<KeyState> append(List<KeyEvent> events,
-                                         List<com.hellblazer.delos.stereotomy.event.AttachmentEvent> attachments) {
-                List<KeyState> lks = super.append(events, attachments);
-                if (!lks.isEmpty()) {
-                    updateLocationHash(lks.getFirst().getCoordinates().getIdentifier());
-                }
-                return lks;
-            }
-        };
-    }
-
     public boolean isPoolExhausted() {
         return metricsCollector.isPoolExhausted();
     }
@@ -1434,7 +1397,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         @Override
         public Empty appendValidations(Validations validations) {
             log.debug("append validations on: {}", member.getId());
-            return complete(k -> k.appendValidations(validations));
+            return complete(k -> k.appendValidations(conflicts.settle(validations)));
         }
 
         @Override

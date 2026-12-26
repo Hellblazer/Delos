@@ -129,23 +129,27 @@ public class DhtReconciliationValidationTest {
     }
 
     // -----------------------------------------------------------------------
-    // Invalid events rejected; Byzantine signal recorded
+    // What arrives for an event that is held is not judged by the held copy
     // -----------------------------------------------------------------------
 
     @Test
-    void testInvalidEventRejectedAndByzantineSignalRecorded() {
-        // Ani rejects the event
+    void testWhatArrivesForAnEventThatIsNotYetEndorsedIsTaken() {
+        // Ani rejects the held copy, which lacks its endorsements: the item may bring them
         when(ani.eventValidation(validationTimeout)).thenReturn(validation);
         when(kerl.getKeyEvent(any(EventCoordinates.class))).thenReturn(establishmentEvent);
         when(validation.validate(establishmentEvent)).thenReturn(false);
 
-        var events = List.of(makeInceptionEvent(0));
+        var events = List.of(makeInceptionEvent(0), makeRotationEvent(1));
         var result = pipeline.validateReconciliationBatch(events, peerId);
 
-        assertThat(result).isEmpty();
-        // Byzantine signal must be recorded for the peer
-        verify(byzantineProvider, atLeastOnce()).recordValidationFailure(eq(peerId), any(String.class));
+        assertThat(result).containsExactlyElementsOf(events);
+        // nothing is held against the peer for what this member lacks
+        verifyNoInteractions(byzantineProvider);
     }
+
+    // -----------------------------------------------------------------------
+    // New events
+    // -----------------------------------------------------------------------
 
     @Test
     void testNewEventNotInKerlAccepted() {
@@ -167,10 +171,10 @@ public class DhtReconciliationValidationTest {
         // Inception event with mismatched self-addressing identifier digest — rejected
         when(kerl.getKeyEvent(any(EventCoordinates.class))).thenReturn(null);
 
-        var events = List.of(makeInceptionEvent(0));
+        var events = List.of(makeForgedInception(0));
         var result = pipeline.validateReconciliationBatch(events, peerId);
 
-        // Self-addressing identifier integrity check fails for minimal test proto
+        // the identifier is not the digest of the inception statement
         assertThat(result).isEmpty();
         verify(byzantineProvider, atLeastOnce()).recordValidationFailure(eq(peerId), any(String.class));
     }
@@ -181,17 +185,14 @@ public class DhtReconciliationValidationTest {
 
     @Test
     void testMixedBatchOnlyValidEventsPassThrough() {
-        when(ani.eventValidation(validationTimeout)).thenReturn(validation);
-        when(kerl.getKeyEvent(any(EventCoordinates.class))).thenReturn(establishmentEvent);
-        // First call (inception) validates OK; second call (rotation) fails
-        when(validation.validate(establishmentEvent)).thenReturn(true).thenReturn(false);
+        when(kerl.getKeyEvent(any(EventCoordinates.class))).thenReturn(null);
 
-        var inception = makeInceptionEvent(0);
+        var inception = makeForgedInception(0);
         var rotation = makeRotationEvent(1);
         var result = pipeline.validateReconciliationBatch(List.of(inception, rotation), peerId);
 
-        assertThat(result).hasSize(1);
-        assertThat(result.get(0)).isSameAs(inception);
+        // the inception's identifier is not the digest of its statement
+        assertThat(result).containsExactly(rotation);
         // One failure → one Byzantine signal
         verify(byzantineProvider, times(1)).recordValidationFailure(eq(peerId), any(String.class));
     }
@@ -236,23 +237,23 @@ public class DhtReconciliationValidationTest {
     }
 
     // -----------------------------------------------------------------------
-    // Infrastructure exception: fail-open for individual events
+    // Nothing is read for what arrives: a read is from a quorum
     // -----------------------------------------------------------------------
 
     @Test
-    void testInfrastructureExceptionFailsOpenForEvent() {
-        // KERL throws SQL exception during validation — individual event accepted
-        when(ani.eventValidation(validationTimeout)).thenReturn(validation);
-        var dbException = new RuntimeException("Database connection lost",
-                                               new RuntimeException("SQLException: disk full"));
-        when(kerl.getKeyEvent(any(EventCoordinates.class))).thenThrow(dbException);
+    void testNothingIsReadForWhatArrives() {
+        var events = List.of(makeInceptionEvent(0), makeRotationEvent(1), makeInteractionEvent(2));
 
-        var events = List.of(makeInceptionEvent(0));
-        var result = pipeline.validateReconciliationBatch(events, peerId);
+        assertThat(pipeline.validateReconciliationBatch(events, peerId)).containsExactlyElementsOf(events);
+        verifyNoInteractions(kerl);
+    }
 
-        // Fail-open: event is accepted when infrastructure is failing
-        assertThat(result).hasSize(1);
-        verifyNoInteractions(byzantineProvider);
+    @Test
+    void testForgedInceptionIsRejectedAlsoWhenOneIsHeld() {
+        when(kerl.getKeyEvent(any(EventCoordinates.class))).thenReturn(establishmentEvent);
+
+        assertThat(pipeline.validateReconciliationBatch(List.of(makeForgedInception(0)), peerId)).isEmpty();
+        verify(byzantineProvider).recordValidationFailure(eq(peerId), any(String.class));
     }
 
     // -----------------------------------------------------------------------
@@ -309,10 +310,24 @@ public class DhtReconciliationValidationTest {
                                             .build();
 
     private static KeyEventWithAttachmentAndValidations_ makeInceptionEvent(long seqNum) {
-        var header = Header.newBuilder().setSequenceNumber(seqNum).setIdentifier(IDENT).setIlk("icp").build();
-        var spec = IdentifierSpec.newBuilder().setHeader(header).build();
+        var spec = inceptionStatement(seqNum);
+        var named = DigestAlgorithm.DEFAULT.digest(spec.toByteArray()).toDigeste();
+        return inception(spec, Ident.newBuilder().setSelfAddressing(named).build());
+    }
+
+    /** An inception that names an identifier other than the digest of its statement */
+    private static KeyEventWithAttachmentAndValidations_ makeForgedInception(long seqNum) {
+        return inception(inceptionStatement(seqNum), IDENT);
+    }
+
+    private static IdentifierSpec inceptionStatement(long seqNum) {
+        var header = Header.newBuilder().setSequenceNumber(seqNum).setIlk("icp").build();
+        return IdentifierSpec.newBuilder().setHeader(header).build();
+    }
+
+    private static KeyEventWithAttachmentAndValidations_ inception(IdentifierSpec spec, Ident identifier) {
         var common = EventCommon.newBuilder().build();
-        var icp = InceptionEvent.newBuilder().setIdentifier(IDENT).setSpecification(spec).setCommon(common).build();
+        var icp = InceptionEvent.newBuilder().setIdentifier(identifier).setSpecification(spec).setCommon(common).build();
         var ke = KeyEvent_.newBuilder().setInception(icp).build();
         return KeyEventWithAttachmentAndValidations_.newBuilder().setEvent(ke).build();
     }

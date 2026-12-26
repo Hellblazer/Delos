@@ -277,7 +277,8 @@ public class Bootstrapper {
             }
             CheckpointAssembler assembler = new CheckpointAssembler(committee, params.gossipDuration(),
                                                                     checkpoint.height(),
-                                                                    checkpoint.block.getCheckpoint(), params.member(),
+                                                                    checkpoint.block.getCheckpoint(), Digest.from(
+            checkpoint.block.getHeader().getLastCheckpointHash()), params.member(),
                                                                     store, comms, params.context(),
                                                                     params.combine().falsePositiveRate(),
                                                                     params.digestAlgorithm());
@@ -408,6 +409,7 @@ public class Bootstrapper {
                                           .stream()
                                           // Has a genesis
                                           .filter(e -> e.getValue().hasGenesis())
+                                          .filter(e -> params.isGenesis(e.getValue().getGenesis().getBlock()))
                                           // If restoring from known genesis...
                                           .filter(e -> genesis == null || genesis.hash.equals(
                                           hashed(e.getValue().getGenesis()).hash))

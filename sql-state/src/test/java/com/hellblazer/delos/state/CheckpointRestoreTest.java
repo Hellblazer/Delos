@@ -14,6 +14,7 @@ import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.support.CheckpointState;
 import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.state.proto.Batch;
 import com.hellblazer.delos.state.proto.Txn;
 import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVStore;
@@ -26,11 +27,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import java.util.zip.GZIPInputStream;
@@ -235,6 +238,50 @@ public class CheckpointRestoreTest {
                             List.of("insert into t values (6, 1)", "insert into c select x from v"));
     }
 
+    /** What reads a view reads the one of now, also if it was there before the view was replaced */
+    @Test
+    public void storedExpressionsReadTheViewOfNow() throws Exception {
+        checkpointsAreEqual(List.of("create table b(x int)", "insert into b values (5)",
+                                    "create view v as select x from b",
+                                    "create table t(a int default (select max(x) from v), n int, k int)",
+                                    "create table g(a int as (n + (select max(x) from v)), n int)",
+                                    "alter table t add constraint most check (k < (select max(x) from v))",
+                                    "create table d(x int)", "insert into d values (7)",
+                                    "create or replace view v as select x from d"),
+                            List.of("insert into t(n, k) values (1, 6)", "insert into g(n) values (1)",
+                                    "update t set n = a"));
+    }
+
+    /** A member that was restored does not have what the statements before set for the session */
+    @Test
+    public void aSettingEndsWithItsTransaction() throws Exception {
+        checkpointsAreEqual(List.of("create schema app", "create table app.x(id int)", "create table x(id int)",
+                                    "create table p(id int primary key)",
+                                    "create table r(id int references p)", "create sequence s", "set schema app",
+                                    "set @a = 5", "set default_null_ordering high", "set time zone '+05:00'",
+                                    "set truncate_large_length true"),
+                            List.of("insert into x values (1)", "insert into public.x values (coalesce(@a, 9))",
+                                    "create table n(v varchar)",
+                                    "insert into n select cast(localtime as varchar) from x"));
+    }
+
+    @Test
+    public void whatATransactionSetsIsGoneInTheNext() throws Exception {
+        execute(member, 1, "create table p(id int primary key)", "create table r(id int references p)",
+                "create sequence s", "create table n(id int)");
+        for (var set : List.of("create local temporary table n2(id int)", "set referential_integrity false",
+                               "set mode MySQL", "set non_keywords value", "set @a = 1", "set autocommit true",
+                               "insert into n values (next value for s)")) {
+            execute(member, 2, set);
+        }
+        for (var fails : List.of("insert into n2 values (1)", "insert into r values (1)",
+                                 "insert into n(id) values (1) on duplicate key update id = 2",
+                                 "create table value(id int)", "insert into n values (current value for s)")) {
+            assertThrows(java.util.concurrent.ExecutionException.class, () -> execute(member, 3, fails), fails);
+        }
+        assertFalse(member.connection().getAutoCommit());
+    }
+
     /** Domains, tables and views each have names of their own */
     @Test
     public void aDomainCanHaveTheNameOfAView() throws Exception {
@@ -322,6 +369,161 @@ public class CheckpointRestoreTest {
         return IntStream.range(0, 200).filter(i -> i % 20 != 3).mapToObj(i -> drop + i).toList();
     }
 
+    /** The plan is made for the tables as they are, by a member that has executed the statement before too */
+    @Test
+    public void aStatementIsPlannedForTheTablesOfNow() throws Exception {
+        var pick = "insert into picked(id) select t.id from t, u where u.k = t.k order by 1 - 1 fetch first 1 row only";
+        var plain = "insert into picked(id) select t.id from t, u where u.k = t.k fetch first 1 row only";
+        checkpointsAreEqual(List.of("create table t(id int, k int)", "create table u(id int, k int)",
+                                    "create table picked(n int auto_increment, id int)",
+                                    "insert into t values(1, 1), (2, 2), (3, 3)",
+                                    "insert into u select x, 4 - mod(x, 3) - 1 from system_range(1, 1000)", pick, plain,
+                                    "insert into t select x, 9 from system_range(100, 5000)",
+                                    "delete from u where id > 2"), List.of(pick, plain));
+    }
+
+    /**
+     * H2 keeps the plan of a view for ten seconds, also within a transaction, so a slow member would read by another plan
+     * than the others. The one that has not read before stands for the slow one
+     */
+    @Test
+    public void aViewIsPlannedForEachStatement() throws Exception {
+        var read = "insert into %s select id from v fetch first 1 row only";
+        var picked = new ArrayList<Integer>();
+        for (var before : List.of(read.formatted("earlier"), "insert into earlier values(1)")) {
+            var state = stateMachine();
+            state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            execute(state, 1, "create table t(id int, k int)", "create table u(k int)", "create index t_k on t(k)",
+                    "create index u_k on u(k)", "create view v as select t.id from u, t where u.k = t.k",
+                    "create table earlier(id int)", "create table picked(id int)", "insert into t values(1, 5000)");
+            execute(state, 2, Mutator.batch(before, "delete from t",
+                                            "insert into t select x, 5001 - x from system_range(1, 5000)",
+                                            "insert into u select 5001 - x from system_range(1, 3)",
+                                            read.formatted("picked")));
+            try (var connection = state.newConnection(); var statement = connection.createStatement();
+                 var found = statement.executeQuery("select id from picked")) {
+                assertTrue(found.next());
+                picked.add(found.getInt(1));
+            }
+        }
+        assertEquals(picked.getLast(), picked.getFirst());
+    }
+
+    /**
+     * H2 keeps the queries of a WITH clause in a view as hidden views, and leaves them out of a script. It makes them while
+     * it reads the statement, so they could stay behind when that is wrong. Nothing of a refused one may
+     */
+    @Test
+    public void aViewWithAWithClauseIsRefused() throws Exception {
+        var create = List.of("create table t(id int, p int)", "insert into t values (1, null), (2, 1)");
+        for (var refused : List.of("create view v as with c as (select id from t) select * from c",
+                                   "create view v as with recursive r(id) as (select id from t where p is null union all "
+                                   + "select t.id from r, t where t.p = r.id) select * from r",
+                                   "create view v as with c as (select id from t), d as (select id from nosuch) "
+                                   + "select * from c", "create view v as with c as (select id from t) select from where",
+                                   "create view v as select * from (with c as (select id from t) select * from c)")) {
+            var full = stateMachine();
+            full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            execute(full, 1, create.toArray(String[]::new));
+            assertThrows(ExecutionException.class, () -> execute(full, 2, refused), refused);
+            // the names are free, and nothing holds the table
+            execute(full, 3, "create table c(id int)", "create table d(id int)", "create table r(id int)",
+                    "alter table t rename to t2");
+            var content = Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(3)).toPath());
+            stateMachine().getBootstrapper().accept(block(3), checkpoint(content));
+        }
+    }
+
+    /** It is only a stored view that can't have one */
+    @Test
+    public void aStatementWithAWithClauseIsNotAffected() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int)", "insert into t values (1), (2)",
+                                    "create table u as with c as (select id from t) select id from c"),
+                            List.of("insert into u with c as (select id + 5 as id from t) select id from c",
+                                    "create table c(id int)"));
+    }
+
+    @Test
+    public void aDomainThatUsesASequenceAConstantOrAFunctionIsRestored() throws Exception {
+        checkpointsAreEqual(List.of("create sequence q", "create constant k value 3",
+                                    "create alias next as 'int next(int a) { return a + 1; }'",
+                                    "create domain base as int default next(next value for q) on update k "
+                                    + "check value > 0",
+                                    "create domain heir as base", "create table t(id int, n base, m heir)",
+                                    "insert into t(id) values (1)"),
+                            List.of("insert into t(id) values (2)", "update t set id = 5 where id = 1"));
+    }
+
+    /** Members with the same state certify one checkpoint, however each has configured its own database */
+    @Test
+    public void howAMemberConfiguresItsDatabaseIsNotInTheCheckpoint(@TempDir File databases) throws Exception {
+        var inMemory = stateMachine();
+        var onDisk = new SqlStateMachine(
+        ("jdbc:h2:file:%s/other;CACHE_SIZE=4096;WRITE_DELAY=100;RETENTION_TIME=1000;TRACE_MAX_FILE_SIZE=2;DEFAULT_LOCK_TIMEOUT=3000"
+        + ";LOCK_MODE=0;MAX_LENGTH_INPLACE_LOB=100;MAX_MEMORY_UNDO=10;DEFAULT_TABLE_TYPE=MEMORY").formatted(databases.getAbsolutePath()), new Properties(), checkpoints);
+        try {
+            for (var state : List.of(inMemory, onDisk)) {
+                state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+                execute(state, 1, "create table t(id int)", "insert into t values (1)", "set ignorecase true");
+            }
+            same(inMemory, onDisk, 1, "with other settings");
+            assertTrue(script(onDisk, 1).contains("SET IGNORECASE"), "a setting that is part of the state is left out");
+        } finally {
+            onDisk.close();
+        }
+    }
+
+    /** H2 keeps the statements that made it in the file, and runs them again in an order of its own */
+    @Test
+    public void aMemberOpensItsDatabaseAgain(@TempDir File databases) throws Exception {
+        var url = "jdbc:h2:file:%s/again".formatted(databases.getAbsolutePath());
+        var create = new String[] { "create sequence q", "create constant k value 3",
+                                    "create domain d as int default next value for q check value < k * 100",
+                                    "create table t(id int, n d)", "insert into t(id) values (1)",
+                                    "create view v as select n from t" };
+        var stayed = stateMachine();
+        var stopped = new SqlStateMachine(url, new Properties(), checkpoints);
+        for (var state : List.of(stayed, stopped)) {
+            state.getExecutor().genesis(block(0).hash, Collections.emptyList());
+            execute(state, 1, create);
+        }
+        stopped.close();
+        var restarted = new SqlStateMachine(url, new Properties(), checkpoints);
+        try {
+            for (var state : List.of(stayed, restarted)) {
+                execute(state, 2, "insert into t(id) values (2)");
+            }
+            same(stayed, restarted, 2, "restarted");
+        } finally {
+            restarted.close();
+        }
+    }
+
+    /** One of these in the state would mean that no member can restore a checkpoint again, or that a restarted one differs */
+    @Test
+    public void whatCannotBeRestoredIsRefused() throws Exception {
+        execute(member, 1, "create table t(id int)", "create domain fine as int");
+        for (var refused : List.of("create materialized view m as select id from t",
+                                   "create domain d as int default (select max(id) from t)",
+                                   "create global temporary table g(id int)", "create temp table g(id int)",
+                                   "create memory table g(id int) not persistent",
+                                   "alter domain fine set default (select max(id) from t)",
+                                   "alter domain fine set on update (select max(id) from t)")) {
+            assertThrows(ExecutionException.class, () -> execute(member, 2, refused), refused);
+        }
+        assertNotNull(script(member, 2));
+    }
+
+    private SqlStateMachine restored(List<String> statements) throws Exception {
+        var full = stateMachine();
+        full.getExecutor().genesis(block(0).hash, Collections.emptyList());
+        execute(full, 1, statements.toArray(String[]::new));
+        var restored = stateMachine();
+        restored.getBootstrapper()
+                .accept(block(1), checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
+        return restored;
+    }
+
     /** The checkpoint of one that has executed everything, and of one restored between the statements */
     private void checkpointsAreEqual(List<String> before, List<String> after) throws Exception {
         var full = stateMachine();
@@ -385,12 +587,17 @@ public class CheckpointRestoreTest {
     }
 
     private static void execute(SqlStateMachine state, long height, String... statements) throws Exception {
+        execute(state, height, Arrays.stream(statements).map(Mutator::batch).toArray(Batch[]::new));
+    }
+
+    /** Each batch is a transaction */
+    private static void execute(SqlStateMachine state, long height, Batch... statements) throws Exception {
         var executor = state.getExecutor();
         executor.beginBlock(ULong.valueOf(height), block(height).hash);
         for (int i = 0; i < statements.length; i++) {
             var transaction = Transaction.newBuilder()
                                          .setContent(Txn.newBuilder()
-                                                        .setBatch(Mutator.batch(statements[i]))
+                                                        .setBatch(statements[i])
                                                         .build()
                                                         .toByteString())
                                          .build();

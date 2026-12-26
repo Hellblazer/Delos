@@ -5,6 +5,7 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import com.hellblazer.delos.choam.Committee;
 import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.cryptography.Digest;
@@ -19,7 +20,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
-import java.util.function.IntSupplier;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.publicKey;
 
@@ -49,20 +49,14 @@ public class StoredChain {
     private final Digest                member;
     private final TransactionExecutor   processor;
     private final BlockStore            store;
-    private final IntSupplier           tolerance;
 
-    /**
-     * @param tolerance - a block needs more certifications than this
-     */
     public StoredChain(BlockStore store, TransactionExecutor processor, CheckpointManagerImpl checkpointManager,
-                       BlockChainStateHolder blockChainState, DigestAlgorithm digestAlgorithm, IntSupplier tolerance,
-                       Digest member) {
+                       BlockChainStateHolder blockChainState, DigestAlgorithm digestAlgorithm, Digest member) {
         this.store = store;
         this.processor = processor;
         this.checkpointManager = checkpointManager;
         this.blockChainState = blockChainState;
         this.digestAlgorithm = digestAlgorithm;
-        this.tolerance = tolerance;
         this.member = member;
     }
 
@@ -205,6 +199,8 @@ public class StoredChain {
             if (state != null) {
                 if (replaces) {
                     requireBlocks(checkpoint, last);
+                } else {
+                    warnOfMissing(checkpoint, last);
                 }
                 log.info("Executing the chain from checkpoint: {} height: {} on: {}", checkpoint.hash,
                          checkpoint.height(), member);
@@ -216,6 +212,8 @@ public class StoredChain {
         if (genesis.hash.equals(last.hash) || store.containsBlock(ULong.valueOf(1))) {
             if (replaces) {
                 requireBlocks(genesis, last);
+            } else {
+                warnOfMissing(genesis, last);
             }
             log.info("Executing the chain from genesis: {} on: {}", genesis.hash, member);
             processor.genesis(genesis.hash, genesis.block.getGenesis().getInitializeList());
@@ -231,13 +229,30 @@ public class StoredChain {
         if (!start.block.hasGenesis() && !start.block.hasReconfigure()) {
             required(ULong.valueOf(start.block.getHeader().getLastReconfig()), "view");
         }
+        var missing = firstMissing(start, last);
+        if (missing != null) {
+            throw failure(
+            "the state cannot be gone on with, and the chain cannot be executed again: the block at height: %s is missing",
+            missing);
+        }
+    }
+
+    /** A join that was cut short leaves such a gap. The member starts below it, and gets the rest from the others */
+    private void warnOfMissing(HashedCertifiedBlock start, HashedCertifiedBlock last) {
+        var missing = firstMissing(start, last);
+        if (missing != null) {
+            log.warn("The block at height: {} is missing, the last stored is at: {}. Starting below the gap on: {}",
+                     missing, last.height(), member);
+        }
+    }
+
+    private ULong firstMissing(HashedCertifiedBlock start, HashedCertifiedBlock last) {
         for (var height = start.height().add(1); height.compareTo(last.height()) <= 0; height = height.add(1)) {
             if (!store.containsBlock(height)) {
-                throw failure(
-                "the state cannot be gone on with, and the chain cannot be executed again: the block at height: %s is missing",
-                height);
+                return height;
             }
         }
+        return null;
     }
 
     private HashedCertifiedBlock required(ULong height, String role) {
@@ -306,9 +321,10 @@ public class StoredChain {
         var valid = new BatchVerificationHelper().verifyCertifications(
         next.block.getHeader().toByteString().toByteArray(), next.certifiedBlock.getCertificationsList(), validators,
         member);
-        if (valid <= tolerance.getAsInt()) {
+        var tolerance = Committee.toleranceOf(reconfigure.getJoinsCount());
+        if (valid <= tolerance) {
             throw failure("block: %s height: %s has: %s valid certifications, more than: %s required", next.hash,
-                          next.height(), valid, tolerance.getAsInt());
+                          next.height(), valid, tolerance);
         }
     }
 }

@@ -102,6 +102,37 @@ public class ServerConnectionCacheTest {
         }
     }
 
+    /** A member that comes back elsewhere is called there, and those still calling the old address can end that */
+    @Test
+    public void aMemberThatMovedIsConnectedToAgain() {
+        var to = testMembers.getFirst();
+        when(mockFactory.endpointFor(to)).thenReturn("a:1");
+        cache = ServerConnectionCache.newBuilder()
+                                     .setMember(memberDigest)
+                                     .setFactory(mockFactory)
+                                     .setTarget(1)
+                                     .setClock(fixedClock)
+                                     .setMetrics(mockMetrics)
+                                     .build();
+        var busy = cache.borrow(contextDigest, to);
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(1)).connectTo(to);
+
+        when(mockFactory.endpointFor(to)).thenReturn("b:1");
+        var moved = cache.borrow(contextDigest, to);
+        verify(mockFactory, times(2)).connectTo(to);
+        verify(mockMetrics, times(1)).decrementOpenConnections();
+
+        busy.release();
+        moved.release();
+        when(mockFactory.endpointFor(to)).thenReturn(null);
+        cache.borrow(contextDigest, to).release();
+        when(mockFactory.endpointFor(to)).thenThrow(new IllegalStateException("not known"));
+        cache.borrow(contextDigest, to).release();
+        verify(mockFactory, times(2)).connectTo(to);
+        verify(mockMetrics, times(1)).recordCloseConnection();
+    }
+
     // ========== Eviction Behavior Tests ==========
 
     @Test

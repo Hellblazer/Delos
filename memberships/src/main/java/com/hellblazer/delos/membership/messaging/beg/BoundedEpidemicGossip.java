@@ -109,7 +109,7 @@ public class BoundedEpidemicGossip {
             params.falsePositiveRate,
             params.maxMessages,
             params.maxMessageSize,
-            params.getMaxAge(context),
+            () -> params.getMaxAge(context),
             adapter,
             metrics,
             member.getId(),
@@ -435,7 +435,7 @@ public class BoundedEpidemicGossip {
 
     private void handle(Reconcile gossip, Gossip link, int ring, long startNanos) {
         try {
-            buffer.receive(gossip.getUpdatesList());
+            buffer.receive(gossip.getUpdatesList(), link.getMember().getId());
             var biff = gossip.getDigests();
             if (!Biff.getDefaultInstance().equals(biff)) {
                 link.update(ReconcileContext.newBuilder()
@@ -746,7 +746,7 @@ public class BoundedEpidemicGossip {
             if (!validatePredecessor(reconcile.getRing(), from, "update")) {
                 return;
             }
-            buffer.receive(reconcile.getUpdatesList());
+            buffer.receive(reconcile.getUpdatesList(), from);
         }
 
         /**

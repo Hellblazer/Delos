@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import com.hellblazer.delos.h2.SessionServices;
 import org.h2.api.ErrorCode;
 import org.h2.api.JavaObjectSerializer;
+import org.h2.mode.DefaultNullOrdering;
 import org.h2.command.Command;
 import org.h2.command.CommandInterface;
 import org.h2.command.Parser;
@@ -265,6 +266,9 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      */
     private boolean quirksMode;
 
+    /** the state of the schema that the expressions it stores were compiled for */
+    private long compiledAt = -1;
+
     public SessionLocal(Database database, User user, int id) {
         this.database = database;
         this.queryTimeout = database.getSettings().maxQueryTimeout;
@@ -277,6 +281,83 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
                 : database.sysIdentifier(Constants.SCHEMA_MAIN);
         timeZone = DateTimeUtils.getTimeZone();
         sessionStart = DateTimeUtils.currentTimestamp(timeZone, commandStartOrEnd = DateTimeUtils.now());
+    }
+
+    /**
+     * What statements can set for a session, or for the open database, that is not stored with the data. A database that
+     * is opened again, or restored from a script, does not have it.
+     */
+    public record Settings(String schema, String[] searchPath, BitSet nonKeywords, TimeZoneProvider timeZone,
+                           boolean truncateLargeLength, boolean variableBinary, boolean oldInformationSchema,
+                           boolean quirksMode, boolean lazyQueryExecution, int lockTimeout, int queryTimeout,
+                           int throttle, IsolationLevel isolationLevel, boolean autoCommit, Mode mode,
+                           DefaultNullOrdering nullOrdering, boolean referentialIntegrity, boolean aliasOverride,
+                           boolean reuseResults, int operationMemory, boolean queryStatistics) {
+    }
+
+    public Settings getSettings() {
+        return new Settings(currentSchemaName, schemaSearchPath, nonKeywords, timeZone, truncateLargeLength,
+                            variableBinary, oldInformationSchema, quirksMode, lazyQueryExecution, lockTimeout,
+                            queryTimeout, throttleMs, isolationLevel, autoCommit, database.getMode(),
+                            database.getDefaultNullOrdering(), database.getReferentialIntegrity(),
+                            database.isAllowBuiltinAliasOverride(), database.getOptimizeReuseResults(),
+                            database.getMaxOperationMemory(), database.getQueryStatistics());
+    }
+
+    /**
+     * Make this session as it was when it had the settings, without what else statements leave in it: variables,
+     * temporary tables, procedures, the plans of views, and the last values of sequences. The current transaction goes on.
+     */
+    public void reset(Settings settings) {
+        if (!settings.equals(getSettings())) {
+            currentSchemaName = settings.schema;
+            schemaSearchPath = settings.searchPath;
+            nonKeywords = settings.nonKeywords;
+            timeZone = settings.timeZone;
+            truncateLargeLength = settings.truncateLargeLength;
+            variableBinary = settings.variableBinary;
+            oldInformationSchema = settings.oldInformationSchema;
+            quirksMode = settings.quirksMode;
+            lazyQueryExecution = settings.lazyQueryExecution;
+            setLockTimeout(settings.lockTimeout);
+            queryTimeout = settings.queryTimeout;
+            throttleMs = settings.throttle;
+            isolationLevel = settings.isolationLevel;
+            autoCommit = settings.autoCommit;
+            if (database.getMode() != settings.mode) {
+                database.setMode(settings.mode);
+            }
+            database.setDefaultNullOrdering(settings.nullOrdering);
+            database.setReferentialIntegrity(settings.referentialIntegrity);
+            database.setAllowBuiltinAliasOverride(settings.aliasOverride);
+            database.setOptimizeReuseResults(settings.reuseResults);
+            database.setMaxOperationMemory(settings.operationMemory);
+            database.setQueryStatistics(settings.queryStatistics);
+            // what was compiled with other settings is compiled again
+            database.getNextModificationMetaId();
+            modificationId++;
+            if (queryCache != null) {
+                queryCache.clear();
+            }
+        }
+        database.unsetExclusiveSession(this);
+        if (variables != null && !variables.isEmpty()) {
+            for (var name : getVariableNames()) {
+                setVariable(name, ValueNull.INSTANCE);
+            }
+        }
+        if (localTempTables != null && !localTempTables.isEmpty()) {
+            cleanTempTables(true);
+        }
+        procedures = null;
+        clearViewIndexCache();
+        currentValueFor = null;
+        lastIdentity = ValueNull.INSTANCE;
+        var modification = database.getModificationMetaId();
+        if (modification != compiledAt) {
+            StoredExpressions.compile(this);
+            compiledAt = database.getModificationMetaId();
+        }
     }
 
     public SessionServices getServices() {
@@ -625,6 +706,9 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
             throw DbException.get(ErrorCode.CONNECTION_BROKEN_1,
                     "session closed");
         }
+        // The plan of a view depends on the row counts when it is made, and a kept one expires by the clock: a slow
+        // member would make another in the middle of a transaction. So none outlives the statement it was made for
+        clearViewIndexCache();
         Command command;
         if (queryCacheSize > 0) {
             if (queryCache == null) {

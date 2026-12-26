@@ -179,16 +179,6 @@ public interface BlockStore {
     CertifiedBlock getCertifiedBlock(ULong height);
 
     /**
-     * Returns the abstracted checkpoint segment map for the specified height.
-     * Implementations should wrap their native storage (e.g., MVMap) with the
-     * CheckpointSegmentMap interface.
-     *
-     * @param height the checkpoint block height
-     * @return checkpoint segment map abstraction
-     */
-    CheckpointSegmentMap getCheckpointSegments(ULong height);
-
-    /**
      * Retrieves the last stored block.
      *
      * @return the last hashed certified block, or null if empty
@@ -197,13 +187,6 @@ public interface BlockStore {
 
     /** Have all that was put on the disk itself, so that it outlasts a loss of power and not only the process */
     void sync();
-
-    /**
-     * Retrieves the last view (checkpoint) block.
-     *
-     * @return the last view block
-     */
-    HashedCertifiedBlock getLastView();
 
     /**
      * Retrieves the hash digest for a block at the specified height.

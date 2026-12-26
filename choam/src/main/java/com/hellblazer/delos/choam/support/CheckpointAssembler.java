@@ -6,6 +6,8 @@
  */
 package com.hellblazer.delos.choam.support;
 
+import com.google.protobuf.ByteString;
+import com.google.protobuf.UnsafeByteOperations;
 import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.choam.comm.Concierge;
@@ -28,7 +30,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -38,6 +42,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 /**
+ * Gathers the segments of a checkpoint from the members of its view. A segment is taken if the crown of the checkpoint may
+ * have it, which a member can bring about for a segment of its own making. That shows once all are there. They are then
+ * discarded, and gathered again from one member at a time, until one has supplied all of them.
+ *
  * @author hal.hildebrand
  */
 public class CheckpointAssembler {
@@ -58,12 +66,22 @@ public class CheckpointAssembler {
     private final HexBloom                                  diadem;
     private final List<Member>                              committee;
     private final AtomicInteger                             stalledRounds = new AtomicInteger();
+    private final Digest                                    initial;
+    /* Those who may yet supply all segments, once segments of several did not make up the checkpoint */
+    private final Deque<Member>                             suppliers     = new ArrayDeque<>();
+    /* The only one to take segments from, or null for any */
+    private volatile Member                                 supplier;
     private volatile int                                    assembledSegments;
 
+    /**
+     * @param initial the hash of the checkpoint before this one, from which the crown starts
+     */
     public CheckpointAssembler(List<Member> committee, Duration frequency, ULong height, Checkpoint checkpoint,
-                               SigningMember member, BlockStore store, CommonCommunications<Terminal, Concierge> comms,
+                               Digest initial, SigningMember member, BlockStore store, CommonCommunications<Terminal, Concierge> comms,
                                Context<Member> context, double falsePositiveRate, DigestAlgorithm digestAlgorithm) {
         this.committee = new ArrayList<>(committee);
+        committee.stream().filter(m -> !m.equals(member)).forEach(suppliers::add);
+        this.initial = initial;
         this.height = height;
         this.member = member;
         this.checkpoint = checkpoint;
@@ -73,17 +91,32 @@ public class CheckpointAssembler {
         this.digestAlgorithm = digestAlgorithm;
         this.frequency = frequency;
         state = store.createCheckpoint(height);
-        assembledSegments = state.size();
         diadem = HexBloom.from(checkpoint.getCrown());
+        // of an earlier attempt, that may have been for another checkpoint of this height
+        new ArrayList<>(state.keySet()).stream()
+                                       .filter(i -> !accepts(i, UnsafeByteOperations.unsafeWrap(state.get(i))))
+                                       .forEach(state::remove);
+        assembledSegments = state.size();
     }
 
     public CompletableFuture<CheckpointState> assemble(ScheduledExecutorService scheduler, Duration duration) {
-        if (checkpoint.getCount() == 0) {
-            assembled(new CheckpointState(checkpoint, state));
-        } else {
-            gossip(scheduler, duration);
+        var stored = new CheckpointState(checkpoint, state);
+        if (state.size() == checkpoint.getCount()) {
+            if (stored.validate(diadem, initial)) {
+                assembled(stored);
+                return assembled;
+            }
+            state.clear();
+            assembledSegments = 0;
         }
+        gossip(scheduler, duration);
         return assembled;
+    }
+
+    /** Whether the checkpoint may have this segment. The crown can be wrong when it says so, but not when it does not */
+    private boolean accepts(int index, ByteString segment) {
+        return index >= 0 && index < checkpoint.getCount() && diadem.contains(
+        CheckpointState.hashOf(digestAlgorithm, index, segment));
     }
 
     private void assembled(CheckpointState cs) {
@@ -104,11 +137,11 @@ public class CheckpointAssembler {
                                     .build();
     }
 
-    private boolean gossip(Optional<CheckpointSegments> futureSailor) {
+    private boolean gossip(Optional<CheckpointSegments> futureSailor, Member from) {
         if (futureSailor.isEmpty()) {
             return true;
         }
-        if (process(futureSailor.get())) {
+        if (process(futureSailor.get(), from)) {
             CheckpointState cs = new CheckpointState(checkpoint, state);
             assembled(cs);
             return false;
@@ -128,7 +161,7 @@ public class CheckpointAssembler {
         ringer.iterate((link) -> {
             log.debug("Requesting Seeding from: {} on: {}", link.getMember().getId(), member.getId());
             return gossip(link);
-        }, (result, _, _, _) -> gossip(result), () -> {
+        }, (result, _, _, from) -> gossip(result, from), () -> {
             if (!assembled.isDone() && progressing()) {
                 scheduler.schedule(
                 () -> Thread.ofVirtual().start(Utils.wrapped(() -> gossip(scheduler, duration), log)),
@@ -141,6 +174,10 @@ public class CheckpointAssembler {
     private CheckpointSegments gossip(Terminal link) {
         if (member.equals(link.getMember())) {
             log.trace("Ignoring loopback checkpoint assembly gossip on: {}", link.getMember(), member.getId());
+            return null;
+        }
+        var only = supplier;
+        if (only != null && !only.equals(link.getMember())) {
             return null;
         }
         log.debug("Checkpoint assembly gossip with: {} on: {}", link.getMember(), member.getId());
@@ -158,6 +195,12 @@ public class CheckpointAssembler {
         if (stalledRounds.incrementAndGet() < MAX_STALLED_ROUNDS) {
             return true;
         }
+        synchronized (assembled) {
+            if (supplier != null) {
+                nextSupplier();
+                return !assembled.isDone();
+            }
+        }
         assembled.completeExceptionally(new Bootstrapper.Unobtainable(
         "Checkpoint: %s assembled: %s of: %s segments, no more in %s rounds".formatted(height, have,
                                                                                         checkpoint.getCount(),
@@ -172,18 +215,38 @@ public class CheckpointAssembler {
      *
      * @return true if the checkpoint is complete
      */
-    boolean process(CheckpointSegments segments) {
+    boolean process(CheckpointSegments segments, Member from) {
         synchronized (assembled) {
-            if (assembled.isDone()) {
+            if (assembled.isDone() || (supplier != null && !supplier.equals(from))) {
                 return false;
             }
             segments.getSegmentsList().forEach(segment -> {
-                Digest hash = digestAlgorithm.digest(segment.getBlock());
-                if (diadem.contains(hash)) {
+                if (accepts(segment.getIndex(), segment.getBlock())) {
                     state.computeIfAbsent(segment.getIndex(), i -> segment.getBlock().toByteArray());
                 }
             });
-            return state.size() == checkpoint.getCount();
+            if (state.size() < checkpoint.getCount()) {
+                return false;
+            }
+            if (new CheckpointState(checkpoint, state).validate(diadem, initial)) {
+                return true;
+            }
+            log.warn("Checkpoint: {} has segments that are not of it, from: {} on: {}", height,
+                     supplier == null ? "several" : supplier.getId(), member.getId());
+            nextSupplier();
+            return false;
+        }
+    }
+
+    /** Discard the segments, and take them from the next member that has not failed to supply all of them */
+    private void nextSupplier() {
+        state.clear();
+        assembledSegments = 0;
+        stalledRounds.set(0);
+        supplier = suppliers.poll();
+        if (supplier == null) {
+            assembled.completeExceptionally(
+            new Bootstrapper.Unobtainable("Checkpoint: %s, no member supplies all segments".formatted(height)));
         }
     }
 }

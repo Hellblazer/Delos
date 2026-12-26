@@ -67,11 +67,27 @@ public class CheckpointBlockBuilder {
      */
     public Block createCheckpoint() {
         transitions.beginCheckpoint();
+        final Block block;
+        try {
+            block = build();
+        } catch (RuntimeException | Error e) {
+            log.error("Cannot create checkpoint on: {}", params.member().getId(), e);
+            transitions.fail();
+            return null;
+        }
+        if (block == null) {
+            transitions.fail();
+            return null;
+        }
+        transitions.finishCheckpoint();
+        return block;
+    }
+
+    private Block build() {
         HashedBlock lb = blockChainState.getHead();
         File state = params.checkpointer().apply(lb.height());
         if (state == null) {
             log.error("Cannot create checkpoint on: {}", params.member().getId());
-            transitions.fail();
             return null;
         }
         final HashedBlock c = checkpointManager.currentCheckpoint();
@@ -80,7 +96,6 @@ public class CheckpointBlockBuilder {
         // Use consolidated checkpoint manager for creation and caching
         Checkpoint cp = checkpointManager.createCheckpointAndGet(newHeight, state);
         if (cp == null) {
-            transitions.fail();
             return null;
         }
 
@@ -94,7 +109,6 @@ public class CheckpointBlockBuilder {
 
         HashedBlock hb = new HashedBlock(digestAlgorithm, block);
         log.info("Created checkpoint: {} height: {} on: {}", hb.hash, hb.height(), params.member().getId());
-        transitions.finishCheckpoint();
         return block;
     }
 }

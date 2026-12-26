@@ -14,7 +14,7 @@ import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 
 public interface EventFactory {
 
-    AttachmentEvent attachment(EstablishmentEvent event, Attachment attachment);
+    AttachmentEvent attachment(KeyEvent event, Attachment attachment);
 
     <D extends Identifier, E extends Identifier> InceptionEvent inception(E identifier,
                                                                           IdentifierSpecification<D> specification);

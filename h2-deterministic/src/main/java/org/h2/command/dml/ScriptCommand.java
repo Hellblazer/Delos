@@ -74,6 +74,18 @@ import org.h2.value.ValueVarchar;
  */
 public class ScriptCommand extends ScriptBase {
 
+    /**
+     * Delos: settings each member has from its own configuration, such as the URL of its database. They change no result,
+     * and in a script they would make the checkpoints of members with the same state differ, and be taken over by a member
+     * that restores it.
+     */
+    private static final Set<String> OF_THE_MEMBER = Set.of(SetTypes.getTypeName(SetTypes.DB_CLOSE_DELAY),
+            SetTypes.getTypeName(SetTypes.CACHE_SIZE), SetTypes.getTypeName(SetTypes.WRITE_DELAY),
+            SetTypes.getTypeName(SetTypes.RETENTION_TIME), SetTypes.getTypeName(SetTypes.TRACE_MAX_FILE_SIZE),
+            SetTypes.getTypeName(SetTypes.DEFAULT_LOCK_TIMEOUT), SetTypes.getTypeName(SetTypes.LOCK_MODE),
+            SetTypes.getTypeName(SetTypes.MAX_LENGTH_INPLACE_LOB), SetTypes.getTypeName(SetTypes.MAX_MEMORY_UNDO),
+            SetTypes.getTypeName(SetTypes.DEFAULT_TABLE_TYPE), SetTypes.getTypeName(SetTypes.AUTHENTICATOR));
+
     private static final Comparator<? super DbObject> BY_NAME_COMPARATOR = (o1, o2) -> {
         if (o1 instanceof SchemaObject && o2 instanceof SchemaObject) {
             int cmp = ((SchemaObject) o1).getSchema().getName().compareTo(((SchemaObject) o2).getSchema().getName());
@@ -193,6 +205,9 @@ public class ScriptCommand extends ScriptBase {
                         // (it is only set when creating the database)
                         continue;
                     }
+                    if (OF_THE_MEMBER.contains(setting.getName())) {
+                        continue;
+                    }
                     add(setting.getCreateSQL(), false);
                 }
             }
@@ -231,7 +246,6 @@ public class ScriptCommand extends ScriptBase {
                 schemas.add(schema);
                 add(schema.getCreateSQL(), false);
             }
-            dumpDomains(schemas);
             for (Schema schema : schemas) {
                 for (Constant constant : sorted(schema.getAllConstants(), Constant.class)) {
                     add(constant.getCreateSQL(), false);
@@ -284,6 +298,9 @@ public class ScriptCommand extends ScriptBase {
                 }
             }
 
+            // Delos: H2 has the domains first, but a default can use a constant, a function or a sequence
+            dumpDomains(schemas);
+
             // Generate CREATE TABLE and INSERT...VALUES
             int count = 0;
             ArrayList<Index> afterConstraints = new ArrayList<>();
@@ -304,7 +321,7 @@ public class ScriptCommand extends ScriptBase {
                     continue;
                 }
                 final TableType tableType = table.getTableType();
-                add(createTableSql, false);
+                add(withoutKind(table, createTableSql), false);
                 final ArrayList<Constraint> constraints = table.getConstraints();
                 if (constraints != null) {
                     for (Constraint constraint : constraints) {
@@ -411,6 +428,11 @@ public class ScriptCommand extends ScriptBase {
         LocalResult r = result;
         reset();
         return r;
+    }
+
+    /** Delos: whether a table is CACHED or MEMORY follows from whether this member's database is on disk */
+    private static String withoutKind(Table table, String createSQL) {
+        return table.isPersistData() ? createSQL.replaceFirst("^CREATE (CACHED|MEMORY) TABLE ", "CREATE TABLE ") : createSQL;
     }
 
     private static boolean isUsedByConstraint(Index index, ArrayList<Schema> schemas) {
@@ -822,7 +844,7 @@ public class ScriptCommand extends ScriptBase {
     private void reset() {
         result = null;
         buffer = null;
-        lineSeparatorString = System.lineSeparator();
+        lineSeparatorString = "\n"; // of every platform, as the members compare their scripts
         lineSeparator = lineSeparatorString.getBytes(charset);
     }
 

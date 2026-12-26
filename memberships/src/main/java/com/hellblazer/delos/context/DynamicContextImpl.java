@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntUnaryOperator;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -38,6 +39,7 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
 
     private final    int                              bias;
     private final    double                           epsilon;
+    private final    IntUnaryOperator                 ringsOf;
     private final    Digest                           id;
     private final    Map<Digest, Tracked<T>>          members             = new ConcurrentSkipListMap<>();
     private final    Map<UUID, MembershipListener<T>> membershipListeners = new ConcurrentHashMap<>();
@@ -50,12 +52,25 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
     }
 
     public DynamicContextImpl(Digest id, int cardinality, double pbyz, int bias, double epsilon) {
+        this(id, cardinality, pbyz, bias, epsilon, c -> minMajority(pbyz, c, epsilon, bias) * bias + 1);
+    }
+
+    /**
+     * @param rings the number of rings this context has, whatever its cardinality
+     */
+    public DynamicContextImpl(Digest id, int cardinality, double pbyz, int bias, double epsilon, int rings) {
+        this(id, cardinality, pbyz, bias, epsilon, _ -> rings);
+    }
+
+    private DynamicContextImpl(Digest id, int cardinality, double pbyz, int bias, double epsilon,
+                               IntUnaryOperator ringsOf) {
         this.pByz = pbyz;
         this.id = id;
         this.bias = bias;
         this.cardinality = Math.max(bias + 1, cardinality);
         this.epsilon = epsilon;
-        for (int i = 0; i < (minMajority(pByz, cardinality, epsilon, bias) * bias) + 1; i++) {
+        this.ringsOf = ringsOf;
+        for (int i = 0; i < ringsOf.applyAsInt(cardinality); i++) {
             rings.add(new Ring<>(i, this));
         }
     }
@@ -509,7 +524,7 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
     @Override
     public void rebalance(int newCardinality) {
         this.cardinality = Math.max(bias + 1, newCardinality);
-        final var ringCount = minMajority(pByz, cardinality, epsilon, bias) * bias + 1;
+        final var ringCount = ringsOf.applyAsInt(cardinality);
         members.values().forEach(t -> t.rebalance(ringCount, this));
         final var currentCount = rings.size();
         if (ringCount < currentCount) {

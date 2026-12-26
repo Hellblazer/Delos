@@ -15,6 +15,7 @@ import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.gorgoneion.proto.MemberSignature;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 
@@ -175,15 +176,22 @@ public class CredentialValidator {
      * Invalid signatures (unknown member, not in subset, bad signature) are
      * silently skipped. Callers should log details using the callback variant
      * if detailed logging is needed.
+     * <p>
+     * A signer whose keys cannot be read now is skipped as well, as a faulty member could otherwise keep everyone out
+     * whom it signs for.
      *
      * @param signatures      list of member signatures to verify
      * @param expectedSigners set of digest IDs for expected BFT subset members
      * @param signedData      the data that was signed
      * @return count of distinct members with a valid signature
+     * @throws RuntimeException that is {@link Unanswered}, if the valid ones are too few for a majority, and could be
+     *                          enough with those whose keys cannot be read now
      */
     public int countValidSignatures(List<MemberSignature> signatures, Set<Digest> expectedSigners,
                                     ByteString signedData) {
         var counted = new HashSet<Digest>();
+        var unread = new HashSet<Digest>();
+        RuntimeException unanswered = null;
         for (var sig : signatures) {
             var id = Digest.from(sig.getId());
             var member = context.getMember(id);
@@ -193,10 +201,21 @@ public class CredentialValidator {
             if (!expectedSigners.contains(id)) {
                 continue;
             }
-            if (!verifiedWithCurrentKeys(member, JohnHancock.from(sig.getSignature()), signedData)) {
-                continue;
+            try {
+                if (verifiedWithCurrentKeys(member, JohnHancock.from(sig.getSignature()), signedData)) {
+                    counted.add(id);
+                }
+            } catch (RuntimeException e) {
+                if (!(e instanceof Unanswered)) {
+                    throw e;
+                }
+                unread.add(id);
+                unanswered = e;
             }
-            counted.add(id);
+        }
+        unread.removeAll(counted);
+        if (unanswered != null && !hasMajority(counted.size()) && hasMajority(counted.size() + unread.size())) {
+            throw unanswered;
         }
         return counted.size();
     }

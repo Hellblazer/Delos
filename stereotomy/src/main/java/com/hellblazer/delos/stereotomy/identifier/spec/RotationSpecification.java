@@ -11,6 +11,7 @@ import static java.util.Objects.requireNonNull;
 import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -124,11 +125,11 @@ public class RotationSpecification {
     }
 
     public static class Builder implements Cloneable {
-        private       List<BasicIdentifier> currentWitnesses   = new ArrayList<>();
         private       List<PublicKey>       keys               = new ArrayList<>();
         private       List<PublicKey>       nextKeys           = new ArrayList<>();
         private final DigestAlgorithm       nextKeysAlgorithm  = DigestAlgorithm.BLAKE3_256;
         private       List<Seal>            seals              = new ArrayList<>();
+        private       List<BasicIdentifier> removedWitnesses   = new ArrayList<>();
         private       List<BasicIdentifier> witnesses          = new ArrayList<>();
         private       EventCoordinates      currentCoords;
         private       Digest                currentDigest;
@@ -237,15 +238,9 @@ public class RotationSpecification {
                                                                              nextKeysAlgorithm);
 
             // --- WITNESSES ---
-            var added = new ArrayList<>(witnesses);
-            added.removeAll(currentWitnesses);
-
-            var removed = new ArrayList<>(currentWitnesses);
-            removed.removeAll(witnesses);
-
             return new RotationSpecification(identifier, currentCoords.getSequenceNumber().add(1), currentCoords,
                                              signingThreshold, keys, signer, nextKeyConfigurationDigest,
-                                             witnessThreshold, removed, added, seals, version, currentDigest);
+                                             witnessThreshold, removedWitnesses, witnesses, seals, version, currentDigest);
         }
 
         @Override
@@ -257,10 +252,10 @@ public class RotationSpecification {
                 throw new IllegalStateException(e);
             }
             // what the clone is given must not reach the builder it was made from
-            clone.currentWitnesses = new ArrayList<>(currentWitnesses);
             clone.keys = new ArrayList<>(keys);
             clone.nextKeys = new ArrayList<>(nextKeys);
             clone.seals = new ArrayList<>(seals);
+            clone.removedWitnesses = new ArrayList<>(removedWitnesses);
             clone.witnesses = new ArrayList<>(witnesses);
             return clone;
         }
@@ -392,6 +387,16 @@ public class RotationSpecification {
             return this;
         }
 
+        /**
+         * @return how many of these witnesses are left after the rotation
+         */
+        public int remainingWitnesses(List<BasicIdentifier> current) {
+            var remaining = new HashSet<>(current);
+            removedWitnesses.forEach(remaining::remove);
+            remaining.addAll(witnesses);
+            return remaining.size();
+        }
+
         public int getWitnessThreshold() {
             return witnessThreshold;
         }
@@ -409,9 +414,13 @@ public class RotationSpecification {
             return witnesses;
         }
 
+        /**
+         * Remove one of the identifier's witnesses, or one that was added here. The event is refused if there is no such
+         * witness
+         */
         public Builder removeWitness(BasicIdentifier identifier) {
             if (!witnesses.remove(requireNonNull(identifier))) {
-                throw new IllegalArgumentException("witness not found in witness set");
+                removedWitnesses.add(identifier);
             }
             return this;
         }

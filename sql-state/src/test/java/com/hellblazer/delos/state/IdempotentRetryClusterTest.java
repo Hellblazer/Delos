@@ -62,8 +62,9 @@ public class IdempotentRetryClusterTest extends AbstractLifecycleTest {
         var executor = executors.get(submitter);
 
         mutator.execute(Mutator.idempotencyConfig(0), TIMEOUT).get(30, TimeUnit.SECONDS);
-        mutator.execute(mutator.batch("create table probe(id int primary key, v int)",
-                                      "insert into probe values (1, 0)"), TIMEOUT).get(30, TimeUnit.SECONDS);
+        // Without a key, so a view change can have it executed twice
+        mutator.execute(mutator.batch("create table if not exists probe(id int primary key, v int)",
+                                      "merge into probe values (1, 0)"), TIMEOUT).get(30, TimeUnit.SECONDS);
 
         for (int round = 1; round <= ROUNDS; round++) {
             var key = IdempotencyKey.random();

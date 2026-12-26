@@ -7,7 +7,9 @@
  */
 package com.hellblazer.delos.bloomFilters;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.util.BitSet;
 import java.util.concurrent.atomic.AtomicReference;
@@ -37,8 +39,8 @@ public class HashTest {
         ConcurrentHashMultiset<Integer> distribution = ConcurrentHashMultiset.create();
         ConcurrentHashMultiset<Integer> combined = ConcurrentHashMultiset.create();
         long seed = Entropy.nextSecureLong();
-        BytesHasher hash = new Hash.BytesHasher();
         IntStream.range(0, 10_000_000).parallel().forEach(i -> {
+            BytesHasher hash = new Hash.BytesHasher(); // keeps state, so one for each thread
             byte[] a = new byte[size / 8];
             Entropy.nextSecureBytes(a);
             BitSet vector = BitSet.valueOf(a);
@@ -72,6 +74,65 @@ public class HashTest {
         });
         assertEquals(32, distMax.get().bit, "size: " + size + " distibution: " + distribution.toString());
         assertEquals(32, combMax.get().bit, "size: " + size + "combined: " + combined.toString());
+    }
+
+    /** The bytes after the last whole 16 are part of the hash, however many there are */
+    @Test
+    public void everyByteCounts() {
+        for (var length = 1; length <= 48; length++) {
+            var key = new byte[length];
+            var hash = new BytesHasher(key, 0x1638).identityHash();
+            for (var at = 0; at < length; at++) {
+                var other = key.clone();
+                other[at] = 1;
+                assertNotEquals(hash, new BytesHasher(other, 0x1638).identityHash(),
+                                "byte " + at + " of " + length + " is not hashed");
+            }
+        }
+    }
+
+    /** Several threads look things up in one filter, so a look-up in the middle of another must not change it */
+    @Test
+    public void aLookUpDoesNotDisturbAnother() {
+        var expected = new Hash<Long>(0x1638, 5, 10_000) {
+            @Override
+            protected Hasher<Long> newHasher() {
+                return new Hash.LongHasher();
+            }
+        }.hashes(1L);
+
+        assertArrayEquals(expected, new Interrupted().hashes(1L));
+    }
+
+    /** Hashes 2 while it hashes 1, as another thread could */
+    private static class Interrupted extends Hash<Long> {
+        private Interrupted() {
+            super(0x1638, 5, 10_000);
+        }
+
+        @Override
+        protected Hasher<Long> newHasher() {
+            return new InterruptedHasher();
+        }
+
+        private class InterruptedHasher extends Hasher<Long> {
+            @Override
+            protected Hasher<Long> clone() {
+                return new InterruptedHasher();
+            }
+
+            @Override
+            void processIt(Long key) {
+                if (key == 1L) {
+                    hashes(2L);
+                }
+                process(key.longValue());
+            }
+
+            private int[] hashes(long key) {
+                return Interrupted.this.hashes(key);
+            }
+        }
     }
 
     @Test

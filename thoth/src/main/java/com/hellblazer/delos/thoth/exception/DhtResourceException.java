@@ -7,12 +7,14 @@
  */
 package com.hellblazer.delos.thoth.exception;
 
+import com.hellblazer.delos.stereotomy.Unanswered;
+
 /**
  * Thrown when a DHT resource operation fails (connection pool exhausted, database errors, I/O failures).
  *
  * @author hal.hildebrand
  */
-public final class DhtResourceException extends DhtException {
+public final class DhtResourceException extends DhtException implements Unanswered {
 
     public DhtResourceException(String message) {
         super(message);

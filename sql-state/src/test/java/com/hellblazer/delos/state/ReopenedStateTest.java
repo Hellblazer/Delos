@@ -16,6 +16,8 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.MVBlockStore;
 import com.hellblazer.delos.choam.support.StoredChain;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.state.proto.Txn;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.security.KeyPair;
 import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.util.Arrays;
@@ -35,6 +38,7 @@ import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
 
+import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -399,8 +403,9 @@ public class ReopenedStateTest {
                           .build();
     }
 
-    /** The blocks of a member, as its block store has them */
+    /** The blocks of a member, as its block store has them. The committee has one seat */
     private class Chain implements AutoCloseable {
+        private final KeyPair              key    = SignatureAlgorithm.ED_25519.generateKeyPair();
         private final MVStore              blocks = new MVStore.Builder().open();
         private final MVBlockStore         store  = new MVBlockStore(DIGEST, blocks);
         private       HashedCertifiedBlock checkpoint;
@@ -447,7 +452,16 @@ public class ReopenedStateTest {
 
         private HashedCertifiedBlock certified(Block.Builder block) {
             block.getHeaderBuilder().setBodyHash(HashedBlock.hashBody(block.build(), DIGEST).toDigeste());
-            return new HashedCertifiedBlock(DIGEST, CertifiedBlock.newBuilder().setBlock(block).build());
+            var signature = new SignerImpl(key.getPrivate(), ULong.MIN).sign(block.getHeader().toByteString());
+            return new HashedCertifiedBlock(DIGEST, CertifiedBlock.newBuilder()
+                                                                  .setBlock(block)
+                                                                  .addCertifications(Certification.newBuilder()
+                                                                                                  .setId(
+                                                                                                  DIGEST.getOrigin()
+                                                                                                        .toDigeste())
+                                                                                                  .setSignature(
+                                                                                                  signature.toSig()))
+                                                                  .build());
         }
 
         // a checkpoint of the state of the first of the members
@@ -468,10 +482,15 @@ public class ReopenedStateTest {
         }
 
         private void genesis(SqlStateMachine... members) {
+            var seat = ViewMember.newBuilder().setId(DIGEST.getOrigin().toDigeste()).setConsensusKey(bs(key.getPublic()));
+            var view = Reconfigure.newBuilder()
+                                  .addJoins(Join.newBuilder().setMember(SignedViewMember.newBuilder().setVm(seat)));
             genesis = head = certified(Block.newBuilder()
                                             .setHeader(
                                             Header.newBuilder().setLastCheckpoint(0).setLastReconfig(0))
-                                            .setGenesis(Genesis.newBuilder().addAllInitialize(GENESIS)));
+                                            .setGenesis(Genesis.newBuilder()
+                                                               .setInitialView(view)
+                                                               .addAllInitialize(GENESIS)));
             store.put(genesis);
             for (var member : members) {
                 member.getExecutor().genesis(genesis.hash, GENESIS);
@@ -492,9 +511,8 @@ public class ReopenedStateTest {
                                                                       .setProcessor(state.getExecutor())
                                                                       .setRestorer(state.getBootstrapper())
                                                                       .build());
-            // the blocks of these tests are not certified
             var stored = new StoredChain(store, state.getExecutor(), new CheckpointManagerImpl(store, params), chain,
-                                         DIGEST, () -> -1, DIGEST.getOrigin());
+                                         DIGEST, DIGEST.getOrigin());
             assertTrue(stored.restore());
             return chain;
         }

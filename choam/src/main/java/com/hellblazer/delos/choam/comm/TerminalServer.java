@@ -70,6 +70,19 @@ public class TerminalServer extends TerminalImplBase {
     }
 
     @Override
+    public void found(FoundingQuery request, StreamObserver<FoundingAnswer> responseObserver) {
+        Digest from = identity.getFrom();
+        if (from == null) {
+            responseObserver.onError(new IllegalStateException("Member has been removed"));
+            return;
+        }
+        router.evaluate(responseObserver, s -> {
+            responseObserver.onNext(s.found(request, from));
+            responseObserver.onCompleted();
+        });
+    }
+
+    @Override
     public void join(SignedViewMember request, StreamObserver<Empty> responseObserver) {
         Digest from = identity.getFrom();
         if (from == null) {

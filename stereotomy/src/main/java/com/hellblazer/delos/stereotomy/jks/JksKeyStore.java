@@ -12,8 +12,19 @@ import com.github.benmanes.caffeine.cache.RemovalCause;
 import com.hellblazer.delos.cryptography.cert.BcX500NameDnImpl;
 import com.hellblazer.delos.cryptography.cert.CertExtension;
 import com.hellblazer.delos.cryptography.cert.Certificates;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.stereotomy.KeyCoordinates;
 import com.hellblazer.delos.stereotomy.StereotomyKeyStore;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.RotationEvent;
+import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.services.grpc.proto.KeyEventWithAttachmentsContext;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.ASN1OctetString;
+import org.bouncycastle.asn1.DEROctetString;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +51,10 @@ import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifi
 public class JksKeyStore implements StereotomyKeyStore {
     private static final Logger log = LoggerFactory.getLogger(JksKeyStore.class);
 
+    // the extension that holds an unconfirmed rotation, a UUID based identifier that needs no registration
+    private static final ASN1ObjectIdentifier UNCONFIRMED = new ASN1ObjectIdentifier(
+    "2.25.%s".formatted(new BigInteger("5b1c8e0c7d0f4c36a7f29d4e61b83f20", 16)));
+
     protected final KeyStore               keyStore;
     protected final Supplier<char[]>       passwordProvider;
     private final   Lock                   lock = new ReentrantLock();
@@ -64,6 +79,10 @@ public class JksKeyStore implements StereotomyKeyStore {
 
     private static String current(KeyCoordinates keyCoordinates) {
         return String.format("%s:%s", coordinateOrdering(keyCoordinates), "0");
+    }
+
+    private static String unconfirmed(Identifier identifier) {
+        return qb64(identifier) + ":unconfirmed";
     }
 
     private static String next(KeyCoordinates keyCoordinates) {
@@ -127,6 +146,7 @@ public class JksKeyStore implements StereotomyKeyStore {
         try {
             keyStore.setKeyEntry(alias, keyPair.getPrivate(), password,
                                  new Certificate[] { selfSignedCert });
+            cached.invalidate(alias);
         } catch (KeyStoreException e) {
             throw new IllegalStateException(e);
         } finally {
@@ -151,6 +171,58 @@ public class JksKeyStore implements StereotomyKeyStore {
             storeKey(next(keyCoordinates), keyPair);
         } finally {
             lock.unlock();
+        }
+    }
+
+    @Override
+    public Optional<UnconfirmedRotation> getUnconfirmed(Identifier identifier) {
+        try {
+            var kept = (X509Certificate) keyStore.getCertificate(unconfirmed(identifier));
+            if (kept == null) {
+                return Optional.empty();
+            }
+            var value = ASN1OctetString.getInstance(kept.getExtensionValue(UNCONFIRMED.getId())).getOctets();
+            var context = KeyEventWithAttachmentsContext.parseFrom(ASN1OctetString.getInstance(value).getOctets());
+            return Optional.of(new UnconfirmedRotation(
+            (RotationEvent) ProtobufEventFactory.from(context.getEvents(0)),
+            context.getAttachmentsList().stream().map(a -> (AttachmentEvent) new AttachmentEventImpl(a)).toList()));
+        } catch (KeyStoreException | InvalidProtocolBufferException e) {
+            // going on without it could make a second rotation from the same event
+            throw new IllegalStateException("Error reading the unconfirmed rotation of: " + identifier, e);
+        }
+    }
+
+    @Override
+    public void removeUnconfirmed(Identifier identifier) {
+        try {
+            if (keyStore.containsAlias(unconfirmed(identifier))) {
+                keyStore.deleteEntry(unconfirmed(identifier));
+            }
+        } catch (KeyStoreException e) {
+            throw new IllegalStateException("Error deleting the unconfirmed rotation of: " + identifier, e);
+        }
+    }
+
+    /** Every type of key store holds certificates, so the rotation is an extension of one that has no other use */
+    @Override
+    public void storeUnconfirmed(UnconfirmedRotation rotation) {
+        var identifier = rotation.rotation().getIdentifier();
+        var context = KeyEventWithAttachmentsContext.newBuilder()
+                                                    .addEvents(rotation.rotation().toKeyEvent_())
+                                                    .addAllAttachments(rotation.attachments()
+                                                                               .stream()
+                                                                               .map(AttachmentEvent::toEvent_)
+                                                                               .toList())
+                                                    .build();
+        var now = Instant.now();
+        var holder = Certificates.selfSign(true, new BcX500NameDnImpl("CN=noop"), BigInteger.ONE,
+                                           SignatureAlgorithm.DEFAULT.generateKeyPair(), now,
+                                           now.plusSeconds(2_000_000_000), List.of(
+            new CertExtension(UNCONFIRMED, false, new DEROctetString(context.toByteArray()))));
+        try {
+            keyStore.setCertificateEntry(unconfirmed(identifier), holder);
+        } catch (KeyStoreException e) {
+            throw new IllegalStateException("Error storing the unconfirmed rotation of: " + identifier, e);
         }
     }
 

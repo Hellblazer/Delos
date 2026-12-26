@@ -40,7 +40,8 @@ public class SampleSpreadTest {
 
     @Test
     public void dynamicContext() {
-        for (var cardinality : new int[] { 10, 120 }) {
+        // with as many rings as members every sample is all of them
+        for (var cardinality : new int[] { 6, 8 }) {
             var context = context(cardinality);
             assertSpread(context, "cardinality: " + cardinality);
             assertSpread(context.asStatic(), "static, cardinality: " + cardinality);

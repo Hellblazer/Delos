@@ -81,8 +81,7 @@ public class ProcessContainerDomainSpawnTest {
         "jdbc:h2:mem:%s-state".formatted(UUID.randomUUID()),
         Path.of("target", "spawn-chkpoints-" + Entropy.nextBitsStreamLong()), Duration.ofMillis(10), 0.00125,
         Duration.ofSeconds(5), 3, Duration.ofMillis(100), 10, 0.1);
-        var choam = Parameters.newBuilder().setGenerateGenesis(true).setGenesisViewId(
-        DigestAlgorithm.DEFAULT.getOrigin());
+        var choam = Parameters.newBuilder();
         var runtime = RuntimeParameters.newBuilder()
                                        .setFoundation(FoundationSeal.getDefaultInstance())
                                        .setContext(context)

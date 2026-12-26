@@ -29,7 +29,6 @@ import org.slf4j.Logger;
 import java.util.OptionalInt;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -49,10 +48,20 @@ public interface Committee {
      * over all n seats. Availability is not: with k keyless seats the committee tolerates f - k further faults for as
      * long as it serves, and at k = f one more failure halts production, and rotation with it, since rotation needs this
      * committee. A selected member which never returns stays seated until a later rotation. With f+1 selected members
-     * absent the assembly cannot complete, and {@link ViewAssembly} selects again after a wait. Genesis needs all n.
+     * absent the assembly cannot complete, and {@link ViewAssembly} selects again after a wait. Genesis needs the joins of
+     * all n founders.
      */
     static int quorumOf(int committeeSize) {
         return Config.quorum(committeeSize, 3);
+    }
+
+    /**
+     * The faults that a committee of n seats tolerates. The signatures of more members than that are those of a correct one
+     * at least. This is of the seats of the committee and not of the group it was chosen from: the group may have another
+     * size by the time a block is made, and any size by the time that it is checked.
+     */
+    static int toleranceOf(int committeeSize) {
+        return committeeSize - quorumOf(committeeSize);
     }
 
     /**
@@ -175,17 +184,26 @@ public interface Committee {
         return verified;
     }
 
-    default boolean validate(HashedCertifiedBlock hb, Map<Member, Verifier> validators) {
-        Parameters params = params();
+    /**
+     * @param validators the seated members that have a key
+     * @param seats      the number of seats of the committee, with a key or without
+     */
+    default boolean validate(HashedCertifiedBlock hb, Map<Member, Verifier> validators, int seats) {
+        return certified(hb, validators, toleranceOf(seats) + 1, params(), log());
+    }
+
+    /** @param required how many of the validators must have certified the block */
+    private static boolean certified(HashedCertifiedBlock hb, Map<Member, Verifier> validators, int required,
+                                     Parameters params, Logger log) {
         var certifications = hb.certifiedBlock.getCertificationsList();
-        log().trace("Validating block: {} hash: {} height: {} certs: {} on: {}", hb.block.getBodyCase(), hb.hash,
+        log.trace("Validating block: {} hash: {} height: {} certs: {} on: {}", hb.block.getBodyCase(), hb.hash,
                     hb.height(),
                     certifications.stream().map(c -> new Digest(c.getId())).toList(),
                     params.member().getId());
 
         // The certifications sign the header, so they vouch for the body only through the hash of it the header names
         if (!HashedBlock.hasOwnBody(hb.block, params.digestAlgorithm())) {
-            log().warn("Body of block: {} hash: {} height: {} is not the one its header names on: {}",
+            log.warn("Body of block: {} hash: {} height: {} is not the one its header names on: {}",
                        hb.block.getBodyCase(), hb.hash, hb.height(), params.member().getId());
             return false;
         }
@@ -199,28 +217,26 @@ public interface Committee {
         byte[] message = hb.block.getHeader().toByteString().toByteArray();
         int valid = helper.verifyCertifications(message, certifications, validators, params.member().getId());
 
-        final int toleranceLevel = params.context().toleranceLevel();
-        log().trace("Validate: {} height: {} count: {} needed: {} on: {}", hb.hash, hb.height(), valid, toleranceLevel,
+        log.trace("Validate: {} height: {} count: {} needed: {} on: {}", hb.hash, hb.height(), valid, required,
                     params.member().getId());
-        return valid > toleranceLevel;
+        return valid >= required;
     }
 
-    default boolean validateRegeneration(HashedCertifiedBlock hb) {
-        if (!Objects.requireNonNull(hb.block).hasGenesis()) {
-            return false;
-        }
-        // During Genesis, block certifications are signed with member identity keys
-        // (not consensus keys) because consensus keys haven't been exchanged yet.
-        // Use member identity verifiers for validation.
-        var reconfigure = hb.block.getGenesis().getInitialView();
+    /**
+     * Whether a quorum of the founders has certified the block, with the keys of their identities. No other genesis of
+     * the same founding can have that.
+     *
+     * @param genesis for which {@link Parameters#isGenesis} holds
+     */
+    static boolean isCertifiedGenesis(HashedCertifiedBlock genesis, Parameters params, Logger log) {
+        var founders = genesis.block.getGenesis().getInitialView();
         try {
-            var validators = identityValidatorsOf(reconfigure, params().context(), params().member().getId(), log());
-            return !validators.isEmpty() && validate(hb, validators);
+            return certified(genesis, identityValidatorsOf(founders, params.context(), params.member().getId(), log),
+                             quorumOf(founders.getJoinsCount()), params, log);
         } catch (IllegalStateException e) {
-            // VERIFIER_VALIDATION is enabled and a member is missing from context.
-            // This indicates a Byzantine or malformed genesis block.
-            log().error("Genesis validation rejected: member missing from context: {} on: {}",
-                        e.getMessage(), params().member().getId());
+            // too few founders are in the context to tell
+            log.info("Cannot check the certifications of genesis: {} : {} on: {}", genesis.hash, e.getMessage(),
+                     params.member().getId());
             return false;
         }
     }
@@ -257,7 +273,7 @@ public interface Committee {
         if (excluded > 0) {
             log.warn("Excluded {} members missing identity verifiers ({} remaining of {} total) on: {}",
                      excluded, validators.size(), reconfigure.getJoinsCount(), member);
-            if (!Dag.validate(validators.size())) {
+            if (validators.size() < quorumOf(reconfigure.getJoinsCount())) {
                 throw new IllegalStateException(
                     String.format("Insufficient BFT validators: %d remaining of %d after excluding %d missing identity on: %s",
                                  validators.size(), reconfigure.getJoinsCount(), excluded, member));

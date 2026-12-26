@@ -145,6 +145,7 @@ public class KeyStateImpl implements KeyState {
     @Override
     public Optional<Digest> getNextKeyConfigurationDigest() {
         return state.hasNextKeyConfigurationDigest() ? Optional.of(digest(state.getNextKeyConfigurationDigest()))
+                                                               .filter(d -> d.getAlgorithm() != DigestAlgorithm.NONE)
                                                      : Optional.empty();
     }
 

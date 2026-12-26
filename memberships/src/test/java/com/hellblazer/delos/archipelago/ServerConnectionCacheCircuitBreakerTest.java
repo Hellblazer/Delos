@@ -79,6 +79,22 @@ public class ServerConnectionCacheCircuitBreakerTest {
 
     // ========== Circuit Breaker State Transition Tests ==========
 
+    /** One that has joined is known before its endpoint is. That it cannot be called yet is no failure of it */
+    @Test
+    public void aMemberWithoutAnEndpointIsCalledAsSoonAsItHasOne() {
+        var member = testMembers.get(0);
+        when(mockFactory.isNowhere(member)).thenReturn(true);
+        when(mockFactory.connectTo(member)).thenReturn(mock(io.grpc.ManagedChannel.class));
+        cache = buildCache(5, Duration.ZERO, CircuitBreakerConfig.defaults());
+        for (int i = 0; i < 10; i++) {
+            assertThat(cache.borrow(contextDigest, member)).isNull();
+        }
+        verify(mockFactory, times(0)).connectTo(member);
+
+        when(mockFactory.isNowhere(member)).thenReturn(false);
+        assertThat(cache.borrow(contextDigest, member)).isNotNull();
+    }
+
     @Test
     public void testCircuitOpens_afterThresholdFailures() {
         var member = testMembers.get(0);

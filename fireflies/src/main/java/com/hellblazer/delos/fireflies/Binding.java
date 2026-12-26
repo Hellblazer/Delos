@@ -155,8 +155,16 @@ class Binding {
             log.debug("Skipping empty redirect from: {} on: {}", m.getId(), node.getId());
             return true;
         }
+        // Before it is taken: the first taken is the one gone by, and the other seeds are not asked any more
+        final Digest named;
+        try {
+            named = Digest.from(r.getView());
+        } catch (RuntimeException | AssertionError e) {
+            log.warn("Skipping redirect to no view from: {} on: {}", m.getId(), node.getId(), e);
+            return true;
+        }
         if (redirect.complete(r)) {
-            log.info("Redirected to view: {} context: {} from: {} on: {}", Digest.from(r.getView()),
+            log.info("Redirected to view: {} context: {} from: {} on: {}", named,
                      this.context.getId(), m.getId(), node.getId());
             return false;
         }
@@ -352,17 +360,17 @@ class Binding {
 
             Thread.ofVirtual().start(Utils.wrapped(() -> {
                 var view = Digest.from(r.getView());
-                log.debug("Rebalancing to cardinality: {} (validate) for: {} context: {} on: {}", r.getCardinality(),
-                          view, context.getId(), node.getId());
-                this.context.rebalance(r.getCardinality());
-                node.nextNote(view);
-
-                log.debug("Completing redirect to view: {} context: {} introductions: {} on: {}", view,
-                          this.context.getId(), r.getIntroductionsCount(), node.getId());
                 if (metrics != null && startNanos > 0) {
                     metrics.recordSeedDuration(System.nanoTime() - startNanos);
                 }
                 try {
+                    log.debug("Rebalancing to cardinality: {} (validate) for: {} context: {} on: {}",
+                              r.getCardinality(), view, context.getId(), node.getId());
+                    this.context.rebalance(r.getCardinality());
+                    node.nextNote(view);
+
+                    log.debug("Completing redirect to view: {} context: {} introductions: {} on: {}", view,
+                              this.context.getId(), r.getIntroductionsCount(), node.getId());
                     join(r, view, duration);
                 } catch (RuntimeException e) {
                     log.warn("Unusable redirect to view: {} on: {}", view, node.getId(), e);

@@ -6,6 +6,7 @@
  */
 package com.hellblazer.delos.stereotomy.services.proto;
 
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
@@ -14,7 +15,6 @@ import com.hellblazer.delos.stereotomy.KEL;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.KERL.EventWithAttachments;
 import com.hellblazer.delos.stereotomy.KeyState;
-import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.KeyStateWithEndorsementsAndValidations;
 import com.hellblazer.delos.stereotomy.event.proto.*;
@@ -25,6 +25,7 @@ import org.joou.ULong;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -40,19 +41,25 @@ public class ProtoKERLAdapter implements ProtoKERLService {
         this.kerl = kerl;
     }
 
+    /**
+     * @return the states, where the default instance stands for an event that has none because it was not appended
+     */
+    private static List<KeyState_> states(List<KeyState> states) {
+        return states == null ? Collections.emptyList() : states.stream()
+                                                                .map(ks -> ks == null ? KeyState_.getDefaultInstance()
+                                                                                      : ks.toKeyState_())
+                                                                .toList();
+    }
+
     @Override
     public List<KeyState_> append(KERL_ k) {
         List<KeyEvent> events = new ArrayList<>();
         List<com.hellblazer.delos.stereotomy.event.AttachmentEvent> attachments = new ArrayList<>();
         k.getEventsList().stream().map(ProtobufEventFactory::from).forEach(ewa -> {
             events.add(ewa.event());
-            attachments.add(
-            ProtobufEventFactory.INSTANCE.attachment((EstablishmentEvent) ewa.event(), ewa.attachments()));
+            attachments.add(ProtobufEventFactory.INSTANCE.attachment(ewa.event(), ewa.attachments()));
         });
-        return kerl.append(events, attachments)
-                   .stream()
-                   .map(ks -> ks == null ? KeyState_.getDefaultInstance() : ks.toKeyState_())
-                   .toList();
+        return states(kerl.append(events, attachments));
     }
 
     @Override
@@ -62,25 +69,17 @@ public class ProtoKERLAdapter implements ProtoKERLService {
         for (KeyEvent event : keyEventList.stream().map(ProtobufEventFactory::from).toList()) {
             events[i++] = event;
         }
-        List<KeyState> keyStates = kerl.append(events);
-        return keyStates == null ? Collections.emptyList() : (keyStates.stream()
-                                                                       .map(
-                                                                       ks -> ks == null ? KeyState_.getDefaultInstance()
-                                                                                        : ks.toKeyState_())
-                                                                       .toList());
+        return states(kerl.append(events));
     }
 
     @Override
     public List<KeyState_> append(List<KeyEvent_> eventsList, List<AttachmentEvent> attachmentsList) {
-        return kerl.append(eventsList.stream().map(ProtobufEventFactory::from).toList(), attachmentsList.stream()
-                                                                                                        .map(
-                                                                                                        AttachmentEventImpl::new)
-                                                                                                        .map(
-                                                                                                        e -> (com.hellblazer.delos.stereotomy.event.AttachmentEvent) e)
-                                                                                                        .toList())
-                   .stream()
-                   .map(ks -> ks == null ? null : ks.toKeyState_())
-                   .toList();
+        return states(kerl.append(eventsList.stream().map(ProtobufEventFactory::from).toList(),
+                                  attachmentsList.stream()
+                                                 .map(AttachmentEventImpl::new)
+                                                 .map(
+                                                 e -> (com.hellblazer.delos.stereotomy.event.AttachmentEvent) e)
+                                                 .toList()));
     }
 
     @Override
@@ -173,6 +172,9 @@ public class ProtoKERLAdapter implements ProtoKERLService {
                                                                     .setValidator(e.getKey().toEventCoords())
                                                                     .setSignature(e.getValue().toSig())
                                                                     .build())
+                                               // not as they arrived: readers compare the answers of several members
+                                               .sorted(Comparator.comparing(v -> v.getValidator().toByteString(),
+                                                                            ByteString.unsignedLexicographicalComparator()))
                                                .toList())
                           .build();
     }

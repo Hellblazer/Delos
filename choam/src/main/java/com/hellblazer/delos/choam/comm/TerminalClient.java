@@ -72,6 +72,11 @@ public class TerminalClient implements Terminal {
     }
 
     @Override
+    public FoundingAnswer found(FoundingQuery query) {
+        return timed().found(query);
+    }
+
+    @Override
     public Member getMember() {
         return channel.getMember();
     }

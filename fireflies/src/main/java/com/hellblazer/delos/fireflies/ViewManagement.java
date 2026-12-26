@@ -59,11 +59,20 @@ public class ViewManagement {
         List<SelfAddressingIdentifier> joining,
         List<Digest> leaving,
         Set<SignedNote> seedSet,
-        List<BiConsumer<HexBloom, Collection<SignedNote>>> pendingCallbacks
+        List<PendingJoin> pendingCallbacks,
+        List<PendingJoin> refused
     ) { }
 
+    /** One that waits here for the next view, to be told of it or that it has to ask again */
+    private interface PendingJoin {
+        void joined(HexBloom installed, Collection<SignedNote> seeds);
+
+        void refused(StatusRuntimeException reason);
+    }
+
     final            AtomicReference<HexBloom>                     diadem       = new AtomicReference<>();
-    final            Map<Digest, Integer>                          observers    = new ConcurrentSkipListMap<>();
+    /** Those that vote on the next view, see {@link #resetObservers()} */
+    private volatile Set<Digest>                                   observers    = Set.of();
     final            AtomicLong                                    observerVersion = new AtomicLong(0);
     final            AtomicReference<HexBloom>                     cachedDiadem = new AtomicReference<>();
     /**
@@ -98,7 +107,9 @@ public class ViewManagement {
      * rates, so nodes need time to converge on the same shunned set before ballot creation.
      */
     private final    AtomicLong                                    lastShunnedRound = new AtomicLong(0);
-    private final    AtomicInteger                                 attempt      = new AtomicInteger();
+    private final    AtomicInteger                                 attempt      = new AtomicInteger(); // of the next vote
+    /** The ballot that another member may have installed, for which this one votes next. Null if there is none */
+    private final    AtomicReference<Ballot>                       nextBallot   = new AtomicReference<>();
     private final    Digest                                        bootstrapView;
     private final    DynamicContext<Participant>                   context;
     private final    DigestAlgorithm                               digestAlgo;
@@ -106,7 +117,7 @@ public class ViewManagement {
     private final    FireflyMetrics                                metrics;
     private final    Node                                          node;
     private final    Parameters                                    params;
-    private final    Map<Digest, BiConsumer<HexBloom, Collection<SignedNote>>> pendingJoins = new ConcurrentSkipListMap<>();
+    private final    Map<Digest, PendingJoin>                       pendingJoins = new ConcurrentSkipListMap<>();
     private final    View                                          view;
     private final    AtomicReference<ViewChange>                   vote         = new AtomicReference<>();
     private final    Lock                                          joinLock     = new ReentrantLock();
@@ -179,10 +190,23 @@ public class ViewManagement {
 
     void clearVote() {
         vote.set(null);
+        nextBallot.set(null);
+    }
+
+    /** Give the vote up, and vote in the next attempt. For the ballot, or for the changes known here if it is null */
+    void voteAgain(Ballot ballot) {
+        vote.set(null);
+        nextBallot.set(ballot);
+    }
+
+    /** @return the attempt that the present vote of this member is in, or -1 if it has none */
+    int votedIn() {
+        return vote.get() == null ? -1 : vote.get().getAttempt();
     }
 
     boolean contains(Digest member) {
-        return diadem.get().contains(member);
+        // The crown answers for a few that are no members, so it is asked only while not all members are known
+        return joined() ? context.isMember(member) : diadem.get().contains(member);
     }
 
     Digest currentView() {
@@ -190,7 +214,7 @@ public class ViewManagement {
     }
 
     void enjoin(Join join, Digest observer) {
-        if (!observers.containsKey(node.getId()) || !observers.containsKey(observer)) {
+        if (!observers.contains(node.getId()) || !observers.contains(observer)) {
             log.trace("Not observer, ignored enjoin from: {} on: {}", observer, node.getId());
             throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription("Not observer"));
         }
@@ -219,7 +243,7 @@ public class ViewManagement {
                           context.getId(), cardinality(), node.getId());
                 return;
             }
-            if (!observers.containsKey(node.getId())) {
+            if (!observers.contains(node.getId())) {
                 log.trace("Not observer, ignoring Join from: {}  observers: {} on: {}", from, observers, node.getId());
                 throw new StatusRuntimeException(
                 Status.FAILED_PRECONDITION.withDescription("Not observer, ignored join of view"));
@@ -227,6 +251,10 @@ public class ViewManagement {
             if (!thisView.equals(joinView)) {
                 throw new StatusRuntimeException(
                 Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView));
+            }
+            if (!thisView.equals(note.currentView())) {
+                throw new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
+                "View of note: " + note.currentView() + " does not match: " + thisView));
             }
             if (!View.isValidMask(note.getMask(), context)) {
                 log.debug("Ignored enjoin of view: {} from: {} invalid mask: {} on: {}", joinView, from, note.getMask(),
@@ -249,9 +277,11 @@ public class ViewManagement {
             // This must happen unconditionally, not just for observers
             lastShunnedRound.set(view.currentRound());
 
-            if (observers.remove(member.id) != null) {
-                log.trace("Removed observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
-                resetObservers();
+            final var lost = observers.contains(member.id);
+            // Always, as another member that is shunned at the same time may have it chosen still
+            resetObservers();
+            if (lost) {
+                log.trace("Lost observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
                 // Schedule view change with stabilization window to allow leave/shun propagation
                 // 30 rounds provides ~1.5-2 seconds for offline status to propagate via gossip
                 // before ballot creation, preventing ballot divergence on leaves
@@ -275,8 +305,9 @@ public class ViewManagement {
         return bff;
     }
 
-    Integer highWater(Digest observer) {
-        return observers.get(observer);
+    /** The delay to schedule for a number of rounds as {@link View#currentRound()} counts them: a timer's are longer */
+    private int delayOf(long rounds) {
+        return (int) Math.max(1, Math.ceilDiv(rounds, context.timeToLive()));
     }
 
     /**
@@ -286,6 +317,9 @@ public class ViewManagement {
         view.viewChange(() -> {
             if (vote.get() != null) {
                 log.trace("Vote already cast for: {} on: {}", currentView(), node.getId());
+                if (!view.hasOngoingViewChange()) {
+                    view.scheduleFinalizeViewChange();
+                }
                 return;
             }
 
@@ -308,7 +342,7 @@ public class ViewManagement {
                 long roundsToWait = JOIN_QUIESCENCE_ROUNDS - roundsSinceLastJoin;
                 log.debug("Joins not quiescent: {} joins, {} rounds since last join, waiting {} more rounds on: {}",
                           joins.size(), roundsSinceLastJoin, roundsToWait, node.getId());
-                view.scheduleViewChange((int) Math.max(1, roundsToWait));
+                view.scheduleViewChange(delayOf(roundsToWait));
                 return;
             }
 
@@ -326,7 +360,7 @@ public class ViewManagement {
                 long roundsToWait = SHUN_QUIESCENCE_ROUNDS - roundsSinceLastShun;
                 log.debug("Shunned not quiescent: {} shunned, {} rounds since last shun, waiting {} more rounds on: {}",
                           shunnedCount, roundsSinceLastShun, roundsToWait, node.getId());
-                view.scheduleViewChange((int) Math.max(1, roundsToWait));
+                view.scheduleViewChange(delayOf(roundsToWait));
                 return;
             }
 
@@ -336,14 +370,21 @@ public class ViewManagement {
                           joins.size(), view.streamShunned().count(), node.getId());
                 return;
             }
+            final var again = nextBallot.get();
+            if (again == null && joins.isEmpty() && shunnedCount == 0) {
+                return; // It knows of no change but by the votes of the others, and has none of its own to vote for
+            }
             log.debug("Initiating (observer) view change vote: {} joins: {} leaves: {} observers: {} on: {}",
                       currentView(), joins.size(), view.streamShunned().count(), observersList(), node.getId());
             final var builder = ViewChange.newBuilder()
                                           .setObserver(node.getId().toDigeste())
                                           .setCurrent(currentView().toDigeste())
                                           .setAttempt(attempt.getAndIncrement())
-                                          .addAllJoins(joins.keySet().stream().map(Digest::toDigeste).toList());
-            view.streamShunned().map(Digest::toDigeste).forEach(builder::addLeaves);
+                                          .addAllJoins((again == null ? joins.keySet() : again.joining()).stream()
+                                                                                                         .map(Digest::toDigeste)
+                                                                                                         .toList());
+            (again == null ? view.streamShunned() : again.leaving().stream()).map(Digest::toDigeste)
+                                                                             .forEach(builder::addLeaves);
             ViewChange change = builder.build();
             vote.set(change);
             var signature = node.sign(change.toByteString());
@@ -398,8 +439,6 @@ public class ViewManagement {
         log.debug("View change: {}, pending: {} joining: {} leaving: {} local joins: {} leaving: {} on: {}",
                   previousView, pendingJoins.size(), ballot.joining.size(), ballot.leaving.size(), joins.size(),
                   context.offlineCount(), node.getId());
-        attempt.set(0);
-
         ballot.leaving.stream().filter(d -> !node.getId().equals(d)).forEach(view::remove);
 
         final var seedSet = context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
@@ -410,25 +449,37 @@ public class ViewManagement {
 
         context.rebalance(context.size() + ballot.joining.size());
         var joining = new ArrayList<SelfAddressingIdentifier>();
-        var pending = ballot.joining()
-                            .stream()
-                            .map(joins::remove)
-                            .filter(java.util.Objects::nonNull)
-                            .peek(nw -> joining.add(nw.getIdentifier()))
-                            .peek(view::addToView)
-                            .peek(nw -> {
-                                // recentJoins now populated from ballot at method start for determinism
-                                if (metrics != null) {
-                                    metrics.recordJoin();
-                                }
-                            })
-                            .map(nw -> pendingJoins.remove(nw.getId()))
-                            .filter(java.util.Objects::nonNull)
-                            .toList();
+        var pending = new ArrayList<PendingJoin>();
+        for (var id : ballot.joining()) {
+            // All that install the ballot install the same view, whether the note of the joiner has come here or not
+            view.admit(id);
+            joining.add(new SelfAddressingIdentifier(id));
+            var note = joins.remove(id);
+            if (note == null) {
+                log.info("Joining without a note here yet: {} on: {}", id, node.getId());
+            } else {
+                view.addToView(note);
+                // or one of them that is never heard of again would keep the others from knowing the view
+                seedSet.add(note.getWrapped());
+            }
+            if (metrics != null) {
+                metrics.recordJoin();
+            }
+            var waiting = pendingJoins.remove(id);
+            if (waiting != null) {
+                pending.add(waiting);
+            }
+        }
+        // Those that are left came too late for the ballot. Their notes are of the view before: nobody takes them from
+        // this member now, and a vote for them would not be that of the others. They ask again, with a note for this view
+        joins.clear();
+        var late = List.copyOf(pendingJoins.values());
+        pendingJoins.clear();
 
         final var installed = HexBloom.construct(context.memberCount(), context.allMembers().map(Participant::getId),
                                                  view.bootstrapView(), params.crowns());
         setDiadem(installed);
+        attempt.set(0);
         // After the view is set, as this makes the note of this member for it. The others ignore a note for another view,
         // and accuse the epoch of the last one they took. This member would not know that epoch, and could not rebut
         view.reset();
@@ -439,7 +490,7 @@ public class ViewManagement {
         view.notifyListeners(installedView, joining, ballot.leaving);
 
         return new InstallResult(previousView, installedView, installed, joining,
-                                 ballot.leaving, seedSet, pending);
+                                 ballot.leaving, seedSet, pending, late);
     }
 
     /**
@@ -453,9 +504,17 @@ public class ViewManagement {
         // Complete all pending joins
         result.pendingCallbacks().forEach(r -> {
             try {
-                r.accept(result.diadem(), result.seedSet());
+                r.joined(result.diadem(), result.seedSet());
             } catch (Throwable t) {
                 log.error("Exception in pending join on: {}", node.getId(), t);
+            }
+        });
+        result.refused().forEach(r -> {
+            try {
+                r.refused(new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
+                "View: %s is now: %s".formatted(result.previousView(), result.currentView()))));
+            } catch (Throwable t) {
+                log.debug("Cannot refuse a late join on: {}", node.getId(), t);
             }
         });
 
@@ -509,7 +568,7 @@ public class ViewManagement {
             setDiadem(calculated);
             view.notifyListeners(calculated.compactWrapped(), context.allMembers()
                                         .filter(java.util.Objects::nonNull)
-                                        .map(p -> p.note.getIdentifier())
+                                        .map(Participant::getIdentifier)
                                         .toList(),
                                  Collections.emptyList());
 
@@ -556,7 +615,7 @@ public class ViewManagement {
         // Early non-observer rejection (lock-free fast-path)
         // Pattern: Optimistic check BEFORE lock, authoritative re-check INSIDE lock (line 379)
         // Safety: Stale "not observer" → harmless redirect; Stale "is observer" → caught by re-check
-        if (!observers.containsKey(node.getId())) {
+        if (!observers.contains(node.getId())) {
             log.warn("ViewManagement.join() NOT OBSERVER (early check) - redirecting from: {} on: {}", from, node.getId());
             responseObserver.onError(new StatusRuntimeException(
                 Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
@@ -575,7 +634,7 @@ public class ViewManagement {
             view.stable(() -> {
                 var thisView = currentView();
                 log.info("ViewManagement.join() inside stable() from: {} thisView: {} joinView: {} contains: {} isObserver: {} on: {}",
-                         from, thisView, joinView, contains(from), observers.containsKey(node.getId()), node.getId());
+                         from, thisView, joinView, contains(from), observers.contains(node.getId()), node.getId());
 
                 if (contains(from)) {
                     log.info("ViewManagement.join() ALREADY MEMBER - returning current view from: {} on: {}", from, node.getId());
@@ -588,9 +647,9 @@ public class ViewManagement {
                     if (callback != null) {
                         log.info("ViewManagement.join() invoking orphaned callback for already-member: {} on: {}", from, node.getId());
                         try {
-                            callback.accept(diadem.get(), context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
+                            callback.joined(diadem.get(), context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
                                                   .stream()
-                                                  .filter(Objects::nonNull)
+                                                  .filter(p -> p != null && p.note != null)
                                                   .map(p -> p.note.getWrapped())
                                                   .toList());
                         } catch (Throwable t) {
@@ -601,7 +660,7 @@ public class ViewManagement {
                         try {
                             joined(diadem.get(), context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
                                           .stream()
-                                          .filter(Objects::nonNull)  // Filter out null participants
+                                          .filter(p -> p != null && p.note != null)
                                           .map(p -> p.note.getWrapped())
                                           .toList(), from, responseObserver, startNanos);
                         } catch (Throwable t) {
@@ -614,7 +673,7 @@ public class ViewManagement {
                     return;
                 }
 
-                if (!observers.containsKey(node.getId())) {
+                if (!observers.contains(node.getId())) {
                     log.warn("ViewManagement.join() NOT OBSERVER (re-check) - rejecting from: {} on: {}", from, node.getId());
                     responseObserver.onError(new StatusRuntimeException(
                         Status.OUT_OF_RANGE.withDescription("Not observer, reseed to get current observers")));
@@ -626,6 +685,15 @@ public class ViewManagement {
                              thisView, joinView, from, node.getId());
                     responseObserver.onError(new StatusRuntimeException(
                     Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView)));
+                    return;
+                }
+                // The others take a join only with a note for this view. If they could not hold the note of one that the
+                // observers admit, they would install another view
+                if (!thisView.equals(note.currentView())) {
+                    log.warn("ViewManagement.join() NOTE OF ANOTHER VIEW - expected: {} got: {} from: {} on: {}",
+                             thisView, note.currentView(), from, node.getId());
+                    responseObserver.onError(new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
+                    "View of note: " + note.currentView() + " does not match: " + thisView)));
                     return;
                 }
                 if (!View.isValidMask(note.getMask(), context)) {
@@ -662,10 +730,18 @@ public class ViewManagement {
 
             // Phase 2: Register Gateway callback
             log.info("ViewManagement.join() registering Gateway callback for: {} on: {}", from, node.getId());
-            pendingJoins.computeIfAbsent(from, d -> (installedDiadem, seeds) -> {
-                log.info("Gateway established for: {} view: {}  context: {} cardinality: {} on: {}", from,
-                         installedDiadem.compactWrapped(), context.getId(), cardinality(), node.getId());
-                joined(installedDiadem, seeds, from, responseObserver, startNanos);
+            pendingJoins.computeIfAbsent(from, d -> new PendingJoin() {
+                @Override
+                public void joined(HexBloom installedDiadem, Collection<SignedNote> seeds) {
+                    log.info("Gateway established for: {} view: {}  context: {} cardinality: {} on: {}", from,
+                             installedDiadem.compactWrapped(), context.getId(), cardinality(), node.getId());
+                    ViewManagement.this.joined(installedDiadem, seeds, from, responseObserver, startNanos);
+                }
+
+                @Override
+                public void refused(StatusRuntimeException reason) {
+                    responseObserver.onError(reason);
+                }
             });
             var existingNote = joins.put(note.getId(), note);
             if (existingNote == null) {
@@ -676,9 +752,9 @@ public class ViewManagement {
             // Broadcast enjoin to all observers with majority acknowledgment
             // The view change is scheduled AFTER majority acknowledgment to ensure
             // join propagation before ballot creation, preventing ballot divergence
-            var observerMembers = observers.keySet().stream()
-                                           .map(context::getActiveMember)
-                                           .filter(Objects::nonNull)
+            var observerMembers = observers.stream()
+                                           .map(context::getMember)
+                                           .filter(m -> m != null && context.isActive(m))
                                            .toList();
             int majority = (observerMembers.size() / 2) + 1;
             log.info("ViewManagement.join() broadcasting enjoin from: {} to {} observers (majority: {}) on: {}",
@@ -699,7 +775,7 @@ public class ViewManagement {
                 () -> {
                     log.info("ViewManagement.join() majority acknowledgment received for: {} on: {}", from, node.getId());
                     if (!view.isViewChangeScheduledOrOngoing()) {
-                        view.scheduleViewChange(JOIN_STABILIZATION_ROUNDS);
+                        view.scheduleViewChange(delayOf(JOIN_STABILIZATION_ROUNDS));
                     }
                 },
                 t -> {
@@ -719,7 +795,7 @@ public class ViewManagement {
                     // failedMajority: Still schedule view change with same stabilization window
                     log.warn("ViewManagement.join() failed to get majority acknowledgment for: {} on: {}", from, node.getId());
                     if (!view.isViewChangeScheduledOrOngoing()) {
-                        view.scheduleViewChange(JOIN_STABILIZATION_ROUNDS);
+                        view.scheduleViewChange(delayOf(JOIN_STABILIZATION_ROUNDS));
                     }
                 }
             );
@@ -786,6 +862,11 @@ public class ViewManagement {
              .forEach(e -> builder.addJoins(e.getValue().getWrapped()));
     }
 
+    /** @return the ids of those that asked to join the current view */
+    Set<Digest> joins() {
+        return Set.copyOf(joins.keySet());
+    }
+
     boolean joined() {
         return onJoined.isDone() && !onJoined.isCompletedExceptionally();
     }
@@ -823,7 +904,10 @@ public class ViewManagement {
                 return;
             }
         }
-        var change = context.offlineCount() > 0 || !joins.isEmpty();
+        // The votes can come before the join they are for. Those that have installed the view do not gossip with this member
+        // any more, so it may never hear of the join, and goes by the votes
+        var change = context.offlineCount() > 0 || !joins.isEmpty() || nextBallot.get() != null
+        || view.hasMajorityObservations(false);
         // Non-observers with pending changes should also initiate view change
         // They schedule finalizeViewChange() and wait for observations from observers
         // hasAnyObservations = non-observer has received at least one observation
@@ -842,7 +926,7 @@ public class ViewManagement {
     }
 
     Set<Digest> observers() {
-        return observers.keySet();
+        return observers;
     }
 
     List<Digest> observersList() {
@@ -896,10 +980,6 @@ public class ViewManagement {
         return hex;
     }
 
-    void resetHighWater() {
-        observers.entrySet().forEach(e -> e.setValue(-1));
-    }
-
     Redirect seed(Registration registration, Digest from) {
         final var requestView = Digest.from(registration.getView());
         log.info("ViewManagement.seed() called from: {} requestView: {} joined: {} on: {}",
@@ -935,10 +1015,14 @@ public class ViewManagement {
             // Tier 3 (conditional fallback): Use batch members ONLY if safe (bootstrap or small batch)
             // Reject with RESOURCE_EXHAUSTED if large batch with no stable observers (prevents circular dependency).
 
-            var candidateObservers = observers.keySet()
+            var candidateObservers = observers
                                               .stream()
                                               .filter(id -> !id.equals(newMember.getId()))
-                                              .filter(id -> context.getMember(id) != null)  // Filter out null members
+                                              .filter(id -> {
+                                                  var observer = context.getMember(id);
+                                                  return observer != null && observer.getNote() != null
+                                                  && context.isActive(observer);
+                                              })
                                               .collect(Collectors.toList());
             // Not the same few each time: a joiner that asks again is to be introduced to others
             Entropy.secureShuffle(candidateObservers);
@@ -1042,7 +1126,7 @@ public class ViewManagement {
             return Redirect.newBuilder()
                            .setView(currentView().toDigeste())
                            .addAllIntroductions(introductions.stream()
-                                                             .filter(java.util.Objects::nonNull)
+                                                             .filter(p -> p != null && p.note != null)
                                                              .map(Participant::getSignedNote)
                                                              .toList())
                            .setCardinality(cardinality())
@@ -1065,10 +1149,6 @@ public class ViewManagement {
         this.bootstrap = bootstrap;
     }
 
-    void updateHighWater(Digest d, int attempt) {
-        observers.compute(d, (k, v) -> attempt <= v ? v : attempt);
-    }
-
     /**
      * @return true if the receiver is part of the BFT Observers of this group
      */
@@ -1079,8 +1159,8 @@ public class ViewManagement {
         return (long) (totalRounds * 1500); // milliseconds
     }
 
-    private boolean isObserver() {
-        return observers.containsKey(node.getId());
+    boolean isObserver() {
+        return observers.contains(node.getId());
     }
 
     private void joined(HexBloom installedDiadem, Collection<SignedNote> seedSet, Digest from, StreamObserver<JoinResponse> responseObserver,
@@ -1092,7 +1172,7 @@ public class ViewManagement {
 
         context.successors(from, context::isActive)
                .stream()
-               .filter(java.util.Objects::nonNull)
+               .filter(p -> p != null && p.note != null)
                .forEach(p -> {
                    var sn = p.getNote().getWrapped();
                    if (unique.add(sn)) {
@@ -1126,27 +1206,46 @@ public class ViewManagement {
         }
     }
 
-    private void resetObservers() {
-        observers.clear();
-        context.bftSubset(diadem.get().compact(), context::isActive)
-               .stream()
-               .map(Member::getId)
-               .forEach(d -> observers.put(d, -1));
-        if (observers.isEmpty()) {
-            observers.put(node.getId(), -1); // bootstrap case
+    /** @return whether so many of the observers are shunned that the rest cannot agree on a view */
+    private boolean tooFewOf(Set<Digest> observers) {
+        var active = observers.stream().filter(context::isActive).count();
+        return active < Math.min(observers.size(), view.viewMajority());
+    }
+
+    private Set<Digest> idsOf(Collection<Participant> members) {
+        return members.stream()
+                      .map(Member::getId)
+                      .collect(Collectors.collectingAndThen(Collectors.toCollection(TreeSet::new),
+                                                            Collections::unmodifiableSet));
+    }
+
+    /**
+     * The observers of a view follow from its members, whether these are shunned here or not. Members shun at different
+     * times, and if each replaced an observer when it does, a vote of the one that is replaced would count for some and
+     * that of its replacement for others, and they could install different views. A shunned observer is one that is
+     * silent, and a vote that it has cast counts. Only when more are shunned than the vote can do without are they
+     * replaced, as there would never be another view otherwise. Then too the observers follow from the members and
+     * those that are shunned, not from the order in which they were, so those that shun the same agree on them.
+     */
+    private synchronized void resetObservers() {
+        var of = idsOf(context.bftSubset(diadem.get().compact()));
+        if (tooFewOf(of)) {
+            of = idsOf(context.bftSubset(diadem.get().compact(), context::isActive));
         }
+        observers = of.isEmpty() ? Set.of(node.getId()) // bootstrap case
+                                 : of;
         if (observers.size() > 1 && observers.size() < context.getRingCount()) {
             log.debug("Incomplete observers: {} cardinality: {} view: {} context: {} on: {}", observers.size(),
                       context.cardinality(), currentView(), context.getId(), node.getId());
         }
         // Increment version AFTER observers are stable - enables stale snapshot detection
-        // Tracks observer SET membership changes; value updates (highWater) don't increment
+        // Tracks changes of the set of observers
         var newVersion = observerVersion.incrementAndGet();
         log.trace("Reset observers: {} version: {} cardinality: {} view: {} context: {} on: {}", observers.size(),
                   newVersion, context.cardinality(), currentView(), context.getId(), node.getId());
     }
 
-    private void setDiadem(final HexBloom hex) {
+    void setDiadem(final HexBloom hex) {
         assert hex.getCardinality() <= 0
         || context.size() == hex.getCardinality() : "Context: %s does not equal Hex: %s".formatted(context.size(),
                                                                                                    hex.getCardinality());
@@ -1161,7 +1260,7 @@ public class ViewManagement {
                  diadem.get().compactWrapped(), context.getId(), context.size(), node.getId());
         log.trace("View: {} set diadem: {} cardinality: {} observers: {} view: {} context: {} size: {} on: {}",
                   context.getId(), diadem.get().compactWrapped(), diadem.get().getCardinality(),
-                  observers.keySet().stream().toList(), currentView(), context.getId(), context.size(), node.getId());
+                  observers.stream().toList(), currentView(), context.getId(), context.size(), node.getId());
     }
 
     /**

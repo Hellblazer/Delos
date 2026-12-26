@@ -140,8 +140,7 @@ public class JoinerResynchronizationTest {
         chain = new TestChain(memberStore, reconfigure, header -> certify(header, consensusKeys));
 
         var builder = Parameters.newBuilder()
-                                .setGenerateGenesis(true)
-                                .setGenesisViewId(origin.prefix("genesis"))
+                                .setGenesisViewId(chain.founding().digest(DigestAlgorithm.DEFAULT))
                                 .setGossipDuration(Duration.ofMillis(5));
         // The joiner's gossip rounds, which drive its timers, run at the producer's rate
         builder.setProducer(Parameters.ProducerParameters.newBuilder().setGossipDuration(Duration.ofMillis(5)).build());
@@ -166,6 +165,9 @@ public class JoinerResynchronizationTest {
                                            null, log, DigestAlgorithm.DEFAULT, null);
         chainState.setGenesis(chain.genesis().getLastBlock());
         checkpoints.updateCheckpoint(chain.getGenesis());
+        // As in any chain, the block after the genesis is a checkpoint. While the members have no other, a joiner goes on
+        // from the genesis. The checkpoints of the tests are later ones, which it joins from
+        checkpoint();
 
         view.forEach(m -> {
             var concierge = concierge(m.equals(view.getFirst()));
@@ -1209,6 +1211,11 @@ public class JoinerResynchronizationTest {
             @Override
             public CheckpointSegments fetch(CheckpointReplication request, Digest from) {
                 return serveSegments.apply(request);
+            }
+
+            @Override
+            public FoundingAnswer found(FoundingQuery query, Digest from) {
+                return FoundingAnswer.getDefaultInstance();
             }
 
             @Override

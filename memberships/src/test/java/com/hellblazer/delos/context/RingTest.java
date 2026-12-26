@@ -11,6 +11,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.cert.Certificates;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.Util;
 import com.hellblazer.delos.membership.impl.MemberImpl;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.BeforeAll;
@@ -25,6 +26,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * @author hal.hildebrand
@@ -116,6 +118,60 @@ public class RingTest {
             assertEquals(members.get(index), test, "error at index: " + index);
             index++;
         }
+    }
+
+    @Test
+    public void theChanceOfFewFaultsIsThatOfTheBinomial() {
+        assertEquals(0.972, Util.binomialc(1, 3, 0.1), 1e-12);
+        assertEquals(0.9477, Util.binomialc(1, 4, 0.1), 1e-12);
+        assertEquals(0.729, Util.binomialc(0, 3, 0.1), 1e-12);
+        assertEquals(1.0, Util.binomialc(3, 3, 0.1), 1e-12);
+        assertEquals(1.0, Util.binomialc(2, 3, 0.0), 1e-12);
+        assertEquals(0.0, Util.binomialc(2, 3, 1.0), 1e-12);
+        assertEquals(1.0, Util.binomialc(3, 3, 1.0), 1e-12);
+    }
+
+    /** The least number that keeps the chance of too many faults below the target, counted exactly */
+    @Test
+    public void theRingsAreAsManyAsTheTargetNeeds() {
+        for (int bias : new int[] { 2, 3 }) {
+            for (double pByz : new double[] { 0.01, 0.1, 0.15, 0.2, 0.25 }) {
+                for (int cardinality : new int[] { 4, 5, 7, 10, 13, 20, 50, 100 }) {
+                    var most = (cardinality - 1) / bias;
+                    var expected = 1;
+                    while (expected < most && tooMany(expected, bias * expected + 1, pByz) > 0.99999 / cardinality) {
+                        expected++;
+                    }
+                    assertEquals(expected, Context.minMajority(pByz, cardinality, 0.99999, bias),
+                                 "bias: " + bias + " pByz: " + pByz + " cardinality: " + cardinality);
+                }
+            }
+        }
+        assertEquals(1, Context.minMajority(0.1, 20, 0.99999, 2));
+        assertEquals(2, Context.minMajority(0.1, 100, 0.99999, 2));
+        assertEquals(4, Context.minMajority(0.1, 100, 0.99999, 3));
+        // too few members to reach the target
+        assertEquals(2, Context.minMajority(0.2, 7, 0.99999, 3));
+    }
+
+    @Test
+    public void noNumberOfRingsIsEnoughWhenTooManyAreFaulty() {
+        assertThrows(IllegalArgumentException.class, () -> Context.minMajority(0.34, 100, 0.99999, 3));
+        assertThrows(IllegalArgumentException.class, () -> Context.minMajority(0.5, 100, 0.99999, 2));
+        assertThrows(IllegalArgumentException.class, () -> Context.minMajority(0.1, 3, 0.99999, 3), "too few members");
+    }
+
+    /** @return the probability that more than t of n are faulty */
+    private static double tooMany(int t, int n, double p) {
+        var sum = 0.0;
+        for (int i = t + 1; i <= n; i++) {
+            var ways = 1.0;
+            for (int j = 0; j < i; j++) {
+                ways = ways * (n - j) / (j + 1);
+            }
+            sum += ways * Math.pow(p, i) * Math.pow(1 - p, n - i);
+        }
+        return sum;
     }
 
     @Test

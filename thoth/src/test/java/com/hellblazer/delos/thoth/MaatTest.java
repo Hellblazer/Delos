@@ -17,6 +17,7 @@ import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.membership.MockMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
+import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
@@ -24,6 +25,7 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.thoth.exception.DhtQuorumException;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 
@@ -35,6 +37,9 @@ import java.util.stream.Stream;
 
 import static com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory.digestOf;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 /**
  * @author hal.hildebrand
@@ -78,6 +83,39 @@ public class MaatTest {
 
         inceptionState = maat.append(inception);
         assertNotNull(inceptionState, "Should have succeeded appending of test event (validation passed)");
+    }
+
+    /** Anybody may name a validator, so one whose log does not answer must not hold back an event that others validated */
+    @Test
+    public void aValidatorThatCannotBeReadDoesNotHoldBackTheOthers() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var b = DynamicContext.newBuilder();
+        b.setCardinality(4);
+        var context = b.build();
+        for (int i = 0; i < 4; i++) {
+            context.activate(new ControlledIdentifierMember(stereotomy.newIdentifier()));
+        }
+        var specification = IdentifierSpecification.newBuilder();
+        var inception = AbstractDhtTest.inception(specification,
+                                                  specification.getSignatureAlgorithm().generateKeyPair(entropy),
+                                                  ProtobufEventFactory.INSTANCE,
+                                                  specification.getSignatureAlgorithm().generateKeyPair(entropy));
+        var digest = ((SelfAddressingIdentifier) inception.getIdentifier()).getDigest();
+        var validations = new HashMap<EventCoordinates, JohnHancock>();
+        context.bftSubset(digestOf(inception.getIdentifier().toIdent(), digest.getAlgorithm()))
+               .stream()
+               .map(m -> (ControlledIdentifierMember) m)
+               .forEach(m -> validations.put(m.getEvent().getCoordinates(), m.sign(inception.getSignedBytes())));
+        var silent = stereotomy.newIdentifier();
+        validations.put(silent.getCoordinates(), silent.getSigner().sign(inception.getSignedBytes()));
+        kerl.appendValidations(inception.getCoordinates(), validations);
+
+        var validators = mock(KERL.class, delegatesTo(kerl));
+        doThrow(new DhtQuorumException(3, 1, "getKeyEvent")).when(validators).getKeyEvent(silent.getCoordinates());
+        assertNotNull(new Maat(context, kerl, validators).append(inception));
     }
 
     /**

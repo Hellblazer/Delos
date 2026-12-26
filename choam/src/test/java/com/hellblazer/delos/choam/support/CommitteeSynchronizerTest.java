@@ -46,7 +46,7 @@ public class CommitteeSynchronizerTest {
         Logger log = mock(Logger.class);
         Map<Member, Verifier> validators = new HashMap<>();
 
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
 
         assertInstanceOf(Committee.class, synchronizer, "Should implement Committee");
         assertFalse(synchronizer.isMember(), "Synchronizer is not a member (observer role)");
@@ -62,7 +62,7 @@ public class CommitteeSynchronizerTest {
         CHOAM choam = mock(CHOAM.class);
         Logger log = mock(Logger.class);
         Map<Member, Verifier> validators = new HashMap<>();
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
 
         HashedCertifiedBlock block = mock(HashedCertifiedBlock.class);
 
@@ -80,7 +80,7 @@ public class CommitteeSynchronizerTest {
         CHOAM choam = mock(CHOAM.class);
         Logger log = mock(Logger.class);
         Map<Member, Verifier> validators = new HashMap<>();
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
 
         assertDoesNotThrow(() -> synchronizer.complete(), "complete() should not throw");
         verifyNoInteractions(choam);
@@ -97,7 +97,7 @@ public class CommitteeSynchronizerTest {
         CHOAM choam = mock(CHOAM.class);
         Logger log = mock(Logger.class);
         Map<Member, Verifier> validators = new HashMap<>();
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
 
         // validate() now uses Committee.validate(hb, validators) default method
         // which accesses hb.certifiedBlock.getCertificationsList(). A plain mock
@@ -119,7 +119,7 @@ public class CommitteeSynchronizerTest {
         CHOAM choam = mock(CHOAM.class);
         Logger log = mock(Logger.class);
         Map<Member, Verifier> validators = new HashMap<>();
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
 
         synchronizer.params();
 
@@ -135,7 +135,7 @@ public class CommitteeSynchronizerTest {
         CHOAM choam = mock(CHOAM.class);
         Logger log = mock(Logger.class);
         Map<Member, Verifier> validators = new HashMap<>();
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
 
         final int threadCount = 10;
         var latch = new CountDownLatch(threadCount);
@@ -163,7 +163,7 @@ public class CommitteeSynchronizerTest {
         CHOAM choam = mock(CHOAM.class);
         Logger log = mock(Logger.class);
         Map<Member, Verifier> validators = new HashMap<>();
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
 
         final int threadCount = 10;
         var latch = new CountDownLatch(threadCount);
@@ -200,7 +200,7 @@ public class CommitteeSynchronizerTest {
         Map<Member, Verifier> validators = new HashMap<>();
 
         // Create
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
         assertNotNull(synchronizer, "Should create successfully");
 
         // Use for synchronization - accept delegates to choam.process()
@@ -233,7 +233,7 @@ public class CommitteeSynchronizerTest {
             validators.put(mock(Member.class), mock(Verifier.class));
         }
 
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
 
         // Verify the synchronizer holds the correct number of validators
         assertEquals(4, validators.size(), "Should have 4 validators");
@@ -257,7 +257,7 @@ public class CommitteeSynchronizerTest {
         Verifier v1 = mock(Verifier.class);
         validators.put(m1, v1);
 
-        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, log);
+        CommitteeSynchronizer synchronizer = new CommitteeSynchronizer(choam, validators, validators.size(), log);
 
         // The synchronizer should have been created successfully with the validators
         assertNotNull(synchronizer, "Should create with validators");

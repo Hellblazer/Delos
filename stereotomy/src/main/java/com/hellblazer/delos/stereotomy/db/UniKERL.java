@@ -13,6 +13,7 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.stereotomy.DigestKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
+import com.hellblazer.delos.stereotomy.KEL;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
@@ -26,7 +27,9 @@ import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
+import com.hellblazer.delos.stereotomy.processing.ReceivedSignatures;
 import org.bouncycastle.mime.encoding.Base64InputStream;
 import org.bouncycastle.mime.encoding.Base64OutputStream;
 import org.h2.jdbc.JdbcSQLIntegrityConstraintViolationException;
@@ -45,6 +48,7 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.sql.Connection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,16 +85,16 @@ abstract public class UniKERL implements DigestKERL {
         processor = new KeyEventProcessor(this);
     }
 
-    public static void append(DSLContext dsl, AttachmentEvent attachment) {
+    /**
+     * @param kel the log that the context writes to
+     */
+    static void append(DSLContext dsl, KEL kel, AttachmentEvent attachment) {
         if (attachment.attachments().seals().isEmpty() && attachment.attachments().endorsements().isEmpty()) {
             return;
         }
         var coordinates = attachment.coordinates();
         final var identBytes = b64(coordinates.getIdentifier().toIdent());
-
-        var ident = dsl.newRecord(IDENTIFIER);
-        ident.setPrefix(identBytes);
-        ident.merge();
+        register(dsl, identBytes, kel.getDigestAlgorithm());
 
         Record1<Long> id;
         try {
@@ -132,26 +136,44 @@ abstract public class UniKERL implements DigestKERL {
 
         count.set(0);
         for (var entry : attachment.attachments().endorsements().entrySet()) {
-            count.accumulateAndGet(dsl.mergeInto(RECEIPT)
-                                      .usingDual()
-                                      .on(RECEIPT.FOR.eq(id.value1()).and(RECEIPT.WITNESS.eq(entry.getKey())))
-                                      .whenNotMatchedThenInsert()
-                                      .set(RECEIPT.FOR, id.value1())
-                                      .set(RECEIPT.WITNESS, entry.getKey())
-                                      .set(RECEIPT.SIGNATURE, b64(entry.getValue().toSig()))
-                                      .execute(), Integer::sum);
+            var witness = entry.getKey();
+            var stored = dsl.select(RECEIPT.SIGNATURE)
+                            .from(RECEIPT)
+                            .where(RECEIPT.FOR.eq(id.value1()))
+                            .and(RECEIPT.WITNESS.eq(witness))
+                            .fetchOne(r -> signature(r.value1()));
+            var kept = ReceivedSignatures.endorsement(kel, coordinates, witness, stored, entry.getValue());
+            if (!kept.equals(stored)) {
+                var receipt = dsl.newRecord(RECEIPT);
+                receipt.setFor(id.value1());
+                receipt.setWitness(witness);
+                receipt.setSignature(b64(kept.toSig()));
+                count.accumulateAndGet(receipt.merge(), Integer::sum);
+            }
         }
         log.info("appended: {} endorsements out of: {} coords: {}", count.get(),
                  attachment.attachments().endorsements().size(), coordinates);
     }
 
-    public static void register(DSLContext context, String identBytes) {
+    /**
+     * @return the signature, or null if it cannot be read
+     */
+    private static JohnHancock signature(String stored) {
+        try {
+            return JohnHancock.from(Sig.parseFrom(b64(stored)));
+        } catch (InvalidProtocolBufferException | RuntimeException e) {
+            log.error("Error deserializing signature", e);
+            return null;
+        }
+    }
+
+    public static void register(DSLContext context, String identBytes, DigestAlgorithm algorithm) {
         try {
             context.mergeInto(IDENTIFIER)
                    .using(context.selectOne())
                    .on(IDENTIFIER.PREFIX.eq(identBytes))
-                   .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
-                   .values(identBytes)
+                   .whenNotMatchedThenInsert(IDENTIFIER.PREFIX, IDENTIFIER.PLACEMENT)
+                   .values(identBytes, b64(algorithm.digest(b64(identBytes)).getBytes()))
                    .execute();
         } catch (DataAccessException e) {
             if (e.getCause() instanceof JdbcSQLIntegrityConstraintViolationException icv) {
@@ -181,7 +203,7 @@ abstract public class UniKERL implements DigestKERL {
             "Cannot find previous coordinates: " + prevCoords + " for inserted event");
         }
         final var identBytes = b64(event.getIdentifier().toIdent());
-        register(context, identBytes);
+        register(context, identBytes, digestAlgorithm);
 
         var identifierId = context.select(IDENTIFIER.ID)
                                   .from(IDENTIFIER)
@@ -224,7 +246,12 @@ abstract public class UniKERL implements DigestKERL {
                    .set(EVENT.CURRENT_STATE, compress(newState.getBytes()))
                    .execute();
         } catch (DataAccessException e) {
-            // ignore
+            var stored = context.select(EVENT.DIGEST).from(EVENT).where(EVENT.COORDINATES.eq(id)).fetchOne();
+            if (stored == null || !stored.value1().equals(b64(digest.getBytes()))) {
+                // the state would be that of an event which is not in the log
+                throw new InvalidKeyEventException(
+                "Another event is stored at: %s".formatted(event.getCoordinates()));
+            }
             log.trace("already inserted event: {} : {}", e, e.toString());
         }
         context.mergeInto(CURRENT_KEY_STATE)
@@ -240,20 +267,19 @@ abstract public class UniKERL implements DigestKERL {
     }
 
     public static void appendAttachments(Connection connection, List<byte[]> attachments) {
-        var dsl = DSL.using(connection, SQLDialect.H2);
-        dsl.transaction(ctx -> {
-            var context = DSL.using(ctx);
-            attachments.forEach(bytes -> {
-                AttachmentEvent event;
-                try {
-                    event = new AttachmentEventImpl(
-                    com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent.parseFrom(bytes));
-                } catch (InvalidProtocolBufferException e) {
-                    log.error("Error deserializing attachment event", e);
-                    return;
-                }
-                append(context, event);
-            });
+        // in the transaction of whoever calls the alias: one of its own would commit that
+        var context = DSL.using(connection, SQLDialect.H2);
+        var kel = new UniKERLDirect(connection, DigestAlgorithm.DEFAULT);
+        attachments.forEach(bytes -> {
+            AttachmentEvent event;
+            try {
+                event = new AttachmentEventImpl(
+                com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent.parseFrom(bytes));
+            } catch (InvalidProtocolBufferException e) {
+                log.error("Error deserializing attachment event", e);
+                return;
+            }
+            append(context, kel, event);
         });
     }
 
@@ -271,33 +297,33 @@ abstract public class UniKERL implements DigestKERL {
         validations.getValidationsList()
                    .forEach(v -> signatures.put(EventCoordinates.from(v.getValidator()),
                                                 JohnHancock.from(v.getSignature())));
-        appendValidations(DSL.using(connection, SQLDialect.H2),
+        appendValidations(DSL.using(connection, SQLDialect.H2), new UniKERLDirect(connection, DigestAlgorithm.DEFAULT),
                           EventCoordinates.from(validations.getCoordinates()), signatures);
     }
 
     public static byte[] appendEvent(Connection connection, byte[] event, String ilk, int digestCode) {
         final var uni = new UniKERLDirect(connection, DigestAlgorithm.fromDigestCode(digestCode));
-        var result = uni.append(ProtobufEventFactory.toKeyEvent(event, ilk));
+        var keyEvent = ProtobufEventFactory.toKeyEvent(event, ilk);
+        if (keyEvent == null) {
+            throw new InvalidKeyEventException("Not an event of type: %s".formatted(ilk));
+        }
+        // in the transaction of whoever calls the alias: one of its own would commit that
+        var result = uni.append(DSL.using(connection, SQLDialect.H2), keyEvent);
 
         return result == null ? null : result.getBytes();
     }
 
-    public static void appendValidations(DSLContext dsl, EventCoordinates coordinates,
-                                         Map<EventCoordinates, JohnHancock> validations) {
+    /**
+     * @param kel the log that the context writes to
+     */
+    static void appendValidations(DSLContext dsl, KEL kel, EventCoordinates coordinates,
+                                  Map<EventCoordinates, JohnHancock> validations) {
         if (validations.isEmpty()) {
             return;
         }
         final var identBytes = b64(coordinates.getIdentifier().toIdent());
-        try {
-            dsl.mergeInto(IDENTIFIER)
-               .using(dsl.selectOne())
-               .on(IDENTIFIER.PREFIX.eq(identBytes))
-               .whenNotMatchedThenInsert(IDENTIFIER.PREFIX)
-               .values(identBytes)
-               .execute();
-        } catch (DataAccessException e) {
-            log.trace("Duplicate inserting identifier: {}", coordinates.getIdentifier());
-        }
+        // One at a time, so that what is stored is still there when the one to keep has been chosen
+        UniKERLDirect.lock(dsl, identBytes, kel.getDigestAlgorithm());
 
         Record1<Long> id;
         try {
@@ -330,11 +356,20 @@ abstract public class UniKERL implements DigestKERL {
         var result = new AtomicInteger();
         var l = id.value1();
         validations.forEach((coords, signature) -> {
-            var vRec = dsl.newRecord(VALIDATION);
-            vRec.setFor(l);
-            vRec.setValidator(b64(coords.toEventCoords()));
-            vRec.setSignature(b64(signature.toSig()));
-            result.accumulateAndGet(vRec.merge(), Integer::sum);
+            var validator = b64(coords.toEventCoords());
+            var stored = dsl.select(VALIDATION.SIGNATURE)
+                            .from(VALIDATION)
+                            .where(VALIDATION.FOR.eq(l))
+                            .and(VALIDATION.VALIDATOR.eq(validator))
+                            .fetchOne(r -> signature(r.value1()));
+            var kept = ReceivedSignatures.validation(kel, coordinates, coords, stored, signature);
+            if (!kept.equals(stored)) {
+                var vRec = dsl.newRecord(VALIDATION);
+                vRec.setFor(l);
+                vRec.setValidator(validator);
+                vRec.setSignature(b64(kept.toSig()));
+                result.accumulateAndGet(vRec.merge(), Integer::sum);
+            }
         });
         log.info("Inserted validations: {} out of : {} for event: {}", result.get(), validations.size(), coordinates);
     }
@@ -422,6 +457,8 @@ abstract public class UniKERL implements DigestKERL {
         var seals = dsl.select(ATTACHMENT.SEAL)
                        .from(ATTACHMENT)
                        .where(ATTACHMENT.FOR.eq(resolved.value1()))
+                       // not as they arrived: readers compare the answers of several members
+                       .orderBy(ATTACHMENT.SEAL)
                        .fetch()
                        .stream()
                        .map(r -> {
@@ -506,6 +543,8 @@ abstract public class UniKERL implements DigestKERL {
                         .and(COORDINATES.DIGEST.eq(b64(coordinates.getDigest().getBytes())))
                         .and(COORDINATES.SEQUENCE_NUMBER.eq(coordinates.getSequenceNumber().toBigInteger()))
                         .and(COORDINATES.ILK.eq(coordinates.getIlk()))
+                        // the event that stands for none has no state
+                        .and(EVENT.CURRENT_STATE.isNotNull())
                         .fetchOptional()
                         .map(r -> {
                             try {
@@ -596,25 +635,21 @@ abstract public class UniKERL implements DigestKERL {
             return Collections.emptyMap();
         }
 
-        record validation(EventCoords coordinates, Sig signature) {
-        }
-        var validations = dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
-                             .from(VALIDATION)
-                             .where(VALIDATION.FOR.eq(resolved.value1()))
-                             .fetch()
-                             .stream()
-                             .map(r -> {
-                                 try {
-                                     return new validation(EventCoords.parseFrom(b64(r.value1())),
-                                                           Sig.parseFrom(b64(r.value2())));
-                                 } catch (InvalidProtocolBufferException e) {
-                                     log.error("Error deserializing signature witness: {}", e);
-                                     return null;
-                                 }
-                             })
-                             .filter(Objects::nonNull)
-                             .collect(Collectors.toMap(v -> EventCoordinates.from(v.coordinates),
-                                                       v -> JohnHancock.from(v.signature)));
+        // Anybody can add a validation, so none of them may keep the others from being read
+        var validations = new HashMap<EventCoordinates, JohnHancock>();
+        dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
+           .from(VALIDATION)
+           .where(VALIDATION.FOR.eq(resolved.value1()))
+           .orderBy(VALIDATION.VALIDATOR)
+           .fetch()
+           .forEach(r -> {
+               try {
+                   validations.putIfAbsent(EventCoordinates.from(EventCoords.parseFrom(b64(r.value1()))),
+                                           JohnHancock.from(Sig.parseFrom(b64(r.value2()))));
+               } catch (InvalidProtocolBufferException | RuntimeException e) {
+                   log.error("Cannot read a validation of: {}", coordinates, e);
+               }
+           });
         log.trace("Resolve validations: {} result: {}", coordinates, validations);
         return validations;
     }

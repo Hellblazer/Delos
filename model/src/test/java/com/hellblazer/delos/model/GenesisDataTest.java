@@ -8,13 +8,23 @@
 package com.hellblazer.delos.model;
 
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.state.Mutator;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.event.proto.Ident;
+import com.hellblazer.delos.stereotomy.event.proto.InceptionEvent;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachments;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -34,6 +44,27 @@ public class GenesisDataTest {
     @Test
     public void separateProcessesMakeTheSameMigration() throws Exception {
         assertEquals(founder("Asia/Tokyo"), founder("America/Los_Angeles"));
+    }
+
+    /** What a founder says of itself must not keep the others from making the genesis */
+    @Test
+    public void anEventThatCannotBeReadLeavesOutThatFounder() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
+        var kerl = KERL_.newBuilder();
+        stereotomy.newIdentifier().getKerl().forEach(e -> kerl.addEvents(e.toKeyEvente()));
+        var id = DigestAlgorithm.DEFAULT.getOrigin();
+        var mutator = new Mutator(null, null);
+
+        assertEquals(1, Domain.manifest(id, kerl.build(), mutator, DigestAlgorithm.DEFAULT).size());
+
+        assertNull(Domain.manifest(id, kerl.clone().addEvents(KeyEventWithAttachments.getDefaultInstance()).build(),
+                                   mutator, DigestAlgorithm.DEFAULT), "no event at all");
+        var unreadable = InceptionEvent.newBuilder().setIdentifier(Ident.getDefaultInstance());
+        assertNull(Domain.manifest(id, kerl.clone()
+                                           .addEvents(KeyEventWithAttachments.newBuilder().setInception(unreadable))
+                                           .build(), mutator, DigestAlgorithm.DEFAULT), "an empty event");
     }
 
     private static String founder(String zone) throws Exception {

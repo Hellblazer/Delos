@@ -12,6 +12,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.proto.Join;
@@ -51,11 +52,12 @@ import java.util.function.Function;
 @SuppressWarnings({ "unused", "rawtypes", "unchecked" })
 final class ApiReferenceSignatures {
     void choam(Digest id, Parameters.ProducerParameters producer, Context<? extends Member> context, SigningMember member,
-               Router router, SqlStateMachine state, Function<Map<Member, Join>, List<Transaction>> genesis,
+               Router router, SqlStateMachine state, Function<Map<Digest, Join>, List<Transaction>> genesis,
                ViewChange change) {
         Parameters.Builder b = Parameters.newBuilder();
         b = b.setGenesisViewId(id);
-        b = b.setGenerateGenesis(true);
+        b = b.setFounding(new Founding(List.of(id), b.settings(genesis), id));
+        b = b.setFoundWithoutStore(true);
         b = b.setGossipDuration(Duration.ZERO);
         b = b.setSubmitTimeout(Duration.ZERO);
         b = b.setProducer(producer);

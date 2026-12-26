@@ -132,7 +132,13 @@ public final class Fsm<Context, Transitions> {
             log.trace(String.format("[%s] Entering start state %s", name, prettyPrint(current)));
         }
         metrics.recordStackDepth(stack.size());
-        executeEntryAction();
+        Fsm<?, ?> previousFsm = thisFsm.get();
+        thisFsm.set(this);
+        try {
+            executeEntryAction();
+        } finally {
+            thisFsm.set(previousFsm);
+        }
     }
 
     /**
@@ -591,6 +597,8 @@ public final class Fsm<Context, Transitions> {
                 return t.invoke(current, arguments);
             } catch (IllegalAccessException | IllegalArgumentException | InvocationTargetException e) {
                 throw new IllegalStateException(e);
+            } finally {
+                thisFsm.set(previousFsm);
             }
         }
 
@@ -603,6 +611,7 @@ public final class Fsm<Context, Transitions> {
                 nextState = fireTransition(lookupTransition(t), arguments);
             } catch (InvalidTransition e) {
                 metrics.recordInvalidTransition(prettyPrint(current), transition);
+                forgetPending();
                 nextState = fireTransition(lookupDefaultTransition(e, t), arguments);
             }
             if (pinned == current) {
@@ -616,14 +625,24 @@ public final class Fsm<Context, Transitions> {
                     String.format("[%s] Eliding Transition %s -> %s, pinned state: %s", name, prettyPrint(current),
                                   prettyPrint(nextState), prettyPrint(pinned)));
                 }
+                forgetPending();
             }
             return null;
         } catch (Exception e) {
+            forgetPending();
             metrics.recordTransitionError(prettyPrint(current), transition, e);
             throw e;
         } finally {
             thisFsm.set(previousFsm);
         }
+    }
+
+    /** The push or pop asked for by a transition that does not take place is not for the next one to carry out */
+    private void forgetPending() {
+        pendingPush = null;
+        pushTransition = null;
+        pendingPop = false;
+        popTransition = null;
     }
 
     /**

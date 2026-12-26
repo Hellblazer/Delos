@@ -42,13 +42,12 @@ service KerlDht {
 }
 
 service Delegated {
-  rpc reconcile (Intervals) returns (Update) {}
+  rpc reconcile (Holdings) returns (Update) {}
   rpc update (Updating) returns (google.protobuf.Empty) {}
 }
 
 service Reconciliation {
-  rpc reconcile (Intervals) returns (Update) {}
-  rpc update (Updating) returns (google.protobuf.Empty) {}
+  rpc reconcile (Holdings) returns (Update) {}
 }
 
 service Thoth_ {
@@ -58,26 +57,29 @@ service Thoth_ {
   rpc rotate(google.protobuf.Empty) returns (stereotomy.RotationEvent) {}
 }
 
+// A place in the order in which events are reconciled: by the digest that places the identifier, then the sequence
+// number, then the digest of the event
+message Position {
+  string identifier = 1;
+  uint64 sequenceNumber = 2;
+  string event = 3;
+}
+
+// What the caller holds of the identifiers that it owns, in one stretch of that order
+message Holdings {
+  crypto.Biff have = 1;
+  Position after = 2;
+  Position through = 3; // to the end if absent
+}
+
+// What the caller lacks of that stretch, in order
 message Update {
   repeated stereotomy.KeyEventWithAttachmentAndValidations_ events = 1;
-  repeated Interval intervals = 2;
-  crypto.Biff have = 3;
+  Position reached = 2; // how far the answer goes, if not to the end of the stretch
 }
 
 message Updating {
-  int32 ring = 1;
-  repeated stereotomy.KeyEventWithAttachmentAndValidations_ events = 2;
-}
-
-message Intervals {
-  int32 ring = 1;
-  repeated Interval intervals = 2;
-  crypto.Biff have = 3;
-}
-
-message Interval {
-  crypto.Digeste start = 1;
-  crypto.Digeste end = 2;
+  repeated stereotomy.KeyEventWithAttachmentAndValidations_ events = 1;
 }
 
 message ViewState {

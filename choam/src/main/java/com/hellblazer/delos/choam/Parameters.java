@@ -13,6 +13,7 @@ import com.netflix.concurrency.limits.limiter.LifoBlockingLimiter;
 import com.netflix.concurrency.limits.limiter.SimpleLimiter;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.choam.TransactionExecutor;
+import com.hellblazer.delos.choam.proto.Block;
 import com.hellblazer.delos.choam.proto.FoundationSeal;
 import com.hellblazer.delos.choam.proto.Join;
 import com.hellblazer.delos.choam.proto.Transaction;
@@ -52,7 +53,7 @@ import java.util.function.Supplier;
  * @param gossipDuration        duration for gossip rounds
  * @param maxCheckpointSegments maximum number of checkpoint segments
  * @param submitTimeout         timeout for transaction submission
- * @param genesisViewId         initial view identifier
+ * @param genesisViewId         the id of the genesis view, which is the digest of the {@link Founding} of the group
  * @param checkpointBlockDelta  checkpoint frequency in blocks (1-100000, default: 10)
  * @param crowns                number of crowns for HexBloom
  * @param digestAlgorithm       digest algorithm for hashing
@@ -65,7 +66,8 @@ import java.util.function.Supplier;
  * @param txnLimiterBuilder     transaction rate limiter builder
  * @param submitPolicy          exponential backoff policy for submissions
  * @param checkpointSegmentSize checkpoint segment size in bytes
- * @param generateGenesis       whether to generate genesis block
+ * @param founding              who forms the genesis, and from what. Null on a member that is told its digest only
+ * @param foundWithoutStore     whether to take part in the founding though the block store has no file, for tests only
  * @param maxPendingBlocks      maximum pending blocks in queue
  * @param maxSyncAttempts       maximum synchronization attempts
  * @param minFreeMemoryRatio       free part of the heap below which a reconfiguration logs a warning
@@ -80,7 +82,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                          Parameters.BootstrapParameters bootstrap, Parameters.ProducerParameters producer,
                          Parameters.MvStoreBuilder mvBuilder, Parameters.LimiterBuilder txnLimiterBuilder,
                          ExponentialBackoffPolicy.Builder submitPolicy, int checkpointSegmentSize,
-                         boolean generateGenesis, int maxPendingBlocks, int maxSyncAttempts,
+                         Founding founding, boolean foundWithoutStore, int maxPendingBlocks, int maxSyncAttempts,
                          double minFreeMemoryRatio, int maxCachedCheckpoints, boolean asyncCheckpointCreation) {
 
     public static Builder newBuilder() {
@@ -99,8 +101,18 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
         return runtime.context;
     }
 
-    public Function<Map<Member, Join>, List<Transaction>> genesisData() {
+    public Function<Map<Digest, Join>, List<Transaction>> genesisData() {
         return runtime.genesisData;
+    }
+
+    /** Whether this member is one of those that form the genesis */
+    public boolean isFounder() {
+        return founding != null && founding.founders().contains(member().getId());
+    }
+
+    /** Whether the block is a genesis of the founding of this group. Not whether the founders have made it */
+    public boolean isGenesis(Block block) {
+        return Founding.isGenesisOf(genesisViewId, block, digestAlgorithm);
     }
 
     public Supplier<KERL_> kerl() {
@@ -125,6 +137,11 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
 
     public TransactionExecutor processor() {
         return runtime.processor;
+    }
+
+    /** What the genesis of this member would be made from, to compare with {@link Founding#settings()} */
+    public Digest settings() {
+        return Founding.settings(digestAlgorithm, checkpointBlockDelta, genesisData().apply(Map.of()));
     }
 
     public BiConsumer<HashedBlock, CheckpointState> restorer() {
@@ -315,7 +332,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
     }
 
     public record RuntimeParameters(DelegatedContext<Member> context, Router communications, SigningMember member,
-                                    Function<Map<Member, Join>, List<Transaction>> genesisData,
+                                    Function<Map<Digest, Join>, List<Transaction>> genesisData,
                                     TransactionExecutor processor, BiConsumer<HashedBlock, CheckpointState> restorer,
                                     Function<ULong, File> checkpointer, ChoamMetrics metrics, Supplier<KERL_> kerl,
                                     FoundationSeal foundation, CompletableFuture<Void> onFailure) {
@@ -370,7 +387,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             private Router                                         communications;
             private Context<Member>                                context;
             private FoundationSeal                                 foundation   = FoundationSeal.getDefaultInstance();
-            private Function<Map<Member, Join>, List<Transaction>> genesisData  = view -> new ArrayList<>();
+            private Function<Map<Digest, Join>, List<Transaction>> genesisData  = view -> new ArrayList<>();
             private Supplier<KERL_>                                kerl         = () -> KERL_.getDefaultInstance();
             private SigningMember                                  member;
             private ChoamMetrics                                   metrics;
@@ -438,17 +455,18 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 return this;
             }
 
-            public Function<Map<Member, Join>, List<Transaction>> getGenesisData() {
+            public Function<Map<Digest, Join>, List<Transaction>> getGenesisData() {
                 return genesisData;
             }
 
             /**
-             * @param genesisData the transactions of the genesis block, given the members that form it. Every founder
-             *                    calls this for itself, and the results have to be the same to the byte. No genesis
-             *                    block is published otherwise. So they must not depend on the time, on a random
-             *                    source, on the order of a hash map or on the platform.
+             * @param genesisData the transactions of the genesis block, given the joins of the founders by their ids.
+             *                    Every founder calls this for itself, and the results have to be the same to the byte.
+             *                    No genesis block comes about otherwise. So they must not depend on the time, on a
+             *                    random source, on the order of a hash map or on the platform. It is also called with
+             *                    no joins, for the digest of the settings.
              */
-            public Builder setGenesisData(Function<Map<Member, Join>, List<Transaction>> genesisData) {
+            public Builder setGenesisData(Function<Map<Digest, Join>, List<Transaction>> genesisData) {
                 this.genesisData = genesisData;
                 return this;
             }
@@ -783,7 +801,8 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
         private LimiterBuilder                   txnLimiterBuilder     = new LimiterBuilder();
         private SignatureAlgorithm               viewSigAlgorithm      = SignatureAlgorithm.DEFAULT;
         private int                              crowns                = 2;
-        private boolean                          generateGenesis       = false;
+        private Founding                         founding;
+        private boolean                          foundWithoutStore     = false;
         private int                              maxPendingBlocks      = 1000;
         private int                              maxSyncAttempts          = 10;
         private double                           minFreeMemoryRatio       = 0.15; // 85% used = 15% free threshold
@@ -894,10 +913,19 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 throw new IllegalArgumentException("minFreeMemoryRatio cannot be NaN");
             }
             validateCachedCheckpoints(maxCachedCheckpoints);
+            var genesisViewId = this.genesisViewId;
+            if (founding != null) {
+                var digest = founding.digest(digestAlgorithm);
+                if (genesisViewId != null && !genesisViewId.equals(digest)) {
+                    throw new IllegalArgumentException(
+                    "The genesis view: " + genesisViewId + " is not that of the founding: " + digest);
+                }
+                genesisViewId = digest;
+            }
             return new Parameters(runtime, combine, gossipDuration, maxCheckpointSegments, submitTimeout, genesisViewId,
                                   checkpointBlockDelta, crowns, digestAlgorithm, viewSigAlgorithm,
                                   synchronizationCycles, regenerationCycles, bootstrap, producer, mvBuilder,
-                                  txnLimiterBuilder, submitPolicy, checkpointSegmentSize, generateGenesis,
+                                  txnLimiterBuilder, submitPolicy, checkpointSegmentSize, founding, foundWithoutStore,
                                   maxPendingBlocks, maxSyncAttempts, minFreeMemoryRatio, maxCachedCheckpoints,
                                   asyncCheckpointCreation);
         }
@@ -1024,6 +1052,10 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             return genesisViewId;
         }
 
+        /**
+         * @param genesisViewId the digest of the {@link Founding} of the group. It is all that a member needs which joins
+         *                      the group, and is no founder of it
+         */
         public Builder setGenesisViewId(Digest genesisViewId) {
             this.genesisViewId = genesisViewId;
             return this;
@@ -1119,13 +1151,40 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             return this;
         }
 
-        public boolean isGenerateGenesis() {
-            return generateGenesis;
+        public Founding getFounding() {
+            return founding;
         }
 
-        public Builder setGenerateGenesis(boolean generateGenesis) {
-            this.generateGenesis = generateGenesis;
+        /**
+         * @param founding who forms the genesis, and from what. The same on every member that has it. This sets the
+         *                 genesis view too
+         */
+        public Builder setFounding(Founding founding) {
+            this.founding = founding;
             return this;
+        }
+
+        public boolean isFoundWithoutStore() {
+            return foundWithoutStore;
+        }
+
+        /**
+         * Let this member form a genesis though it keeps nothing. For tests only: a founder that restarts would not know
+         * what it has signed, and the group could end up with two chains.
+         */
+        public Builder setFoundWithoutStore(boolean foundWithoutStore) {
+            this.foundWithoutStore = foundWithoutStore;
+            return this;
+        }
+
+        /**
+         * The digest to put in the {@link Founding}, of the settings here and of this genesis data. Take it once, when the
+         * group is set up, and give all members that founding: each compares what it is configured with
+         *
+         * @param genesisData see {@link RuntimeParameters.Builder#setGenesisData(Function)}
+         */
+        public Digest settings(Function<Map<Digest, Join>, List<Transaction>> genesisData) {
+            return Founding.settings(digestAlgorithm, checkpointBlockDelta, genesisData.apply(Map.of()));
         }
 
         public int getMaxPendingBlocks() {

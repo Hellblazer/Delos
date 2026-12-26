@@ -52,6 +52,7 @@ public class JohnHancockTest {
 
         assertArrayEquals(signatures, read.getBytes());
         assertEquals(original, read);
+        assertEquals(original.hashCode(), read.hashCode(), "equal signatures have different hash codes");
         assertEquals(original.toSig(), read.toSig());
     }
 }

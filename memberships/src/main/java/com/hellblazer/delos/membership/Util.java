@@ -25,13 +25,12 @@ import javax.naming.ldap.LdapName;
 final public class Util {
 
     /**
-     * A single event X has probability p. Calculate probability of k occurrences X
-     * within n events
-     * 
+     * A single event X has probability p. Calculate the probability of at most k occurrences of X within n events
+     *
      * @param k - number of occurrences
      * @param n - number of events
      * @param p - probability of event occurring
-     * @return probability of k occurrences X within n events
+     * @return probability of k or fewer occurrences of X within n events
      */
     public static double binomialc(int k, int n, double p) {
         // special cases
@@ -39,7 +38,7 @@ final public class Util {
             return 1.0;
         }
         if (p == 1.0) {
-            if (k == n) {
+            if (k >= n) {
                 return 1.0;
             } else {
                 return 0.0;
@@ -51,7 +50,7 @@ final public class Util {
         double r = Math.log(p / q);
         double prob = n * Math.log(q);
         double cum = Math.exp(prob);
-        for (int i = 1; i <= k + 1; i++) {
+        for (int i = 1; i <= Math.min(k, n); i++) {
             prob += r + Math.log(m / i - 1.0);
             cum += Math.exp(prob);
         }

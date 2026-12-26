@@ -132,6 +132,7 @@ public class AnchorElection {
         var votes = new Votes(params.digestAlgorithm(), params.member().getId());
         var valid = answers.stream()
                            .filter(Initial::hasGenesis)
+                           .filter(i -> params.isGenesis(i.getGenesis().getBlock()))
                            .filter(i -> genesis == null || genesis.hash.equals(
                            new HashedCertifiedBlock(params.digestAlgorithm(), i.getGenesis()).hash))
                            .toList();

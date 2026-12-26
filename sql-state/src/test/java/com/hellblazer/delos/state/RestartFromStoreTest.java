@@ -30,7 +30,7 @@ public class RestartFromStoreTest {
 
     @ParameterizedTest(name = "killed: {0}, may form a genesis: {1}")
     @CsvSource({ "false, true", "false, false", "true, true", "true, false" })
-    public void aCommitteeKeepsItsChain(boolean kill, boolean generateGenesis) throws Exception {
+    public void aCommitteeKeepsItsChain(boolean kill, boolean found) throws Exception {
         String genesis;
         List<Long> heights;
         try (var committee = committee(true, "before")) {
@@ -42,7 +42,7 @@ public class RestartFromStoreTest {
                 committee.stop();
             }
         }
-        try (var committee = committee(generateGenesis, "after")) {
+        try (var committee = committee(found, "after")) {
             assertEquals("started", committee.ask("start"));
             // the members of the first process needed less time to form a genesis
             assertFalse(Utils.waitForCondition(15_000, 100, () -> !genesis(committee).equals(genesis)),
@@ -166,14 +166,14 @@ public class RestartFromStoreTest {
         }), "not active");
     }
 
-    private CommitteeProcess committee(boolean generateGenesis, String name) throws Exception {
-        return committee(generateGenesis, name, CommitteeProcess.CARDINALITY);
+    private CommitteeProcess committee(boolean found, String name) throws Exception {
+        return committee(found, name, CommitteeProcess.CARDINALITY);
     }
 
-    private CommitteeProcess committee(boolean generateGenesis, String name, int members) throws Exception {
+    private CommitteeProcess committee(boolean found, String name, int members) throws Exception {
         var logs = new File("target/restart-from-store");
         logs.mkdirs();
-        return new CommitteeProcess(directory, generateGenesis,
+        return new CommitteeProcess(directory, found,
                                     new File(logs, directory.getName() + "-" + name + ".log"), members);
     }
 

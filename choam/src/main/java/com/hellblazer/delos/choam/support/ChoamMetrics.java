@@ -25,8 +25,6 @@ public interface ChoamMetrics extends EndpointMetrics {
 
     BegMetrics getCombineMetrics();
 
-    EtherealMetrics getGensisMetrics();
-
     MetricRegistry getMetricRegistry(String prefix);
 
     EtherealMetrics getProducerMetrics();

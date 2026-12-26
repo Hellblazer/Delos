@@ -9,6 +9,7 @@ package com.hellblazer.delos.demo;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Configuration for a Delos node container, parsed from environment variables.
@@ -38,6 +39,7 @@ public record NodeConfig(
     int cardinality,
     int bias,
     double pByz,
+    List<String> founders,
 
     // Timing configuration
     Duration gossipDuration,
@@ -76,6 +78,7 @@ public record NodeConfig(
             getEnvInt("DELOS_CARDINALITY", 10),
             getEnvInt("DELOS_BIAS", 3),
             getEnvDouble("DELOS_PBYZ", 0.1),
+            List.of(getEnv("DELOS_FOUNDERS", "bootstrap-0,kernel-1,kernel-2,kernel-3").split(",")),
             Duration.ofMillis(getEnvInt("DELOS_GOSSIP_DURATION_MS", 100)),
             Duration.ofMillis(getEnvInt("DELOS_DRAIN_PERIOD_MS", 500)),
             Duration.ofSeconds(getEnvInt("DELOS_SEEDING_TIMEOUT_S", 30)),
@@ -135,11 +138,10 @@ public record NodeConfig(
     }
 
     /**
-     * Whether this node participates in Genesis block generation.
-     * Only bootstrap and kernel nodes do.
+     * Whether this node is one of the founders, which form the genesis block.
      */
     public boolean isGenesisNode() {
-        return nodeType == NodeType.BOOTSTRAP || nodeType == NodeType.KERNEL;
+        return founders.contains(nodeId);
     }
 
     /**

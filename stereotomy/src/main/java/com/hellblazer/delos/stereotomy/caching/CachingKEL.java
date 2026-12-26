@@ -17,6 +17,7 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KEL;
 import com.hellblazer.delos.stereotomy.KeyCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
+import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
@@ -101,6 +102,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         } catch (InvalidKeyEventException e) {
             throw e;
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         } finally {
@@ -118,6 +120,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         } catch (InvalidKeyEventException e) {
             throw e;
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         } finally {
@@ -137,6 +140,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         } catch (InvalidKeyEventException e) {
             throw e;
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         } finally {
@@ -158,6 +162,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         try {
             return complete(kel -> kel.getAttachment(coordinates));
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         }
@@ -168,6 +173,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         try {
             return complete(KEL::getDigestAlgorithm);
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         }
@@ -181,6 +187,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         try {
             return keyCoords.get(coordinates);
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot load key event for {}", coordinates, e);
             return null;
         }
@@ -194,6 +201,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         try {
             return ksCoords.get(coordinates);
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot load key state for {}", coordinates, e);
             return null;
         }
@@ -204,6 +212,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         try {
             return complete(kel -> kel.getKeyState(identifier));
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         }
@@ -214,6 +223,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         try {
             return complete(kel -> kel.getKeyState(identifier, sequenceNumber));
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         }
@@ -224,6 +234,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         try {
             return complete(kel -> kel.getKeyStateWithAttachments(coordinates));
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         }
@@ -234,6 +245,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         try {
             return complete(kel -> kel.getVerifier(coordinates));
         } catch (Throwable e) {
+            Unanswered.rethrow(e);
             log.error("Cannot complete append", e);
             return null;
         }
@@ -248,6 +260,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
             // The log refused the event, and the caller has to know
             throw e;
         } catch (Throwable t) {
+            Unanswered.rethrow(t);
             log.error("Error completing cache", t);
             return null;
         }

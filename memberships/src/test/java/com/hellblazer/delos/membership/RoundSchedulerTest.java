@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -34,6 +36,34 @@ public class RoundSchedulerTest {
         }
 
         assertEquals(List.of(3), fired);
+    }
+
+    /** Another thread cancels timers while they come due */
+    @Test
+    public void cancellingWhileTickingLosesNoOtherTimer() throws Exception {
+        var scheduler = new RoundScheduler("test", 1);
+        var done = new AtomicBoolean();
+        var cancelling = new Thread(() -> {
+            while (!done.get()) {
+                scheduler.schedule("cancelled", () -> {
+                }, 1);
+                scheduler.cancel("cancelled");
+            }
+        });
+        cancelling.start();
+        try {
+            for (int i = 0; i < 300_000; i++) {
+                var due = scheduler.get() + 2;
+                var fired = new AtomicInteger();
+                scheduler.schedule(() -> fired.set(scheduler.get()), 2);
+                scheduler.tick();
+                scheduler.tick();
+                assertEquals(due, fired.get());
+            }
+        } finally {
+            done.set(true);
+            cancelling.join();
+        }
     }
 
     @Test

@@ -182,6 +182,7 @@ public class Producer {
                                     this::epochOpened, label, view.verifiersByPid(),
                                     data -> vouches(data, t -> valid.test(t) || notes.vouches(t)), journal);
         ethereal.whenEpochBegins(this::newEpoch);
+        ethereal.whenLost(this::submitAgain);
         this.finalBlock = FinalBlock.of(ethereal);
         this.haltWatch = HaltWatch.of(ethereal, label);
         var gossip = new ChRbcGossip(view.context().getId(), params().member(), view.membership(),
@@ -345,7 +346,7 @@ public class Producer {
                  .map(v -> view.wellFormed("validation", () -> validate(v)))
                  .filter(Objects::nonNull)
                  .filter(p -> !p.published.get())
-                 .filter(p -> p.witnesses.size() >= params().majority())
+                 .filter(p -> p.witnesses.size() >= majority())
                  .forEach(this::publish);
         return aggregate;
     }
@@ -401,6 +402,28 @@ public class Producer {
         }, log));
     }
 
+    /**
+     * The transactions in units that the epoch ended without. No block will have them, and those who submitted them were
+     * told they are published. The rest of what is in the units, {@link #offerAgain} sees to.
+     */
+    private void submitAgain(List<ByteString> lost) {
+        serialize.execute(Utils.wrapped(() -> {
+            var transactions = lost.stream().map(data -> {
+                try {
+                    return UnitData.parseFrom(data).getTransactionsList();
+                } catch (InvalidProtocolBufferException e) {
+                    log.error("Error parsing own unit data on: {}", params().member().getId(), e);
+                    return List.<Transaction>of();
+                }
+            }).flatMap(List::stream).toList();
+            if (!transactions.isEmpty()) {
+                log.info("Submitting: {} transactions again, which epoch: {} ended without on: {}", transactions.size(),
+                         epoch, params().member().getId());
+                ds.offerAgain(transactions);
+            }
+        }, log));
+    }
+
     private Parameters params() {
         return view.params();
     }
@@ -418,7 +441,7 @@ public class Producer {
             // Use batch verification for better performance with BLS signatures
             var validWitnesses = view.validateBatch(p.block, pending);
             p.witnesses.putAll(validWitnesses);
-            if (p.witnesses.size() >= params().majority()) {
+            if (p.witnesses.size() >= majority()) {
                 publish(p);
                 pendingValidations.remove(block.hash);
             }
@@ -583,6 +606,11 @@ public class Producer {
         assembly.offerAgain();
     }
 
+    /** Of the seats of this committee. The group it was chosen from may be larger by now, and have more in a majority */
+    private int majority() {
+        return Committee.quorumOf(view.roster().size());
+    }
+
     private boolean isReplaying() {
         synchronized (replay) {
             return replaying;
@@ -594,7 +622,7 @@ public class Producer {
     }
 
     private void publish(PendingBlock p, boolean beacon) {
-        assert p.witnesses.size() >= params().majority() : "Attempt to publish non majority block";
+        assert p.witnesses.size() >= majority() : "Attempt to publish non majority block";
         var publish = p.published.compareAndSet(false, true);
         if (!publish && !beacon) {
             log.trace("Already published: {} hash: {} height: {} witnesses: {} on: {}", p.block.block.getBodyCase(),

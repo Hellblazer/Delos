@@ -25,6 +25,13 @@ runs:
         ./mvnw -batch-mode install -DskipTests -pl h2-deterministic
         ./mvnw -batch-mode -T4 clean install -DskipTests --file pom.xml
 
+    # Surefire fetches its JUnit provider only when it runs tests. Without this it is never in the cache,
+    # and every test job asks Maven Central for it, which fails the job when Central is busy.
+    - name: Run one small module's tests, for the test provider
+      if: inputs.compile == 'true' && steps.repository.outputs.cache-hit != 'true'
+      shell: bash
+      run: ./mvnw -batch-mode surefire:test -pl tron
+
     - name: Save Maven repository after compile
       if: inputs.compile == 'true' && steps.repository.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4

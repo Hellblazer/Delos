@@ -6,7 +6,12 @@
  */
 package com.hellblazer.delos.stereotomy;
 
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.RotationEvent;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
+
 import java.security.KeyPair;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -23,16 +28,38 @@ public interface StereotomyKeyStore {
 
     Optional<KeyPair> getNextKey(KeyCoordinates keyCoordinates);
 
+    /**
+     * @return the rotation of the identifier that was not confirmed, if there is one
+     */
+    Optional<UnconfirmedRotation> getUnconfirmed(Identifier identifier);
+
     void removeKey(KeyCoordinates keyCoordinates);
 
     void removeKey(String alias);
 
     void removeNextKey(KeyCoordinates keyCoordinates);
 
+    void removeUnconfirmed(Identifier identifier);
+
     void storeKey(String alias, KeyPair keyPair);
 
     void storeKey(KeyCoordinates keyCoordinates, KeyPair keyPair);
 
     void storeNextKey(KeyCoordinates keyCoordinates, KeyPair keyPair);
+
+    /**
+     * Keep a rotation until the log has accepted or refused it, as long as the keys are kept. Once this returns, a
+     * process that starts with these keys has to find it: replicas that hold the rotation refuse any other.
+     */
+    void storeUnconfirmed(UnconfirmedRotation rotation);
+
+    /**
+     * A rotation that may have reached some replicas of the log
+     *
+     * @param rotation    the event
+     * @param attachments what is appended with it
+     */
+    record UnconfirmedRotation(RotationEvent rotation, List<AttachmentEvent> attachments) {
+    }
 
 }

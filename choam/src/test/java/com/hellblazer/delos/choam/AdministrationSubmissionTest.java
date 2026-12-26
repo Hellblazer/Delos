@@ -95,7 +95,7 @@ public class AdministrationSubmissionTest {
 
         Map<Member, Verifier> validators = members.stream()
                                                   .collect(Collectors.toMap(m -> m, _ -> mock(Verifier.class)));
-        var committee = new Client(choam, validators, DigestAlgorithm.DEFAULT.getOrigin());
+        var committee = new Client(choam, validators, validators.size(), DigestAlgorithm.DEFAULT.getOrigin());
         for (int i = 0; i < 100; i++) {
             committee.submitTxn(Transaction.getDefaultInstance());
         }

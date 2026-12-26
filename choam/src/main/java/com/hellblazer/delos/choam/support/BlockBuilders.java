@@ -103,9 +103,9 @@ public class BlockBuilders {
         if (state != null) {
             byte[] buff = new byte[segmentSize];
             try (FileInputStream fis = new FileInputStream(state)) {
+                var index = 0;
                 for (int read = fis.read(buff); read > 0; read = fis.read(buff)) {
-                    ByteString segment = ByteString.copyFrom(buff, 0, read);
-                    accumulator.add(algo.digest(segment));
+                    accumulator.add(CheckpointState.hashOf(algo, index++, ByteString.copyFrom(buff, 0, read)));
                 }
             } catch (IOException e) {
                 log.error("Invalid checkpoint!", e);
@@ -139,6 +139,7 @@ public class BlockBuilders {
         var genesis = Genesis.newBuilder()
                              .setInitialView(reconfigure(id, joins, params.checkpointBlockDelta()))
                              .addAllInitialize(initialization)
+                             .setFounding(params.founding().toProto())
                              .build();
         return Block.newBuilder()
                     .setHeader(buildHeader(params.digestAlgorithm(), genesis, head.hash, ULong.valueOf(0),

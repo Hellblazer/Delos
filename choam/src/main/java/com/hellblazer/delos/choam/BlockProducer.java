@@ -27,8 +27,6 @@ import java.util.Map;
 public interface BlockProducer {
     Block checkpoint();
 
-    Block genesis(Map<Digest, Join> joining, Digest nextViewId, HashedBlock previous);
-
     void onFailure();
 
     Block produce(ULong height, Digest prev, Assemble assemble, HashedBlock checkpoint);

@@ -7,6 +7,7 @@
 package com.hellblazer.delos.choam;
 
 import com.chiralbehaviors.tron.Fsm;
+import com.google.common.base.Suppliers;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
@@ -99,6 +100,8 @@ public class CHOAM implements ConsensusEngine {
     private static final int    RESUME_ATTEMPTS = 10; // while members of the committee are still to be heard of
 
     private final    ConsensusRecords                                      consensusRecords;
+    // this member's part in forming the genesis, or null
+    private volatile GenesisExchange                                       exchange;
     private final    AtomicInteger                                         resumeAttempts = new AtomicInteger();
     private final    BlockStore                                            store;
     private final    CommonCommunications<TxnSubmission, Submitter>        submissionComm;
@@ -240,7 +243,7 @@ public class CHOAM implements ConsensusEngine {
                                                    transitions, log, this::checkpoint);
         this.recoveryCoordinator = new RecoveryCoordinator(blockChainState, checkpointManager, store, params.runtime(), transitions, controlState, syncValidator, log, params.digestAlgorithm(), this::restoreFrom);
         this.blockDispatcher = new BlockDispatcher(committeeState, blockChainState, params.runtime(), checkpointManager, store, log, this::cancelSynchronization, this::cancelBootstrap, this::genesisInitialization, this::reconfigure, this::execute, () -> transitions.fail());
-        this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.context()::toleranceLevel, params.member().getId());
+        this.storedChain = new StoredChain(store, params.processor(), (CheckpointManagerImpl) checkpointManager, blockChainState, params.digestAlgorithm(), params.member().getId());
         this.stateRestorer = new StateRestorer(store, blockChainState, checkpointManager, committeeState, params.runtime(), log, params.digestAlgorithm(), (reconfigure, _) -> restoredCommitteeOf(reconfigure));
         roundScheduler = new RoundScheduler("CHOAM" + params.member().getId() + params.context().getId(),
                                             params.context().timeToLive());
@@ -262,8 +265,8 @@ public class CHOAM implements ConsensusEngine {
                 }
 
                 @Override
-                public Committee createClient(Map<Member, Verifier> validators, Digest viewId) {
-                    return new Client(CHOAM.this, validators, viewId);
+                public Committee createClient(Map<Member, Verifier> validators, int seats, Digest viewId) {
+                    return new Client(CHOAM.this, validators, seats, viewId);
                 }
 
                 @Override
@@ -478,10 +481,6 @@ public class CHOAM implements ConsensusEngine {
         viewStateHolder.addPendingView(diadem, context);
     }
 
-    public void transitionsNextView() {
-        transitions.nextView();
-    }
-
     public void acceptGenesis(HashedCertifiedBlock hb) {
         final var c = blockChainState.getHead();
         blockChainState.setGenesis(c);
@@ -646,8 +645,8 @@ public class CHOAM implements ConsensusEngine {
     }
 
     /**
-     * Start this member. A member whose block store is not empty is first restored to the last block it has. It never
-     * forms a genesis.
+     * Start this member. A member whose block store is not empty is first restored to the last block it has. A founder
+     * whose block store is empty takes part in forming the genesis.
      *
      * @throws IllegalStateException if this member cannot be restored from its stores
      */
@@ -657,8 +656,19 @@ public class CHOAM implements ConsensusEngine {
         }
         log.info("CHOAM startup: {} majority: {} on: {}", params.context().getId(), params.majority(),
                  params.member().getId());
+        if (params.genesisViewId() == null) {
+            log.error("Neither the founding of the group nor the id of its genesis view is set, so there is no genesis that "
+                      + "this member can take on: {}", params.member().getId());
+        }
         try {
             storedChain.restore();
+            if (params.isFounder() && !storedChain.exists()) {
+                exchange = new GenesisExchange(params, consensusRecords, comm, scheduler, this::getNextView,
+                                               this::founded, t -> {
+                    log.error("Cannot keep what this member signs, stopping on: {}", params.member().getId(), t);
+                    transitions.fail();
+                });
+            }
         } catch (Throwable t) {
             log.error("Not starting: {}", params.member().getId(), t);
             controlState.stop();
@@ -667,6 +677,9 @@ public class CHOAM implements ConsensusEngine {
         combine.start(params.producer().gossipDuration());
         transitions.fsm().enterStartState();
         transitions.start();
+        if (exchange != null) {
+            exchange.start();
+        }
     }
 
     public void stop() {
@@ -674,6 +687,9 @@ public class CHOAM implements ConsensusEngine {
             return;
         }
         blockProcessor.stop();
+        if (exchange != null) {
+            exchange.stop();
+        }
         cancelBootstrap();
         try {
             scheduler.shutdownNow();
@@ -695,12 +711,18 @@ public class CHOAM implements ConsensusEngine {
         } catch (Throwable e) {
             // ignore
         }
+        try {
+            store.sync(); // the state may be made to last once this has stopped, and must not be ahead of the blocks
+        } catch (RuntimeException e) {
+            log.warn("Cannot sync the block store on: {}", params.member().getId(), e);
+        }
     }
 
     @Override
     public void accept(HashedCertifiedBlock next) {
-        blockChainState.setHead(next);
-        store.put(next);
+        if (!extend(next)) {
+            return;
+        }
         final Committee c = committeeState.getCommittee();
         if (c == null) {
             log.error("No committee to accept block: {} hash: {} height: {} on: {}", next.block.getBodyCase(),
@@ -711,6 +733,23 @@ public class CHOAM implements ConsensusEngine {
         c.accept(next);
         log.info("Accepted block: {} hash: {} height: {} body: {} on: {}", next.block.getBodyCase(), next.hash,
                  next.height(), next.block.getBodyCase(), params.member().getId());
+    }
+
+    /**
+     * Store the block and make it the head, in that order. With a head that was not stored, its transactions would be
+     * skipped and those of the next block executed. A member that cannot store a block fails instead.
+     */
+    private boolean extend(HashedCertifiedBlock next) {
+        try {
+            store.put(next);
+        } catch (RuntimeException | Error e) {
+            log.error("Cannot store block: {} hash: {} height: {} on: {}", next.block.getBodyCase(), next.hash,
+                      next.height(), params.member().getId(), e);
+            transitions.fail();
+            return false;
+        }
+        blockChainState.setHead(next);
+        return true;
     }
 
     private void cancelBootstrap() {
@@ -812,8 +851,9 @@ public class CHOAM implements ConsensusEngine {
                 }
                 if (c.validate(next)) {
                     // Update blockchain state under lock
-                    blockChainState.setHead(next);
-                    store.put(next);
+                    if (!extend(next)) {
+                        return null;
+                    }
                     log.trace("Validated and accepted: {} hash: {} height: {} on: {}", next.block.getBodyCase(),
                               next.hash, next.height(), params.member().getId());
                     return next;
@@ -856,6 +896,10 @@ public class CHOAM implements ConsensusEngine {
 
     /** @return the block after the head, if this node got it other than by gossip, or null */
     private HashedCertifiedBlock nextHeld() {
+        if (blockChainState.getHead().height() == null
+        && committeeState.getCommittee() instanceof GenesisFormation formation && formation.genesis() != null) {
+            return formation.genesis(); // whatever else of its height has come
+        }
         var next = missedBlocks.next();
         return next != null ? next : nextStored();
     }
@@ -1209,7 +1253,7 @@ public class CHOAM implements ConsensusEngine {
         if (seat.isEmpty()) {
             log.warn("No consensus key of view: {}, or no record of its use: taking no part in its committee on: {}",
                      view.hash, params.member().getId());
-            return new Client(this, validators, view.hash);
+            return new Client(this, validators, Associate.viewOf(view).getJoinsCount(), view.hash);
         }
         var last = view.block.hasGenesis() ? view : stored(ULong.valueOf(view.block.getHeader().getLastCheckpoint()));
         try {
@@ -1275,7 +1319,8 @@ public class CHOAM implements ConsensusEngine {
             blockChainState.addPending(newest);
         }
 
-        if (attempt >= params.maxSyncAttempts()) {
+        // A founder may be needed to form the genesis, and has not been told of a chain by more than can be faulty
+        if (attempt >= params.maxSyncAttempts() && !isFounding()) {
             // As a failed bootstrap: onFailure is completed and the node stops
             log.error("Cannot join after {} attempts, the last from anchor: {} because: {} on: {}", attempt, from,
                       cause.getMessage(), params.member().getId());
@@ -1303,51 +1348,179 @@ public class CHOAM implements ConsensusEngine {
         } finally {
             viewStateLock.unlock();
         }
+        session.enter(blockChainState.getView());
     }
 
     /**
-     * Ask the other members whether there is a chain, which is whether they have a genesis block. A genesis may be formed
-     * only when a quorum of the members, this one included, has answered and none has one: silence is not an answer, and
-     * the members with the chain may be the slow ones. What shows that there is a chain is up to {@link ChainReports}: a
-     * faulty member that is not a founder could otherwise keep a group from forming by making one up.
+     * Ask the other members for the chain of the group, as a member that hears no block does: a quiet group makes few. This
+     * completes once all have been asked. Those that do not answer are not counted, see {@link ChainReports#answered()}.
      */
-    public CompletableFuture<Boolean> membersAllowAGenesis() {
+    public CompletableFuture<ChainReports> askForChain() {
+        var others = params.context()
+                           .allMembers()
+                           .filter(m -> !m.getId().equals(params.member().getId()))
+                           .toList();
+        var reports = new ChainReports(params);
+        if (others.isEmpty()) {
+            return CompletableFuture.completedFuture(reports);
+        }
+        var asked = new CompletableFuture<ChainReports>();
+        var request = Synchronize.newBuilder().setHeight(ULong.MAX.longValue()).build();
+        new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
+                            scheduler).iterate(link -> link.sync(request), (reply, _, _, member) -> {
+            reply.ifPresent(initial -> reports.add(member.getId(), initial));
+            return true;
+        }, () -> asked.complete(reports), params.gossipDuration());
+        return asked;
+    }
+
+    /**
+     * Ask the members for the block after the genesis. It is a checkpoint, which the founders make as soon as they have the
+     * genesis, and no member drops it. So one member is enough to show that the group has a checkpoint to join from.
+     *
+     * @return completes with the block, certified by the committee of the genesis, or empty if no member that answers has it
+     */
+    public CompletableFuture<Optional<HashedCertifiedBlock>> askForFirstBlock(HashedCertifiedBlock genesis) {
         var others = params.context()
                            .allMembers()
                            .filter(m -> !m.getId().equals(params.member().getId()))
                            .toList();
         if (others.isEmpty()) {
-            return CompletableFuture.completedFuture(true);
+            return CompletableFuture.completedFuture(Optional.empty());
         }
-        var needed = Committee.quorumOf(others.size() + 1) - 1;
-        var reports = new ChainReports(params.context(), params.digestAlgorithm(), params.member().getId());
-        var allowed = new CompletableFuture<Boolean>();
-        var request = Synchronize.newBuilder().setHeight(0).build();
-        new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
-                            scheduler).iterate(link -> link.sync(request), (reply, _, _, member) -> {
-            if (reply.isPresent() && reports.add(member.getId(), reply.get())) {
-                allowed.complete(false);
-                return false;
+        var committee = committeeOf(genesis.block.getGenesis().getInitialView());
+        var asked = new CompletableFuture<Optional<HashedCertifiedBlock>>();
+        var request = BlockReplication.newBuilder()
+                                      .setFrom(1)
+                                      .setTo(1)
+                                      .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
+                                      .setLowestFirst(true)
+                                      .build();
+        new SliceIterator<>("First block[%s]".formatted(params.member().getId()), params.member(), others, comm,
+                            scheduler).iterate(link -> link.fetchBlocks(request), (reply, _, _, member) -> {
+            try {
+                var first = reply.stream()
+                                 .flatMap(b -> b.getBlocksList().stream())
+                                 .limit(1)
+                                 .map(b -> new HashedCertifiedBlock(params.digestAlgorithm(), b))
+                                 .filter(b -> b.block.hasCheckpoint() && b.height().equals(ULong.valueOf(1)) && genesis.hash.equals(b.getPrevious())
+                                 && committee.validate(b))
+                                 .findFirst();
+                if (first.isPresent()) {
+                    asked.complete(first);
+                }
+            } catch (RuntimeException | AssertionError e) { // a digest of the wrong size is an assertion
+                log.warn("Malformed block from: {} on: {}", member.getId(), params.member().getId(), e);
             }
-            return true;
-        }, () -> allowed.complete(reports.without() >= needed), params.gossipDuration());
-        return allowed;
+            return !asked.isDone();
+        }, () -> asked.complete(Optional.empty()), params.gossipDuration());
+        return asked;
+    }
+
+    /** Answer another founder. A member that has the genesis answers with it, whether it has formed it or not */
+    public FoundingAnswer found(FoundingQuery query, Digest from) {
+        var genesis = blockChainState.getGenesis();
+        if (genesis == null) {
+            var forming = exchange;
+            return forming == null ? FoundingAnswer.getDefaultInstance() : forming.answer(query, from);
+        }
+        if (!query.getFounding().equals(genesis.block.getGenesis().getInitialView().getId())) {
+            return FoundingAnswer.getDefaultInstance();
+        }
+        var checkpoint = checkpointManager.currentCheckpoint();
+        return GenesisExchange.answerWith(genesis, checkpoint == null || checkpoint.height() == null ? 0
+                                                                                                     : checkpoint.height()
+                                                                                                                 .longValue(),
+                                          query);
+    }
+
+    /** Whether this member takes part in the founding of the group, and has no genesis yet */
+    public boolean isFounding() {
+        return exchange != null && blockChainState.getHead().height() == null;
+    }
+
+    /** A founder has heard of this genesis by gossip */
+    public void heard(HashedCertifiedBlock genesis) {
+        var forming = exchange;
+        if (forming != null) {
+            forming.heard(genesis);
+        }
+    }
+
+    /**
+     * Go on from the genesis that the founders have formed, if this member is one of them and has it. Only while
+     * recovering
+     *
+     * @return whether it does
+     */
+    public boolean startFromFounding() {
+        var forming = exchange;
+        var genesis = forming == null ? null : forming.genesis().orElse(null);
+        if (genesis == null) {
+            return false;
+        }
+        switch (forming.onset()) {
+        case UNKNOWN -> {
+            return false;
+        }
+        case GENESIS -> {
+            blockProducer.publish(genesis.hash, genesis.certifiedBlock, false);
+            return startFrom(genesis);
+        }
+        case PAST -> transitionsBootstrap(genesis);
+        }
+        return true;
+    }
+
+    /**
+     * Go on from the genesis, and take the blocks after it as they come. Only while recovering. A member that has done so
+     * cannot join from a checkpoint any more
+     *
+     * @return whether it does
+     */
+    public boolean startFrom(HashedCertifiedBlock genesis) {
+        if (!committeeState.compareAndSetCommittee(null, new GenesisFormation(this, genesis, log))) {
+            return false;
+        }
+        log.info("Starting from genesis: {} on: {}", genesis.hash, params.member().getId());
+        transitionsRegenerate();
+        return true;
+    }
+
+    /** The founders have formed the genesis. Told again until this member has applied one */
+    private void founded() {
+        if (!controlState.isStarted()) {
+            return;
+        }
+        if (blockChainState.getHead().height() != null) {
+            exchange.stop();
+            return;
+        }
+        // A join under way goes on. If it comes to nothing, this member is back in recovery
+        transitions.fsm().synchonizeOnState(() -> {
+            if (controlState.isStarted() && transitions.fsm().getCurrentState() == Mercantile.RECOVERING) {
+                startFromFounding();
+            }
+        });
     }
 
     /** The committee that certifies the blocks of the view, for a node that is catching up */
     private Committee committeeOf(Reconfigure view) {
-        return new CommitteeSynchronizer(this, validatorsOf(view, params.context(), params.member().getId(), log), log);
+        return new CommitteeSynchronizer(this, validatorsOf(view, params.context(), params.member().getId(), log),
+                                         view.getJoinsCount(), log);
     }
 
     /**
-     * The committee of the view this node has restored. Until the next reconfiguration this node is no part of it, but
-     * the next committee may be chosen from all the members, and it cannot be formed without the keys of a quorum.
+     * The committee of the view this node has restored. Until the next reconfiguration this node is no part of it, and a
+     * client of it. The next committee may be chosen from all the members, and it cannot be formed without the keys of a
+     * quorum.
      */
     private Committee restoredCommitteeOf(Reconfigure view) {
         var validators = validatorsOf(view, params.context(), params.member().getId(), log);
-        return new CommitteeSynchronizer(this, validators, log, assemble -> new Client(this, validators,
-                                                                                       viewStateHolder.getNextViewId()).assemble(
-        assemble));
+        var seats = view.getJoinsCount();
+        // The id of the view is set once it is restored
+        return new CommitteeSynchronizer(this, validators, seats, log, Suppliers.memoize(
+        () -> new Client(this, validators, seats, viewStateHolder.getNextViewId())));
     }
 
     private void restoreFrom(HashedCertifiedBlock block, CheckpointState checkpoint) {
@@ -1377,6 +1550,9 @@ public class CHOAM implements ConsensusEngine {
                                           .setSignature(signed.toSig())
                                           .build(), keyPair);
         try {
+            // The block that names the key before this one has to last at least as long as this one. A member that comes
+            // back without the block, and with this key, would drop the key of its seat
+            store.sync();
             consensusRecords.add(next);
         } catch (RuntimeException e) {
             // Going on, it would offer a key it has used
@@ -1538,6 +1714,9 @@ public class CHOAM implements ConsensusEngine {
     }
 
     private void synchronize(SynchronizedState state) {
+        if (state.lastCheckpoint() == null && committeeState.getCommittee() instanceof GenesisFormation formation) {
+            formation.elected(state.genesis());
+        }
         recoveryCoordinator.applySyncState(state);
     }
 

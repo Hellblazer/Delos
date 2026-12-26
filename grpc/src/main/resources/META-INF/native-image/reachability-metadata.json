@@ -2227,28 +2227,28 @@
       "allPublicMethods": true
     },
     {
-      "type": "com.hellblazer.delos.thoth.proto.Intervals",
+      "type": "com.hellblazer.delos.thoth.proto.Holdings",
       "allDeclaredConstructors": true,
       "allPublicConstructors": true,
       "allDeclaredMethods": true,
       "allPublicMethods": true
     },
     {
-      "type": "com.hellblazer.delos.thoth.proto.Intervals$Builder",
+      "type": "com.hellblazer.delos.thoth.proto.Holdings$Builder",
       "allDeclaredConstructors": true,
       "allPublicConstructors": true,
       "allDeclaredMethods": true,
       "allPublicMethods": true
     },
     {
-      "type": "com.hellblazer.delos.thoth.proto.Interval",
+      "type": "com.hellblazer.delos.thoth.proto.Position",
       "allDeclaredConstructors": true,
       "allPublicConstructors": true,
       "allDeclaredMethods": true,
       "allPublicMethods": true
     },
     {
-      "type": "com.hellblazer.delos.thoth.proto.Interval$Builder",
+      "type": "com.hellblazer.delos.thoth.proto.Position$Builder",
       "allDeclaredConstructors": true,
       "allPublicConstructors": true,
       "allDeclaredMethods": true,

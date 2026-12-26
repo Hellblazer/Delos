@@ -32,6 +32,7 @@ import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.test.proto.ByteMessage;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
@@ -41,6 +42,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -265,7 +267,7 @@ public class SessionTest {
         assertEquals(1, accepted.size());
         session.setView(viewAt(101));
 
-        assertEquals(2, accepted.size());
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> accepted.size() == 2));
         var first = accepted.get(0);
         var second = accepted.get(1);
         assertEquals(first.transaction().getContent(), second.transaction().getContent());
@@ -301,6 +303,31 @@ public class SessionTest {
         assertNotEquals(accepted.get(0).hash(), accepted.get(1).hash());
     }
 
+    /** The member that a transaction is submitted to again may never answer, and the view has to change nevertheless */
+    @Test
+    @Timeout(60)
+    public void aViewChangeDoesNotWaitForARetry() throws Exception {
+        var answer = new CountDownLatch(1);
+        var retried = new CountDownLatch(1);
+        var submissions = new AtomicInteger();
+        var session = session(stx -> {
+            if (submissions.incrementAndGet() > 1) {
+                retried.countDown();
+                try {
+                    answer.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+        }, Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
+        session.submit(message("once"), 1, Duration.ofMinutes(1));
+
+        session.setView(viewAt(101)); // returns, though no one answers
+        retried.await();
+        answer.countDown();
+    }
+
     /**
      * With no retries one submission is one transaction. A failed result does not say that the transaction will not
      * commit: the committee has it, and the session has forgotten it.
@@ -313,7 +340,7 @@ public class SessionTest {
         var result = session.submit(message("once"), 0, Duration.ofMinutes(1));
         session.setView(viewAt(101));
 
-        assertTrue(result.isCancelled());
+        assertThrows(CancellationException.class, () -> result.get(60, TimeUnit.SECONDS));
         assertEquals(1, accepted.size());
         assertNull(session.complete(accepted.getFirst().hash()));
     }
@@ -324,6 +351,14 @@ public class SessionTest {
     }
 
     private Session acceptingSession(List<SubmittedTransaction> accepted, ScheduledExecutorService scheduler)
+    throws Exception {
+        return session(stx -> {
+            accepted.add(stx);
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+        }, scheduler);
+    }
+
+    private Session session(Function<SubmittedTransaction, SubmitResult> service, ScheduledExecutorService scheduler)
     throws Exception {
         var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, Collections.emptyList(), 2);
         var entropy = SecureRandom.getInstance("SHA1PRNG");
@@ -337,10 +372,6 @@ public class SessionTest {
                                                        .setProcessor(RuntimeParameters.NOOP_PROCESSOR)
                                                        .setRestorer(RuntimeParameters.NOOP_RESTORER)
                                                        .build());
-        Function<SubmittedTransaction, SubmitResult> service = stx -> {
-            accepted.add(stx);
-            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
-        };
         var session = new Session(params, service, scheduler);
         session.setView(viewAt(100));
         return session;

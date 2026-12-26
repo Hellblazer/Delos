@@ -133,25 +133,25 @@ public class CommitteeIdentityValidationTest {
 
     /**
      * With VERIFIER_VALIDATION=true, identityValidatorsOf excludes members missing
-     * from context. With 4 members and 1 excluded, 3 remaining is below BFT → throws.
+     * from context. Of 4 members with 2 excluded, the 2 remaining are below the quorum → throws.
      */
     @Test
-    public void testIdentityValidatorsOf_throwsWhenExclusionDropsBelowBft() {
+    public void testIdentityValidatorsOf_throwsWhenExclusionDropsBelowQuorum() {
         // Default is now true (secure)
         assertTrue(FeatureFlags.VERIFIER_VALIDATION.isEnabled());
 
-        // Create a member that is NOT in the context
-        var outsiderEntropy = new SecureRandom();
-        var outsider = createMemberNotInContext(outsiderEntropy);
-
-        // Build reconfigure that includes the outsider (not in context)
+        var outsider = createMemberNotInContext(new SecureRandom());
         var reconfigure = buildReconfigureWithMember(outsider);
+        var three = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1,
+                                              List.copyOf(members.subList(0, 3)), 3);
+        var two = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1,
+                                            List.copyOf(members.subList(0, 2)), 3);
 
-        // identityValidatorsOf excludes the outsider; 3 remaining is below BFT threshold
+        // One founder of four is away. The certifications of the others are a quorum
+        assertEquals(3, Committee.identityValidatorsOf(reconfigure, three, members.get(0).getId(), log).size());
         assertThrows(IllegalStateException.class,
-                     () -> Committee.identityValidatorsOf(reconfigure, context,
-                                                          members.get(0).getId(), log),
-                     "identityValidatorsOf must throw when exclusions drop below BFT threshold");
+                     () -> Committee.identityValidatorsOf(reconfigure, two, members.get(0).getId(), log),
+                     "identityValidatorsOf must throw when exclusions drop below the quorum");
     }
 
     /**
@@ -219,7 +219,7 @@ public class CommitteeIdentityValidationTest {
     /**
      * Integration test: BOTH NO_VERIFIER bypass paths in Committee are closed when flag is ON.
      * Path 1: validatorsOf - two missing consensus keys → excluded → below the quorum → throws
-     * Path 2: identityValidatorsOf - missing member → excluded → below BFT → throws
+     * Path 2: identityValidatorsOf - missing member → excluded
      */
     @Test
     public void testBothNoVerifierBypassPathsClosedWhenFlagEnabled() {
@@ -233,13 +233,14 @@ public class CommitteeIdentityValidationTest {
                                                   members.get(0).getId(), log),
                      "Path 1 (validatorsOf): must fail BFT check when excluding validator");
 
-        // Path 2: identityValidatorsOf excludes missing member, 3 remaining < BFT threshold
+        // Path 2: identityValidatorsOf excludes the missing member
         var outsider = createMemberNotInContext(new SecureRandom());
         var reconfigureWithOutsider = buildReconfigureWithMember(outsider);
-        assertThrows(IllegalStateException.class,
-                     () -> Committee.identityValidatorsOf(reconfigureWithOutsider, context,
-                                                          members.get(0).getId(), log),
-                     "Path 2 (identityValidatorsOf): must fail BFT check when excluding member");
+        assertTrue(Committee.identityValidatorsOf(reconfigureWithOutsider, context, members.get(0).getId(), log)
+                            .keySet()
+                            .stream()
+                            .noneMatch(m -> m.getId().equals(outsider.getId())),
+                   "Path 2 (identityValidatorsOf): must not verify for a member it does not know");
     }
 
     /** With the flag off, a member missing from the context gets NO_VERIFIER */

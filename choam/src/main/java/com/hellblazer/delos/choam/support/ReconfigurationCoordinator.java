@@ -152,6 +152,7 @@ public class ReconfigurationCoordinator {
         var committee = validators.containsKey(params.runtime().member()) ? callbacks.createAssociate(view, validators,
                                                                                                       (NextView) viewStateHolder.getNext())
                                                                           : callbacks.createClient(validators,
+                                                                                                   reconfigure.getJoinsCount(),
                                                                                                    view.hash);
         committeeState.setCommittee(committee);
         callbacks.entered(view.hash);
@@ -209,7 +210,7 @@ public class ReconfigurationCoordinator {
         callbackList.add(() -> {
             log.trace("Updating view state on: {}", params.runtime().member().getId());
             blockChainState.setView(h);
-            session.setView(h);
+            session.enter(h);
         });
 
         // Callback 3: Atomic committee transition (create new, swap, stop old)
@@ -237,7 +238,8 @@ public class ReconfigurationCoordinator {
                         return; // Keep old committee active
                     }
                 } else {
-                    newCommittee = callbacks.createClient(validators, viewStateHolder.getNextViewId());
+                    newCommittee = callbacks.createClient(validators, reconfigure.getJoinsCount(),
+                                                          viewStateHolder.getNextViewId());
                 }
             } catch (Throwable e) {
                 log.error("Failed to create new committee on: {}", params.runtime().member().getId(), e);
@@ -264,7 +266,11 @@ public class ReconfigurationCoordinator {
             this.callbacks.entered(hash);
         });
 
-        // Callback 4: Log completion
+        // Callback 4: Cancel the transactions of the view before. Their senders may submit them again, and that is to go to
+        // the new committee
+        callbackList.add(session::cancelEarlier);
+
+        // Callback 5: Log completion
         callbackList.add(() -> {
             if (controlState.endJoinWithCAS()) {
                 log.trace("Halting ongoing join on: {}", params.runtime().member().getId());

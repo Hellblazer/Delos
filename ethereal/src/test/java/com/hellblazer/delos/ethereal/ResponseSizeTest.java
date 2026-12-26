@@ -228,6 +228,41 @@ public class ResponseSizeTest {
         assertEquals(1.0 / 20_000, Adder.voteFpr(10_000));
     }
 
+    /** A member that is behind names other epochs than its partner, so a response can have the filters of more than two */
+    @Test
+    public void votesAndAFullUnitFitBesideTheFiltersOfAllTheEpochsOfAResponse() {
+        var room = new Room();
+        var have = SignedCommit.newBuilder().setUnknownFields(padding(3 * (Adder.VOTE_FILTER_BYTES + 64))).build();
+        var epochs = 0;
+        while (room.forHave(have)) {
+            epochs++;
+        }
+        assertEquals(3, epochs);
+        var filters = epochs * have.getSerializedSize();
+        var vote = SignedCommit.newBuilder().setUnknownFields(padding(1000)).build();
+        var votes = 0;
+        while (room.forVote(vote)) {
+            votes += vote.getSerializedSize();
+        }
+        assertTrue(votes > 60_000, "room for votes: " + votes);
+        assertTrue(room.forUnit(SignedCommit.newBuilder().setUnknownFields(padding(Room.UNIT)).build()));
+        assertTrue(filters + votes + Room.UNIT < GRPC_LIMIT, "too large: " + (filters + votes + Room.UNIT));
+    }
+
+    /** A word of a filter takes up to 10 bytes once it is full. Here all are empty, so their width is what counts */
+    @Test
+    public void whatAMemberSaysItHasIsBoundedWhateverTheSizeOfTheCommittee() throws Exception {
+        for (short nProc : new short[] { 4, 301, 1000 }) {
+            var config = Config.newBuilder().setnProc(nProc).setPid((short) 0).setEpochLength(33)
+                               .setSigner(members.get(0)).build();
+            var have = TestMembers.have(config, 0);
+            for (var filter : List.of(have.getHaveUnits(), have.getHavePreVotes(), have.getHaveCommits())) {
+                var size = 10 * (filter.getM() / 64);
+                assertTrue(size > 0 && size <= Adder.VOTE_FILTER_BYTES + 64, nProc + " members: " + size);
+            }
+        }
+    }
+
     /** The filters naming the votes a member has can be larger than the votes there would be room for */
     @Test
     public void whatIsAskedOfThePartnerTakesRoomToo() {

@@ -286,7 +286,7 @@ public class Mutator {
     }
 
     public Value convert(Object x) {
-        return ValueToObjectConverter.objectToValue(h2Session.get(), x, Value.UNKNOWN);
+        return ValueToObjectConverter.objectToValue(h2Session.get(), LocalTimes.toLocal(x), Value.UNKNOWN);
     }
 
     /**

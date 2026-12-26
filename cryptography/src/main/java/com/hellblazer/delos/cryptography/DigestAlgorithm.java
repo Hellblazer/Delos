@@ -192,7 +192,7 @@ public enum DigestAlgorithm {
         @Override
         public byte[] hashOf(byte[] bytes, int len) {
             final int dl = digestLength();
-            Blake3Digest digester = new Blake3Digest(dl * 8);
+            Blake3Digest digester = new Blake3Digest(dl);
             digester.update(bytes, 0, len);
             var digest = new byte[dl];
             digester.doFinal(digest, 0);
@@ -202,7 +202,7 @@ public enum DigestAlgorithm {
         @Override
         public byte[] hashOf(InputStream is) {
             final int dl = digestLength();
-            Blake3Digest digester = new Blake3Digest(dl * 8);
+            Blake3Digest digester = new Blake3Digest(dl);
             byte[] buf = new byte[dl];
             try {
                 for (int read = is.read(buf); read >= 0; read = is.read(buf)) {
@@ -315,7 +315,7 @@ public enum DigestAlgorithm {
 
         @Override
         public int digestLength() {
-            return 32;
+            return 64;
         }
 
     };

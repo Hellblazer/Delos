@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -398,7 +399,7 @@ public class GorgoneionTimeoutRecoveryTest {
     void testCascadingTimeoutsDoNotDeadlock() throws Exception {
         try (var ctx = setupMultiMemberContext(7, entropy)) {
             var params = testParameters(fixedClock).setKerl(ctx.getKerl())
-                                                   .setRegistrationTimeout(Duration.ofMillis(150))
+                                                   .setRegistrationTimeout(Duration.ofSeconds(2))
                                                    .build();
 
             try (var cluster = createGorgoneionCluster(ctx, params)) {
@@ -406,7 +407,28 @@ public class GorgoneionTimeoutRecoveryTest {
                 var numClients = 5;
                 var executorService = Executors.newFixedThreadPool(numClients);
                 var clientFutures = new ArrayList<CompletableFuture<SignedNonce>>();
-                var successCount = new AtomicInteger(0);
+
+                // A nonce needs the endorsement of a majority of the members that the client's identifier selects. So a
+                // client cannot be served if too many of them are stopped: there is one of those, and it is the last.
+                // Made here, as the identifiers would depend on the order of the threads
+                var stopped = Set.of(ctx.getMember(1), ctx.getMember(3));
+                var clients = new ArrayList<ControlledIdentifierMember>();
+                ControlledIdentifierMember unserved = null;
+                for (int i = 0; i < 1000 && (clients.size() < numClients - 1 || unserved == null); i++) {
+                    var client = new ControlledIdentifierMember(clientStereotomy.newIdentifier());
+                    var endorsers = ctx.getContext()
+                                       .bftSubset(digestOf(client.getIdentifier().getIdentifier().toIdent(),
+                                                           params.digestAlgorithm()));
+                    var running = endorsers.stream().filter(m -> !stopped.contains(m)).count();
+                    if (running < ctx.getContext().majority()) {
+                        unserved = client;
+                    } else if (clients.size() < numClients - 1) {
+                        clients.add(client);
+                    }
+                }
+                assertNotNull(unserved, "setup: no client selects both stopped members");
+                assertEquals(numClients - 1, clients.size(), "setup: too few clients that can be served");
+                clients.add(unserved);
 
                 // Inject delays on some nodes
                 var delay1 = injectResponseDelay(cluster, 1, Duration.ofMillis(200));
@@ -418,7 +440,7 @@ public class GorgoneionTimeoutRecoveryTest {
                         final var clientIndex = i;
                         var future = CompletableFuture.supplyAsync(() -> {
                             try {
-                                var client = new ControlledIdentifierMember(clientStereotomy.newIdentifier());
+                                var client = clients.get(clientIndex);
                                 var clientRouter = new LocalServer(cluster.getPrefix(), client).router(
                                 ServerConnectionCache.newBuilder().setTarget(2));
                                 AdmissionsService admissions = mock(AdmissionsService.class);
@@ -433,11 +455,7 @@ public class GorgoneionTimeoutRecoveryTest {
 
                                 try {
                                     var admin = clientCommunications.connect(ctx.getMember(0));
-                                    var nonce = admin.apply(client.kerl(), Duration.ofSeconds(5));
-                                    if (nonce != null) {
-                                        successCount.incrementAndGet();
-                                    }
-                                    return nonce;
+                                    return admin.apply(client.kerl(), Duration.ofSeconds(5));
                                 } finally {
                                     clientRouter.close(Duration.ofSeconds(0));
                                 }
@@ -457,12 +475,10 @@ public class GorgoneionTimeoutRecoveryTest {
                     assertDoesNotThrow(() -> allRequests.get(10, TimeUnit.SECONDS),
                                        "All requests should complete without deadlock");
 
-                    // Verify all requests eventually succeeded
-                    assertTrue(successCount.get() >= numClients - 1,
-                               "Most requests should succeed despite cascading timeouts");
-
-                    log.info("Test passed: Cascading timeouts handled without deadlock ({}/{} succeeded)",
-                             successCount.get(), numClients);
+                    for (int i = 0; i < numClients - 1; i++) {
+                        assertNotNull(clientFutures.get(i).get(), "Client: " + i + " has a majority of its endorsers");
+                    }
+                    assertNull(clientFutures.getLast().get(), "Two of this client's three endorsers are stopped");
 
                 } finally {
                     delay1.restore();

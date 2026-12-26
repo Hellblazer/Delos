@@ -117,7 +117,9 @@ public class ViewShrinkTest {
         after.add(views.get(rings));
         assertTrue(Utils.waitForCondition(30_000, () -> after.stream().allMatch(v -> holds(v, rings))),
                    "views did not agree: " + sizes());
-        assertEquals(1, after.stream().map(View::getCurrentViewId).distinct().count(), "views differ");
+        // A member announces the view after it has changed its members
+        assertTrue(Utils.waitForCondition(30_000, () -> after.stream().map(View::getCurrentViewId).distinct().count() == 1),
+                   "views differ");
     }
 
     private boolean holds(View view, int count) {

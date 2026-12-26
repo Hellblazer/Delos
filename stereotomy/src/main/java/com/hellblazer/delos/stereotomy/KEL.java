@@ -58,20 +58,28 @@ public interface KEL {
      * Answer the combined KeyState and Attachment for this state
      *
      * @param coordinates
-     * @return the KeyStateWithAttachments for these coordinates
+     * @return the KeyStateWithAttachments for these coordinates, or null if there is no such state
      */
     default KeyStateWithAttachments getKeyStateWithAttachments(EventCoordinates coordinates) {
-        return new KeyStateWithAttachments(getKeyState(coordinates), getAttachment(coordinates));
+        var state = getKeyState(coordinates);
+        if (state == null) {
+            return null;
+        }
+        var attachments = getAttachment(coordinates);
+        return new KeyStateWithAttachments(state, attachments == null ? Attachment.EMPTY : attachments);
     }
 
     /**
      * Answer the Verifier using key state at the supplied key coordinates
      *
-     * @return
+     * @return the Verifier, or null if there is no such key
      */
     default Verifier.DefaultVerifier getVerifier(KeyCoordinates coordinates) {
-        return new Verifier.DefaultVerifier(
-        getKeyState(coordinates.getEstablishmentEvent()).getKeys().get(coordinates.getKeyIndex()));
+        var state = getKeyState(coordinates.getEstablishmentEvent());
+        if (state == null || coordinates.getKeyIndex() < 0 || coordinates.getKeyIndex() >= state.getKeys().size()) {
+            return null;
+        }
+        return new Verifier.DefaultVerifier(state.getKeys().get(coordinates.getKeyIndex()));
     }
 
     interface AppendKEL extends KEL {

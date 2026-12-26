@@ -16,11 +16,13 @@ import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.processing.KerlValidator;
+import com.hellblazer.delos.thoth.exception.DhtException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 
 /**
  * Stereotomy key event validation, certificate validator and verifiers
@@ -49,7 +51,7 @@ public class Ani {
             @Override
             public boolean validate(EstablishmentEvent event) {
                 log.trace("Validate event: {} on: {}", event.getCoordinates(), member);
-                var result = Ani.this.validateKerl(event, timeout);
+                var result = answered(() -> Ani.this.validateKerl(event, timeout));
                 log.info("Validate event: {}: {} on: {}", event, result, member);
                 return result;
             }
@@ -57,15 +59,17 @@ public class Ani {
             @Override
             public boolean validate(Identifier identifier) {
                 log.trace("Validating identifier: {} on: {}", identifier, member);
-                var ks = kerl.getKeyState(identifier);
-                var ke = ks == null ? null : kerl.getKeyEvent(ks.getLastEstablishmentEvent());
-                if (ke == null) {
-                    log.info("Validating identifier: {}: not found on: {}", identifier, member);
-                    return false;
-                }
-                var result = Ani.this.validateKerl(ke, timeout);
-                log.info("Validating identifier: {}:{} on: {}", identifier, result, member);
-                return result;
+                return answered(() -> {
+                    var ks = kerl.getKeyState(identifier);
+                    var ke = ks == null ? null : kerl.getKeyEvent(ks.getLastEstablishmentEvent());
+                    if (ke == null) {
+                        log.info("Validating identifier: {}: not found on: {}", identifier, member);
+                        return false;
+                    }
+                    var result = Ani.this.validateKerl(ke, timeout);
+                    log.info("Validating identifier: {}:{} on: {}", identifier, result, member);
+                    return result;
+                });
             }
         };
     }
@@ -83,6 +87,16 @@ public class Ani {
                 return Optional.of(new KerlVerifier<>(identifier, kerl));
             }
         };
+    }
+
+    /** What cannot be read is not validated */
+    private boolean answered(BooleanSupplier validation) {
+        try {
+            return validation.getAsBoolean();
+        } catch (DhtException e) {
+            log.warn("Cannot validate on: {}", member, e);
+            return false;
+        }
     }
 
     private boolean kerlValidate(Duration timeout, KeyStateWithAttachments ksa, KeyEvent event) {
