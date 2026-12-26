@@ -839,8 +839,17 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                         tally, futureSailor, digest,
                                                                    isTimedOut, destination, operation),
                      () -> failedMajority(result, maxCount(gathered), operation), operationsFrequency);
-        return awaitQuorumRead(result, gathered, startNanos, "getKeyState", operation,
-                               "Get key state by identifier failed");
+        try {
+            return awaitQuorumRead(result, gathered, startNanos, "getKeyState", operation,
+                                   "Get key state by identifier failed");
+        } catch (DhtQuorumException e) {
+            // With a bias below 3 one faulty replica and one that lags are a majority
+            if (gathered.size() < quorum() || context.getBias() < 3) {
+                throw e;
+            }
+            // enough have answered, but not the same
+            return readLogs(identifier, digest, timedOut).orElseThrow(() -> e).toKeyState_();
+        }
     }
 
     @Override
@@ -1099,6 +1108,49 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             log.error("Error completing on: {}", member.getId(), e);
             throw new DhtResourceException("Completion operation failed", e);
         }
+    }
+
+    /**
+     * Ask the replicas for the log of an identifier, until their answers tell the current state
+     *
+     * @return the current state, or empty if the answers did not tell it in time
+     */
+    private Optional<KeyState> readLogs(Ident identifier, Digest digest, Instant deadline) {
+        var id = Identifier.from(identifier);
+        var operation = "readLogs(%s)".formatted(id);
+        var logs = new KeyLogs(id, quorum(), context.toleranceLevel(), digestAlgorithm());
+        var result = new CompletableFuture<Optional<KeyState>>();
+        var iter = new SliceIterator<>(context.getId().toString(), member, context.bftSubset(digest), dhtComms,
+                                       scheduler);
+        iter.iterate(link -> link.getKERL(identifier), (answer, tally, destination, respondingMember) -> {
+            if (answer.isEmpty()) {
+                logFailure(operation, digest, tally, destination);
+            } else if (!validationPipeline.verifyResponseSignature(answer.get(), respondingMember, destination)) {
+                byzantineProvider.recordSignatureFailure(respondingMember.getId(),
+                                                         "Response signature verification failed");
+            } else {
+                var current = logs.add(answer.get());
+                if (current.isPresent()) {
+                    result.complete(current);
+                    return false;
+                }
+            }
+            return Instant.now().isBefore(deadline);
+        }, () -> result.complete(Optional.empty()), operationsFrequency);
+        try {
+            return result.get(Math.max(1, Duration.between(Instant.now(), deadline).toMillis()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DhtResourceException("%s interrupted".formatted(operation), e);
+        } catch (ExecutionException e) {
+            throw new DhtResourceException("%s failed".formatted(operation), e.getCause());
+        } catch (TimeoutException e) {
+            return Optional.empty();
+        }
+    }
+
+    private int quorum() {
+        return context.size() == 1 ? 1 : context.majority();
     }
 
     /**

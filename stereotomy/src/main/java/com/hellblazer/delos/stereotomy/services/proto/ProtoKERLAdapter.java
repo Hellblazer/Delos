@@ -117,7 +117,11 @@ public class ProtoKERLAdapter implements ProtoKERLService {
     @Override
     public KERL_ getKERL(Ident identifier) {
         List<EventWithAttachments> kerl = this.kerl.kerl(Identifier.from(identifier));
-        return kerl == null ? KERL_.getDefaultInstance() : kerl(kerl);
+        if (kerl == null) {
+            // the log of an unknown identifier is empty, not null
+            throw new IllegalStateException("Cannot read the log of: " + Identifier.from(identifier));
+        }
+        return kerl(kerl);
     }
 
     @Override
