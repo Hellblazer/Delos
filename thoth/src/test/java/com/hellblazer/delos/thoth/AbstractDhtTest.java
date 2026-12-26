@@ -131,7 +131,7 @@ public class AbstractDhtTest {
     }
 
     protected int getBias() {
-        return 2;
+        return 3;
     }
 
     protected int getCardinality() {

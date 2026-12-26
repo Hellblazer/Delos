@@ -43,6 +43,11 @@ public class DelegationSealDhtTest extends AbstractDhtTest {
 
     private List<KERL.AppendKERL> logs;
 
+    @Override
+    protected int getBias() {
+        return 2;
+    }
+
     private static SecureRandom entropy(int seed) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { (byte) seed });
