@@ -269,6 +269,15 @@ public interface Context<T extends Member> {
      */
     int memberCount();
 
+    /**
+     * Answer how many of the members in the {@link #bftSubset} of a digest have to say the same. That is the majority of
+     * the rings, or all members if there are fewer than that. Members that are offline count as members, so a quorum does
+     * not get smaller as members are lost.
+     */
+    default int quorum() {
+        return Math.max(1, Math.min(majority(), size()));
+    }
+
     T predecessor(int ring, Digest location);
 
     /**

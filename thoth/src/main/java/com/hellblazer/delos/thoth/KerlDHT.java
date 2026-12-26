@@ -278,7 +278,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         } catch (ExecutionException e) {
             if (e.getCause() instanceof CompletionException ce) {
                 log.info("error appending event: {} on: {}", ce.getMessage(), member.getId());
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "append(AttachmentEvent)");
             }
@@ -343,7 +343,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error appending KERL: {} on: {}", ce.getMessage(), member.getId());
                 dhtMetrics.incrementQuorumFailure("appendKERL");
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "append(KERL_)");
             }
@@ -418,7 +418,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error appending Key Event: {} on: {}", ce.getMessage(), member.getId());
                 dhtMetrics.incrementQuorumFailure("appendEvent");
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "append(KeyEvent_)");
             }
@@ -513,7 +513,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         } catch (ExecutionException e) {
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error appending attachments: {} on: {}", ce.getMessage(), member.getId());
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "appendAttachments");
             }
@@ -564,7 +564,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error appending validations: {} on: {}", ce.getMessage(), member.getId());
                 dhtMetrics.incrementQuorumFailure("appendValidations");
-                var majority = context.size() == 1 ? 1 : context.majority();
+                var majority = context.quorum();
                 var achieved = gathered.maxCount();
                 throw new DhtQuorumException(majority, achieved, "appendValidations");
             }
@@ -637,7 +637,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             dhtMetrics.incrementQuorumFailure("getAttachment");
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error {} : {} on: {}", operation, ce.getMessage(), member.getId());
-                throw new DhtQuorumException(context.size() == 1 ? 1 : context.majority(), gathered.maxCount(), operation);
+                throw new DhtQuorumException(context.quorum(), gathered.maxCount(), operation);
             }
             throw new DhtResourceException("Get attachment failed", e.getCause());
         }
@@ -684,7 +684,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             dhtMetrics.incrementQuorumFailure("getKerl");
             if (e.getCause() instanceof CompletionException ce) {
                 log.warn("error {} : {} on: {}", operation, ce.getMessage(), member.getId());
-                throw new DhtQuorumException(context.size() == 1 ? 1 : context.majority(), gathered.maxCount(), operation);
+                throw new DhtQuorumException(context.quorum(), gathered.maxCount(), operation);
             }
             throw new DhtResourceException("Get KERL failed", e.getCause());
         }
@@ -715,7 +715,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var slice = context.bftSubset(digest);
         var iter = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         result = iter.voteAsync(link -> link.getKeyEvent(coordinates), event -> nameOf(event, digestAlgorithm()),
-                                context.size() == 1 ? 1 : context.majority(), operationsFrequency, operationTimeout);
+                                context.quorum(), operationsFrequency, operationTimeout);
         return awaitQuorumRead(result, gathered, startNanos, "getKeyEvent", operation,
                                "Get key event failed");
     }
@@ -857,7 +857,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                    "Get key state by identifier failed");
         } catch (DhtQuorumException e) {
             // With a bias below 3 one faulty replica and one that lags are a majority
-            if (gathered.size() < quorum() || context.getBias() < 3) {
+            if (gathered.size() < context.quorum() || context.getBias() < 3) {
                 throw e;
             }
             // enough have answered, but not the same
@@ -1129,8 +1129,10 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
      * @return the current state, or empty if the answers did not tell it in time
      */
     private Optional<KeyState> readLogs(Ident identifier, Digest digest, Instant deadline) {
-        var logs = new KeyLogs(Identifier.from(identifier), quorum(), context.toleranceLevel(), digestAlgorithm());
-        return askForLogs(identifier, digest, context.bftSubset(digest), deadline, logs::add);
+        var replicas = context.bftSubset(digest);
+        var logs = new KeyLogs(Identifier.from(identifier), context.quorum(), tolerance(replicas.size()),
+                               digestAlgorithm());
+        return askForLogs(identifier, digest, replicas, deadline, logs::add);
     }
 
     /**
@@ -1152,7 +1154,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             if (!started.get() || replicas.isEmpty()) {
                 return FirstSight.Verdict.RETRY;
             }
-            var comparison = new LogComparison(identifier, log, replicas.size(), context.toleranceLevel(),
+            var comparison = new LogComparison(identifier, log, replicas.size(), tolerance(replicas.size()),
                                                digestAlgorithm());
             if (comparison.verdict() == FirstSight.Verdict.REFUSE) {
                 return FirstSight.Verdict.REFUSE; // not valid
@@ -1207,8 +1209,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
     }
 
-    private int quorum() {
-        return context.size() == 1 ? 1 : context.majority();
+    /** How many of the replicas can be faulty. A group with fewer members than rings has fewer replicas */
+    private int tolerance(int replicas) {
+        return Math.max(0, replicas - 1) / context.getBias();
     }
 
     /**
@@ -1232,7 +1235,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
 
     private <T> T timeUp(CompletableFuture<T> result, QuorumResponseTracker<T> gathered, String operation) {
         var max = gathered.maxEntry();
-        if (max != null && max.getCount() >= (context.size() == 1 ? 1 : context.majority())) {
+        if (max != null && max.getCount() >= context.quorum()) {
             result.complete(max.getElement());
             return max.getElement();
         }
@@ -1281,7 +1284,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                 if (e.getStatus().getCode() != REFUSED.getCode()) {
                     throw e;
                 }
-                if (refusals.incrementAndGet() >= (context.size() == 1 ? 1 : context.majority())) {
+                if (refusals.incrementAndGet() >= context.quorum()) {
                     result.completeExceptionally(new InvalidKeyEventException(
                     "Refused by a majority: %s".formatted(e.getStatus().getDescription())));
                 }
@@ -1295,7 +1298,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             return;
         }
         var max = gathered.maxEntry();
-        var majority = context.size() == 1 ? 1 : context.majority();
+        var majority = context.quorum();
         if (max != null) {
             if (max.getCount() >= majority) {
                 var element = max.getElement();
@@ -1329,7 +1332,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     }
 
     private boolean failedMajority(CompletableFuture<?> result, int maxAgree, String operation) {
-        var majority = context.size() == 1 ? 1 : context.majority();
+        var majority = context.quorum();
         log.debug("Unable to achieve majority read: {}, max agree: {} required: {} on: {}", operation, maxAgree,
                   majority, member.getId());
         return result.completeExceptionally(new DhtQuorumException(
@@ -1369,7 +1372,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
 
         gathered.add(content, respondingMember, byzantineProvider);
-        var majority = context.size() == 1 ? 1 : context.majority();
+        var majority = context.quorum();
         var agreed = gathered.maxCount();
         if (tally.getAndSet(agreed) < majority && agreed >= majority) {
             // The write holds. The others usually answer right away, and have the write before the next one if they are
@@ -1425,7 +1428,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var max = gathered.maxEntry();
         if (max != null) {
             tally.set(max.getCount());
-            var ctxMajority = context.size() == 1 ? 1 : context.majority();
+            var ctxMajority = context.quorum();
             final var majority = tally.get() >= ctxMajority;
             if (majority) {
                 var element = max.getElement();

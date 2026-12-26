@@ -612,7 +612,7 @@ public class Gorgoneion implements Closeable {
 
         var successors = context.size() == 1 ? Collections.singletonList(member)
                                              : context.bftSubset(digestOf(ident, parameters.digestAlgorithm()));
-        final var majority = context.size() == 1 ? 1 : context.majority();
+        final var majority = context.quorum();
         final var redirecting = new SliceIterator<>("Nonce Endorsement", member, successors, endorsementComm,
                                                     scheduler);
 
@@ -676,7 +676,7 @@ public class Gorgoneion implements Closeable {
                                        .build();
 
         var successors = context.bftSubset(digestOf(identifier.toIdent(), parameters.digestAlgorithm()));
-        final var majority = context.size() == 1 ? 1 : context.majority();
+        final var majority = context.quorum();
         SliceIterator<Endorsement> redirecting = new SliceIterator<>("Enrollment", member, successors, endorsementComm,
                                                                      scheduler);
 
@@ -739,7 +739,7 @@ public class Gorgoneion implements Closeable {
                                              .build();
             return CompletableFuture.completedFuture(establishment);
         }
-        final var majority = context.size() == 1 ? 1 : context.majority();
+        final var majority = context.quorum();
         final var redirecting = new SliceIterator<>("Credential verification", member, successors, endorsementComm,
                                                     scheduler);
 

@@ -251,13 +251,12 @@ public class CredentialValidator {
     /**
      * Gets the required majority for BFT consensus.
      * <p>
-     * For single-member contexts, returns 1.
-     * For multi-member contexts, returns {@code context.majority()}.
+     * This is {@link Context#quorum()}: the majority of the rings, or all members if there are fewer.
      *
      * @return the required number of signatures for majority
      */
     public int getRequiredMajority() {
-        return context.size() == 1 ? 1 : context.majority();
+        return context.quorum();
     }
 
     /**
