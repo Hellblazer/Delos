@@ -7,14 +7,17 @@
  */
 package com.hellblazer.delos.witness;
 
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.bls.BLSSignature;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.witness.aggregation.SignatureFormat;
 import com.hellblazer.delos.witness.migration.MigrationPhase;
 import com.hellblazer.delos.witness.validation.graceful.DegradedThresholdCalculator;
 import com.hellblazer.delos.witness.validation.graceful.GracefulDegradationConfig;
 import com.hellblazer.delos.witness.validation.graceful.SignatureBuffer;
+import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -219,9 +222,8 @@ class WitnessReceiptManagerBufferIntegrationTest {
     // Helper methods
 
     private EventCoordinates mockEvent() {
-        var event = mock(EventCoordinates.class);
-        when(event.toString()).thenReturn("event-1");
-        return event;
+        var digest = DigestAlgorithm.DEFAULT.digest("event-1");
+        return new EventCoordinates(new SelfAddressingIdentifier(digest), ULong.valueOf(1), digest, "icp");
     }
 
     private Identifier mockMember(String name) {
