@@ -104,6 +104,8 @@ public class KerlSpace {
     static final int MAX_TRIES        = 8;
     /** How much is done for more rotations than that, for each event of the identifier that has come */
     static final int MAX_WORK         = 8;
+    /** The identifiers that it is known of where the next update begins, those that came last */
+    static final int MAX_UNFINISHED   = 1024;
     /** What the event of a position is, at most: the base64 of a digest of any algorithm */
     static final int MAX_EVENT_TEXT   = 128;
 
@@ -116,8 +118,13 @@ public class KerlSpace {
     private final        Appending          appending;
     // one batch at a time: batches often have the same identifiers
     private final        ReentrantLock      updating = new ReentrantLock();
-    // how often rotations were left untried, see recover
-    private              int                unfinished; // guarded by updating
+    // how often in a row rotations of a delegate were left untried, see recover. Guarded by updating
+    private final        Map<Identifier, Integer> unfinished = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Identifier, Integer> eldest) {
+            return size() > MAX_UNFINISHED;
+        }
+    };
 
     public KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm) {
         this(connectionPool, member, algorithm, Appending.AT_ONCE);
@@ -389,7 +396,7 @@ public class KerlSpace {
      * them: the other member may have kept one that another has replaced. Anyone can send rotations of a delegate, so those
      * without a seal are left out first, and with them all that goes on from them. A delegator can seal any number of
      * rotations that do not count, so there is a limit to the work. What is left then comes again, and as the same ones come
-     * before it each time, the next update begins with a later one
+     * before it each time, the next update of the identifier begins with a later one
      *
      * @param arrivals what has come of one identifier, in order
      */
@@ -406,8 +413,12 @@ public class KerlSpace {
                                 .map(Arrival::event)
                                 .filter(RotationEvent.class::isInstance)
                                 .collect(Collectors.toCollection(ArrayList::new));
-        if (!rotations.isEmpty() && rotations.getFirst() instanceof DelegatedRotationEvent) {
-            Collections.rotate(rotations, -(unfinished % rotations.size()));
+        if (rotations.isEmpty()) {
+            return;
+        }
+        var identifier = rotations.getFirst().getIdentifier();
+        if (rotations.getFirst() instanceof DelegatedRotationEvent) {
+            Collections.rotate(rotations, -(unfinished.getOrDefault(identifier, 0) % rotations.size()));
         }
         for (var rotation : rotations) {
             if (holds(rotation, kerl)) {
@@ -418,8 +429,8 @@ public class KerlSpace {
                 continue; // the log is the same as when it was refused
             }
             if (tries++ >= MAX_TRIES && left < 0) {
-                log.info("Too many rotations of: {} on: {}", rotation.getIdentifier(), member);
-                unfinished = (unfinished + 1) & Integer.MAX_VALUE;
+                log.info("Too many rotations of: {} on: {}", identifier, member);
+                unfinished.merge(identifier, 1, (count, one) -> (count + one) & Integer.MAX_VALUE);
                 return;
             }
             try {
@@ -443,6 +454,7 @@ public class KerlSpace {
             left -= arrivals.size();
             arrivals.forEach(a -> take(a, kerl));
         }
+        unfinished.remove(identifier); // all were tried
     }
 
     /**

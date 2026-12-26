@@ -440,12 +440,49 @@ public class DelegationForkTest {
     public void theRotationAfterManyAbandonedOnesIsTaken(int abandoned, int updates) throws Exception {
         var keys = new MemKeyStore();
         var log = new MemKERL(ALGORITHM);
+        var node = node();
+        var batch = new ArrayList<KeyEventWithAttachmentAndValidations_>();
+        var own = afterAbandoned(abandoned, new StereotomyImpl(keys, log, entropy(1)).newIdentifier(), keys, log, node,
+                                 batch);
+
+        for (int i = 0; i < updates; i++) {
+            node.space().update(batch, node.kerl());
+        }
+        assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(own.getIdentifier()).getDigest());
+    }
+
+    /** The limit is reached for ten others too, each time. With one count for all, the first would begin at 11, 22, 33 */
+    @Test
+    public void whatIsLeftOfOthersDoesNotKeepARotationOut() throws Exception {
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
         var delegator = new StereotomyImpl(keys, log, entropy(1)).newIdentifier();
+        var node = node();
+        var batch = new ArrayList<KeyEventWithAttachmentAndValidations_>();
+        var own = afterAbandoned(10, delegator, keys, log, node, batch);
+        for (int i = 0; i < 10; i++) {
+            afterAbandoned(9, delegator, keys, log, node, batch);
+        }
+
+        for (int i = 0; i < 11; i++) {
+            node.space().update(batch, node.kerl());
+        }
+        assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(own.getIdentifier()).getDigest());
+    }
+
+    /**
+     * A new delegate that had so many rotations sealed and went on without them. The node has a false interaction of it
+     *
+     * @param batch to which the rotations are added
+     * @return the rotation that counts
+     */
+    private static KeyEvent afterAbandoned(int abandoned, ControlledIdentifier<SelfAddressingIdentifier> delegator,
+                                           MemKeyStore keys, MemKERL log, Node node,
+                                           List<KeyEventWithAttachmentAndValidations_> batch) throws Exception {
         var owner = delegator.newIdentifier(IdentifierSpecification.newBuilder());
         for (int i = 0; i < 100; i++) {
             owner.seal(InteractionSpecification.newBuilder());
         }
-        var node = node();
         copy(log, node.kerl(), delegator.getIdentifier());
         copy(log, node.kerl(), owner.getIdentifier());
         var thiefLog = new MemKERL(ALGORITHM);
@@ -456,7 +493,6 @@ public class DelegationForkTest {
         owner.getIdentifier()).seal(seals(log.getKeyEvent(owner.getCoordinates()))));
         node.kerl().append(falsehood);
 
-        var batch = new ArrayList<KeyEventWithAttachmentAndValidations_>();
         for (int i = 0; i < abandoned; i++) {
             var rotation = owner.delegateRotate(RotationSpecification.newBuilder());
             delegator.seal(seals(rotation));
@@ -467,11 +503,7 @@ public class DelegationForkTest {
         delegator.seal(seals(own));
         batch.add(item(own));
         copy(log, node.kerl(), delegator.getIdentifier());
-
-        for (int i = 0; i < updates; i++) {
-            node.space().update(batch, node.kerl());
-        }
-        assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(owner.getIdentifier()).getDigest());
+        return own;
     }
 
     private enum NotTaken {
