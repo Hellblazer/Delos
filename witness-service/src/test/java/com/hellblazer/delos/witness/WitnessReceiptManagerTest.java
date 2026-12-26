@@ -22,6 +22,9 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.witness.aggregation.SignatureFormat;
 import com.hellblazer.delos.witness.migration.MigrationPhase;
+import com.hellblazer.delos.witness.validation.ByzantineWitnessDetector;
+import com.hellblazer.delos.witness.validation.RuntimeByzantineValidator;
+import com.hellblazer.delos.witness.validation.ValidationStatus;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -31,11 +34,15 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * TDD tests for WitnessReceiptManager - M-of-N threshold receipt collection.
@@ -880,6 +887,37 @@ class WitnessReceiptManagerTest {
 
         // Cleanup for next test
         manager.completeBLSCollection(event);
+    }
+
+    @Test
+    @DisplayName("The validator keeps nothing of an event whose signatures are gone")
+    void theValidatorForgetsWithTheSignatures() {
+        var manager = new WitnessReceiptManager(WitnessParameters.newBuilder()
+                                                                 .k(5)
+                                                                 .threshold(4)
+                                                                 .epoch(0)
+                                                                 .drainPeriod(Duration.ofMillis(500))
+                                                                 .signatureFormat(SignatureFormat.BLS_12_381)
+                                                                 .migrationPhase(MigrationPhase.DUAL)
+                                                                 .build());
+        var context = mock(WitnessContext.class);
+        when(context.isCommitteeMember(any(), any())).thenReturn(true);
+        var validator = new RuntimeByzantineValidator(context, mock(ByzantineWitnessDetector.class));
+        manager.setByzantineValidator(validator);
+
+        List<Consumer<EventCoordinates>> ends = List.of(manager::completeCollection, manager::completeBLSCollection,
+                                                        manager::dropCollection,
+                                                        event -> manager.dropUnfinished(Duration.ZERO));
+        for (int i = 0; i < ends.size(); i++) {
+            var event = createEventCoordinates("forgotten", 200L + i);
+            var status = manager.validateAndAddBLSSignature(event, createTestMember(0), 0,
+                                                            createBLSKeyPair(1).sign(createEventMessage(event)));
+            assertThat(status).isEqualTo(ValidationStatus.ACCEPTED);
+            assertThat(validator.getStats().activeEvents()).isEqualTo(1);
+
+            ends.get(i).accept(event);
+            assertThat(validator.getStats().activeEvents()).as("way %s", i).isZero();
+        }
     }
 
     // Helper methods

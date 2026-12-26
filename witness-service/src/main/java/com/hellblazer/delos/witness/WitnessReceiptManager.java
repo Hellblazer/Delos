@@ -799,6 +799,7 @@ public class WitnessReceiptManager {
                 collections.remove(key);
                 if (key.format() == SignatureFormat.BLS_12_381 && blsAggregator != null) {
                     blsAggregator.removeAccumulation(key.event());
+                    forgetValidation(key.event());
                 }
             }
             return unfinished.size();
@@ -1049,6 +1050,15 @@ public class WitnessReceiptManager {
     private void removeCollections(EventCoordinates event) {
         for (var format : SignatureFormat.values()) {
             collections.remove(new CollectionKey(event, format));
+        }
+        forgetValidation(event);
+    }
+
+    /** What the validator knows of the signers of an event is of no use without the signatures */
+    private void forgetValidation(EventCoordinates event) {
+        var validator = byzantineValidator;
+        if (validator != null) {
+            validator.clearEventState(event);
         }
     }
 
