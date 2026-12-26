@@ -1362,7 +1362,8 @@ public class CHOAM implements ConsensusEngine {
 
     /**
      * Ask the other members for the chain of the group, as a member that hears no block does: a quiet group makes few. This
-     * completes once all have been asked. Those that do not answer are not counted, see {@link ChainReports#answered()}.
+     * completes once all have been asked, or enough to know that the group is past its first checkpoint. Those that do not
+     * answer are not counted, see {@link ChainReports#answered()}.
      */
     public CompletableFuture<ChainReports> askForChain() {
         var others = params.context()
@@ -1376,9 +1377,15 @@ public class CHOAM implements ConsensusEngine {
         var asked = new CompletableFuture<ChainReports>();
         var request = Synchronize.newBuilder().setHeight(ULong.MAX.longValue()).build();
         new SliceIterator<>("Chain[%s]".formatted(params.member().getId()), params.member(), others, comm,
-                            scheduler).iterate(link -> link.sync(request), (reply, _, _, member) -> {
-            reply.ifPresent(initial -> reports.add(member.getId(), initial));
-            return true;
+                            scheduler).iterate(link -> {
+            var at = System.nanoTime();
+            return new Asked(link.sync(request), at);
+        }, (reply, _, _, member) -> {
+            reply.filter(a -> a.answer != null).ifPresent(a -> reports.add(member.getId(), a.answer, a.at));
+            if (reports.isSettled()) {
+                asked.complete(reports);
+            }
+            return !asked.isDone();
         }, () -> asked.complete(reports), params.gossipDuration());
         return asked;
     }
@@ -1743,4 +1750,7 @@ public class CHOAM implements ConsensusEngine {
         return stateSnapshotCapture.captureStateSnapshot();
     }
 
+    /** What a member has answered, or null, and when it was asked */
+    private record Asked(Initial answer, long at) {
+    }
 }

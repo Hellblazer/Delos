@@ -197,9 +197,7 @@ public interface Committee {
                                      Parameters params, Logger log) {
         var certifications = hb.certifiedBlock.getCertificationsList();
         log.trace("Validating block: {} hash: {} height: {} certs: {} on: {}", hb.block.getBodyCase(), hb.hash,
-                    hb.height(),
-                    certifications.stream().map(c -> new Digest(c.getId())).toList(),
-                    params.member().getId());
+                    hb.height(), certifications.size(), params.member().getId());
 
         // The certifications sign the header, so they vouch for the body only through the hash of it the header names
         if (!HashedBlock.hasOwnBody(hb.block, params.digestAlgorithm())) {

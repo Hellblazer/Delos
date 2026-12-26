@@ -273,6 +273,12 @@ public class MissedBlocksTest {
         asked.set(0);
         assertTrue(Utils.waitForCondition(10_000, 5, () -> asked.get() > 0));
         assertFalse(Utils.waitForCondition(1_000, 5, () -> missed.cameUpEmpty(head.get().height())), "asks still");
+
+        // The view can be from records as well, and the member with the next block starts last. The node is idle by then
+        var next = chain.userBlocks(1).getLastBlock();
+        serve = this::held;
+        missed.askWhileIdle();
+        assertEquals(next.hash, take().hash);
         assertEquals(0, otherChain.get());
     }
 
