@@ -441,7 +441,7 @@ public class GenesisExchange {
             return;
         }
         var before = record();
-        var vm = ViewMember.newBuilder(key.get().member()).setView(id.toDigeste()).build();
+        var vm = ViewMember.newBuilder(key.get().signedBy(params.member())).setView(id.toDigeste()).build();
         var svm = SignedViewMember.newBuilder()
                                   .setVm(vm)
                                   .setSignature(params.member().sign(vm.toByteString()).toSig());

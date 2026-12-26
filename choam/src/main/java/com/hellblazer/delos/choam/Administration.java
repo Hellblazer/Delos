@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static com.hellblazer.delos.choam.support.BlockBuilders.hashOf;
 import static io.grpc.Status.INVALID_ARGUMENT;
@@ -188,26 +189,43 @@ abstract class Administration implements Committee {
         log.trace("Joining view: {} diadem: {} on: {}", choam.viewStateHolder().getNextViewId(),
                   Digest.from(view.getDiadem()), choam.params().member().getId());
         var next = (NextView) choam.viewStateHolder().getNext();
-        var inView = ViewMember.newBuilder(next.member())
-                               .setDiadem(view.getDiadem())
-                               .setView(choam.viewStateHolder().getNextViewId().toDigeste())
-                               .build();
-        // The same every time, as the committee counts who has passed on the same
-        var svm = SignedViewMember.newBuilder()
-                                  .setVm(inView)
-                                  .setSignature(choam.params().member().sign(inView.toByteString()).toSig())
-                                  .build();
+        var id = choam.viewStateHolder().getNextViewId().toDigeste();
+        // The same every time, as the committee counts who has passed on the same, unless this member changes its keys
+        Supplier<SignedViewMember> signed = () -> {
+            var inView = ViewMember.newBuilder(next.signedBy(choam.params().member()))
+                                   .setDiadem(view.getDiadem())
+                                   .setView(id)
+                                   .build();
+            return SignedViewMember.newBuilder()
+                                   .setVm(inView)
+                                   .setSignature(choam.params().member().sign(inView.toByteString()).toSig())
+                                   .build();
+        };
+        var svm = signed.get();
         var scheduler = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory());
-        scheduler.schedule(() -> join(view, svm, new Joining(scheduler, new ConcurrentSkipListSet<>(validators.keySet()),
-                                                             new AtomicInteger()), JOIN_DELAY),
+        scheduler.schedule(() -> join(view, signed, svm, joining(scheduler), JOIN_DELAY),
                            JOIN_DELAY.toMillis(), TimeUnit.MILLISECONDS);
     }
 
-    private void join(View view, SignedViewMember svm, Joining joining, Duration delay) {
-        if (hasEnded(svm)) {
-            joining.scheduler.shutdown();
+    private Joining joining(ScheduledExecutorService scheduler) {
+        return new Joining(scheduler, new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger());
+    }
+
+    private void join(View view, Supplier<SignedViewMember> signed, SignedViewMember last, Joining current,
+                      Duration delay) {
+        if (hasEnded(last)) {
+            current.scheduler.shutdown();
             return;
         }
+        var now = last;
+        try {
+            now = signed.get();
+        } catch (RuntimeException e) {
+            log.warn("Cannot sign the join of view: {} again on: {}", viewId, choam.params().member().getId(), e);
+        }
+        final var svm = now;
+        // nobody has the one signed with other keys
+        final var joining = svm.equals(last) ? current : joining(current.scheduler);
         try {
             join(view, joining.servers, joining.joined, svm);
         } catch (RuntimeException e) {
@@ -222,14 +240,14 @@ abstract class Administration implements Committee {
         if (joining.joined.get() >= Committee.quorumOf(seats)) {
             log.trace("Joined: {} diadem: {} with: {} on: {}", viewId, Digest.from(view.getDiadem()), joining.joined,
                       choam.params().member().getId());
-            then = new Joining(joining.scheduler, new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger());
+            then = joining(joining.scheduler);
             pause = REJOIN_DELAY;
         } else {
             then = joining;
             pause = delay;
         }
         var doubled = delay.multipliedBy(2);
-        joining.scheduler.schedule(() -> join(view, svm, then,
+        joining.scheduler.schedule(() -> join(view, signed, svm, then,
                                               doubled.compareTo(MAX_JOIN_DELAY) > 0 ? MAX_JOIN_DELAY : doubled),
                                    pause.toMillis(), TimeUnit.MILLISECONDS);
     }

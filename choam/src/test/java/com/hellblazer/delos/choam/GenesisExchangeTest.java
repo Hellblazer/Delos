@@ -110,6 +110,17 @@ public class GenesisExchangeTest {
         assertTrue(genesis.certifiedBlock.getCertificationsCount() >= founding.quorum());
     }
 
+    /** The key for the committee is made with the node, before that */
+    @Test
+    public void aFounderCanChangeItsKeysBeforeTheFounding() {
+        for (int i = 0; i < 4; i++) {
+            new Node(i, 4);
+        }
+        ((ControlledIdentifierMember) members.get(1)).getIdentifier().rotate();
+        nodes.values().forEach(Node::start);
+        assertFounded(nodes.values());
+    }
+
     /** Members that are not founders come and go, and each founder sees that at another time */
     @Test
     public void viewsPlayNoPart() {
