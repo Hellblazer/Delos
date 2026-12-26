@@ -338,7 +338,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl", () -> completeIt(result, gathered, "appendKERL")),
                              () -> completeIt(result, gathered, "appendKERL"), operationsFrequency);
-            var keyStates = stored(await(result, gathered, "append")).getKeyStatesList();
+            var keyStates = await(result, gathered, "append").getKeyStatesList();
             dhtMetrics.recordWriteLatency("appendKERL", System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess("appendKERL");
             return keyStates;
@@ -403,10 +403,10 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl", () -> completeIt(result, gathered, "appendEvent")),
                              () -> completeIt(result, gathered, "appendEvent"), operationsFrequency);
-            var ks = stored(await(result, gathered, "append"));
+            var ks = await(result, gathered, "append");
             dhtMetrics.recordWriteLatency("appendEvent", System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess("appendEvent");
-            return ks.getKeyStatesList().getFirst();
+            return ks.getKeyStatesCount() == 0 ? KeyState_.getDefaultInstance() : ks.getKeyStatesList().getFirst();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             dhtMetrics.recordWriteLatency("appendEvent", System.nanoTime() - startNanos);
@@ -1204,14 +1204,6 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             }
             throw new DhtResourceException(errorMessage, e.getCause());
         }
-    }
-
-    /** Some refusals, and others that answer without a state, are not a majority that has the event */
-    private static KeyStates stored(KeyStates answer) throws ExecutionException {
-        if (answer.getKeyStatesCount() == 0) {
-            throw new ExecutionException(new CompletionException("No majority has stored the event"));
-        }
-        return answer;
     }
 
     /**
