@@ -86,13 +86,14 @@ public class ChainWatch {
     }
 
     /**
-     * Ask every node, at the end. Nothing is asked later, so no node is given time: each has to answer, and to have gone on.
+     * What the last check would let pass because there is time, at the end when there is none: each node has to have
+     * answered, and to have gone on.
      *
      * @param before the heights each has to be above
      * @return what is wrong, empty if nothing is
      */
-    public synchronized List<String> last(Instant now, Map<String, Long> before) {
-        var wrong = new ArrayList<>(check(now));
+    public synchronized List<String> missing(Map<String, Long> before) {
+        var wrong = new ArrayList<String>();
         if (growth.size() < expected) {
             wrong.add("Only %s of %s nodes are there at the end".formatted(growth.size(), expected));
         }

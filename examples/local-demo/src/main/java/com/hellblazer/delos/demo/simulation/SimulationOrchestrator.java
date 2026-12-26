@@ -55,6 +55,8 @@ public class SimulationOrchestrator {
 
     /* A chain goes on within seconds, so this is for a node that is slow to answer at the very end */
     private static final Duration LAST_CHECK = Duration.ofMinutes(1);
+    /* To ask a hundred nodes can take longer than that */
+    private static final int      LAST_TRIES = 3;
 
     /* The nodes start one after the other, on a host that has few processors for them */
     private static final Duration CLUSTER_FORMS = Duration.ofMinutes(15);
@@ -426,12 +428,22 @@ public class SimulationOrchestrator {
     private void lastCheck() throws InterruptedException {
         var before = chain.heights();
         var end = Instant.now().plus(LAST_CHECK);
-        var wrong = chain.last(Instant.now(), before);
-        while (!wrong.isEmpty() && Instant.now().isBefore(end)) {
+        for (int i = 1; ; i++) {
+            var wrong = chain.check(Instant.now());
+            if (!wrong.isEmpty()) {
+                wrong.forEach(this::fail); // one that has halted, or has another chain, does not get better
+                return;
+            }
+            var missing = chain.missing(before);
+            if (missing.isEmpty()) {
+                return;
+            }
+            if (i >= LAST_TRIES && Instant.now().isAfter(end)) {
+                missing.forEach(this::fail);
+                return;
+            }
             Thread.sleep(1000);
-            wrong = chain.last(Instant.now(), before);
         }
-        wrong.forEach(this::fail);
     }
 
     /**
