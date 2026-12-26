@@ -1620,7 +1620,13 @@ public class View {
     void installed(Collection<? extends Identifier> identifiers) {
         for (var identifier : identifiers) {
             Thread.ofVirtual().start(Utils.wrapped(() -> {
-                if (!verifiers.compareAgain(identifier)) {
+                var dropped = false;
+                try {
+                    dropped = verifiers.compareAgain(identifier);
+                } catch (RuntimeException e) {
+                    log.warn("Cannot compare the log of: {} on: {}", identifier, node.getId(), e);
+                }
+                if (!dropped) {
                     keep(List.of(identifier));
                 }
             }, log));

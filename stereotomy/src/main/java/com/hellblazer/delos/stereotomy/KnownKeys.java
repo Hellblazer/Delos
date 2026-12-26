@@ -190,8 +190,16 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public boolean compareAgain(Identifier identifier) {
-        var held = stranger(identifier);
-        return held != null && compareAgain(held, firstSight) == FirstSight.Verdict.REFUSE;
+        for (var held = stranger(identifier); held != null; held = stranger(identifier)) {
+            if (compareAgain(held, firstSight) != FirstSight.Verdict.REFUSE) {
+                return false;
+            }
+            if (stranger(identifier) == null) {
+                return true;
+            }
+            // It learned more while the others were asked, and that log has not been compared
+        }
+        return false;
     }
 
     private FirstSight.Verdict compareAgain(Stranger held, FirstSight firstSight) {
