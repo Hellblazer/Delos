@@ -21,6 +21,7 @@ import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.KeyConfigurationDigester;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1OctetString;
@@ -116,7 +117,7 @@ final class ShownKeys {
                     if (!(event instanceof InceptionEvent)) {
                         return Optional.empty();
                     }
-                    new KeyEventProcessor(new MemKERL(algorithm)).process(event);
+                    new KeyEventProcessor(new MemKERL(algorithm), Delegations.NOT_CHECKED).process(event);
                     last = event;
                 }
             }

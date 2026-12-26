@@ -22,6 +22,7 @@ import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import org.junit.jupiter.api.BeforeEach;
@@ -203,7 +204,7 @@ public class ShownKeysTest {
         var shown = ShownKeys.in(certificate(delegated));
         assertEquals(1, shown.size());
         validator.validate(certificate(delegated));
-        delegated.rotate();
+        StereotomyTests.rotate(owner.id, delegated, RotationSpecification.newBuilder());
         validator.validate(certificate(delegated));
         assertEquals(2, ShownKeys.in(certificate(delegated)).size());
     }

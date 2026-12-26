@@ -12,6 +12,9 @@ import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
+import com.hellblazer.delos.stereotomy.event.DelegatedEstablishmentEvent;
+import com.hellblazer.delos.stereotomy.event.DelegatedInceptionEvent;
+import com.hellblazer.delos.stereotomy.event.DelegatedRotationEvent;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.InceptionEvent;
 import com.hellblazer.delos.stereotomy.event.InteractionEvent;
@@ -22,6 +25,7 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -37,14 +41,26 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
 
     private final KERL kerl;
     private final BiFunction<KeyState, KeyEvent, KeyState> keyStateProcessor;
+    private final Delegations                              delegations;
 
+    /** For a log that has the events of the delegators as well */
     public KeyEventProcessor(KERL kerl) {
-        this(kerl, new KeyStateProcessor(kerl));
+        this(kerl, Delegations.SAME_LOG);
+    }
+
+    public KeyEventProcessor(KERL kerl, Delegations delegations) {
+        this(kerl, new KeyStateProcessor(kerl), delegations);
     }
 
     public KeyEventProcessor(KERL kerl, BiFunction<KeyState, KeyEvent, KeyState> keyStateProcessor) {
+        this(kerl, keyStateProcessor, Delegations.SAME_LOG);
+    }
+
+    public KeyEventProcessor(KERL kerl, BiFunction<KeyState, KeyEvent, KeyState> keyStateProcessor,
+                             Delegations delegations) {
         this.kerl = kerl;
         this.keyStateProcessor = keyStateProcessor;
+        this.delegations = delegations;
     }
 
     public Attachment process(AttachmentEvent attachmentEvent) throws AttachmentEventProcessingException {
@@ -67,19 +83,22 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
      * <p>
      * The one exception is recovery. A rotation may also chain to an earlier event if only interactions follow that
      * event. It then supersedes those interactions, because the pre-committed next key outranks the key that signed
-     * them. An interaction supersedes nothing, and a rotation never supersedes a rotation.
+     * them. An interaction supersedes nothing, and a rotation supersedes a rotation only by the word of a delegator, see
+     * {@link #givesWay}.
      *
      * @param event the event to append
      * @return the stored key state if this very event is already in the log, or empty if the event is new and may be
      * processed
      * @throws InvalidKeyEventException if the event conflicts with the log
+     * @throws MissingSealException     if the delegator has not sealed the event, as far as is known here
      */
     public Optional<KeyState> admit(KeyEvent event) throws InvalidKeyEventException {
         var coordinates = event.getCoordinates();
         var algorithm = kerl.getDigestAlgorithm();
         // Coordinates carry the digest of the prior event, so conflicting successors can share them
         var existing = kerl.getKeyEvent(coordinates);
-        if (existing != null && existing.hash(algorithm).equals(event.hash(algorithm))) {
+        if (existing != null && existing.hash(algorithm).equals(event.hash(algorithm))
+        && (!(event instanceof DelegatedRotationEvent) || isCurrent(event))) {
             return Optional.of(kerl.getKeyState(coordinates));
         }
 
@@ -103,8 +122,54 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
             log.info("Rotation: {} supersedes the interactions up to: {}", coordinates, current.getCoordinates());
             return Optional.empty();
         }
+        if (event instanceof DelegatedRotationEvent rotation && previous.getDigest().equals(event.getPriorEventDigest())
+        && givesWay(current, previous, rotation)) {
+            log.info("Rotation: {} supersedes the log up to: {}", coordinates, current.getCoordinates());
+            return Optional.empty();
+        }
         throw new InvalidKeyEventException(
         String.format("Event %s does not extend the current state %s", coordinates, current.getCoordinates()));
+    }
+
+    /**
+     * Whether what the log has after an event gives way to a rotation of a delegated identifier. A rotation without a seal
+     * is no event of the delegate. It can have had one: a rotation of the delegator takes out the interactions of whoever
+     * had its key, and the seals in them. So the log goes back to before the first such rotation, however many follow. Of
+     * two rotations that are both sealed the one that was sealed later counts, and only the last one can be replaced.
+     *
+     * @param previous the state that the rotation, or the interactions that come with it, go on from
+     */
+    private boolean givesWay(KeyState current, KeyState previous, DelegatedRotationEvent rotation) {
+        var stored = kerl.getKeyState(previous.getIdentifier(), previous.getSequenceNumber());
+        if (stored == null || !stored.getDigest().equals(previous.getDigest())) {
+            return false; // superseded itself
+        }
+        var delegator = current.getDelegatingIdentifier().orElse(null);
+        if (delegator == null) {
+            return false;
+        }
+        var later = new ArrayDeque<KeyEvent>();
+        for (var at = current.getLastEstablishmentEvent();
+             at.getSequenceNumber().compareTo(previous.getSequenceNumber()) > 0; ) {
+            var establishment = kerl.getKeyEvent(at);
+            var before = establishment == null ? null : kerl.getKeyState(establishment.getPrevious());
+            if (before == null) {
+                return false;
+            }
+            later.addFirst(establishment);
+            at = before.getLastEstablishmentEvent();
+        }
+        if (later.isEmpty()) {
+            return false;
+        }
+        var sealed = delegations.seal(kerl, delegator, rotation)
+                                .orElseThrow(() -> new MissingSealException(rotation, delegator));
+        var first = delegations.seal(kerl, delegator, later.removeFirst());
+        if (first.isEmpty()) {
+            return true;
+        }
+        var last = later.isEmpty() || delegations.seal(kerl, delegator, later.getFirst()).isEmpty();
+        return last && sealed.compareTo(first.get()) > 0;
     }
 
     /**
@@ -143,15 +208,21 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         var first = run.getFirst();
         var current = kerl.getKeyState(first.getIdentifier());
         var interactions = run.subList(0, run.size() - 1);
-        if (interactions.stream().noneMatch(interaction -> {
+        // they may go on from interactions that this log has
+        var state = kerl.getKeyState(first.getPrevious());
+        var replaces = current != null && state != null && !(first instanceof RotationEvent)
+                       && rotation instanceof DelegatedRotationEvent delegated && !state.getLastEstablishmentEvent()
+                                                                                       .equals(
+                                                                                       current.getLastEstablishmentEvent())
+                       && !isCurrent(rotation)
+                       && state.getDigest().equals(first.getPriorEventDigest()) && givesWay(current, state, delegated);
+        if (!replaces && interactions.stream().noneMatch(interaction -> {
             var stored = kerl.getKeyEvent(interaction.getCoordinates());
             return stored != null && !same(stored, interaction);
         })) {
             return Collections.emptyList();
         }
-        // they may go on from interactions that this log has
-        var state = kerl.getKeyState(first.getPrevious());
-        if (current == null || state == null || !state.getLastEstablishmentEvent()
+        if (current == null || state == null || !replaces && !state.getLastEstablishmentEvent()
                                                       .equals(current.getLastEstablishmentEvent())) {
             return Collections.emptyList();
         }
@@ -169,6 +240,12 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         log.info("Rotation: {} supersedes the interactions up to: {}, and brings: {} of its own",
                  rotation.getCoordinates(), current.getCoordinates(), interactions.size());
         return recovered;
+    }
+
+    /** Whether the event is in the log and nothing has taken its place. A log can keep what was superseded */
+    private boolean isCurrent(KeyEvent event) {
+        var state = kerl.getKeyState(event.getIdentifier(), event.getSequenceNumber());
+        return state != null && state.getDigest().equals(event.hash(kerl.getDigestAlgorithm()));
     }
 
     private boolean same(KeyEvent a, KeyEvent b) {
@@ -211,6 +288,14 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
         validateSequenceNumber(previousState, event);
 
         validateKeyEventData(previousState, event, kerl);
+        if (event instanceof DelegatedEstablishmentEvent) {
+            var delegator = event instanceof DelegatedInceptionEvent inception ? inception.getDelegatingPrefix()
+                                                                              : previousState.getDelegatingIdentifier()
+                                                                                             .orElse(null);
+            if (delegator == null || delegations.seal(kerl, delegator, event).isEmpty()) {
+                throw new MissingSealException(event, delegator);
+            }
+        }
 
         KeyState newState = keyStateProcessor.apply(previousState, event);
 

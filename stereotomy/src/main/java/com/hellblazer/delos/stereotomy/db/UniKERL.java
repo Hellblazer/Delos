@@ -30,6 +30,7 @@ import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
 import com.hellblazer.delos.stereotomy.processing.ReceivedSignatures;
 import org.bouncycastle.mime.encoding.Base64InputStream;
@@ -82,10 +83,18 @@ abstract public class UniKERL implements DigestKERL {
     protected final      DSLContext        dsl;
     protected final      KeyEventProcessor processor;
 
+    /**
+     * The log of a replica, which has the events of a delegate but not always those of its delegator. It does not look for
+     * the seals
+     */
     public UniKERL(Connection connection, DigestAlgorithm digestAlgorithm) {
+        this(connection, digestAlgorithm, Delegations.NOT_CHECKED);
+    }
+
+    public UniKERL(Connection connection, DigestAlgorithm digestAlgorithm, Delegations delegations) {
         this.digestAlgorithm = digestAlgorithm;
         this.dsl = DSL.using(connection, SQLDialect.H2);
-        processor = new KeyEventProcessor(this);
+        processor = new KeyEventProcessor(this, delegations);
     }
 
     /**

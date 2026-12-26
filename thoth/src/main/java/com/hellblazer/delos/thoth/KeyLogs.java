@@ -15,6 +15,7 @@ import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -81,7 +82,7 @@ final class KeyLogs {
 
     /** @return the log, if it is one of the identifier and every event in it is valid */
     static Optional<Log> read(Identifier identifier, KERL_ answer, DigestAlgorithm algorithm) {
-        var kerl = new MemKERL(algorithm);
+        var kerl = new MemKERL(algorithm, Delegations.NOT_CHECKED);
         var events = new ArrayList<Digest>();
         var establishments = new ArrayList<Digest>();
         KeyState state = null;
