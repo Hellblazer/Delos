@@ -1,4 +1,4 @@
------------------------------- MODULE KeyHistory ------------------------------
+------------------------------ MODULE KeyHistory -----------------------------
 \* Copyright (c) 2026, Hal Hildebrand.
 \* All rights reserved.
 \* GNU Affero General Public License
@@ -17,6 +17,7 @@ CONSTANTS Replicas,
           Own, Stolen,   \* how many events the controller makes, and the thief
           Key,           \* the thief has this one of the keys. The first is 1, 0 is none
           NextToo,       \* and the one that comes after it
+          WholeChain,    \* a rotation comes with the events before it, and is taken with them
           RotationsOnly  \* only a rotation supersedes interactions. FALSE: an interaction does so too
 VARIABLES made,  \* all events that exist
           own,   \* the last event of the controller
@@ -45,8 +46,21 @@ Fits(l, e) ==
         \/ n < Len(l) /\ ~RotationsOnly /\ l[n] = Before(e) /\ l[n + 1] # e
 Take(i, e) == /\ e \in made /\ e \notin {log[i][k] : k \in 1..Len(log[i])} /\ Fits(log[i], e)
               /\ log' = [log EXCEPT ![i] = Append(SubSeq(@, 1, Len(e) - 1), e)] /\ UNCHANGED <<made, own>>
-Next == Make("I") \/ Make("R") \/ Forge \/ \E i \in Replicas, e \in made : Take(i, e)
-Spec == Init /\ [][Next]_vars /\ \A i \in Replicas : WF_vars(\E e \in made : Take(i, e))
+\* The interactions since the last rotation both have give way to those of the chain
+TakeChain(i, e) ==
+  /\ WholeChain /\ e \in made /\ IsRotation(e) /\ e \notin {log[i][k] : k \in 1..Len(log[i])}
+  /\ LET l == log[i]
+         last == CHOOSE n \in 1..Len(l) : IsRotation(l[n]) /\ \A k \in n + 1..Len(l) : ~IsRotation(l[k])
+     IN /\ Keys(Before(e)) = Keys(l[Len(l)]) /\ last < Len(e) - 1 /\ SamePlace(l[last], SubSeq(e, 1, last))
+        /\ l[last] = SubSeq(e, 1, last)
+        \* one of the interactions conflicts with the log
+        /\ \E n \in last + 1..Len(e) - 1 : n <= Len(l) /\ SamePlace(l[n], SubSeq(e, 1, n)) /\ l[n] # SubSeq(e, 1, n)
+        /\ log' = [log EXCEPT ![i] = SubSeq(@, 1, last) \o [k \in 1..Len(e) - last |-> SubSeq(e, 1, last + k)]]
+  /\ UNCHANGED <<made, own>>
+Next == \/ \E i \in Replicas, e \in made : TakeChain(i, e)
+        \/ Make("I") \/ Make("R") \/ Forge
+        \/ \E i \in Replicas, e \in made : Take(i, e)
+Spec == Init /\ [][Next]_vars /\ \A i \in Replicas : WF_vars(\E e \in made : Take(i, e)) /\ WF_vars(\E e \in made : TakeChain(i, e))
 
 Has(i) == {log[i][k] : k \in 1..Len(log[i])}
 Rotations(i) == {e \in Has(i) : IsRotation(e)}

@@ -133,6 +133,14 @@ keys/KeyHistory  KeysSecondStolen     holds
 keys/KeyHistory  KeysNoThief          holds
 keys/KeyHistory  KeysNextStolen       OnlyOwnKeys
 keys/KeyHistory  KeysAnySupersedes    NeverBack
+# A rotation comes with the interactions it follows, or not
+keys/KeyHistory  KeysChain            holds
+keys/KeyHistory  KeysChainLater       holds
+keys/KeyHistory  KeysChainThree       holds
+keys/KeyHistory  KeysChainSafe        holds
+keys/KeyHistory  KeysChainSafeLater   holds
+keys/KeyHistory  KeysStuck            GetsRotations
+keys/KeyHistory  KeysStuckOne         GetsRotations
 keys/KeyHistory  KeysReachForged      NeverForged
 keys/KeyHistory  KeysReachSuperseded  NeverSuperseded
 state/StateRestart  StateKill           holds
