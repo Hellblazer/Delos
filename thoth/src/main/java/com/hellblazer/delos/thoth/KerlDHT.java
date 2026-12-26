@@ -1188,8 +1188,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             if (answer.isEmpty()) {
                 logFailure(operation, digest, tally, destination);
             } else if (!validationPipeline.verifyResponseSignature(answer.get(), respondingMember, destination)) {
-                byzantineProvider.recordSignatureFailure(respondingMember.getId(),
-                                                         "Response signature verification failed");
+                reportSignature(respondingMember, destination);
             } else {
                 var told = enough.apply(answer.get());
                 if (told.isPresent()) {
@@ -1354,6 +1353,13 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         return gathered.maxCount();
     }
 
+    private void reportSignature(Member respondingMember, DhtService destination) {
+        if (validationPipeline.isSignatureFailureProven(destination)) {
+            byzantineProvider.recordSignatureFailure(respondingMember.getId(),
+                                                     "Response signature verification failed");
+        }
+    }
+
     private <T> boolean mutate(QuorumResponseTracker<T> gathered, Optional<T> futureSailor, Member respondingMember,
                                Digest identifier, Supplier<Boolean> isTimedOut, AtomicInteger tally,
                                DhtService destination, String action, Runnable complete) {
@@ -1412,8 +1418,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         if (!validationPipeline.verifyResponseSignature(content, respondingMember, destination)) {
             log.warn("Signature verification failed for {} from: {} on: {}", action, respondingMember.getId(),
                      member.getId());
-            byzantineProvider.recordSignatureFailure(respondingMember.getId(),
-                                                     "Response signature verification failed");
+            reportSignature(respondingMember, destination);
             return !isTimedOut.get();  // Reject this response, continue with quorum
         }
 

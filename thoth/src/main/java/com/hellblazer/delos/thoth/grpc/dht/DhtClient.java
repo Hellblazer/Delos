@@ -471,18 +471,24 @@ public class DhtClient implements DhtService {
         if (!response.hasSig()) {
             // Phase A: unsigned responses are accepted (old-version server)
             lastVerificationValid.set(true);
+            lastFailureProven.set(false);
             return true;
         }
         var serverMember = channel.getMember();
         if (serverMember == null) {
             log.warn("Cannot verify DHT response signature: server member is null");
             lastVerificationValid.set(false);
+            lastFailureProven.set(false);
             return false;
         }
         var sig = new JohnHancock(response.getSig());
         var valid = serverMember.verify(sig, response.getContent());
         lastVerificationValid.set(valid);
-        if (!valid) {
+        lastFailureProven.set(!valid && serverMember.isMadeWithKnownKeys(sig));
+        if (!valid && !lastFailureProven.get()) {
+            log.info("Cannot check the signature of a DHT response of: {}, its keys are not the ones known here",
+                     serverMember.getId());
+        } else if (!valid) {
             log.warn("DHT response signature verification FAILED from member: {} — possible Byzantine forgery",
                      serverMember.getId());
         }
@@ -502,9 +508,18 @@ public class DhtClient implements DhtService {
         return Boolean.TRUE.equals(lastVerificationValid.get());
     }
 
+    /**
+     * @return true if the most recent verification on this thread failed under the keys the member signed with. If only
+     * its keys at that time are not known here, the answer does not count either, but the member is not at fault
+     */
+    public boolean wasLastFailureProven() {
+        return Boolean.TRUE.equals(lastFailureProven.get());
+    }
+
     // Thread-local stores the result of the most recent signature verification
     // so KerlDHT can consult it without re-doing the crypto work.
     private final ThreadLocal<Boolean> lastVerificationValid = ThreadLocal.withInitial(() -> true);
+    private final ThreadLocal<Boolean> lastFailureProven     = ThreadLocal.withInitial(() -> false);
 
     /**
      * Deserialize the inner protobuf content from a {@link SignedDhtResponse}.

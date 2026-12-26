@@ -2912,6 +2912,11 @@ public class View {
         }
 
         @Override
+        public boolean isMadeWithKnownKeys(JohnHancock signature) {
+            return verifiers.isMadeWithKnownKeys(getIdentifier(), signature);
+        }
+
+        @Override
         public boolean verify(JohnHancock signature, InputStream message) {
             return View.this.verify(getIdentifier(), signature, message);
         }

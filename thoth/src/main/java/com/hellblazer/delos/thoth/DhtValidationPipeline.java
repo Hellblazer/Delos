@@ -609,6 +609,11 @@ public class DhtValidationPipeline {
         return true;
     }
 
+    /** @return true if a signature that {@link #verifyResponseSignature} refused is proof against the member */
+    public boolean isSignatureFailureProven(DhtService destination) {
+        return !(destination instanceof DhtClient dhtClient) || dhtClient.wasLastFailureProven();
+    }
+
     /**
      * Verify write-acknowledgment authenticity.
      *
