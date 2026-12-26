@@ -34,6 +34,11 @@ See [RISKS.md](RISKS.md) for determinism guarantees, known limitations, and Byza
 schema, and `JdbcUtils` for reading Java objects, are copies of H2 2.2.224 that ask it.
 `JdbcConnection` is a copy because the driver itself asks for the name of the database, whether it is read only, and the
 query timeout. It takes them from the session, without SQL that a transaction may not use.
+`Optimizer` and `QueryExpressionIndex` are copies because H2 looks for a plan for a limited time. Here it tries a limited
+count of plans, and a transaction keeps the cost it has found for a view, so all members read the rows in the same order.
+`Database` keeps up to 40,000 rows of a result in memory, whatever memory the member has. Rows that are equal in the order
+asked for come in another order once a result goes to disk. A database in memory never does that, and `MAX_MEMORY_ROWS`
+and `h2.maxMemoryRows` change the limit: use the same for all members of a group.
 See [What a Sender May Do](../sql-state/README.md#what-a-sender-may-do).
 
 ## Related Modules
