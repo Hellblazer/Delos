@@ -11,7 +11,10 @@ The 168-hour simulation framework provides automated, long-running stability tes
 - **Comprehensive monitoring:** Metrics, logs, heap dumps, and health checks
 - **Degradation detection:** Baseline comparison and anomaly alerts
 - **CI/CD integration:** GitHub Actions workflows for automated testing
-- **Chaos engineering:** Optional fault injection (network partitions, node churn, resource exhaustion)
+- **Chain checks:** every node must have the same chain, and it must keep growing on each of them
+
+The classes for fault injection (network partitions, node churn, resource exhaustion) are there, but the simulation does
+not run them yet: its phases have their names only.
 
 ## Quick Start
 
@@ -62,8 +65,7 @@ Manual trigger for extended testing:
 
 ```bash
 gh workflow run simulation-24h.yml \
-  --field node_count=50 \
-  --field enable_chaos=true
+  --field node_count=50
 ```
 
 #### Full 168-Hour Simulation
@@ -72,7 +74,6 @@ gh workflow run simulation-24h.yml \
 ```bash
 gh workflow run simulation-168h.yml \
   --field node_count=100 \
-  --field enable_chaos=true \
   --field enable_heap_dumps=true \
   --field notify_slack=true
 ```
@@ -86,10 +87,25 @@ The simulation orchestrator accepts the following system properties:
 | Property | Default | Description |
 |----------|---------|-------------|
 | `simulation.duration.hours` | 168 | Simulation duration in hours |
+| `simulation.duration.minutes` | | Simulation duration in minutes, instead of the hours |
 | `simulation.nodeCount` | 100 | Total number of nodes (min 4 for BFT) |
 | `simulation.enableHeapDumps` | `true` | Enable periodic heap dumps |
 | `simulation.prometheusUrl` | `http://localhost:9090` | Prometheus endpoint for metrics |
 | `simulation.composeFile` | `compose-simulation.yaml` | Docker Compose file to use |
+| `simulation.resultsDir` | `simulation-results` | Where the reports and logs go |
+
+### What makes a run fail
+
+The nodes submit a transaction every second (`DELOS_TRANSACTION_INTERVAL_MS`), and each answers
+`GET /chain?height=n` on its discovery port with its height, whether it has halted, and the hash of its block `n`. The
+simulation asks all of them at every health check. It stops at once, writes its reports and ends with exit code 1 when
+
+- not every node has a chain 15 minutes after the start,
+- two nodes have different blocks at the same height,
+- a node has halted, or
+- a node does not answer, or its chain does not grow, for 5 minutes.
+
+At the end it reads the logs of the nodes, and fails if one of them has logged an error.
 
 ### Example: Custom 48-hour run with 50 nodes
 

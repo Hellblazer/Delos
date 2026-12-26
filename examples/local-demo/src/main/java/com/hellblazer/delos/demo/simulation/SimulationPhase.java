@@ -97,6 +97,18 @@ public enum SimulationPhase {
     }
 
     /**
+     * Determine the phase of a simulation of another length than 168 hours, in which each phase has the same share.
+     *
+     * @param elapsed time since simulation start
+     * @param total   how long the simulation runs
+     * @return the current phase, or null if simulation is complete
+     */
+    public static SimulationPhase fromElapsedTime(Duration elapsed, Duration total) {
+        var share = (double) elapsed.toMillis() / total.toMillis();
+        return fromElapsedTime(Duration.ofMillis((long) (share * DEGRADATION_TEST.endTime.toMillis())));
+    }
+
+    /**
      * Check if this phase is active at the given elapsed time.
      */
     public boolean isActiveAt(Duration elapsed) {

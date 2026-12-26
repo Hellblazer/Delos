@@ -44,6 +44,7 @@ services:
       DELOS_PBYZ: '0.1'
       DELOS_GOSSIP_DURATION_MS: '50'
       DELOS_SEEDING_TIMEOUT_S: '180'
+      DELOS_TRANSACTION_INTERVAL_MS: '1000'
       JAVA_OPTS: >-
         -Xmx512m -Xms256m
         -XX:+UseZGC
@@ -98,6 +99,7 @@ services:
       DELOS_CARDINALITY: '120'
       DELOS_GOSSIP_DURATION_MS: '50'
       DELOS_SEEDING_TIMEOUT_S: '180'
+      DELOS_TRANSACTION_INTERVAL_MS: '1000'
       JAVA_OPTS: >-
         -Xmx512m -Xms256m
         -XX:+UseZGC
@@ -144,6 +146,7 @@ services:
       DELOS_CARDINALITY: '120'
       DELOS_GOSSIP_DURATION_MS: '50'
       DELOS_SEEDING_TIMEOUT_S: '180'
+      DELOS_TRANSACTION_INTERVAL_MS: '1000'
       JAVA_OPTS: >-
         -Xmx512m -Xms256m
         -XX:+UseZGC
@@ -190,6 +193,7 @@ services:
       DELOS_CARDINALITY: '120'
       DELOS_GOSSIP_DURATION_MS: '50'
       DELOS_SEEDING_TIMEOUT_S: '180'
+      DELOS_TRANSACTION_INTERVAL_MS: '1000'
       JAVA_OPTS: >-
         -Xmx512m -Xms256m
         -XX:+UseZGC
@@ -235,6 +239,7 @@ services:
       DELOS_CARDINALITY: '120'
       DELOS_GOSSIP_DURATION_MS: '50'
       DELOS_SEEDING_TIMEOUT_S: '300'
+      DELOS_TRANSACTION_INTERVAL_MS: '1000'
       JAVA_OPTS: >-
         -Xmx512m -Xms256m
         -XX:+UseZGC
