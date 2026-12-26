@@ -308,6 +308,26 @@ public class ViewAssemblyQuorumTest {
         assertEquals(4, reconfigure(assembly).getJoinsCount());
     }
 
+    /** Without the key a member's units have no value for the vote on timing units */
+    @Test
+    public void passesOnNoJoinWithoutAProvenValueKey() {
+        var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context));
+        var late = members.get(3);
+        var join = joinOf(late);
+        var vm = join.getVm();
+        for (var without : List.of(vm.toBuilder().clearValueKey().clearValueKeyProof().build(),
+                                   vm.toBuilder()
+                                     .setValueKeyProof(joinOf(members.getFirst()).getVm().getValueKeyProof())
+                                     .build())) {
+            assertFalse(assembly.joined(SignedViewMember.newBuilder()
+                                                        .setVm(without)
+                                                        .setSignature(late.sign(without.toByteString()).toSig())
+                                                        .build()));
+        }
+        assertEquals(List.of(), offeredJoins());
+        assertTrue(assembly.joined(join));
+    }
+
     /** One member's unit is ordered as it is. What is ordered with it still counts */
     @Test
     public void aMalformedJoinIsLeftOutByItself() {
@@ -564,12 +584,11 @@ public class ViewAssemblyQuorumTest {
 
     private SignedViewMember joinOf(SigningMember member) {
         var publicKey = bs(keys.get(member).getPublic());
-        var vm = ViewMember.newBuilder()
+        var vm = ValueKeysTest.name(ViewMember.newBuilder()
                            .setId(member.getId().toDigeste())
                            .setView(nextViewId.toDigeste())
                            .setConsensusKey(publicKey)
-                           .setSignature(member.sign(publicKey.toByteString()).toSig())
-                           .build();
+                           .setSignature(member.sign(publicKey.toByteString()).toSig())).build();
         return SignedViewMember.newBuilder()
                                .setVm(vm)
                                .setSignature(member.sign(vm.toByteString()).toSig())
@@ -579,11 +598,10 @@ public class ViewAssemblyQuorumTest {
     /** A join in the name of the member, signed by another */
     private void deliverForgery(ViewAssembly assembly, SigningMember member) {
         var publicKey = bs(keys.get(member).getPublic());
-        var vm = ViewMember.newBuilder()
+        var vm = ValueKeysTest.name(ViewMember.newBuilder()
                            .setId(member.getId().toDigeste())
                            .setView(nextViewId.toDigeste())
-                           .setConsensusKey(publicKey)
-                           .build();
+                           .setConsensusKey(publicKey)).build();
         var other = members.getFirst();
         var svm = SignedViewMember.newBuilder()
                                   .setVm(vm)

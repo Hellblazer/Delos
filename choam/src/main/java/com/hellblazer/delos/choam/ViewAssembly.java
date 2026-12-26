@@ -447,7 +447,8 @@ public class ViewAssembly {
                                                      .filter(Objects::nonNull)
                                                      .anyMatch(m -> m.verify(JohnHancock.from(svm.getSignature()),
                                                                              svm.getVm().toByteString()) && m.verify(
-                                                     signature(svm.getVm().getSignature()), encoded.toByteString()));
+                                                     signature(svm.getVm().getSignature()), encoded.toByteString()))
+        && ValueKeys.of(svm.getVm()) != null;
         log.trace("Join of: {} verified: {} on: {}", mid, verified, params().member().getId());
         return verified;
     }

@@ -31,6 +31,8 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.cryptography.proto.Sig;
+import com.hellblazer.delos.ethereal.Config;
+import com.hellblazer.delos.ethereal.LevelValues;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -128,7 +130,9 @@ public class ProducerStopTest {
                                                                                                              .setCheckpointTarget(
                                                                                                              1)))
                                                                                    .build());
-        var producer = new Producer(viewId.prefix(3), view, last, last, "producer stop", scheduler, _ -> true);
+        var values = LevelValues.unproven(DigestAlgorithm.DEFAULT);
+        var producer = new Producer(viewId.prefix(3), view, last, last, "producer stop", scheduler, _ -> true, values);
+        assertSame(values, ((Config) field(field(field(producer, "consensusOracle"), "ethereal"), "config")).levelValues());
         var oracle = field(producer, "consensusOracle");
         var ethereal = field(oracle, "ethereal");
         var gossip = field(oracle, "gossip");

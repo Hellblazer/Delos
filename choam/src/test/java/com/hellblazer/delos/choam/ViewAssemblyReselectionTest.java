@@ -239,12 +239,11 @@ public class ViewAssemblyReselectionTest {
     private void join(Digest id, Assembly... assemblies) {
         var member = members.get(id);
         var publicKey = bs(keys.get(id).getPublic());
-        var vm = ViewMember.newBuilder()
+        var vm = ValueKeysTest.name(ViewMember.newBuilder()
                            .setId(id.toDigeste())
                            .setView(nextViewId.toDigeste())
                            .setConsensusKey(publicKey)
-                           .setSignature(member.sign(publicKey.toByteString()).toSig())
-                           .build();
+                           .setSignature(member.sign(publicKey.toByteString()).toSig())).build();
         var svm = SignedViewMember.newBuilder()
                                   .setVm(vm)
                                   .setSignature(member.sign(vm.toByteString()).toSig())

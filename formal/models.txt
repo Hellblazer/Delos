@@ -61,7 +61,15 @@ ethereal/LeaderVote  LeaderOneVote       OneDecision
 ethereal/LeaderVote  LeaderFewParents    NoneWithoutIt
 ethereal/LeaderVote  LeaderEarly         NoneWithoutIt
 ethereal/LeaderVote  LeaderReachYes      NeverYes
+ethereal/LeaderVote  LeaderOldRule       OneDecision
 ethereal/LeaderVote  LeaderReachNo       NeverNo
+# The vote on all candidates of a level together
+ethereal/LevelVotes  LevelFour           holds
+ethereal/LevelVotes  LevelFive           holds
+ethereal/LevelVotes  LevelSeven          holds
+ethereal/LevelVotes  LevelSevenHalf      holds
+ethereal/LevelVotes  LevelNineHalf       holds
+ethereal/LevelVotes  LevelSevenLoses     SomeWins
 # From one epoch to the next. EpochsOrder checks it against shared/Order.tla
 ethereal/Epochs  EpochsSafe         holds
 ethereal/Epochs  EpochsOrder        holds
