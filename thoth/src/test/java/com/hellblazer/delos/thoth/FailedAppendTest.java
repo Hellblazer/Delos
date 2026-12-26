@@ -7,6 +7,10 @@
  */
 package com.hellblazer.delos.thoth;
 
+import java.util.List;
+import com.hellblazer.delos.stereotomy.ControlledIdentifier;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
@@ -90,10 +94,7 @@ public class FailedAppendTest {
         var controller = stereotomy.newIdentifier();
         var inception = stereotomy.newDelegatedIdentifier(controller.getIdentifier(),
                                                           IdentifierSpecification.newBuilder());
-        var sealed = controller.seal(InteractionSpecification.newBuilder());
-        var seal = Seal.EventSeal.construct(sealed.getIdentifier(), sealed.getDigest(),
-                                            sealed.getSequenceNumber().longValue());
-        var commitment = ProtobufEventFactory.INSTANCE.attachment(inception, new AttachmentImpl(seal));
+        var commitment = commitment(inception, controller);
 
         failing.set(true);
         assertThrows(IllegalStateException.class, () -> stereotomy.commit(inception, commitment));
@@ -103,7 +104,7 @@ public class FailedAppendTest {
         assertTrue(keys.getKey(key).isPresent());
 
         var rotation = delegated.delegateRotate(RotationSpecification.newBuilder());
-        var endorsed = ProtobufEventFactory.INSTANCE.attachment(rotation, new AttachmentImpl(seal));
+        var endorsed = commitment(rotation, controller);
         failing.set(true);
         assertThrows(IllegalStateException.class, () -> delegated.commit(rotation, endorsed));
         assertTrue(keys.getKey(key).isPresent(), "the current key is gone");
@@ -114,6 +115,16 @@ public class FailedAppendTest {
         assertNotNull(kerl.getKeyEvent(rotation.getCoordinates()));
         assertEquals(rotation.getCoordinates(), delegated.getCoordinates());
         assertTrue(keys.getKey(key).isEmpty());
+    }
+
+    private static AttachmentEvent commitment(KeyEvent event, ControlledIdentifier<?> delegator) {
+        var sealing = delegator.seal(InteractionSpecification.newBuilder()
+                                                             .addAllSeals(List.of(Seal.EventSeal.construct(
+                                                             event.getIdentifier(), event.hash(DigestAlgorithm.DEFAULT),
+                                                             event.getSequenceNumber().longValue()))));
+        return ProtobufEventFactory.INSTANCE.attachment(event, new AttachmentImpl(
+        Seal.EventSeal.construct(sealing.getIdentifier(), sealing.getDigest(),
+                                 sealing.getSequenceNumber().longValue())));
     }
 
     /**
