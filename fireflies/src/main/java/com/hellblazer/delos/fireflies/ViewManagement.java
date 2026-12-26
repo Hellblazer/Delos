@@ -45,6 +45,8 @@ import java.util.stream.Collectors;
  * @author hal.hildebrand
  */
 public class ViewManagement {
+    /** Rounds without another join before a vote, so that the observers know of the same */
+    private static final int    JOIN_QUIESCENCE_ROUNDS = 100;
     private static final Logger log = LoggerFactory.getLogger(ViewManagement.class);
 
     /**
@@ -110,7 +112,7 @@ public class ViewManagement {
     private final    AtomicInteger                                 attempt      = new AtomicInteger(); // of the next vote
     /** The ballot that another member may have installed, for which this one votes next. Null if there is none */
     private final    AtomicReference<Ballot>                       nextBallot   = new AtomicReference<>();
-    private final    Digest                                        bootstrapView;
+    final            Digest                                        bootstrapView;
     private final    DynamicContext<Participant>                   context;
     private final    DigestAlgorithm                               digestAlgo;
     private final    ConcurrentMap<Digest, NoteWrapper>            joins        = new ConcurrentSkipListMap<>();
@@ -139,10 +141,15 @@ public class ViewManagement {
         bootstrapView = currentView.get();
     }
 
+    private void joinArrived() {
+        lastJoinRound.set(view.currentRound());
+        view.hasten(delayOf(JOIN_QUIESCENCE_ROUNDS));
+    }
+
     boolean addJoin(Digest id, NoteWrapper note) {
         var added = joins.put(id, note) == null;
         if (added) {
-            lastJoinRound.set(view.currentRound());
+            joinArrived();
         }
         return added;
     }
@@ -185,7 +192,22 @@ public class ViewManagement {
     void clear() {
         joins.clear();
         //        context.clear();
+        // Those that wait for the next view would wait for as long as their call may take
+        pendingJoins.keySet().forEach(id -> {
+            var waiting = pendingJoins.remove(id);
+            if (waiting != null) {
+                refuse(waiting, new StatusRuntimeException(Status.UNAVAILABLE.withDescription("The view is stopped")));
+            }
+        });
         resetBootstrapView();
+    }
+
+    private void refuse(PendingJoin waiting, StatusRuntimeException reason) {
+        try {
+            waiting.refused(reason);
+        } catch (Throwable t) {
+            log.debug("Cannot refuse a join on: {}", node.getId(), t);
+        }
     }
 
     void clearVote() {
@@ -197,6 +219,11 @@ public class ViewManagement {
     void voteAgain(Ballot ballot) {
         vote.set(null);
         nextBallot.set(ballot);
+    }
+
+    /** @return the attempt of the next vote of this member */
+    int nextAttempt() {
+        return attempt.get();
     }
 
     /** @return the attempt that the present vote of this member is in, or -1 if it has none */
@@ -263,7 +290,7 @@ public class ViewManagement {
             }
             var previousNote = joins.putIfAbsent(note.getId(), note);
             if (previousNote == null) {
-                lastJoinRound.set(view.currentRound());
+                joinArrived();
             }
             log.debug("Member pending enjoin: {} via: {} view: {} context: {} on: {}", from, observer, currentView(),
                       context.getId(), node.getId());
@@ -280,6 +307,7 @@ public class ViewManagement {
             final var lost = observers.contains(member.id);
             // Always, as another member that is shunned at the same time may have it chosen still
             resetObservers();
+            view.hasten(30);
             if (lost) {
                 log.trace("Lost observer: {} view: {} on: {}", member.id, currentView.get(), node.getId());
                 // Schedule view change with stabilization window to allow leave/shun propagation
@@ -336,7 +364,6 @@ public class ViewManagement {
             // 2. Synchronize via gossip bloom filter exchange (~250ms for 50 gossip rounds)
             // 3. All batch members to complete their enjoin broadcasts
             // 100 rounds at ~5ms/round gossip provides ~500ms quiescence window
-            final long JOIN_QUIESCENCE_ROUNDS = 100;
             long roundsSinceLastJoin = view.currentRound() - lastJoinRound.get();
             if (!joins.isEmpty() && roundsSinceLastJoin < JOIN_QUIESCENCE_ROUNDS) {
                 long roundsToWait = JOIN_QUIESCENCE_ROUNDS - roundsSinceLastJoin;
@@ -509,14 +536,8 @@ public class ViewManagement {
                 log.error("Exception in pending join on: {}", node.getId(), t);
             }
         });
-        result.refused().forEach(r -> {
-            try {
-                r.refused(new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
-                "View: %s is now: %s".formatted(result.previousView(), result.currentView()))));
-            } catch (Throwable t) {
-                log.debug("Cannot refuse a late join on: {}", node.getId(), t);
-            }
-        });
+        result.refused().forEach(r -> refuse(r, new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
+        "View: %s is now: %s".formatted(result.previousView(), result.currentView())))));
 
         if (metrics != null) {
             metrics.recordViewChange();
@@ -653,22 +674,21 @@ public class ViewManagement {
                                                   .map(p -> p.note.getWrapped())
                                                   .toList());
                         } catch (Throwable t) {
-                            log.error("Failed to invoke orphaned callback for: {} on: {}", from, node.getId(), t);
+                            log.debug("Failed to invoke orphaned callback for: {} on: {}", from, node.getId(), t);
                         }
-                    } else {
-                        // No orphaned callback - send Gateway directly (normal already-member path)
-                        try {
-                            joined(diadem.get(), context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
-                                          .stream()
-                                          .filter(p -> p != null && p.note != null)
-                                          .map(p -> p.note.getWrapped())
-                                          .toList(), from, responseObserver, startNanos);
-                        } catch (Throwable t) {
-                            // Race condition: member joined during view change, then retried join() before getting confirmation
-                            // By the time retry enters stable(), member is already in new view
-                            // responseObserver may already be closed/completed/timed out - log and investigate
-                            log.warn("CRITICAL: Could not send already-member Gateway to: {} on: {} - exception:", from, node.getId(), t);
-                        }
+                    }
+                    // The one that asks now waits for an answer to this call
+                    try {
+                        joined(diadem.get(), context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
+                                      .stream()
+                                      .filter(p -> p != null && p.note != null)
+                                      .map(p -> p.note.getWrapped())
+                                      .toList(), from, responseObserver, startNanos);
+                    } catch (Throwable t) {
+                        // Race condition: member joined during view change, then retried join() before getting confirmation
+                        // By the time retry enters stable(), member is already in new view
+                        // responseObserver may already be closed/completed/timed out - log and investigate
+                        log.warn("CRITICAL: Could not send already-member Gateway to: {} on: {} - exception:", from, node.getId(), t);
                     }
                     return;
                 }
@@ -730,7 +750,8 @@ public class ViewManagement {
 
             // Phase 2: Register Gateway callback
             log.info("ViewManagement.join() registering Gateway callback for: {} on: {}", from, node.getId());
-            pendingJoins.computeIfAbsent(from, d -> new PendingJoin() {
+            // The last call is the one that the member still waits for
+            var pending = new PendingJoin() {
                 @Override
                 public void joined(HexBloom installedDiadem, Collection<SignedNote> seeds) {
                     log.info("Gateway established for: {} view: {}  context: {} cardinality: {} on: {}", from,
@@ -742,10 +763,18 @@ public class ViewManagement {
                 public void refused(StatusRuntimeException reason) {
                     responseObserver.onError(reason);
                 }
-            });
+            };
+            var before = pendingJoins.put(from, pending);
+            if (before != null) {
+                refuse(before, new StatusRuntimeException(Status.ABORTED.withDescription("The member has asked again")));
+            }
+            if (!view.started.get() && pendingJoins.remove(from, pending)) {
+                refuse(pending, new StatusRuntimeException(Status.UNAVAILABLE.withDescription("The view is stopped")));
+                return;
+            }
             var existingNote = joins.put(note.getId(), note);
             if (existingNote == null) {
-                lastJoinRound.set(view.currentRound());
+                joinArrived();
             }
             log.info("ViewManagement.join() member pending, broadcasting enjoin from: {} on: {}", from, node.getId());
 
@@ -833,7 +862,7 @@ public class ViewManagement {
 
                     view.reset();
 
-                    context.allMembers().forEach(Participant::clearAccusations);
+                    context.allMembers().forEach(view::stopRebuttalTimer);
 
                     view.schedule(duration);
 
@@ -894,7 +923,7 @@ public class ViewManagement {
         } else if (!bootstrap) {
             // Finalizing takes this many votes (see View.finalizeViewChange). A view that has shrunk below its ring
             // count still changes while it holds that many, as any two such sets of its members overlap.
-            final var quorum = context.getRingCount() * 3 / 4;
+            final var quorum = View.viewMajority(context.getRingCount());
             if (context.size() < quorum) {
                 log.trace("Cannot initiate view change: {} with: {} members, required >= {}} on: {}", currentView(),
                           joins.size() + context.size(), quorum, node.getId());

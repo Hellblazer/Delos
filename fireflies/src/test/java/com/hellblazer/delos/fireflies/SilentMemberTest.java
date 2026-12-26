@@ -57,6 +57,9 @@ public class SilentMemberTest {
     private final AtomicLong                       latency  = new AtomicLong();
     private final AtomicBoolean                    silent   = new AtomicBoolean();
     private final ExecutorService                  executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final MemKERL                          kerl     = new MemKERL(DigestAlgorithm.DEFAULT);
+    private final String                           prefix   = UUID.randomUUID().toString();
+    private final String                           gateways = UUID.randomUUID().toString();
     private       boolean                          shared;
 
     @AfterEach
@@ -312,6 +315,47 @@ public class SilentMemberTest {
                    "the seed is not dropped");
     }
 
+    /** The others may have connections and notes left of the time before */
+    @Test
+    public void aMemberThatCameBackAndDiedIsDropped() throws Exception {
+        comesBackAndDies();
+    }
+
+    @Test
+    public void aMemberThatCameBackAndDiedIsDroppedWithOneRouterForAll() throws Exception {
+        shared = true;
+        comesBackAndDies();
+    }
+
+    private void comesBackAndDies() throws Exception {
+        var gossip = Duration.ofMillis(10);
+        start(8, gossip);
+        var member = members.getLast();
+        var seeds = List.of(new Seed(members.getFirst().getIdentifier().getIdentifier(), "0"));
+        dieAndBeDropped(member);
+        for (int i = 0; i < 2; i++) {
+            var joined = add(member, 8, silent, gossip, seeds);
+            assertTrue(joined.await(90, TimeUnit.SECONDS), "did not come back: " + i);
+            assertTrue(Utils.waitForCondition(60_000, () -> views.stream()
+                                                                 .map(View::getCurrentViewId)
+                                                                 .distinct()
+                                                                 .count() == 1), "not in one view: " + i);
+            dieAndBeDropped(member);
+        }
+    }
+
+    /** Stop the last member, and wait until the others have a view without it */
+    private void dieAndBeDropped(ControlledIdentifierMember member) {
+        closing.removeLast().run();
+        views.removeLast();
+        members.removeLast();
+        assertTrue(Utils.waitForCondition(60_000, () -> views.stream()
+                                                             .allMatch(v -> v.getContext().getMember(member.getId())
+                                                             == null)), "the member is not dropped");
+        assertTrue(Utils.waitForCondition(60_000, () -> views.stream().map(View::getCurrentViewId).distinct().count()
+        == 1), "the others have different views");
+    }
+
     private static boolean isHeld(Participant member, int ring, View by) {
         var held = member.getAccusation(ring);
         return held != null && held.getAccuser().equals(by.getNode().getId());
@@ -378,48 +422,20 @@ public class SilentMemberTest {
     private void start(int cardinality, Duration gossip) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
-        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
         var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
-        var prefix = UUID.randomUUID().toString();
-        var gatewayPrefix = UUID.randomUUID().toString();
         List<Seed> seeds = List.of();
         var joins = new ArrayList<CountDownLatch>();
         int kernel = 1;
         for (int i = 0; i < Math.max(kernel, cardinality); i++) {
             var member = new ControlledIdentifierMember(stereotomy.newIdentifier());
             var last = i > 0 && i == Math.max(kernel, cardinality) - 1;
-            var serving = new Serving(latency, last ? silent : new AtomicBoolean());
-            var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), serving);
-            var gateway = shared ? comms : new LocalServer(gatewayPrefix, member).router(
-            ServerConnectionCache.newBuilder(), executor);
-            comms.start();
-            if (!shared) {
-                gateway.start();
-            }
-            DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
-                                                                .setBias(3)
-                                                                .setpByz(0.1)
-                                                                .setCardinality(cardinality)
-                                                                .build();
-            var view = new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
-                                Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
-            members.add(member);
-            views.add(view);
-            closing.add(() -> {
-                view.stop();
-                comms.close(Duration.ofSeconds(1));
-                if (gateway != comms) {
-                    gateway.close(Duration.ofSeconds(1));
-                }
-            });
-            var joined = new CountDownLatch(1);
-            view.start(joined::countDown, gossip, seeds);
+            var joined = add(member, cardinality, last ? silent : new AtomicBoolean(), gossip, seeds);
             joins.add(joined);
             if (i == 0) {
                 assertTrue(joined.await(60, TimeUnit.SECONDS), "did not start");
                 seeds = List.of(new Seed(member.getIdentifier().getIdentifier(), "0"));
                 // the first member waits for as many others as its context has rings before it admits any of them
-                kernel = context.getRingCount();
+                kernel = views.getFirst().getContext().getRingCount();
             } else if (i == kernel - 1) {
                 await(joins);
             }
@@ -429,6 +445,38 @@ public class SilentMemberTest {
         assertTrue(Utils.waitForCondition(60_000, () -> views.stream()
                                                              .allMatch(v -> v.getContext().activeCount() == size)
         && views.stream().map(View::getCurrentViewId).distinct().count() == 1), "not in one view");
+    }
+
+    /** Start a view of the member. The last of the views and what closes it are its */
+    private CountDownLatch add(ControlledIdentifierMember member, int cardinality, AtomicBoolean silent, Duration gossip,
+                               List<Seed> seeds) {
+        var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(),
+                                                           new Serving(latency, silent));
+        var gateway = shared ? comms : new LocalServer(gateways, member).router(ServerConnectionCache.newBuilder(),
+                                                                                executor);
+        comms.start();
+        if (!shared) {
+            gateway.start();
+        }
+        DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
+                                                            .setBias(3)
+                                                            .setpByz(0.1)
+                                                            .setCardinality(cardinality)
+                                                            .build();
+        var view = new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
+                            Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
+        members.add(member);
+        views.add(view);
+        closing.add(() -> {
+            view.stop();
+            comms.close(Duration.ofSeconds(1));
+            if (gateway != comms) {
+                gateway.close(Duration.ofSeconds(1));
+            }
+        });
+        var joined = new CountDownLatch(1);
+        view.start(joined::countDown, gossip, seeds);
+        return joined;
     }
 
     private static void await(List<CountDownLatch> joins) throws InterruptedException {
