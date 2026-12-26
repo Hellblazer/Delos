@@ -66,6 +66,7 @@ public class KnownKeys implements Verifiers {
     private final Map<Identifier, Stranger>                       strangers = new LinkedHashMap<>();
     private final int                                             maxStrangers;
     private       long                                            strangerBytes; // guarded by strangers
+    private       long                                            largeBytes;    // guarded by strangers
 
     /**
      * @param kerl       - see {@link #KnownKeys(KERL.AppendKERL)}
@@ -233,20 +234,29 @@ public class KnownKeys implements Verifiers {
                 return false;
             }
             if (held != null) {
-                strangerBytes -= held.size;
+                count(held, -1);
             }
             strangers.put(stranger.identifier, stranger);
             changed.add(stranger.identifier);
-            strangerBytes += stranger.size;
-            for (var i = strangers.entrySet().iterator(); strangerBytes > maxStrangers; ) {
-                var oldest = i.next();
-                i.remove();
-                strangerBytes -= oldest.getValue().size;
-                changed.add(oldest.getKey());
+            count(stranger, 1);
+            while (strangerBytes > maxStrangers) {
+                // A few large ones would push out all others, so they go first if they have more than half of the room
+                var large = largeBytes > maxStrangers / 2;
+                var oldest = strangers.values().stream().filter(s -> s.isLarge() == large).findFirst().orElseThrow();
+                strangers.remove(oldest.identifier);
+                count(oldest, -1);
+                changed.add(oldest.identifier);
             }
         }
         changed.forEach(last::remove); // not with the lock, as the reads for this map take it
         return false;
+    }
+
+    private void count(Stranger stranger, int sign) {
+        strangerBytes += (long) sign * stranger.size;
+        if (stranger.isLarge()) {
+            largeBytes += (long) sign * stranger.size;
+        }
     }
 
     private Stranger stranger(Identifier identifier) {
@@ -285,7 +295,7 @@ public class KnownKeys implements Verifiers {
     private void drop(Stranger stranger) {
         synchronized (strangers) {
             if (strangers.remove(stranger.identifier, stranger)) {
-                strangerBytes -= stranger.size;
+                count(stranger, -1);
             }
         }
         last.remove(stranger.identifier);
@@ -433,6 +443,7 @@ public class KnownKeys implements Verifiers {
 
     /**
      * Ask for the events after the last establishment event until there is another one. An answer may hold only some.
+     * One that is not known has to be met first. It may be a stranger that has just made room for others.
      *
      * @param source - gives the events that follow the one with the digest, or all if it is null
      * @return true if the identifier has other keys now
@@ -457,6 +468,9 @@ public class KnownKeys implements Verifiers {
             }
             waiting.addAllEvents(answer.getEventsList());
             var events = waiting.build();
+            if (stranger(identifier) == null && kerl.getKeyState(identifier) == null) {
+                return false;
+            }
             if (learn(identifier, events)) {
                 return true;
             }
@@ -551,6 +565,10 @@ public class KnownKeys implements Verifiers {
             var copy = new Stranger(identifier);
             copy.add(KERL_.newBuilder().addAllEvents(log.getEventsList().subList(0, keys + 1)).build());
             return copy;
+        }
+
+        private boolean isLarge() {
+            return size > maxStrangers / 64;
         }
 
         private boolean goesOnFrom(Stranger other) {

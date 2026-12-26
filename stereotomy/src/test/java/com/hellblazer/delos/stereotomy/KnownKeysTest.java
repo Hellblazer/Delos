@@ -250,6 +250,30 @@ public class KnownKeysTest {
         assertEquals(Standing.CURRENT, known.standing(owner.identifier(), owner.establishment()));
     }
 
+    @Test
+    public void largeLogsDoNotPushOutTheOthers() throws Exception {
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE, 100 * owner.log().getSerializedSize());
+        assertEquals(Verdict.TAKE, known.meet(owner.identifier(), owner.log(), saidBy(owner)));
+        for (int i = 1; i <= 8; i++) {
+            var large = new Controller(OWNER + i);
+            while (large.log().getSerializedSize() < 20 * owner.log().getSerializedSize()) {
+                large.interact();
+            }
+            assertEquals(Verdict.TAKE, known.meet(large.identifier(), large.log(), saidBy(large)));
+            assertEquals(Standing.CURRENT, known.standing(large.identifier(), large.establishment()));
+        }
+        assertEquals(Standing.CURRENT, known.standing(owner.identifier(), owner.establishment()));
+    }
+
+    /** It may have made room for others when its later keys come, and nobody has compared this log */
+    @Test
+    public void oneThatIsNotKnownIsNotLearned() {
+        var id = owner.identifier();
+        assertFalse(known.learn(id, _ -> owner.log()));
+        assertNull(copy.getKeyState(id));
+        assertEquals(Standing.UNKNOWN, known.standing(id, owner.establishment()));
+    }
+
     /** Else one that passes on a note could bring another log for it, and that of the owner would be refused after it */
     @Test
     public void theLogOfAStrangerHasToVerifyWhatItSaid() throws Exception {

@@ -22,6 +22,8 @@ import com.hellblazer.delos.fireflies.proto.KeyEventsAfter;
 import com.hellblazer.delos.fireflies.proto.Note;
 import com.hellblazer.delos.fireflies.proto.SignedNote;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.FirstSight;
@@ -68,6 +70,7 @@ public class RotatedMemberTest {
 
     /** The place of a member that never gets enough answers to take a log. It can still find that one is false */
     private volatile int cannotCompare = -1;
+    private volatile int cannotStore = -1; // the index of one whose copy takes nothing
 
     private final List<Runnable>                   closing = new ArrayList<>();
     private final List<MemKERL>                    copies  = new ArrayList<>();
@@ -103,9 +106,17 @@ public class RotatedMemberTest {
                 comms.close(Duration.ofSeconds(0));
                 gateway.close(Duration.ofSeconds(0));
             });
-            var copy = new MemKERL(DigestAlgorithm.DEFAULT);
+            var index = copies.size();
+            var copy = new MemKERL(DigestAlgorithm.DEFAULT) {
+                @Override
+                public KeyState append(KeyEvent event) {
+                    if (index == cannotStore) {
+                        throw new IllegalStateException("disk full");
+                    }
+                    return super.append(event);
+                }
+            };
             copies.add(copy);
-            var index = copies.size() - 1;
             var keys = new KnownKeys(copy, (id, log) -> {
                 var verdict = strangers.compare(id, log);
                 return index == cannotCompare && verdict == Verdict.TAKE ? Verdict.RETRY : verdict;
@@ -138,6 +149,22 @@ public class RotatedMemberTest {
                                                                                    m.getIdentifier()
                                                                                     .getIdentifier()) != null))),
                    "the logs of some are not kept");
+    }
+
+    @Test
+    public void whatCouldNotBeStoredIsStoredLater() throws Exception {
+        strangers = (_, _) -> Verdict.TAKE;
+        cannotStore = 1;
+        form();
+        var copy = copies.get(1);
+        var last = members.getLast().getIdentifier().getIdentifier();
+        assertTrue(Utils.waitForCondition(30_000, () -> knows(known.get(1), members.getLast())));
+        assertNull(copy.getKeyState(last));
+        cannotStore = -1;
+        assertTrue(Utils.waitForCondition(30_000, () -> members.stream()
+                                                               .allMatch(m -> copy.getKeyState(m.getIdentifier()
+                                                                                                .getIdentifier())
+                                                               != null)), "a restart would forget some");
     }
 
     /** Else it would be refused forever: the observers know only the keys that it had before */

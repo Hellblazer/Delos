@@ -118,6 +118,7 @@ public class View {
     private static final Logger log                   = LoggerFactory.getLogger(View.class);
     static final String         SCHEDULED_VIEW_CHANGE = "Scheduled View Change";
     private static final String CLEAR_OBSERVATIONS    = "Clear Observations";
+    private static final String KEEP_KEYS             = "Keep Keys";
 
     final            CommonCommunications<Fireflies, Service>    comm;
     final            AtomicBoolean                               started             = new AtomicBoolean();
@@ -148,6 +149,8 @@ public class View {
     private final    MemberLogs                                  memberLogs;
     // Written by gossip, scheduler and join threads, under the view change read lock, the write lock or neither
     final            Map<String, RoundScheduler.Timer>           timers              = new ConcurrentHashMap<>();
+    /** Members whose key event logs could not be stored yet */
+    private final    Set<Identifier>                             unkept              = ConcurrentHashMap.newKeySet();
     private final    ReadWriteLock                               viewChange;
     final            ViewManagement                              viewManagement;
     private final    EventValidation                             validation;
@@ -1626,13 +1629,24 @@ public class View {
         }
     }
 
-    /** These are members now */
+    /** These are members now. Those that cannot be stored are tried again until they are, or a restart forgets them */
     void keep(Collection<? extends Identifier> identifiers) {
         try {
             verifiers.keep(identifiers);
         } catch (RuntimeException e) {
             log.error("Cannot keep the keys of: {} on: {}", identifiers, node.getId(), e);
+            unkept.addAll(identifiers);
+            if (started.get()) {
+                schedule(KEEP_KEYS, this::keepAgain, params.viewChangeRounds());
+            }
         }
+    }
+
+    private void keepAgain() {
+        timers.remove(KEEP_KEYS);
+        var again = List.copyOf(unkept);
+        again.forEach(unkept::remove);
+        Thread.ofVirtual().start(Utils.wrapped(() -> keep(again), log)); // the store may be slow, and this is a round
     }
 
     /**
@@ -2784,7 +2798,7 @@ public class View {
             var last = wrapped.getIdentifier().getLastEstablishmentEvent();
             if (known == null || !known.event.equals(last)) {
                 known = new Keys(last, EstablishmentSeal.of(wrapped.getEvent(), digestAlgo));
-                verifiers.learn(getIdentifier(), _ -> wrapped.kerl());
+                verifiers.learn(getIdentifier(), wrapped.kerl());
                 keys = known;
             }
             return known;
