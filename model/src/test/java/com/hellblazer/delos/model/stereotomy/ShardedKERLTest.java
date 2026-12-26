@@ -15,6 +15,7 @@ import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.cryptography.SigningThreshold.Unweighted;
 import com.hellblazer.delos.model.Domain;
 import com.hellblazer.delos.state.Emulator;
+import com.hellblazer.delos.state.Mutator;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
@@ -39,15 +40,18 @@ import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import static com.hellblazer.delos.stereotomy.schema.tables.Validation.VALIDATION;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 /**
  * @author hal.hildebrand
@@ -248,6 +252,34 @@ public class ShardedKERLTest {
         assertDoesNotThrow(() -> kerl.append(List.<AttachmentEvent>of()));
         assertEquals(1, kerl.append(List.of(inception), List.of()).size());
         assertNotNull(kerl.getKeyState(identifier.getIdentifier()));
+    }
+
+    /** Whoever stops waiting does not know whether the log has it, and must not go on as if it had */
+    @Test
+    public void anInterruptedAppendIsUnanswered() throws Exception {
+        var emmy = new Emulator();
+        emmy.start(Domain.boostrapMigration());
+        var mutator = emmy.getMutator();
+        var silent = mock(Mutator.class, call -> call.getMethod().getReturnType().equals(CompletableFuture.class)
+                                                 ? new CompletableFuture<>()
+                                                 : call.getMethod().invoke(mutator, call.getRawArguments()));
+        var kerl = new ShardedKERL(emmy.newConnector(), silent, Duration.ofSeconds(10), DigestAlgorithm.DEFAULT);
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var event = source.getKeyEvent(
+        new StereotomyImpl(new MemKeyStore(), source, secureRandom).newIdentifier().getCoordinates());
+        var signature = JohnHancock.nullSignature(SignatureAlgorithm.DEFAULT);
+
+        for (Executable append : List.<Executable>of(() -> kerl.append(event), () -> kerl.append(List.of()),
+                                                     () -> kerl.appendValidations(event.getCoordinates(),
+                                                                                  Map.of(event.getCoordinates(),
+                                                                                         signature)))) {
+            Thread.currentThread().interrupt();
+            try {
+                assertInstanceOf(Unanswered.class, assertThrows(RuntimeException.class, append));
+            } finally {
+                assertTrue(Thread.interrupted(), "whoever waits further up has to know too");
+            }
+        }
     }
 
     /** Someone else has the current key and was first. The owner learns of it, and its rotation settles it */
