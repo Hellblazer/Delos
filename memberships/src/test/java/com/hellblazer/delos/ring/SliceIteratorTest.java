@@ -118,12 +118,14 @@ public class SliceIteratorTest {
             router.start();
             var asked = new ConcurrentHashMap<Member, AtomicInteger>();
             var majority = new CountDownLatch(1);
+            var all = new CountDownLatch(3);
             var failed = new AtomicBoolean();
             var completed = new CountDownLatch(1);
             new SliceIterator<TestItService>("at once", self, members, comms, scheduler, 2).atOnce()
                                                                                            .iterate(majority::countDown,
                                                                                                     link -> {
                 asked.computeIfAbsent(link.getMember(), _ -> new AtomicInteger()).incrementAndGet();
+                all.countDown();
                 if (link.getMember().equals(silent)) {
                     try {
                         speak.await();
@@ -139,6 +141,7 @@ public class SliceIteratorTest {
 
             assertTrue(majority.await(10, TimeUnit.SECONDS), "held up");
             assertEquals(1, completed.getCount());
+            assertTrue(all.await(10, TimeUnit.SECONDS), "asked: " + asked.keySet());
             speak.countDown();
             assertTrue(completed.await(10, TimeUnit.SECONDS));
             assertFalse(failed.get());
