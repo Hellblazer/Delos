@@ -54,6 +54,15 @@ public class MemberRiskProfile {
     }
 
     /**
+     * The layer has nothing against the member any more. The score of the others stands then; without any, it decays.
+     */
+    void removeLayerState(String layerName) {
+        if (layerStates.remove(layerName) != null && !layerStates.isEmpty()) {
+            recalculateAggregatedScore();
+        }
+    }
+
+    /**
      * Update state from a specific layer.
      * <p>
      * Thread-safe: can be called concurrently from multiple layer pollers.
