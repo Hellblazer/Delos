@@ -91,7 +91,7 @@ public class Enclave implements RouterSupplier {
                                                            .workerEventLoopGroup(eventLoopGroup)
                                                            .bossEventLoopGroup(eventLoopGroup)
                                                            .intercept(new DomainSocketServerInterceptor())
-                                                           .intercept(CallerLimits.interceptor(Constants.SERVER_CLIENT_ID_KEY::get,
+                                                           .intercept(CallerLimits.interceptor(_ -> Constants.SERVER_CLIENT_ID_KEY.get(),
                                                                                                serverLimit, limitsRegistry))
                                                            .intercept(serverInterceptor());
         interceptors.forEach(i -> {

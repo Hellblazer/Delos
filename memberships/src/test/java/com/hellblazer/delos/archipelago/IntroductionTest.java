@@ -58,6 +58,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import com.netflix.concurrency.limits.Limit;
+import com.netflix.concurrency.limits.limit.FixedLimit;
+import java.util.function.Supplier;
+import io.grpc.netty.NettyChannelBuilder;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -76,6 +80,7 @@ public class IntroductionTest {
     private final Map<Digest, String>  endpoints = new HashMap<>();
     private       Node                 a;
     private       Node                 b;
+    private       Supplier<Limit>      limit     = RouterImpl::defaultServerLimit;
     private       StreamObserver<KERL_> caller;
 
     @AfterEach
@@ -112,6 +117,73 @@ public class IntroductionTest {
         var failed = a.failure(b);
         assertTrue(UnprovenException.isCauseOf(failed), "it would be accused: " + failed);
         assertEquals(Set.of(), without(a.callUntilServed(b), Status.Code.UNAVAILABLE));
+    }
+
+    /** Anyone can name a member in a certificate, and introduce itself with that */
+    @Test
+    public void anIntroductionTakesNoPlaceOfTheMemberItNames() throws Exception {
+        limit = () -> FixedLimit.of(1);
+        a.rotate(MANY);
+        start();
+        a.callUntilServed(b);
+        var held = held(a, b);
+        assertNull(a.call(b));
+        held.cancel("done", null);
+    }
+
+    /** The server is not to blame for that */
+    @Test
+    public void aServerWithoutAPlaceIsAskedAgain() throws Exception {
+        limit = () -> FixedLimit.of(1);
+        b.rotate(MANY);
+        start();
+        var held = held(a, b);
+        // it connects again after a second or two, and repeats the last failure until then
+        for (int i = 0; i < 12; i++) {
+            var failed = a.failure(b);
+            assertTrue(UnprovenException.isCauseOf(failed), "it would be accused: " + failed);
+            Thread.sleep(500);
+        }
+        held.cancel("done", null);
+        a.callUntilServed(b);
+    }
+
+    /** @return a call for the log of a server that takes a place there and does not send its request */
+    private ClientCall<EventsAfter, KERL_> held(Node by, Node server) throws Exception {
+        var certificate = by.certificate.get();
+        var channel = NettyChannelBuilder.forAddress(EndpointProvider.reify(endpoints.get(server.member.getId())))
+                                         .sslContext(MtlsServer.forClient(ClientAuth.REQUIRE, "node",
+                                                                          certificate.getX509Certificate(),
+                                                                          certificate.getPrivateKey(),
+                                                                          CertificateValidator.NONE))
+                                         .build();
+        channels.add(channel);
+        // the headers of a call that streams are sent at once
+        var method = IntroductionGrpc.getEventsMethod()
+                                     .toBuilder()
+                                     .setType(MethodDescriptor.MethodType.CLIENT_STREAMING)
+                                     .build();
+        // until it has the only place
+        assertTrue(Utils.waitForCondition(10_000, 50, () -> {
+            try {
+                IntroductionGrpc.newBlockingStub(channel).events(EventsAfter.getDefaultInstance());
+                return true;
+            } catch (StatusRuntimeException e) {
+                return false;
+            }
+        }));
+        var call = channel.newCall(method, CallOptions.DEFAULT);
+        call.start(new ClientCall.Listener<>() {
+        }, new Metadata());
+        assertTrue(Utils.waitForCondition(10_000, 50, () -> {
+            try {
+                IntroductionGrpc.newBlockingStub(channel).events(EventsAfter.getDefaultInstance());
+                return false;
+            } catch (StatusRuntimeException e) {
+                return e.getStatus().getCode() == Status.Code.RESOURCE_EXHAUSTED;
+            }
+        }), "it has no place");
+        return call;
     }
 
     @Test
@@ -507,7 +579,7 @@ public class IntroductionTest {
             router = new MtlsServer(member, new StandardEpProvider(endpoint, ClientAuth.REQUIRE,
                                                                    new StereotomyValidator(known),
                                                                    m -> endpoints.get(m.getId())), certificate,
-                                    known).router(ServerConnectionCache.newBuilder());
+                                    known).router(ServerConnectionCache.newBuilder(), () -> limit.get(), null);
             var service = new Service(member, served);
             comms = router.create(member, CONTEXT, new ServiceImpl(service, "served"), "test", ServerImpl::new,
                                   TestItClient::new, service);

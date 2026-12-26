@@ -12,6 +12,7 @@ import com.google.common.cache.LoadingCache;
 import com.google.common.util.concurrent.UncheckedExecutionException;
 import com.netflix.concurrency.limits.Limit;
 import com.netflix.concurrency.limits.MetricRegistry;
+import com.netflix.concurrency.limits.grpc.server.GrpcServerRequestContext;
 import com.hellblazer.delos.archipelago.server.FernetServerInterceptor;
 import com.hellblazer.delos.comm.grpc.ClientContextSupplier;
 import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
@@ -244,7 +245,7 @@ public class MtlsServer implements RouterSupplier {
                                                                                             PROVIDER_JSSE))
                                                              .fallbackHandlerRegistry(new MutableHandlerRegistry())
                                                              .withChildOption(ChannelOption.TCP_NODELAY, true)
-                                                             .intercept(CallerLimits.interceptor(identity::getFrom, serverLimit,
+                                                             .intercept(CallerLimits.interceptor(call -> caller(call, identity), serverLimit,
                                                                                                  limitsRegistry))
                                                              .intercept(new TlsInterceptor(sslSessionContext))
                                                              .intercept(EnableCompressionInterceptor.SINGLETON);
@@ -437,6 +438,12 @@ public class MtlsServer implements RouterSupplier {
                 shown.set(chain[0]);
             }
         };
+    }
+
+    /** Those that introduce themselves are not proven to be who they say, so they are told apart by their address */
+    private static Object caller(GrpcServerRequestContext call, ClientIdentity identity) {
+        return Introductions.isIntroduction(call.getCall().getMethodDescriptor()) ? Introductions.network(
+        Introductions.ADDRESS.get()) : identity.getFrom();
     }
 
     private X509Certificate getCert() {

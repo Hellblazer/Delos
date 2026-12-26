@@ -74,7 +74,7 @@ public class LocalServer implements RouterSupplier {
         String name = String.format(NAME_TEMPLATE, prefix, qb64(from.getId()));
         ServerBuilder<?> serverBuilder = InProcessServerBuilder.forName(name)
                                                                .executor(executor)
-                                                               .intercept(CallerLimits.interceptor(Constants.SERVER_CLIENT_ID_KEY::get,
+                                                               .intercept(CallerLimits.interceptor(_ -> Constants.SERVER_CLIENT_ID_KEY.get(),
                                                                                                    serverLimit, limitsRegistry))
                                                                .intercept(serverInterceptor());
         interceptors.forEach(i -> {

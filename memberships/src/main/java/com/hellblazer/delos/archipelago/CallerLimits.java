@@ -10,7 +10,6 @@ package com.hellblazer.delos.archipelago;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
 import com.google.common.cache.LoadingCache;
-import com.hellblazer.delos.cryptography.Digest;
 import com.netflix.concurrency.limits.Limit;
 import com.netflix.concurrency.limits.Limiter;
 import com.netflix.concurrency.limits.MetricRegistry;
@@ -22,12 +21,13 @@ import io.grpc.Status;
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
  * Limits how many calls of each caller a server answers at a time, all its services together. One caller cannot use up
  * the places of the others, if the server knows who calls: {@link MtlsServer} does, by the certificate. The others go by
- * what the caller says. There is no limit for all callers together. Calls that stream, in either direction, are not
+ * what the caller says, and take it to be a part of the same system. There is no limit for all callers together. Calls that stream, in either direction, are not
  * counted.
  *
  * @author hal.hildebrand
@@ -35,17 +35,20 @@ import java.util.function.Supplier;
 class CallerLimits implements Limiter<GrpcServerRequestContext> {
     private static final int MAX_CALLERS = 10_000;
 
-    private final Supplier<Digest>                                         caller;
-    private final LoadingCache<Digest, Limiter<GrpcServerRequestContext>> limiters;
+    private static final Object UNKNOWN = "unknown";
 
-    private CallerLimits(Supplier<Digest> caller, Supplier<Limit> limit, MetricRegistry registry) {
+    private final Function<GrpcServerRequestContext, Object>               caller;
+    private final LoadingCache<Object, Limiter<GrpcServerRequestContext>> limiters;
+
+    private CallerLimits(Function<GrpcServerRequestContext, Object> caller, Supplier<Limit> limit,
+                         MetricRegistry registry) {
         this.caller = caller;
         limiters = CacheBuilder.newBuilder()
                                .maximumSize(MAX_CALLERS)
                                .expireAfterAccess(Duration.ofMinutes(10))
                                .build(new CacheLoader<>() {
                                    @Override
-                                   public Limiter<GrpcServerRequestContext> load(Digest key) {
+                                   public Limiter<GrpcServerRequestContext> load(Object key) {
                                        var builder = new GrpcServerLimiterBuilder().named("callers")
                                                                                    .limit(limit.get());
                                        if (registry != null) {
@@ -57,10 +60,12 @@ class CallerLimits implements Limiter<GrpcServerRequestContext> {
     }
 
     /**
-     * @param caller - asked in the context of the call, null if it is not known who calls. Those share one limit
+     * @param caller - who calls, asked in the context of the call. Null if that is not known, those share one limit. It
+     *               must not go by what is not proven, or a stranger uses up the places of the one it claims to be
      * @param limit  - asked for each caller, and has to return another one each time
      */
-    static ServerInterceptor interceptor(Supplier<Digest> caller, Supplier<Limit> limit, MetricRegistry registry) {
+    static ServerInterceptor interceptor(Function<GrpcServerRequestContext, Object> caller, Supplier<Limit> limit,
+                                         MetricRegistry registry) {
         return ConcurrencyLimitServerInterceptor.newBuilder(new CallerLimits(caller, limit, registry))
                                                 .statusSupplier(() -> Status.RESOURCE_EXHAUSTED.withDescription(
                                                 "Server concurrency limit reached"))
@@ -69,8 +74,8 @@ class CallerLimits implements Limiter<GrpcServerRequestContext> {
 
     @Override
     public Optional<Listener> acquire(GrpcServerRequestContext context) {
-        var from = caller.get();
-        return limiters.getUnchecked(from == null ? Digest.NONE : from).acquire(context);
+        var from = caller.apply(context);
+        return limiters.getUnchecked(from == null ? UNKNOWN : from).acquire(context);
     }
 
     /** The callers are counted together. The limit of one of them says nothing about the server */
