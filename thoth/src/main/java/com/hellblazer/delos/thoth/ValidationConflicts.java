@@ -58,7 +58,7 @@ class ValidationConflicts {
 
     /**
      * @return the validations to append now. The others are in conflict with a stored one, and replace it later if they
-     * are good and it is not
+     * are better
      */
     Validations settle(Validations offered) {
         return settle(EventCoordinates.from(offered.getCoordinates()), offered);
@@ -124,8 +124,7 @@ class ValidationConflicts {
             executor.execute(() -> {
                 try {
                     var state = group.getKeyState(validator);
-                    if (state != null && ReceivedSignatures.verifies(state, event, offered)
-                    && !ReceivedSignatures.verifies(state, event, stored)) {
+                    if (state != null && ReceivedSignatures.replaces(state, event, stored, offered)) {
                         local.appendValidations(event.getCoordinates(), Map.of(validator, offered));
                     }
                 } catch (RuntimeException e) {

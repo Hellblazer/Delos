@@ -14,20 +14,33 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KEL;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.function.BiPredicate;
 
 /**
  * Which of two signatures by the same witness or validator a log keeps. Anybody can bring one, so for an event that is
- * in the log, a signature gives way only to one that verifies, and only if it does not verify itself. Signatures may
- * also come before their event. They cannot be verified then, and the last one is kept until the event is there.
+ * in the log, a signature gives way only to one that verifies, and only if it does not verify itself. Of two that are
+ * equally good, all logs keep the same one, whatever order they came in: the one with more signatures in it, as anybody
+ * can leave out some of those beyond the threshold. Signatures may also come before their event. They cannot be verified
+ * then, and the last one is kept until the event is there.
+ * <p>
+ * They are kept without their sequence number. Nothing signs it, and the event and the signer's coordinates say which
+ * keys they are by.
  *
  * @author hal.hildebrand
  */
 public final class ReceivedSignatures {
     private static final Logger log = LoggerFactory.getLogger(ReceivedSignatures.class);
+
+    private static final Comparator<JohnHancock> ORDER = Comparator.comparingLong(ReceivedSignatures::parts)
+                                                                   .thenComparing(
+                                                                   s -> unnumbered(s).toSig().toByteArray(),
+                                                                   Arrays::compareUnsigned);
 
     private ReceivedSignatures() {
     }
@@ -54,12 +67,12 @@ public final class ReceivedSignatures {
      * @param offered the validation that was received
      * @return the validation of the event by the validator to keep. When the validator is not in this log nothing can
      * tell them apart, and it is the last one: with the first, one that is wrong could never be put right. Who can read
-     * the validator's key state from elsewhere has to do that first, and offer only what {@link #verifies}
+     * the validator's key state from elsewhere has to do that first, and offer only what {@link #replaces replaces} it
      */
     public static JohnHancock validation(KEL log, EventCoordinates coordinates, EventCoordinates validator,
                                          JohnHancock stored, JohnHancock offered) {
         if (stored != null && log.getKeyState(validator) == null) {
-            return offered;
+            return unnumbered(offered);
         }
         return choose(log, coordinates, stored, offered, (event, signature) -> {
             var state = log.getKeyState(validator);
@@ -69,10 +82,10 @@ public final class ReceivedSignatures {
 
     /**
      * @param validator the key state of the validator at the coordinates that the validation names
-     * @return whether the signature is a validation of the event by the validator
+     * @return whether the offered validation of the event by the validator takes the place of the stored one
      */
-    public static boolean verifies(KeyState validator, KeyEvent event, JohnHancock signature) {
-        return verifies((e, s) -> validates(validator, e, s), event, signature);
+    public static boolean replaces(KeyState validator, KeyEvent event, JohnHancock stored, JohnHancock offered) {
+        return replaces((e, s) -> validates(validator, e, s), event, stored, offered);
     }
 
     private static boolean validates(KeyState validator, KeyEvent event, JohnHancock signature) {
@@ -83,13 +96,24 @@ public final class ReceivedSignatures {
     private static JohnHancock choose(KEL kel, EventCoordinates coordinates, JohnHancock stored, JohnHancock offered,
                                       BiPredicate<KeyEvent, JohnHancock> verifies) {
         if (stored == null || stored.equals(offered)) {
-            return offered;
+            return unnumbered(offered);
         }
         var event = kel.getKeyEvent(coordinates);
-        if (event == null) {
-            return offered;
-        }
-        return verifies(verifies, event, offered) && !verifies(verifies, event, stored) ? offered : stored;
+        return unnumbered(event == null || replaces(verifies, event, stored, offered) ? offered : stored);
+    }
+
+    private static boolean replaces(BiPredicate<KeyEvent, JohnHancock> verifies, KeyEvent event, JohnHancock stored,
+                                    JohnHancock offered) {
+        var good = verifies(verifies, event, offered);
+        return good == verifies(verifies, event, stored) ? ORDER.compare(offered, stored) > 0 : good;
+    }
+
+    private static JohnHancock unnumbered(JohnHancock signature) {
+        return new JohnHancock(signature.getAlgorithm(), signature.getBytes(), ULong.MIN);
+    }
+
+    private static long parts(JohnHancock signature) {
+        return Arrays.stream(signature.getBytes()).filter(part -> part.length > 0).count();
     }
 
     private static boolean verifies(BiPredicate<KeyEvent, JohnHancock> verifies, KeyEvent event,
