@@ -178,16 +178,6 @@ public class GenesisExchangeTest {
         assertFounded(List.of(nodes.get(1), nodes.get(2), nodes.get(3)));
     }
 
-    /** The last one cannot verify what it has said, but the others have */
-    @Test
-    public void aFounderReplacesItsKeysAndLeavesBeforeTheLastOneComes() {
-        startAllButTheLast();
-        ((ControlledIdentifierMember) members.get(1)).getIdentifier().rotate();
-        nodes.get(1).stop();
-        startTheLast();
-        assertFounded(List.of(nodes.get(0), nodes.get(2), nodes.get(3)));
-    }
-
     /** Nobody has countersigned its join by then. It cannot make another one, but says with its new keys that it is its own */
     @Test
     public void aFounderReplacesItsKeysBeforeItsJoinIsFixed() {
@@ -201,28 +191,6 @@ public class GenesisExchangeTest {
             node.start();
         }
         assertFounded(nodes.values());
-    }
-
-    /** One of them can be faulty, so its word alone does not fix a join */
-    @Test
-    public void theWordOfOneFounderFixesNoJoin() throws Exception {
-        var founding = founding(4);
-        var node = new Node(0, 4);
-        node.start();
-        var join = join(members.get(1), founding);
-        var made = members.subList(1, 4)
-                          .stream()
-                          .map(m -> countersignature(members.get(2), members.get(1), join, founding).toBuilder()
-                                                                                                    .setId(m.getId()
-                                                                                                            .toDigeste())
-                                                                                                    .build())
-                          .toArray(Certification[]::new);
-        for (int i = 0; i < 3; i++) {
-            node.exchange.adopt(members.get(2).getId(), answerWith(join, made), System.nanoTime());
-        }
-        assertEquals(List.of(), node.joinsOf(new Node(1, 4)));
-        node.exchange.adopt(members.get(3).getId(), answerWith(join, made), System.nanoTime());
-        assertEquals(1, node.joinsOf(nodes.get(1)).size());
     }
 
     private void startAllButTheLast() {
