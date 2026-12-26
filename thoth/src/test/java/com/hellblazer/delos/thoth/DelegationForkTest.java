@@ -446,13 +446,10 @@ public class DelegationForkTest {
         var own = afterAbandoned(abandoned, new StereotomyImpl(keys, log, entropy(1)).newIdentifier(), keys, log, node,
                                  batch);
 
-        for (int i = 0; i < updates; i++) {
-            node.space().update(batch, node.kerl());
-        }
-        assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(own.getIdentifier()).getDigest());
+        assertTrue(isTakenWithin(updates, own, node, () -> node.space().update(batch, node.kerl())));
     }
 
-    /** The limit is reached for ten others too, each time. With one count for all, the first would begin at 11, 22, 33 */
+    /** The limit is reached for ten others too, each time */
     @Test
     public void whatIsLeftOfOthersDoesNotKeepARotationOut() throws Exception {
         var keys = new MemKeyStore();
@@ -465,10 +462,7 @@ public class DelegationForkTest {
             afterAbandoned(9, delegator, keys, log, node, batch);
         }
 
-        for (int i = 0; i < 44; i++) {
-            node.space().update(batch, node.kerl());
-        }
-        assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(own.getIdentifier()).getDigest());
+        assertTrue(isTakenWithin(44, own, node, () -> node.space().update(batch, node.kerl())));
     }
 
     /** Another member stands at the first of the rotations, and sends that alone, after each update with all of them */
@@ -480,11 +474,21 @@ public class DelegationForkTest {
         var batch = new ArrayList<KeyEventWithAttachmentAndValidations_>();
         var own = afterAbandoned(16, new StereotomyImpl(keys, log, entropy(1)).newIdentifier(), keys, log, node, batch);
 
-        for (int i = 0; i < 60; i++) {
+        assertTrue(isTakenWithin(60, own, node, () -> {
             node.space().update(batch, node.kerl());
             node.space().update(batch.subList(0, 1), node.kerl());
+        }));
+    }
+
+    /** Where an update begins is random, so how many it takes is not known */
+    private static boolean isTakenWithin(int updates, KeyEvent own, Node node, Runnable update) {
+        for (int i = 0; i < updates; i++) {
+            update.run();
+            if (own.hash(ALGORITHM).equals(node.kerl().getKeyState(own.getIdentifier()).getDigest())) {
+                return true;
+            }
         }
-        assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(own.getIdentifier()).getDigest());
+        return false;
     }
 
     /**

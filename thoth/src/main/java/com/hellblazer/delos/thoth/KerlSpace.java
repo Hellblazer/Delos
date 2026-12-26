@@ -104,8 +104,6 @@ public class KerlSpace {
     static final int MAX_TRIES        = 8;
     /** How much is done for more rotations than that, for each event of the identifier that has come */
     static final int MAX_WORK         = 8;
-    /** The identifiers that it is known of where the next update begins, those that came last */
-    static final int MAX_UNFINISHED   = 1024;
     /** What the event of a position is, at most: the base64 of a digest of any algorithm */
     static final int MAX_EVENT_TEXT   = 128;
 
@@ -118,13 +116,6 @@ public class KerlSpace {
     private final        Appending          appending;
     // one batch at a time: batches often have the same identifiers
     private final        ReentrantLock      updating = new ReentrantLock();
-    // where to begin with the rotations of a delegate, some of which were left untried, see recover. Guarded by updating
-    private final        Map<Identifier, Integer> unfinished = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<Identifier, Integer> eldest) {
-            return size() > MAX_UNFINISHED;
-        }
-    };
 
     public KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm) {
         this(connectionPool, member, algorithm, Appending.AT_ONCE);
@@ -395,9 +386,9 @@ public class KerlSpace {
      * follow it, and what one member sends must not be checked over and over. That of a delegate need not be followed by
      * them: the other member may have kept one that another has replaced. Anyone can send rotations of a delegate, so those
      * without a seal are left out first, and with them all that goes on from them. A delegator can seal any number of
-     * rotations that do not count, so there is a limit to the work. What is left then comes again, and as the same ones come
-     * before it each time, the next update of the identifier begins with a random
-     * one. So nobody who sends others in between can have the same ones left each time
+     * rotations that do not count, so there is a limit to the work. What is left then comes again, and the same ones come
+     * before it each time. So if there are more than are always tried, it begins with a random one of them. Nobody can have
+     * the same ones left each time, whatever else they send
      *
      * @param arrivals what has come of one identifier, in order
      */
@@ -419,7 +410,7 @@ public class KerlSpace {
         }
         var identifier = rotations.getFirst().getIdentifier();
         if (rotations.size() > MAX_TRIES && rotations.getFirst() instanceof DelegatedRotationEvent) {
-            Collections.rotate(rotations, -(unfinished.getOrDefault(identifier, 0) % rotations.size()));
+            Collections.rotate(rotations, -Entropy.nextBitsStreamInt(rotations.size()));
         }
         for (var rotation : rotations) {
             if (holds(rotation, kerl)) {
@@ -431,7 +422,6 @@ public class KerlSpace {
             }
             if (tries++ >= MAX_TRIES && left < 0) {
                 log.info("Too many rotations of: {} on: {}", identifier, member);
-                unfinished.put(identifier, Entropy.nextBitsStreamInt(Integer.MAX_VALUE));
                 return;
             }
             try {
