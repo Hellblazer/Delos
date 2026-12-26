@@ -812,13 +812,18 @@ public class StereotomyImpl implements Stereotomy {
         @Override
         public Signer getSigner() {
             var signer = StereotomyImpl.this.getSigner(getState());
-            if (signer != null || stateLock.isHeldByCurrentThread()) {
+            if (signer != null) {
                 return signer;
             }
-            // a rotation forgets the replaced keys before it sets its state
+            // a rotation forgets the replaced keys before it sets its state, and sets that of its own handle only
             stateLock.lock();
             try {
-                return StereotomyImpl.this.getSigner(getState());
+                signer = StereotomyImpl.this.getSigner(getState());
+                if (signer == null) {
+                    setState(latest(getState()));
+                    signer = StereotomyImpl.this.getSigner(getState());
+                }
+                return signer;
             } finally {
                 stateLock.unlock();
             }

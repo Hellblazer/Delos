@@ -13,6 +13,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
+import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
@@ -691,6 +692,30 @@ public class KerlForkTest {
         }
         assertEquals(3, kerl.kerl(identifier).size());
         assertEquals(kerl.getKeyState(identifier), replica.getKeyState(identifier));
+    }
+
+    /** The keys that the handle had are forgotten then */
+    @Test
+    public void aHandleSignsAfterARotationThroughAnother() throws Exception {
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+        var handle = stereotomy.newIdentifier();
+        var other = stereotomy.controlOf(handle.getIdentifier());
+        for (int i = 0; i < 2; i++) {
+            other.rotate();
+            var signer = handle.getSigner();
+            assertNotNull(signer);
+            var message = ByteString.copyFromUtf8("message " + i);
+            assertTrue(new Verifier.DefaultVerifier(kerl.getKeyState(handle.getIdentifier()).getKeys()).verify(
+            signer.sign(message), message));
+            assertEquals(other.getLastEstablishmentEvent(), handle.getLastEstablishmentEvent());
+        }
+        other.rotate();
+        assertNotNull(handle.provision(java.time.Instant.now(), java.time.Duration.ofDays(1),
+                                       com.hellblazer.delos.cryptography.SignatureAlgorithm.DEFAULT));
+        assertEquals(other.getLastEstablishmentEvent(), handle.getLastEstablishmentEvent());
+        handle.rotate();
+        assertNotNull(other.getSigner());
     }
 
     /** Neither has reached the log, so the log does not have the event that the rotation follows */
