@@ -66,6 +66,7 @@ public class RotatedMemberTest {
     private volatile FirstSight strangers = (_, _) -> Verdict.REFUSE;
 
     private final List<Runnable>                   closing = new ArrayList<>();
+    private final List<MemKERL>                    copies  = new ArrayList<>();
     private final List<KnownKeys>                  known   = new ArrayList<>();
     private final List<ControlledIdentifierMember> members = new ArrayList<>();
     private final List<View>                       views   = new ArrayList<>();
@@ -98,7 +99,9 @@ public class RotatedMemberTest {
                 comms.close(Duration.ofSeconds(0));
                 gateway.close(Duration.ofSeconds(0));
             });
-            var keys = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT), (id, log) -> strangers.compare(id, log));
+            var copy = new MemKERL(DigestAlgorithm.DEFAULT);
+            copies.add(copy);
+            var keys = new KnownKeys(copy, (id, log) -> strangers.compare(id, log));
             known.add(keys);
             DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
                                                                 .setBias(3)
@@ -120,6 +123,13 @@ public class RotatedMemberTest {
                                                             .allMatch(k -> members.stream()
                                                                                   .allMatch(m -> knows(k, m)))),
                    "some do not know the keys of all");
+        // Once they are members they are no strangers any more
+        assertTrue(Utils.waitForCondition(30_000, () -> copies.stream()
+                                                             .allMatch(c -> members.stream()
+                                                                                   .allMatch(m -> c.getKeyState(
+                                                                                   m.getIdentifier()
+                                                                                    .getIdentifier()) != null))),
+                   "the logs of some are not kept");
     }
 
     /** Else it would be refused forever: the observers know only the keys that it had before */

@@ -11,7 +11,6 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.fireflies.proto.Gateway;
 import com.hellblazer.delos.stereotomy.Verifiers;
-import com.hellblazer.delos.stereotomy.Verifiers.Standing;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
@@ -24,8 +23,8 @@ import java.util.*;
 
 /**
  * The key logs that the gateways of one round send with the notes of the members. A joining member knows none of them,
- * and one gateway may lie. So it goes by a log if as many gateways have it, or a beginning of it, as have to agree on
- * the view: one of them is honest. A log that is only behind does not hold up the others.
+ * and one gateway may lie. So it goes by a log if as many gateways have it as have to agree on the view: one of them is
+ * honest. A gateway whose log goes on from it has it too. Later keys that too few of them have come by gossip.
  *
  * @author hal.hildebrand
  */
@@ -63,8 +62,8 @@ class GatewayLogs {
     }
 
     /**
-     * @return true if as many gateways as have to agree name the view, and send only such successors whose keys are
-     * agreed on or known. One of them is honest, so its successors are among them, and gossip can start
+     * @return true if as many gateways as have to agree name the view, and send only successors whose notes can be
+     * verified. One of them is honest, so its successors are among them, and gossip can start
      */
     boolean agreeOn(Digest diadem) {
         return offers.stream()
@@ -78,18 +77,20 @@ class GatewayLogs {
         offered.keySet().forEach(id -> agreed(id).ifPresent(l -> verifiers.adopt(id, l.events)));
     }
 
-    /** @return whether there is a log for any of the successors, if these are all the answers */
+    /** @return whether the note of any successor can be verified, if these are all the answers. Or there is none */
     boolean areOfUse(Digest diadem) {
-        return offers.stream()
-                     .filter(o -> o.diadem.equals(diadem))
-                     .anyMatch(o -> o.successors.isEmpty() || o.successors.stream().anyMatch(this::hasKeys));
+        var successors = offers.stream()
+                               .filter(o -> o.diadem.equals(diadem))
+                               .flatMap(o -> o.successors.stream())
+                               .toList();
+        return successors.isEmpty() || successors.stream().anyMatch(this::hasKeys);
     }
 
     private Optional<Log> agreed(Identifier identifier) {
         var logs = offered.getOrDefault(identifier, List.of());
         Log furthest = null;
         for (var l : logs) {
-            if (logs.stream().filter(o -> o.precedes(l)).count() < majority) {
+            if (logs.stream().filter(l::precedes).count() < majority) {
                 continue;
             }
             if (furthest == null || furthest.precedes(l)) {
@@ -103,17 +104,22 @@ class GatewayLogs {
     }
 
     private boolean hasKeys(NoteWrapper note) {
-        return verifiers.standing(note.getIdentifier(), note.getEstablishment()) != Standing.UNKNOWN || agreed(
-        note.getIdentifier()).isPresent();
+        return switch (verifiers.standing(note.getIdentifier(), note.getEstablishment())) {
+            case CURRENT, UNCHECKED -> true;
+            case REPLACED -> false;
+            case LATER, UNKNOWN -> agreed(note.getIdentifier()).filter(
+            l -> l.establishments.getLast().equals(note.getEstablishment().digest())).isPresent();
+        };
     }
 
-    /** @return the log, if it is that of one identifier and every event in it is valid */
+    /** @return the log, if it is that of one identifier, ends with its keys and every event in it is valid */
     private Optional<Log> read(KERL_ events) {
         var kerl = new MemKERL(algorithm);
         var establishments = new ArrayList<Digest>();
         Identifier identifier = null;
         try {
             var place = 0;
+            var ends = false;
             for (var e : events.getEventsList()) {
                 var event = ProtobufEventFactory.from(e).event();
                 if (identifier == null) {
@@ -123,9 +129,13 @@ class GatewayLogs {
                     return Optional.empty();
                 }
                 kerl.append(event);
-                if (event instanceof EstablishmentEvent) {
+                ends = event instanceof EstablishmentEvent;
+                if (ends) {
                     establishments.add(event.hash(algorithm));
                 }
+            }
+            if (!ends) {
+                return Optional.empty(); // what follows the keys could be made up by the one gateway
             }
         } catch (RuntimeException e) {
             log.warn("Invalid log of: {}", identifier, e);

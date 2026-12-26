@@ -107,6 +107,8 @@ public class View {
 
     /** The most key events in one answer. A member that lacks more asks again */
     static final int MAX_KEY_EVENTS = 100;
+    /** How many logs of strangers are asked of one member at a time. Each may take megabytes */
+    private static final int MAX_STRANGERS = 4;
 
     private static final Executor DELIVERY = task -> Thread.ofVirtual().start(task);
 
@@ -1403,9 +1405,9 @@ public class View {
         return switch (standing(note)) {
             case CURRENT, UNCHECKED -> false;
             case UNKNOWN -> {
-                aside(from, note.getId(), link -> {
-                    if (verifiers.meet(identifier, after -> link.keyEvents(keyEventsAfter(identifier, after)))
-                    == FirstSight.Verdict.TAKE) {
+                aside(from, note.getId(), MAX_STRANGERS, link -> {
+                    if (verifiers.meet(identifier, after -> link.keyEvents(keyEventsAfter(identifier, after)),
+                                       theirs -> verify(note, theirs)) == FirstSight.Verdict.TAKE) {
                         stable(() -> {
                             if (viewManagement.contains(note.getId())) {
                                 keep(List.of(identifier));
@@ -1433,13 +1435,17 @@ public class View {
     }
 
     /** @return the log of the identifier up to its current keys, empty if none is kept here */
-    KERL_ keysOf(Identifier identifier, int limit) {
-        return verifiers.eventsAfter(identifier, null, limit);
+    KERL_ keysOf(Identifier identifier) {
+        return verifiers.eventsAfter(identifier, null, Integer.MAX_VALUE);
     }
 
     /** These are members now */
     void keep(Collection<? extends Identifier> identifiers) {
-        verifiers.keep(identifiers);
+        try {
+            verifiers.keep(identifiers);
+        } catch (RuntimeException e) {
+            log.error("Cannot keep the keys of: {} on: {}", identifiers, node.getId(), e);
+        }
     }
 
     /**
@@ -1447,7 +1453,7 @@ public class View {
      * not called in the view.
      */
     void meet(NoteWrapper note, KERL_ keys) {
-        switch (verifiers.meet(note.getIdentifier(), keys)) {
+        switch (verifiers.meet(note.getIdentifier(), keys, theirs -> verify(note, theirs))) {
             case TAKE -> {
             }
             case REFUSE -> {
@@ -1474,6 +1480,11 @@ public class View {
      * no more to one member than it can send notes in a message.
      */
     private void aside(Digest to, Digest about, Consumer<Fireflies> call) {
+        aside(to, about, params.maximumTxfr(), call);
+    }
+
+    /** @param limit - no call is made if there are that many to the member already */
+    private void aside(Digest to, Digest about, int limit, Consumer<Fireflies> call) {
         var member = to == null ? null : context.getMember(to);
         if (member == null || member.equals(node)) {
             return;
@@ -1481,7 +1492,7 @@ public class View {
         var added = new AtomicBoolean();
         asides.compute(to, (_, open) -> {
             var calls = open == null ? new HashSet<Digest>() : open;
-            added.set(calls.size() < params.maximumTxfr() && calls.add(about));
+            added.set(calls.size() < limit && calls.add(about));
             return calls;
         });
         if (!added.get()) {
@@ -2276,11 +2287,17 @@ public class View {
      * @return true if the note is signed by the identifier it names, with the keys it names, and these are current
      */
     boolean verify(NoteWrapper note) {
-        var standing = standing(note);
+        return verify(note, verifiers);
+    }
+
+    private static boolean verify(NoteWrapper note, Verifiers verifiers) {
+        var standing = verifiers.standing(note.getIdentifier(), note.getEstablishment());
         // Nothing can follow the highest epoch
         return note.getEpoch() != Long.MAX_VALUE
         && (standing == Verifiers.Standing.CURRENT || standing == Verifiers.Standing.UNCHECKED)
-        && verify(note.getIdentifier(), note.getSignature(), note.getWrapped().getNote().toByteString());
+        && verifiers.verifierFor(note.getIdentifier())
+                    .map(v -> v.verify(note.getSignature(), note.getWrapped().getNote().toByteString()))
+                    .orElse(false);
     }
 
     private boolean verify(SelfAddressingIdentifier identifier, JohnHancock signature, ByteString byteString) {
@@ -2464,6 +2481,9 @@ public class View {
          */
         synchronized boolean outrun(NoteWrapper other) {
             keys(); // so that they are known below
+            if (renew()) {
+                return true;
+            }
             // The next one needs an epoch that the others take. The check is theirs: what they take has to be answered
             if (!follows(other, note) || other.getEpoch() >= Long.MAX_VALUE - 1 || !View.this.verify(other)) {
                 return false;
@@ -2475,12 +2495,14 @@ public class View {
         }
 
         /** The others have heard of new keys before there was a note with them. The one before is not passed on any more */
-        synchronized void renew() {
-            if (standing(note) == Verifiers.Standing.REPLACED) {
-                nextNote();
-                clearAccusations();
-                recover(this);
+        synchronized boolean renew() {
+            if (standing(note) != Verifiers.Standing.REPLACED) {
+                return false;
             }
+            nextNote();
+            clearAccusations();
+            recover(this);
+            return true;
         }
 
         /**

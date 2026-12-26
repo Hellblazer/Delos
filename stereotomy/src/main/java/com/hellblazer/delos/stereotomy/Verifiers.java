@@ -21,6 +21,7 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import java.io.InputStream;
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * @author hal.hildebrand
@@ -94,13 +95,14 @@ public interface Verifiers {
         return KERL_.getDefaultInstance();
     }
 
-    /** @see KnownKeys#meet(Identifier, KERL_) */
-    default FirstSight.Verdict meet(Identifier identifier, KERL_ log) {
+    /** @see KnownKeys#meet(Identifier, KERL_, Predicate) */
+    default FirstSight.Verdict meet(Identifier identifier, KERL_ log, Predicate<Verifiers> statement) {
         return FirstSight.Verdict.TAKE;
     }
 
-    /** @see KnownKeys#meet(Identifier, Function) */
-    default FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source) {
+    /** @see KnownKeys#meet(Identifier, Function, Predicate) */
+    default FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source,
+                                    Predicate<Verifiers> statement) {
         return FirstSight.Verdict.TAKE;
     }
 
@@ -169,13 +171,14 @@ public interface Verifiers {
         }
 
         @Override
-        public FirstSight.Verdict meet(Identifier identifier, KERL_ log) {
-            return delegate().meet(identifier, log);
+        public FirstSight.Verdict meet(Identifier identifier, KERL_ log, Predicate<Verifiers> statement) {
+            return delegate().meet(identifier, log, statement);
         }
 
         @Override
-        public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source) {
-            return delegate().meet(identifier, source);
+        public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source,
+                                       Predicate<Verifiers> statement) {
+            return delegate().meet(identifier, source, statement);
         }
 
         @Override

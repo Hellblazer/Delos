@@ -541,7 +541,6 @@ public class ViewManagement {
      * @param result the InstallResult from {@link #installCore(Ballot)}
      */
     void completeInstall(InstallResult result) {
-        view.keep(result.joining());
         // Complete all pending joins
         result.pendingCallbacks().forEach(r -> {
             try {
@@ -550,6 +549,7 @@ public class ViewManagement {
                 log.error("Exception in pending join on: {}", node.getId(), t);
             }
         });
+        view.keep(result.joining());
         result.refused().forEach(r -> refuse(r, new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription(
         "View: %s is now: %s".formatted(result.previousView(), result.currentView())))));
 
@@ -1264,12 +1264,10 @@ public class ViewManagement {
                             .map(sn -> Identifier.from(sn.getNote().getIdentifier()))
                             .distinct()
                             .toList()) {
-            var keys = view.keysOf(id, View.MAX_KEY_EVENTS);
-            size += keys.getSerializedSize();
-            if (size > MAX_KEYS_SIZE) {
-                break;
-            }
-            if (keys.getEventsCount() > 0) {
+            // As a whole, or the joining member would take keys for current that are replaced
+            var keys = view.keysOf(id);
+            if (keys.getEventsCount() > 0 && size + keys.getSerializedSize() <= MAX_KEYS_SIZE) {
+                size += keys.getSerializedSize();
                 logs.add(keys);
             }
         }

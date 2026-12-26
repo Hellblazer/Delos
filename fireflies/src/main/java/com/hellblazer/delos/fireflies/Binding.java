@@ -83,12 +83,6 @@ class Binding {
         this.digestAlgo = digestAlgo;
     }
 
-    private static void dec(CompletableFuture<Boolean> complete, AtomicInteger remaining) {
-        if (remaining.decrementAndGet() <= 0) {
-            complete.complete(false);
-        }
-    }
-
     void seeding() {
         if (seeds.isEmpty()) {// This node is the bootstrap seed
             bootstrap();
@@ -171,10 +165,8 @@ class Binding {
         return true;
     }
 
-    void complete(Member member, CompletableFuture<Bound> gateway, HashMultiset<Bootstrapping> trusts,
-                          Set<SignedNote> iss, GatewayLogs logs, Digest v, int majority, CompletableFuture<Boolean> complete,
-                          AtomicInteger remaining, ListenableFuture<Gateway> futureSailor, AtomicInteger abandon) {
-        if (complete.isDone()) {
+    void complete(Member member, Round round, ListenableFuture<Gateway> futureSailor) {
+        if (round.complete.isDone()) {
             return;
         }
         Gateway g = null;
@@ -190,28 +182,28 @@ class Binding {
                 // Check for OUT_OF_RANGE - stale observer information
                 if (sre.getStatus().getCode() == io.grpc.Status.Code.OUT_OF_RANGE) {
                     log.info("OUT_OF_RANGE detected in complete(), incrementing abandon counter for view: {} from: {} on: {}",
-                             v, member.getId(), node.getId());
+                             round.view, member.getId(), node.getId());
                     // Increment abandon counter - reseed will trigger if >= majority of observers are stale
                     // This allows joins to succeed even when minority of observers have stale view info
-                    abandon.incrementAndGet();
-                    dec(complete, remaining);
+                    round.abandon.incrementAndGet();
+                    answered(round);
                     return;
                 }
             } else {
                 log.error("Error retrieving Gateway from: {} on: {}", member.getId(), node.getId(), cause);
             }
-            dec(complete, remaining);
+            answered(round);
             return;
         }
 
         if (g.equals(Gateway.getDefaultInstance())) {
             log.warn("Empty gateway returned from: {} on: {}", member.getId(), node.getId());
-            dec(complete, remaining);
+            answered(round);
             return;
         }
         if (g.getInitialSeedSetCount() == 0) {
             log.warn("No seeds in gateway returned from: {} on: {}", member.getId(), node.getId());
-            dec(complete, remaining);
+            answered(round);
             return;
         }
 
@@ -219,62 +211,75 @@ class Binding {
                                                                          .getDiadem()
                                                                          .equals(HexBloome.getDefaultInstance())) {
             log.trace("Empty bootstrap trust in join returned from: {} on: {}", member.getId(), node.getId());
-            dec(complete, remaining);
+            answered(round);
             return;
         }
 
         try {
             // Replies are handled each on a thread of its own
-            synchronized (trusts) {
-                tally(g, member, gateway, trusts, iss, logs, v, majority, complete, remaining);
+            synchronized (round) {
+                tally(g, member, round);
             }
         } catch (RuntimeException e) {
             log.warn("Unusable gateway from: {} on: {}", member.getId(), node.getId(), e);
-            dec(complete, remaining);
         }
+        answered(round);
     }
 
-    private void tally(Gateway g, Member member, CompletableFuture<Bound> gateway, HashMultiset<Bootstrapping> trusts,
-                       Set<SignedNote> iss, GatewayLogs logs, Digest v, int majority, CompletableFuture<Boolean> complete,
-                       AtomicInteger remaining) {
-        if (complete.isDone()) {
-            return;
-        }
+    private void tally(Gateway g, Member member, Round round) {
         var offered = new Bootstrapping(g.getTrust());
         // Notes that cannot be read are refused here, as the notes of all that agree are used
         var successors = offered.successors.stream().map(sn -> new NoteWrapper(sn, digestAlgo)).toList();
         g.getInitialSeedSetList().forEach(sn -> new NoteWrapper(sn, digestAlgo));
-        iss.addAll(g.getInitialSeedSetList());
-        trusts.elementSet().stream().filter(offered::equals).forEach(e -> e.successors.addAll(offered.successors));
-        trusts.add(offered);
-        logs.add(offered.diadem, g, successors);
-        log.trace("Initial seed set count: {} view: {} from: {} on: {}", g.getInitialSeedSetCount(), v, member.getId(),
-                  node.getId());
+        round.seeds.addAll(g.getInitialSeedSetList());
+        round.trusts.elementSet()
+                    .stream()
+                    .filter(offered::equals)
+                    .forEach(e -> e.successors.addAll(offered.successors));
+        round.trusts.add(offered);
+        round.logs.add(offered.diadem, g, successors);
+        log.trace("Initial seed set count: {} view: {} from: {} on: {}", g.getInitialSeedSetCount(), round.view,
+                  member.getId(), node.getId());
+    }
 
-        var trust = trusts.entrySet()
-                          .stream()
-                          .filter(e -> e.getCount() >= majority)
-                          .map(Multiset.Entry::getElement)
-                          .filter(e -> logs.agreeOn(e.diadem) || remaining.get() <= 1 && logs.areOfUse(e.diadem))
-                          .findFirst()
-                          .orElse(null);
-        if (trust != null) {
-            logs.adopt(); // before the notes are looked at
-            var bound = new Bound(trust.crown,
-                                  membersOf(trust.crown, trust.successors), membersOf(trust.crown, iss));
-            if (gateway.complete(bound)) {
-                log.info("Gateway acquired: {} context: {} on: {}", trust.diadem, this.context.getId(), node.getId());
+    /**
+     * One more of those that were asked has answered, or never will. The last one decides the round, whatever it said:
+     * else one that is silent could keep this member out
+     */
+    private void answered(Round round) {
+        synchronized (round) {
+            var last = round.remaining.decrementAndGet() <= 0;
+            if (round.complete.isDone()) {
+                return;
             }
-            complete.complete(true);
-        } else {
-            log.debug("Gateway received, trust count: {} majority: {} from: {} trusts: {} view: {} context: {} on: {}",
-                      trusts.size(), majority, member.getId(), v, trusts.entrySet()
-                                                                        .stream()
-                                                                        .map(
-                                                                        e -> "%s x %s".formatted(e.getElement().diadem,
-                                                                                                 e.getCount()))
-                                                                        .toList(), this.context.getId(), node.getId());
-            dec(complete, remaining);
+            var trust = round.trusts.entrySet()
+                                    .stream()
+                                    .filter(e -> e.getCount() >= round.majority)
+                                    .map(Multiset.Entry::getElement)
+                                    .filter(e -> round.logs.agreeOn(e.diadem)
+                                    || last && round.logs.areOfUse(e.diadem))
+                                    .findFirst()
+                                    .orElse(null);
+            if (trust != null) {
+                round.logs.adopt(); // before the notes are looked at
+                var bound = new Bound(trust.crown, membersOf(trust.crown, trust.successors),
+                                      membersOf(trust.crown, round.seeds));
+                if (round.gateway.complete(bound)) {
+                    log.info("Gateway acquired: {} context: {} on: {}", trust.diadem, this.context.getId(),
+                             node.getId());
+                }
+                round.complete.complete(true);
+            } else if (last) {
+                round.complete.complete(false);
+            } else {
+                log.debug("Waiting for: {} more gateways, majority: {} trusts: {} view: {} context: {} on: {}",
+                          round.remaining.get(), round.majority, round.trusts.entrySet()
+                                                                             .stream()
+                                                                             .map(e -> "%s x %s".formatted(
+                                                                             e.getElement().diadem, e.getCount()))
+                                                                             .toList(), round.view,
+                          this.context.getId(), node.getId());
+            }
         }
     }
 
@@ -317,29 +322,24 @@ class Binding {
         }
     }
 
-    private boolean join(Member member, CompletableFuture<Bound> gateway, Optional<ListenableFuture<Gateway>> fs,
-                         HashMultiset<Bootstrapping> trusts, Set<SignedNote> initialSeedSet, GatewayLogs logs, Digest v, int majority,
-                         CompletableFuture<Boolean> complete, AtomicInteger remaining, AtomicInteger abandon) {
-        if (complete.isDone()) {
+    private boolean join(Member member, Optional<ListenableFuture<Gateway>> fs, Round round) {
+        if (round.complete.isDone()) {
             log.trace("join round already completed for: {} on: {}", member.getId(), node.getId());
             return false;
         }
         if (fs.isEmpty()) {
             log.warn("No gateway returned from: {} on: {}", member == null ? "<null>" : member.getId(), node.getId());
-            dec(complete, remaining);
+            answered(round);
             return true;
         }
-        if (gateway.isDone()) {
+        if (round.gateway.isDone()) {
             log.warn("gateway is complete, ignoring from: {} on: {}", member == null ? "<null>" : member.getId(),
                      node.getId());
-            complete.complete(true);
+            round.complete.complete(true);
             return false;
         }
         var futureSailor = fs.get();
-        futureSailor.addListener(
-        () -> complete(member, gateway, trusts, initialSeedSet, logs, v, majority, complete, remaining, futureSailor,
-                       abandon),
-        r -> Thread.ofVirtual().start(r));
+        futureSailor.addListener(() -> complete(member, round, futureSailor), r -> Thread.ofVirtual().start(r));
 
         return true;
     }
@@ -348,7 +348,7 @@ class Binding {
         return Join.newBuilder()
                    .setView(v.toDigeste())
                    .setNote(node.getNote().getWrapped())
-                   .setKeys(view.keysOf(node.getIdentifier(), Integer.MAX_VALUE))
+                   .setKeys(view.keysOf(node.getIdentifier()))
                    .build();
     }
 
@@ -429,11 +429,10 @@ class Binding {
                 return;
             }
             // Of this round only: an answer to an earlier one may still arrive
-            final HashMultiset<Bootstrapping> trusts = HashMultiset.create();
-            final var initialSeedSet = new HashSet<SignedNote>();
-            final var logs = view.gatewayLogs(majority);
-            var complete = new CompletableFuture<Boolean>();
-            final var abandon = new AtomicInteger();
+            final var attempt = new Round(v, majority, sample.size(), gateway, view.gatewayLogs(majority));
+            final var trusts = attempt.trusts;
+            final var complete = attempt.complete;
+            final var abandon = attempt.abandon;
             complete.whenComplete((success, error) -> {
                 if (error != null) {
                     log.info("Failed Join on: {}", node.getId(), error);
@@ -451,7 +450,7 @@ class Binding {
                 }
                 List<String> trustsSummary;
                 int answers;
-                synchronized (trusts) {
+                synchronized (attempt) {
                     answers = trusts.size();
                     trustsSummary = trusts.entrySet()
                                           .stream()
@@ -501,11 +500,8 @@ class Binding {
                 complete.complete(false);
                 return;
             }
-            var remaining = new AtomicInteger(sample.size());
             redirecting.iterate((link) -> join(v, link, gateway, join, abandon, complete),
-                                (futureSailor, _, _, member) -> join(member, gateway, futureSailor, trusts,
-                                                                     initialSeedSet, logs, v, majority, complete, remaining,
-                                                                     abandon),
+                                (futureSailor, _, _, member) -> join(member, futureSailor, attempt),
                                 () -> {
                                     if (!view.started.get() || gateway.isDone() || complete.isDone()) {
                                         return;
@@ -607,6 +603,21 @@ class Binding {
         @Override
         public int hashCode() {
             return diadem.hashCode();
+        }
+    }
+
+    /**
+     * What the gateways have answered in one round. Also the lock for it, as each answer is handled on a thread of its own
+     *
+     * @param remaining - how many have not answered yet
+     * @param abandon   - how many said that they are not to be asked
+     */
+    record Round(Digest view, int majority, AtomicInteger remaining, AtomicInteger abandon,
+                 CompletableFuture<Bound> gateway, CompletableFuture<Boolean> complete,
+                 HashMultiset<Bootstrapping> trusts, Set<SignedNote> seeds, GatewayLogs logs) {
+        Round(Digest view, int majority, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
+            this(view, majority, new AtomicInteger(asked), new AtomicInteger(), gateway, new CompletableFuture<>(),
+                 HashMultiset.create(), new HashSet<>(), logs);
         }
     }
 

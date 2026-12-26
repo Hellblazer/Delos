@@ -33,6 +33,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The keys that this node knows of others, from its own copy of their key event logs. A statement counts here if it is
@@ -46,7 +47,9 @@ import java.util.function.Function;
 public class KnownKeys implements Verifiers {
     private static final Logger log = LoggerFactory.getLogger(KnownKeys.class);
 
-    /** Of all logs of strangers together, in bytes */
+    /** For the log of one stranger. An answer holds 100 events if there are that many */
+    private static final int MAX_ANSWERS   = 100;
+    /** Of all logs of strangers together, in bytes. One of them has a quarter of it at most */
     private static final int MAX_STRANGERS = 16 * 1024 * 1024;
 
     private final KERL.AppendKERL                                 kerl;
@@ -88,67 +91,65 @@ public class KnownKeys implements Verifiers {
      * stranger is compared with what others have of it, and is kept aside until a view installs it, see
      * {@link #keep(Collection)}.
      *
-     * @param log - the events after the last establishment event known here, or all
+     * @param log       - the events after the last establishment event known here, or all
+     * @param statement - what the stranger said. A log that does not verify it is refused, so that nobody can bring a
+     *                  false one for another
      */
     @Override
-    public FirstSight.Verdict meet(Identifier identifier, KERL_ log) {
+    public FirstSight.Verdict meet(Identifier identifier, KERL_ log, Predicate<Verifiers> statement) {
         if (establishment(identifier).isPresent()) {
             learn(identifier, log);
             return FirstSight.Verdict.TAKE;
         }
-        return take(identifier, log, firstSight);
+        var stranger = new Stranger(identifier);
+        return stranger.add(log) ? take(stranger, statement, firstSight) : FirstSight.Verdict.REFUSE;
     }
 
     /**
-     * Take the log of a stranger from one that has it, see {@link #meet(Identifier, KERL_)}. An answer may hold only
-     * some of the events.
+     * Take the log of a stranger from one that has it, see {@link #meet(Identifier, KERL_, Predicate)}. An answer may
+     * hold only some of the events.
      *
      * @param source - gives the events that follow the one with the digest, or all if it is null
      */
     @Override
-    public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source) {
+    public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source,
+                                   Predicate<Verifiers> statement) {
         if (establishment(identifier).isPresent()) {
             learn(identifier, source);
             return FirstSight.Verdict.TAKE;
         }
-        var whole = KERL_.newBuilder();
-        var size = 0;
-        Digest after = null;
-        while (true) {
-            var answer = source.apply(after);
+        var stranger = new Stranger(identifier);
+        for (int i = 0; i < MAX_ANSWERS; i++) {
+            var answer = source.apply(stranger.end);
             if (answer.getEventsCount() == 0) {
-                return meet(identifier, whole.build());
+                return take(stranger, statement, firstSight);
             }
-            size += answer.getSerializedSize();
-            if (size > maxStrangers) {
-                return FirstSight.Verdict.REFUSE; // or it could go on forever
+            if (!stranger.add(answer)) {
+                return FirstSight.Verdict.REFUSE;
             }
-            whole.addAllEvents(answer.getEventsList());
-            after = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1))
-                                        .event()
-                                        .hash(kerl.getDigestAlgorithm());
         }
+        return FirstSight.Verdict.REFUSE; // or it could go on forever
     }
 
-    /** Take a log that has been compared with those of others already, see {@link #meet(Identifier, KERL_)} */
+    /** Take a log that has been compared with those of others already, see {@link #meet(Identifier, KERL_, Predicate)} */
     @Override
     public void adopt(Identifier identifier, KERL_ log) {
         if (establishment(identifier).isPresent()) {
             learn(identifier, log);
-        } else {
-            take(identifier, log, (_, _) -> FirstSight.Verdict.TAKE);
+            return;
+        }
+        var stranger = new Stranger(identifier);
+        if (stranger.add(log)) {
+            take(stranger, _ -> true, (_, _) -> FirstSight.Verdict.TAKE);
         }
     }
 
-    private FirstSight.Verdict take(Identifier identifier, KERL_ log, FirstSight firstSight) {
-        if (log.getSerializedSize() > maxStrangers) {
+    private FirstSight.Verdict take(Stranger stranger, Predicate<Verifiers> statement, FirstSight firstSight) {
+        if (stranger.end == null || !statement.test(new KnownKeys(stranger.kerl))) {
             return FirstSight.Verdict.REFUSE;
         }
-        var stranger = new Stranger(new MemKERL(kerl.getDigestAlgorithm()), log.getSerializedSize());
-        learn(identifier, log, stranger.kerl);
-        if (stranger.kerl.getKeyState(identifier) == null) {
-            return FirstSight.Verdict.REFUSE;
-        }
+        var identifier = stranger.identifier;
+        var log = stranger.log.build();
         var verdict = firstSight.compare(identifier, log);
         if (verdict != FirstSight.Verdict.TAKE) {
             return verdict;
@@ -174,16 +175,31 @@ public class KnownKeys implements Verifiers {
     @Override
     public void keep(Collection<? extends Identifier> identifiers) {
         for (var identifier : identifiers) {
+            Stranger stranger;
             synchronized (strangers) {
-                var stranger = strangers.get(identifier);
-                if (stranger == null) {
-                    continue;
-                }
-                stranger.kerl.kerl(identifier).forEach(e -> kerl.append(e.event()));
-                strangers.remove(identifier);
-                strangerBytes -= stranger.size;
+                stranger = strangers.get(identifier);
             }
+            if (stranger == null) {
+                continue;
+            }
+            // The copy may be on disk, and all that verify wait for the lock
+            learn(identifier, eventsOf(stranger), kerl);
+            synchronized (strangers) {
+                if (strangers.remove(identifier, stranger)) {
+                    strangerBytes -= stranger.size;
+                }
+            }
+            learn(identifier, eventsOf(stranger)); // with what it has learned meanwhile
         }
+    }
+
+    private static KERL_ eventsOf(Stranger stranger) {
+        return KERL_.newBuilder()
+                    .addAllEvents(stranger.kerl.kerl(stranger.identifier)
+                                               .stream()
+                                               .map(EventWithAttachments::toKeyEvente)
+                                               .toList())
+                    .build();
     }
 
     /** The store that has the log of the identifier */
@@ -313,8 +329,42 @@ public class KnownKeys implements Verifiers {
         return event.getSequenceNumber().longValue() == 0 ? null : kerl.getKeyEvent(event.getPrevious());
     }
 
-    /** @param size - of the log that was presented */
-    private record Stranger(MemKERL kerl, int size) {
+    /** The log of an identifier that is not kept yet. Every event in it is valid and follows the one before */
+    private class Stranger {
+        private final Identifier    identifier;
+        private final MemKERL       kerl = new MemKERL(KnownKeys.this.kerl.getDigestAlgorithm());
+        private final KERL_.Builder log  = KERL_.newBuilder();
+        private       Digest        end;
+        private       int           size;
+
+        private Stranger(Identifier identifier) {
+            this.identifier = identifier;
+        }
+
+        /** @return false if the events do not go on from those before, or the log is too long */
+        private boolean add(KERL_ events) {
+            size += events.getSerializedSize();
+            if (size > maxStrangers / 4) {
+                log.clear();
+                return false;
+            }
+            for (var e : events.getEventsList()) {
+                try {
+                    var event = ProtobufEventFactory.from(e).event();
+                    if (!identifier.equals(event.getIdentifier())
+                    || event.getSequenceNumber().longValue() != log.getEventsCount()) {
+                        return false;
+                    }
+                    kerl.append(event);
+                    log.addEvents(e);
+                    end = event.hash(kerl.getDigestAlgorithm());
+                } catch (RuntimeException refused) {
+                    KnownKeys.log.info("Refused the log of: {} : {}", identifier, refused.toString());
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     /** Reads the state for each signature, so whoever keeps it does not go on with replaced keys */
@@ -327,13 +377,15 @@ public class KnownKeys implements Verifiers {
 
         @Override
         public List<PublicKey> getKeys() {
-            return storeOf(identifier).getKeyState(identifier).getKeys();
+            var state = storeOf(identifier).getKeyState(identifier);
+            return state == null ? List.of() : state.getKeys(); // a stranger may have been dropped
         }
 
         @Override
         public boolean verify(JohnHancock signature, InputStream message) {
             var state = storeOf(identifier).getKeyState(identifier);
-            return new DefaultVerifier(state.getKeys()).verify(state.getSigningThreshold(), signature, message);
+            return state != null && new DefaultVerifier(state.getKeys()).verify(state.getSigningThreshold(), signature,
+                                                                                message);
         }
 
         @Override

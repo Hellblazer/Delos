@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -120,7 +121,7 @@ public class KnownKeysTest {
     public void aStrangerIsKeptOnlyOnceAViewInstallsIt() throws Exception {
         var id = owner.identifier();
         known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
-        assertEquals(Verdict.TAKE, known.meet(id, owner.log()));
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
         assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
         assertTrue(known.verifierFor(id).orElseThrow().verify(owner.sign(), STATEMENT));
         assertEquals(1, known.eventsAfter(id, null, ALL).getEventsCount());
@@ -128,7 +129,7 @@ public class KnownKeysTest {
 
         // it may rotate before that
         owner.id.rotate();
-        assertEquals(Verdict.TAKE, known.meet(id, owner.log()));
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
         assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
 
         known.keep(List.of(id, new Controller(OWNER + 1).identifier()));
@@ -149,18 +150,18 @@ public class KnownKeysTest {
             compared.incrementAndGet();
             return verdict.get();
         });
-        assertEquals(Verdict.RETRY, known.meet(id, owner.log()));
+        assertEquals(Verdict.RETRY, known.meet(id, owner.log(), saidBy(owner)));
         assertEquals(Standing.UNKNOWN, known.standing(id, owner.establishment()));
         verdict.set(Verdict.REFUSE);
-        assertEquals(Verdict.REFUSE, known.meet(id, owner.log()));
+        assertEquals(Verdict.REFUSE, known.meet(id, owner.log(), saidBy(owner)));
         assertEquals(Standing.UNKNOWN, known.standing(id, owner.establishment()));
 
         verdict.set(Verdict.TAKE);
-        assertEquals(Verdict.REFUSE, known.meet(new Controller(OWNER + 1).identifier(), owner.log()));
-        assertEquals(Verdict.REFUSE, known.meet(id, KERL_.getDefaultInstance()));
+        assertEquals(Verdict.REFUSE, known.meet(new Controller(OWNER + 1).identifier(), owner.log(), saidBy(owner)));
+        assertEquals(Verdict.REFUSE, known.meet(id, KERL_.getDefaultInstance(), saidBy(owner)));
         assertEquals(2, compared.get(), "what is not valid in itself needs no comparison");
-        assertEquals(Verdict.TAKE, known.meet(id, owner.log()));
-        assertEquals(Verdict.TAKE, known.meet(id, owner.log()));
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
         assertEquals(3, compared.get(), "only the first sight is compared");
     }
 
@@ -172,24 +173,85 @@ public class KnownKeysTest {
         owner.id.rotate();
         learn(owner);
         thief.rotateToOtherKeys();
-        known.meet(owner.identifier(), thief.log());
+        known.meet(owner.identifier(), thief.log(), saidBy(thief));
         assertEquals(Standing.CURRENT, known.standing(owner.identifier(), owner.establishment()));
         assertEquals(Standing.REPLACED, known.standing(owner.identifier(), thief.establishment()));
     }
 
     @Test
     public void strangersDoNotTakeAllMemory() throws Exception {
-        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE, 2 * owner.log().getSerializedSize() + 10);
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE, 4 * owner.log().getSerializedSize() + 40);
         var second = new Controller(OWNER + 1);
         var third = new Controller(OWNER + 2);
-        for (var c : List.of(owner, second, third)) {
-            assertEquals(Verdict.TAKE, known.meet(c.identifier(), c.log()));
+        var others = List.of(second, third, new Controller(OWNER + 3), new Controller(OWNER + 4));
+        for (var c : List.of(owner, others.get(0), others.get(1), others.get(2), others.get(3))) {
+            assertEquals(Verdict.TAKE, known.meet(c.identifier(), c.log(), saidBy(c)));
             assertEquals(Standing.CURRENT, known.standing(c.identifier(), c.establishment()));
         }
         assertEquals(Standing.UNKNOWN, known.standing(owner.identifier(), owner.establishment()));
         assertEquals(Standing.CURRENT, known.standing(second.identifier(), second.establishment()));
-        assertEquals(Verdict.TAKE, known.meet(owner.identifier(), owner.log()));
+        assertEquals(Verdict.TAKE, known.meet(owner.identifier(), owner.log(), saidBy(owner)));
         assertEquals(Standing.CURRENT, known.standing(owner.identifier(), owner.establishment()));
+    }
+
+    /** Else one that passes on a note could bring another log for it, and that of the owner would be refused after it */
+    @Test
+    public void theLogOfAStrangerHasToVerifyWhatItSaid() throws Exception {
+        var id = owner.identifier();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        var thief = new Controller(OWNER);
+        owner.id.rotate();
+        thief.rotateToOtherKeys();
+        thief.rotateToOtherKeys();
+        assertEquals(Verdict.REFUSE, known.meet(id, thief.log(), saidBy(owner)));
+        assertEquals(Standing.UNKNOWN, known.standing(id, owner.establishment()));
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+    }
+
+    @Test
+    public void theLogOfAStrangerComesInParts() throws Exception {
+        var id = owner.identifier();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        for (int i = 0; i < 5; i++) {
+            owner.interact();
+        }
+        owner.id.rotate();
+        var other = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT));
+        other.learn(id, owner.log());
+        var asked = new AtomicInteger();
+        assertEquals(Verdict.TAKE, known.meet(id, after -> {
+            asked.incrementAndGet();
+            return other.eventsAfter(id, after, 3);
+        }, saidBy(owner)));
+        assertEquals(4, asked.get());
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+    }
+
+    /** One that sends the same again, or a little each time, is not asked forever */
+    @Test
+    public void aSourceWithoutAnEndIsLeft() throws Exception {
+        var id = owner.identifier();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        var asked = new AtomicInteger();
+        assertEquals(Verdict.REFUSE, known.meet(id, _ -> {
+            asked.incrementAndGet();
+            return owner.log();
+        }, saidBy(owner)));
+        assertEquals(2, asked.get());
+
+        asked.set(0);
+        assertEquals(Verdict.REFUSE, known.meet(id, _ -> {
+            assertTrue(asked.incrementAndGet() < 1_000, "asked forever");
+            owner.interact();
+            return KERL_.newBuilder().addEvents(owner.log().getEvents(asked.get() - 1)).build();
+        }, saidBy(owner)));
+        assertEquals(Standing.UNKNOWN, known.standing(id, owner.establishment()));
+    }
+
+    private static Predicate<Verifiers> saidBy(Controller owner) {
+        var signature = owner.sign();
+        return verifiers -> verifiers.verifierFor(owner.identifier()).orElseThrow().verify(signature, STATEMENT);
     }
 
     @Test
