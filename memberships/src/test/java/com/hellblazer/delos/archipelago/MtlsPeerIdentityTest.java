@@ -144,6 +144,39 @@ public class MtlsPeerIdentityTest {
         assertEquals(2, connections.get());
     }
 
+    /** A quick answer before does not make the slow ones look like those of a server that has too much to do */
+    @Test
+    public void slowCallsAreNotRefusedAfterAQuickOne() throws Exception {
+        var a = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
+        var b = new SigningMemberImpl(Utils.getMember(1), ULong.MIN);
+        var fromA = router(a, Utils.getMember(0)).create(a, context, new ServiceImpl(local(a), "a"), "calls",
+                                                         ServerImpl::new, TestItClient::new, local(a));
+        router(b, Utils.getMember(1));
+        routers.forEach(Router::start);
+        assertNotNull(fromA.connect(b).ping(Any.getDefaultInstance()));
+
+        try (var callers = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int round = 0; round < 3; round++) {
+                waiting = new CountDownLatch(100);
+                answer = new CountDownLatch(1);
+                var calls = new ArrayList<CompletableFuture<Any>>();
+                try {
+                    for (int i = 0; i < 100; i++) {
+                        calls.add(CompletableFuture.supplyAsync(() -> fromA.connect(b).ping(Any.getDefaultInstance()),
+                                                                callers));
+                    }
+                    assertTrue(waiting.await(10, TimeUnit.SECONDS), waiting.getCount() + " of 100 calls did not arrive");
+                    Thread.sleep(50);
+                } finally {
+                    answer.countDown();
+                }
+                for (var call : calls) {
+                    assertNotNull(call.get(10, TimeUnit.SECONDS));
+                }
+            }
+        }
+    }
+
     /** The calls of one that are not answered yet do not keep the calls of another from being answered */
     @Test
     public void eachCallerHasItsOwnLimit() throws Exception {
