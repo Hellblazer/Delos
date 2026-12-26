@@ -239,7 +239,7 @@ public class ServerConnectionCache {
                 // ManagedChannel object. No duplicate to shut down.
                 // (If channels differ due to a rare race with eviction+reconnect,
                 // shut down the newer one to avoid leaks.)
-                if (existing.channel != channel) {
+                if (existing.channel != channel && !isRetired(channel)) {
                     channel.shutdown();
                 }
                 if (existing.incrementBorrow()) {
@@ -254,9 +254,8 @@ public class ServerConnectionCache {
 
             // We are the first thread to register this connection, unless another waiter on this attempt cached the
             // channel and it has since been closed. Such a channel is not cached again.
-            // Nor one that is retired, and closed once it is given back.
-            final var made = channel;
-            if (!channel.isShutdown() && retired.stream().noneMatch(connection -> connection.channel == made)) {
+            // Nor one that is retired.
+            if (!channel.isShutdown() && !isRetired(channel)) {
                 var conn = new ReleasableManagedChannel(to, channel, member, attempt.endpoint, attempt.identity);
                 cache.put(to, conn);
                 conn.incrementBorrow();
@@ -318,6 +317,11 @@ public class ServerConnectionCache {
             log.debug("Cannot tell the identity on: {}", member, t);
             return null;
         }
+    }
+
+    /** @return whether the channel is replaced, but still lent. It is closed when it is given back */
+    private boolean isRetired(ManagedChannel channel) {
+        return retired.stream().anyMatch(connection -> connection.channel == channel);
     }
 
     private boolean isNowhere(Member to) {

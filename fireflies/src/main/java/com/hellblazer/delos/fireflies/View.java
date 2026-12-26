@@ -2012,7 +2012,7 @@ public class View {
         }
     }
 
-    private void handleSRE(String type, int ring, final Participant member, Digest view, StatusRuntimeException sre) {
+    void handleSRE(String type, int ring, final Participant member, Digest view, StatusRuntimeException sre) {
         switch (sre.getStatus().getCode()) {
         case PERMISSION_DENIED:
             log.trace("Rejected: {}: {} view: {} from: {} on: {}", type, sre.getStatus(), currentView(), member.getId(),

@@ -769,6 +769,26 @@ public class ViewAgreementTest {
         assertEquals(again, view.observation(observer.getNode().getId()));
     }
 
+    /** A member that has replaced its own keys is refused on the connections that it made before */
+    @Test
+    public void aMemberIsNotAccusedForRefusingReplacedKeys() {
+        apart = true;
+        var view = formed(8, 0.1).getFirst();
+        var successor = view.getContext().successor(0, view.getNode(), view.getContext()::isActive);
+        var link = org.mockito.Mockito.mock(com.hellblazer.delos.fireflies.comm.gossip.Fireflies.class);
+        org.mockito.Mockito.when(link.getMember()).thenReturn(successor);
+        var refused = new io.grpc.StatusRuntimeException(io.grpc.Status.UNAUTHENTICATED);
+        org.mockito.Mockito.when(link.gossip(org.mockito.ArgumentMatchers.any())).thenThrow(refused);
+
+        view.gossip(link, 0, view.currentView());
+        view.handleSRE("update", 0, successor, view.currentView(), refused);
+        assertFalse(successor.isAccused());
+
+        view.handleSRE("update", 0, successor, view.currentView(),
+                       new io.grpc.StatusRuntimeException(io.grpc.Status.PERMISSION_DENIED));
+        assertTrue(successor.isAccused());
+    }
+
     /** Whoever had the key can have made them */
     @Test
     public void aMemberSignsAgainOnlyWhatItHasSaidItself() throws Exception {
