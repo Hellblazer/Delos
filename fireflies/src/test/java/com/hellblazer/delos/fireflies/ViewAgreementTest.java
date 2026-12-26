@@ -2250,9 +2250,14 @@ public class ViewAgreementTest {
             }
         }
         final var now = running;
+        now.stream().filter(v -> !v.isViewChangeScheduledOrOngoing()).forEach(v -> v.scheduleViewChange());
         for (int i = 0; i < ViewManagement.LISTED_ANEW_ROUNDS / 2; i++) {
             now.forEach(View::tick);
+            if (i % 5 == 0) {
+                pass(now, now);
+            }
         }
+        now.forEach(v -> assertEquals(-1, v.viewManagement.votedIn()));
         now.forEach(v -> assertEquals(1, v.viewManagement.height()));
         assertTrue(goesOnTo(2, now), "but it is listed in the end");
     }
