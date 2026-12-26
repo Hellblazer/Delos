@@ -14,6 +14,7 @@ import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.choam.Parameters.Builder;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.proto.Biff;
 import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.demesne.proto.DelegationUpdate;
@@ -23,6 +24,9 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.model.comms.Delegation;
 import com.hellblazer.delos.model.comms.DelegationServer;
 import com.hellblazer.delos.model.comms.DelegationService;
+import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.KerlVerifier;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Utils;
 import org.h2.mvstore.MVMap;
@@ -35,7 +39,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -78,6 +84,7 @@ public class DelegatedDomain extends Domain {
     private final Map<Digeste, Digest>                delegations = new HashMap<>();
     private final double                              fpr;
     private final Duration                            gossipInterval;
+    private final KERL                                kerl;
     private final int                                 maxTransfer;
     private final AtomicBoolean                       started     = new AtomicBoolean();
     private final MVStore                             store;
@@ -86,18 +93,24 @@ public class DelegatedDomain extends Domain {
     private final CommonCommunications<Delegation, ?> comms;
 
     public DelegatedDomain(ControlledIdentifierMember member, Builder params, Path checkpointBaseDir,
-                     RuntimeParameters.Builder runtime, int maxTransfer, Duration gossipInterval, double fpr) {
-        this(member, params, "jdbc:h2:mem:", checkpointBaseDir, runtime, maxTransfer, gossipInterval, fpr);
+                     RuntimeParameters.Builder runtime, int maxTransfer, Duration gossipInterval, double fpr,
+                     KERL kerl) {
+        this(member, params, "jdbc:h2:mem:", checkpointBaseDir, runtime, maxTransfer, gossipInterval, fpr, kerl);
     }
 
     public DelegatedDomain(ControlledIdentifierMember member, Builder params, RuntimeParameters.Builder runtime,
-                     int maxTransfer, Duration gossipInterval, double fpr) {
-        this(member, params, tempDirOf(member.getIdentifier()), runtime, maxTransfer, gossipInterval, fpr);
+                     int maxTransfer, Duration gossipInterval, double fpr, KERL kerl) {
+        this(member, params, tempDirOf(member.getIdentifier()), runtime, maxTransfer, gossipInterval, fpr, kerl);
     }
 
+    /**
+     * @param kerl - has the key states of the members, which the delegations of other members are checked with
+     */
     public DelegatedDomain(ControlledIdentifierMember member, Builder prm, String dbURL, Path checkpointBaseDir,
-                     RuntimeParameters.Builder runtime, int maxTransfer, Duration gossipInterval, double fpr) {
+                     RuntimeParameters.Builder runtime, int maxTransfer, Duration gossipInterval, double fpr,
+                     KERL kerl) {
         super(member, prm, dbURL, checkpointBaseDir, runtime);
+        this.kerl = Objects.requireNonNull(kerl, "kerl cannot be null");
         this.maxTransfer = maxTransfer;
         this.fpr = fpr;
         final var identifier = qb64(member.getId());
@@ -188,8 +201,7 @@ public class DelegatedDomain extends Domain {
                 log.trace("Received delegation update with {} delegates from {} on: {}", update.getUpdateCount(),
                           from, member.getId());
 
-                // Merge received delegates into local state
-                update.getUpdateList().forEach(sd -> delegates.putIfAbsent(sd.getDelegate().getDelegate(), sd));
+                merge(update.getUpdateList());
             }
         };
     }
@@ -217,6 +229,48 @@ public class DelegatedDomain extends Domain {
         DigestBloomFilter bff = new DigestBloomFilter(Entropy.nextBitsStreamLong(), delegates.size(), fpr);
         delegates.keySet().stream().map(Digest::from).forEach(bff::add);
         return bff.toBff();
+    }
+
+    // No more than a member sends. What is refused is not in the next filter, so it is offered again
+    private void merge(List<SignedDelegate> offered) {
+        offered.stream()
+               .limit(maxTransfer)
+               .filter(sd -> !delegates.containsKey(sd.getDelegate().getDelegate()))
+               .filter(this::verified)
+               .forEach(sd -> delegates.putIfAbsent(sd.getDelegate().getDelegate(), sd));
+    }
+
+    /**
+     * A delegation is taken when it is for this context, the delegate is a member of it and signed the delegation, and
+     * the key log says that the delegator did delegate to it
+     */
+    private boolean verified(SignedDelegate signed) {
+        var delegation = signed.getDelegate();
+        try {
+            var id = Digest.from(delegation.getDelegate());
+            if (!params.context().getId().equals(Digest.from(delegation.getContext())) || !params.context()
+                                                                                                 .isMember(id)) {
+                log.debug("Refused delegation of: {}, no member of this context on: {}", id, member.getId());
+                return false;
+            }
+            var delegate = new SelfAddressingIdentifier(id);
+            var state = kerl.getKeyState(delegate);
+            var delegator = new SelfAddressingIdentifier(Digest.from(delegation.getDelegator()));
+            if (state == null || !state.getDelegatingIdentifier().filter(delegator::equals).isPresent()) {
+                log.debug("Refused delegation of: {}, not known to be from: {} on: {}", id, delegator,
+                          member.getId());
+                return false;
+            }
+            if (!new KerlVerifier<>(delegate, kerl).verify(JohnHancock.from(signed.getSignature()),
+                                                           delegation.toByteString())) {
+                log.debug("Refused delegation of: {}, invalid signature on: {}", id, member.getId());
+                return false;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            log.debug("Refused delegation that cannot be checked on: {}", member.getId(), e);
+            return false;
+        }
     }
 
     private void oneRound(Duration duration) {
@@ -255,7 +309,7 @@ public class DelegatedDomain extends Domain {
     }
 
     private DelegationUpdate.Builder update(DelegationUpdate update, DelegationUpdate.Builder builder) {
-        update.getUpdateList().forEach(sd -> delegates.putIfAbsent(sd.getDelegate().getDelegate(), sd));
+        merge(update.getUpdateList());
         BloomFilter<Digest> bff = BloomFilter.from(update.getHave());
         delegates.entrySet()
                  .stream()
