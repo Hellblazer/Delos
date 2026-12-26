@@ -31,7 +31,22 @@ The rest of the encoded event can be changed by anyone who passes it on without 
 5. A rotation may follow an earlier event if only interactions come after that event. It then supersedes those interactions. This is recovery: the pre-committed next key outranks the key that signed them.
 6. An event whose previous event is not in the log is reported as missing it. Anything else conflicts with the log and is refused with `InvalidKeyEventException`.
 
-On its own an interaction supersedes nothing, and a rotation never supersedes a rotation.
+On its own an interaction supersedes nothing. A rotation supersedes a rotation only for a delegated identifier, by the word of its delegator, as described next.
+
+### An event of a delegate counts only with its seal
+
+The inception and the rotations of a delegated identifier need a seal in the log of the delegator: an interaction or a rotation there that names the event by its digest. Without it the event is not taken (`MissingSealException`). That is no refusal, as the seal can still arrive. A log that holds the delegator itself looks there. A replica of the DHT asks the replicas of the delegator (`SealedLogs`), and looks again whenever the log is read, so a rotation stops counting once a rotation of the delegator has taken its seal out.
+
+Two rotations of a delegate can follow the same event, for example if somebody has stolen its next key. The seals decide.
+
+- A rotation whose seal is gone gives way to one that has a seal.
+- Of two that are sealed the one sealed later counts, unless the other had a follower that was sealed before that. So an old key cannot undo a rotation that the delegate has gone on from.
+
+KERI has the same rule but goes by what a log holds when the later rotation arrives. Here the order of the seals decides, so that logs which are told in different orders come to the same state.
+
+A certificate cannot show a rotation of a delegate, since it does not hold the log of the delegator. Members learn of it from the logs.
+
+**Accepted limit.** If a delegator seals a rotation, seals another in its place, and then seals a follower of the first, it contradicts itself. Members can then keep different logs of that delegate and go on disagreeing about it. No other identifier is affected. KERI calls such logs irreconcilable and has no rule for them either. The owner accepted this on 2026-12-26.
 
 ### A rotation brings the interactions it follows
 
@@ -63,7 +78,7 @@ A replica that holds the wrong one of two conflicting interactions refuses the r
 
 ### A controller goes on from its own events
 
-Whoever has the current key can sign interactions that the log takes. `StereotomyImpl` keeps the interactions it made since the last rotation with the keys, and builds the next event on these. Those that only the log has are reported with a warning, and the next rotation removes them. A key store that was restored from an older copy lacks the later interactions, so the next rotation removes those as well. An identifier that was delegated with a seal in a removed interaction stays in the logs, as nothing checks the seal afterwards.
+Whoever has the current key can sign interactions that the log takes. `StereotomyImpl` keeps the interactions it made since the last rotation with the keys, and builds the next event on these. Those that only the log has are reported with a warning, and the next rotation removes them. A key store that was restored from an older copy lacks the later interactions, so the next rotation removes those as well. An identifier that was delegated with a seal in a removed interaction has to be sealed again, or the DHT no longer counts it.
 
 The controller does not add an interaction when the log lacks 1000 of those before it, or 1 MB, as a rotation has to bring them in one message. The gRPC services for a log do not report a refusal as one yet, so a controller behind them takes it for an append that was not confirmed.
 
@@ -103,6 +118,7 @@ The tests are in `stereotomy` unless another module is named. They run against t
 8. An identifier without known keys verifies nothing. `RetiredKeyTest.nothingVerifiesAgainstAnUnknownMember` in `gorgoneion`.
 9. A controller builds only on its own events. `KerlForkTest.theOwnerGoesOnFromItsOwnEvents`, `theSealOfADelegationStays`.
 10. Weighted thresholds can be met and are read from the event. `WeightedThresholdTest`.
+11. An event of a delegate counts only with its seal, and the order of the seals decides between two rotations. `DelegationSealTest`, and `DelegationForkTest` and `DelegationSealDhtTest` in `thoth`.
 
 ### Upgrade effect
 
