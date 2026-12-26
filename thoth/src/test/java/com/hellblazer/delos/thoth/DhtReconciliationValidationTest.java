@@ -248,6 +248,17 @@ public class DhtReconciliationValidationTest {
         verifyNoInteractions(kerl);
     }
 
+    /** The event is not taken, but that says nothing of the peer */
+    @Test
+    void testWhatFailsHereIsNotHeldAgainstThePeer() {
+        doThrow(new IllegalStateException("here")).doNothing()
+                                                  .when(metrics)
+                                                  .recordValidationLatency(any(String.class), anyLong());
+
+        assertThat(pipeline.validateReconciliationBatch(List.of(makeInceptionEvent(0)), peerId)).isEmpty();
+        verifyNoInteractions(byzantineProvider);
+    }
+
     @Test
     void testForgedInceptionIsRejectedAlsoWhenOneIsHeld() {
         when(kerl.getKeyEvent(any(EventCoordinates.class))).thenReturn(establishmentEvent);

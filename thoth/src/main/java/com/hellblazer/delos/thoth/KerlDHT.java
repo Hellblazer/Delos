@@ -1353,7 +1353,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         return gathered.maxCount();
     }
 
-    private void reportSignature(Member respondingMember, DhtService destination) {
+    void reportSignature(Member respondingMember, DhtService destination) {
         if (validationPipeline.isSignatureFailureProven(destination)) {
             byzantineProvider.recordSignatureFailure(respondingMember.getId(),
                                                      "Response signature verification failed");

@@ -8,7 +8,9 @@
 package com.hellblazer.delos.thoth;
 
 import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
+import com.hellblazer.delos.thoth.grpc.dht.DhtClient;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.time.Duration;
 import java.util.List;
@@ -45,6 +47,28 @@ public class UnprovenChargesTest extends AbstractDhtTest {
                       .values()
                       .stream()
                       .flatMap(state -> state.activeSignals().stream())).noneMatch(s -> s.contains("STRUCTURAL"));
+    }
+
+    /** It may have new keys, which are only not known here yet */
+    @Test
+    public void aSignatureWithUnknownKeysIsNoForgery() {
+        var dht = dhts.firstEntry().getValue();
+        var client = Mockito.mock(DhtClient.class);
+        var member = dhts.lastKey();
+        dht.reportSignature(member, client);
+        assertThat(signalsOf(dht)).containsExactly("UNKNOWN_KEYS");
+        Mockito.when(client.wasLastFailureProven()).thenReturn(true);
+        dht.reportSignature(member, client);
+        assertThat(signalsOf(dht)).hasSize(2).anyMatch(s -> s.startsWith("SIGNATURE_FAILURE"));
+    }
+
+    private static List<String> signalsOf(KerlDHT dht) {
+        return dht.getByzantineProvider()
+                  .getMemberAnomalyStates()
+                  .values()
+                  .stream()
+                  .flatMap(state -> state.activeSignals().stream())
+                  .toList();
     }
 
     private void start() {
