@@ -7,7 +7,9 @@
  */
 package com.hellblazer.delos.thoth;
 
+import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
@@ -43,9 +45,20 @@ public class DelegationSealDhtTest extends AbstractDhtTest {
 
     private List<KERL.AppendKERL> logs;
 
-    @Override
     protected int getBias() {
         return 2;
+    }
+
+    /** Each DHT keeps the members that there are when it is made, so all of them are there before */
+    @Override
+    protected DynamicContext<Member> newContext() {
+        DynamicContext<Member> all = DynamicContext.newBuilder()
+                                                   .setpByz(PBYZ)
+                                                   .setBias(getBias())
+                                                   .setCardinality(getCardinality())
+                                                   .build();
+        identities.keySet().forEach(all::activate);
+        return all;
     }
 
     private static SecureRandom entropy(int seed) throws Exception {
