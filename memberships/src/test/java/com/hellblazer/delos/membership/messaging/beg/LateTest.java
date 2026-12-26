@@ -26,4 +26,15 @@ public class LateTest {
             assertThat(late.isLate()).isFalse();
         }
     }
+
+    @Test
+    public void whatIsLongPastIsForgotten() {
+        var late = BoundedEpidemicGossip.Late.NEVER.again().again().again();
+        assertThat(late.owed()).isEqualTo(4);
+        for (int i = 0; i < 4 + 3 * 513; i++) {
+            late = late.inTime();
+        }
+        assertThat(late).isEqualTo(BoundedEpidemicGossip.Late.NEVER);
+        assertThat(late.again().owed()).isEqualTo(1);
+    }
 }

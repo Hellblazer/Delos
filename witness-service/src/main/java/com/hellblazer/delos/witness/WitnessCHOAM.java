@@ -372,7 +372,18 @@ public class WitnessCHOAM {
      * Cleanup expired collections (timeout or too old).
      * Called periodically to manage memory and ensure progress.
      */
-    public void cleanupExpired() {
+    public void cleanupExpired(Duration unfinished) {
+        // Collections that did not get their signatures in this time end here, or they would be kept for good
+        var receipts = stateMachine.getReceiptManager();
+        var oldest = Instant.now().minus(unfinished);
+        for (var state : stateMachine.getInFlightStates().values()) {
+            if (!state.createdAt().isAfter(oldest)
+                && !receipts.getCollectionState(state.eventCoordinates()).isThresholdAchieved()) {
+                failCollection(state.eventCoordinates(), "timeout");
+            }
+        }
+        receipts.dropUnfinished(unfinished);
+
         viewLock.readLock().lock();
         var currentHeight = viewHeight;
         viewLock.readLock().unlock();

@@ -45,6 +45,8 @@ public record NodeConfig(
     Duration gossipDuration,
     Duration drainPeriod,
     Duration seedingTimeout,
+    /* How often the node submits a transaction, zero for never */
+    Duration transactionInterval,
 
     // Storage paths
     Path dataDir,
@@ -82,6 +84,7 @@ public record NodeConfig(
             Duration.ofMillis(getEnvInt("DELOS_GOSSIP_DURATION_MS", 100)),
             Duration.ofMillis(getEnvInt("DELOS_DRAIN_PERIOD_MS", 500)),
             Duration.ofSeconds(getEnvInt("DELOS_SEEDING_TIMEOUT_S", 30)),
+            Duration.ofMillis(getEnvInt("DELOS_TRANSACTION_INTERVAL_MS", 0)),
             Path.of(getEnv("DELOS_DATA_DIR", "/data")),
             Path.of(getEnv("DELOS_CHECKPOINT_DIR", "/data/checkpoints")),
             getEnvInt("DELOS_MAX_HEAP_MB", 512)

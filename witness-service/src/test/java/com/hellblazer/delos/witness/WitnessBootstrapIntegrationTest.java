@@ -19,9 +19,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -88,6 +92,13 @@ class WitnessBootstrapIntegrationTest {
         if (bootstrap != null) {
             bootstrap.close();
         }
+    }
+
+    /** It used to serve in the clear, with no more than a line in the log */
+    @Test
+    void shouldRefuseMtlsItDoesNotHave() {
+        var config = WitnessServiceConfig.production(0, Path.of("cert.pem"), Path.of("key.pem"));
+        assertThrows(UnsupportedOperationException.class, () -> new WitnessBootstrap(config));
     }
 
     @Test
@@ -233,6 +244,31 @@ class WitnessBootstrapIntegrationTest {
 
         // Graceful shutdown should work
         bootstrap.stop();
+    }
+
+    @Test
+    void shouldLeaveNoDetectorThreadBehind() throws Exception {
+        // tests that ran before in this process can have left theirs
+        var others = detectorThreads();
+        bootstrap.start(firefliesContext, receiptManager);
+        var threads = detectorThreads();
+        threads.removeAll(others);
+        assertFalse(threads.isEmpty());
+
+        bootstrap.stop();
+
+        for (var thread : threads) {
+            thread.join(5_000);
+            assertFalse(thread.isAlive(), "still running after the stop");
+        }
+    }
+
+    private static Set<Thread> detectorThreads() {
+        return Thread.getAllStackTraces()
+                     .keySet()
+                     .stream()
+                     .filter(t -> t.getName().equals("byzantine-detector"))
+                     .collect(Collectors.toCollection(HashSet::new));
     }
 
     @Test

@@ -436,4 +436,20 @@ class RateAnomalyDetectorTest {
         // Stats for unknown member should be null
         assertThat(detector.getMemberStats(unknownMember)).isNull();
     }
+
+    /** Two receipts that arrive together are no flood, also when others came before */
+    @Test
+    void receiptsThatArriveTogetherAreNoFlood() throws InterruptedException {
+        for (int i = 0; i < 2; i++) {
+            detector.recordValidationResult(memberId, coordinates, new ValidationResult.ValidationFailed("test"), 10);
+        }
+        assertThat(detector.getAnomalyScore(memberId)).isEqualTo(0.0);
+
+        for (int i = 0; i < 40; i++) {
+            Thread.sleep(50);
+            detector.recordValidationResult(memberId, coordinates, new ValidationResult.ValidationFailed("test"), 10);
+        }
+        detector.recordValidationResult(memberId, coordinates, new ValidationResult.ValidationFailed("test"), 10);
+        assertThat(detector.getAnomalyScore(memberId)).isEqualTo(0.0);
+    }
 }

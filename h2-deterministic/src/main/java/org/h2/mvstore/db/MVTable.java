@@ -7,11 +7,13 @@ package org.h2.mvstore.db;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import com.hellblazer.delos.h2.SenderSql;
 import org.h2.api.DatabaseEventListener;
 import org.h2.api.ErrorCode;
 import org.h2.command.ddl.CreateTableData;
@@ -168,7 +170,9 @@ public class MVTable extends TableBase {
 
     public MVTable(CreateTableData data, Store store) {
         super(data);
-        rowsAsInserted = data.tableEngineParams != null && data.tableEngineParams.remove(ROWS_AS_INSERTED);
+        // a sender can write it too, and more than once, but a member that restored a checkpoint would not know of it
+        rowsAsInserted = data.tableEngineParams != null && data.tableEngineParams.removeIf(ROWS_AS_INSERTED::equals)
+                && SenderSql.CURRENT.get() == null;
         hasEngineParams = data.tableEngineParams != null && !data.tableEngineParams.isEmpty();
         this.isHidden = data.isHidden;
         boolean b = false;
@@ -188,6 +192,16 @@ public class MVTable extends TableBase {
         primaryIndex = new MVPrimaryIndex(database, this, getId(),
                 IndexColumn.wrap(getColumns()), IndexType.createScan(true));
         indexes.add(primaryIndex);
+    }
+
+    /**
+     * Delos: in one order, whenever they were added. ALTER TABLE makes them again in this order, a referential constraint
+     * refers to the first that fits, and a script has the primary keys first
+     */
+    @Override
+    public void addConstraint(Constraint constraint) {
+        super.addConstraint(constraint);
+        getConstraints().sort(Comparator.comparing(Constraint::getConstraintType).thenComparingInt(Constraint::getId));
     }
 
     public String getMapName() {
@@ -755,6 +769,14 @@ public class MVTable extends TableBase {
             return DbException.get(ErrorCode.DEADLOCK_1, e, getName());
         }
         return store.convertMVStoreException(e);
+    }
+
+    @Override
+    public void convertInsertRow(SessionLocal session, Row row, Boolean overridingSystem) {
+        if (row.getKey() != 0) { // the statement gives it
+            SenderSql.usesRowId(this);
+        }
+        super.convertInsertRow(session, row, overridingSystem);
     }
 
     @Override

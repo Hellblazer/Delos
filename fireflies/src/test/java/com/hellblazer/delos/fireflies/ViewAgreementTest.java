@@ -43,6 +43,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -557,6 +558,43 @@ public class ViewAgreementTest {
             }
         }
         assertTrue(taken > 0);
+    }
+
+    /** Its mask is for the rings of the view before */
+    @Test
+    public void theNoteOfAJoinIsTakenInALargerView() {
+        var views = formed(36, 0.2);
+        var late = views.getFirst();
+        var before = late.getContext().majority();
+        var joins = IntStream.range(0, 4).mapToObj(_ -> joinOf(member(), late).getNote()).toList();
+        views.stream().filter(v -> v != late).forEach(v -> joins.forEach(j -> assertTrue(v.addJoin(j))));
+        var ids = joins.stream().map(j -> new NoteWrapper(j, ALGO).getId()).sorted().toList();
+        var ballot = new ViewManagement.Ballot(late.currentView(), List.of(), ids, ALGO);
+        views.forEach(v -> v.viewManagement.installCore(ballot));
+        exchange(views);
+        assertTrue(late.getContext().majority() > before, "the masks are good for both views");
+        ids.forEach(id -> assertNull(late.getContext().getMember(id).getNote()));
+
+        assertTrue(updates(views, late, _ -> State.newBuilder().setUpdate(Update.newBuilder().addAllNotes(joins))));
+        ids.forEach(id -> assertNotNull(late.getContext().getMember(id).getNote()));
+    }
+
+    /** What was signed with keys that are not known here yet does not show that it is forged */
+    @Test
+    public void aMemberTellsWhichKeysItKnowsOfAnother() throws Exception {
+        apart = true;
+        var views = formed(4, 0.1);
+        var view = views.getFirst();
+        var other = views.get(1);
+        var member = view.getContext().getMember(other.getNode().getId());
+        var message = ByteString.copyFromUtf8("signed");
+        assertTrue(member.isMadeWithKnownKeys(other.getNode().sign(message)));
+        rotate(other, () -> true);
+        var signature = other.getNode().sign(message);
+        assertFalse(member.isMadeWithKnownKeys(signature));
+        learn(view, other);
+        assertTrue(member.isMadeWithKnownKeys(signature));
+        assertTrue(member.verify(signature, message));
     }
 
     /** So that a member that accuses without reason cannot go on with it */
@@ -1269,20 +1307,102 @@ public class ViewAgreementTest {
         views.forEach(View::finalizeViewChange);
         assertNull(late.getContext().getMember(joiner.getId()).getNote());
 
-        // one for the view before could have a later epoch than those that follow
-        late.new Service().rumors(SayWhat.newBuilder()
-                                   .setView(late.currentView().toDigeste())
-                                   .setNote(note(joiner, before, late))
-                                   .setRing(0)
-                                   .build(), joiner.getId());
-        assertNull(late.getContext().getMember(joiner.getId()).getNote());
+        // one for the view before, with a later epoch than the next, stands until there is one for this view
+        var member = late.getContext().getMember(joiner.getId());
+        gossips(joiner, note(joiner, before, late, 7), late);
+        assertEquals(before, member.getNote().currentView());
 
-        late.new Service().rumors(SayWhat.newBuilder()
-                                   .setView(late.currentView().toDigeste())
-                                   .setNote(note(joiner, late.currentView(), late))
-                                   .setRing(0)
-                                   .build(), joiner.getId());
-        assertNotNull(late.getContext().getMember(joiner.getId()).getNote());
+        gossips(joiner, note(joiner, late.currentView(), late), late);
+        assertEquals(late.currentView(), member.getNote().currentView());
+
+        // and does not come back
+        var state = State.newBuilder()
+                         .setUpdate(Update.newBuilder().addNotes(note(joiner, before, late, 9)));
+        assertTrue(updates(views, late, _ -> state));
+        assertEquals(late.currentView(), member.getNote().currentView());
+    }
+
+    /** Then its first note for the view never comes, and those that did not have its join could not accuse it */
+    @Test
+    public void aJoinerThatDiesAtOnceIsAccusedByAll() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var late = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var joiner = member();
+        var join = joinOf(joiner, views.getFirst()).getNote();
+        views.stream().filter(v -> v != late).forEach(v -> assertTrue(v.addJoin(join)));
+        views.stream().filter(v -> v != late).forEach(this::vote);
+        deliver(observers, views);
+        views.forEach(View::finalizeViewChange);
+        assertEquals(9, onlyView(views));
+        exchange(views);
+        var dead = late.getContext().getMember(joiner.getId());
+        assertNull(dead.getNote());
+
+        var none = new BloomFilter.DigestBloomFilter(1, 10, 0.1).toBff();
+        var lacking = Gossip.newBuilder().setNotes(NoteGossip.newBuilder().setBff(none)).build();
+        assertTrue(updates(views, late, from -> State.newBuilder().setUpdate(from.updatesForDigests(lacking))));
+        assertNotNull(dead.getNote());
+        assertEquals("0", dead.endpoint());
+
+        accuse(views, late, dead);
+        assertTrue(late.awaitsRebuttal(dead));
+    }
+
+    /** The others still have nothing later of it */
+    @Test
+    public void theNoteOfAJoinIsPassedOnAfterAnotherViewToo() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var late = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var joiner = member();
+        var join = joinOf(joiner, views.getFirst()).getNote();
+        views.stream().filter(v -> v != late).forEach(v -> assertTrue(v.addJoin(join)));
+        views.stream().filter(v -> v != late).forEach(this::vote);
+        deliver(observers, views);
+        views.forEach(View::finalizeViewChange);
+        exchange(views);
+
+        var next = joinOf(member(), views.getFirst()).getNote();
+        views.forEach(v -> assertTrue(v.addJoin(next)));
+        views.forEach(this::vote);
+        deliver(observers(views), views);
+        views.forEach(View::finalizeViewChange);
+        assertEquals(10, onlyView(views));
+        exchange(views);
+        var dead = late.getContext().getMember(joiner.getId());
+        assertNull(dead.getNote());
+
+        var none = new BloomFilter.DigestBloomFilter(1, 10, 0.1).toBff();
+        var lacking = Gossip.newBuilder().setNotes(NoteGossip.newBuilder().setBff(none)).build();
+        assertTrue(updates(views, late, from -> State.newBuilder().setUpdate(from.updatesForDigests(lacking))));
+        assertNotNull(dead.getNote());
+        accuse(views, late, dead);
+        assertTrue(late.awaitsRebuttal(dead));
+    }
+
+    private static void gossips(ControlledIdentifierMember from, SignedNote note, View to) {
+        to.new Service().rumors(SayWhat.newBuilder()
+                                       .setView(to.currentView().toDigeste())
+                                       .setNote(note)
+                                       .setRing(0)
+                                       .build(), from.getId());
+    }
+
+    /** One of those that have the view for their successor sends it the state */
+    private static boolean updates(List<View> views, View to, Function<View, State.Builder> state) {
+        for (var from : views) {
+            for (int ring = 0; ring < from.getContext().getRingCount(); ring++) {
+                var successor = to.getContext().successor(ring, to.getContext().getMember(from.getNode().getId()));
+                if (from != to && to.getNode().equals(successor)) {
+                    to.new Service().update(
+                    state.apply(from).setRing(ring).setView(from.currentView().toDigeste()).build(),
+                    from.getNode().getId());
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** All vote for one that joins, but the fourth observer for one more */
@@ -1375,9 +1495,13 @@ public class ViewAgreementTest {
     }
 
     private static SignedNote note(ControlledIdentifierMember member, Digest in, View view) {
+        return note(member, in, view, 1);
+    }
+
+    private static SignedNote note(ControlledIdentifierMember member, Digest in, View view, long epoch) {
         var keys = EstablishmentSeal.of(member.getEvent(), ALGO);
         var note = Note.newBuilder()
-                       .setEpoch(1)
+                       .setEpoch(epoch)
                        .setEndpoint("0")
                        .setIdentifier(member.getIdentifier().getIdentifier().toIdent())
                        .setMask(ByteString.copyFrom(Node.createInitialMask(view.getContext()).toByteArray()))
@@ -1395,8 +1519,8 @@ public class ViewAgreementTest {
             if (member.isDisabled(ring) || id.equals(view.getNode().getId())) {
                 continue;
             }
-            var accuser = views.stream().filter(v -> v.getNode().getId().equals(id)).findFirst().orElseThrow();
-            if (view.add(accuser.getNode().accuse(member, ring))) {
+            var accuser = views.stream().filter(v -> v.getNode().getId().equals(id)).findFirst();
+            if (accuser.isPresent() && view.add(accuser.get().getNode().accuse(member, ring))) { // one that joined has no view
                 return;
             }
         }

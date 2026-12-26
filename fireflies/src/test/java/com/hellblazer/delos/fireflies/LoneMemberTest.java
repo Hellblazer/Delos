@@ -36,6 +36,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -54,6 +55,7 @@ public class LoneMemberTest {
     private       ExecutorService                  executor;
     private       Router                           comms;
     private       Router                           gateway;
+    private       Verifiers                        verifiers;
     private       View                             view;
 
     @AfterEach
@@ -82,7 +84,8 @@ public class LoneMemberTest {
         comms.start();
         gateway.start();
         context = DynamicContext.<Participant>newBuilder().setBias(3).setpByz(0.1).setCardinality(4).build();
-        view = new View(context, node, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
+        verifiers = Verifiers.from(kerl);
+        view = new View(context, node, "0", EventValidation.NONE, verifiers, comms,
                         Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
     }
 
@@ -131,6 +134,15 @@ public class LoneMemberTest {
         }
     }
 
+    /** Whoever asks for it: the member would leave its own view */
+    @Test
+    public void aMemberDoesNotShunItself() throws Exception {
+        start(Duration.ofMillis(10));
+        assertFalse(view.shun(members.getFirst().getId()).get(10, TimeUnit.SECONDS));
+        assertTrue(view.getShunnedMembers().isEmpty());
+        assertEquals(1, view.getContext().activeCount());
+    }
+
     /** A view whose router has been closed has nobody to report, itself least of all */
     @Test
     public void aMemberDoesNotAccuseItself() throws Exception {
@@ -143,6 +155,47 @@ public class LoneMemberTest {
 
         assertEquals(0, view.getNode().getAccusationCount(), "accused after its router closed");
         assertTrue(view.getShunnedMembers().isEmpty(), "shunned: " + view.getShunnedMembers());
+    }
+
+    /** Whoever closes what the view reads and signs with has to know when nothing of it is at work any more */
+    @Test
+    public void whatItHasStartedCanBeWaitedFor() throws Exception {
+        var told = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        view.register("slow", _ -> {
+            told.countDown();
+            try {
+                go.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        start(Duration.ofMillis(1));
+        assertTrue(told.await(30, TimeUnit.SECONDS));
+        assertFalse(view.awaitTermination(Duration.ofMillis(50)), "it has not been stopped");
+        view.stop();
+        assertFalse(view.awaitTermination(Duration.ofMillis(200)), "the listener is still at work");
+        go.countDown();
+        assertTrue(view.awaitTermination(Duration.ofSeconds(30)));
+        var round = view.currentRound();
+        Thread.sleep(50);
+        assertEquals(round, view.currentRound());
+    }
+
+    /** The seed does not answer, so the member waits to ask again */
+    @Test
+    public void aMemberThatIsJoiningEndsWithoutTheDelay() throws Exception {
+        var joining = new View(context, members.getFirst(), "0", EventValidation.NONE, verifiers, comms,
+                               Parameters.newBuilder().setRetryDelay(Duration.ofMinutes(2)).build(), gateway,
+                               DigestAlgorithm.DEFAULT, null);
+        var joined = new CompletableFuture<Void>();
+        joining.start(joined, Duration.ofMillis(5),
+                      List.of(new View.Seed(members.getLast().getIdentifier().getIdentifier(), "0")));
+        Thread.sleep(1_000);
+        assertFalse(joined.isDone());
+        joining.stop();
+        assertTrue(joining.awaitTermination(Duration.ofSeconds(20)));
+        assertTrue(joined.isCompletedExceptionally());
     }
 
     private void awaitRounds(int rounds) {

@@ -21,6 +21,7 @@ import com.hellblazer.delos.choam.support.BatchVerificationHelper;
 import com.hellblazer.delos.cryptography.*;
 import com.hellblazer.delos.cryptography.bls.BLSProvider;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -231,6 +232,11 @@ public class Session {
      * changes the view.
      */
     public static <T> CompletableFuture<T> retryNesting(Supplier<CompletableFuture<T>> supplier, int maxRetries) {
+        return retryNesting(supplier, maxRetries, task -> Thread.ofVirtual().start(task));
+    }
+
+    private static <T> CompletableFuture<T> retryNesting(Supplier<CompletableFuture<T>> supplier, int maxRetries,
+                                                         Executor threads) {
         CompletableFuture<T> cf = supplier.get();
         for (int i = 0; i < maxRetries; i++) {
             final var attempt = i;
@@ -241,7 +247,7 @@ public class Session {
                     log.info("resubmitting after attempt: {} exception: {}", attempt + 1, e.toString());
                 }
                 return supplier.get();
-            }, task -> Thread.ofVirtual().start(task));
+            }, threads);
         }
         return cf;
     }
@@ -260,7 +266,7 @@ public class Session {
     public void setView(HashedCertifiedBlock v) {
         entered.updateAndGet(e -> new Entered(v, e == null ? 0 : e.gaps + 1));
         // what the sender does then is not for the thread that changes the view
-        earlier().forEach(submission -> Thread.ofVirtual().start(() -> submission.result.cancel(true)));
+        earlier().forEach(submission -> Threads.start(scheduler, () -> submission.result.cancel(true)));
     }
 
     /** Take up the next view, all of the one before having been executed. What is submitted from now on is of it */
@@ -273,7 +279,7 @@ public class Session {
      * to be in place.
      */
     public void carryOver() {
-        earlier().forEach(submission -> Thread.ofVirtual().start(Utils.wrapped(submission::offerNow, log)));
+        earlier().forEach(submission -> Threads.start(scheduler, Utils.wrapped(submission::offerNow, log)));
     }
 
     private List<Submission<?>> earlier() {
@@ -319,7 +325,7 @@ public class Session {
             } catch (InvalidTransaction e) {
                 throw new IllegalStateException("Invalid txn", e);
             }
-        }, retries);
+        }, retries, task -> Threads.start(scheduler, task));
     }
 
     public int submitted() {
@@ -628,7 +634,7 @@ public class Session {
         /** On a thread of its own: the limiter may block, and others depend on the thread of the scheduler */
         private ScheduledFuture<?> schedule(Runnable action, Duration delay) {
             try {
-                return scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(action, log)), delay.toMillis(),
+                return scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(action, log)), delay.toMillis(),
                                           TimeUnit.MILLISECONDS);
             } catch (RejectedExecutionException e) {
                 return null; // this member is stopping, and then cancels all

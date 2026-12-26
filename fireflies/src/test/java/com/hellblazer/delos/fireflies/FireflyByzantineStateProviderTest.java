@@ -100,6 +100,17 @@ class FireflyByzantineStateProviderTest {
         assertThat(state.activeSignals()).contains("MULTIPLE_ACCUSATIONS:2");
     }
 
+    /** The number of rings follows the number of members */
+    @Test
+    void scoresByTheRingsThereAreNow() {
+        var accused = mockParticipant(DigestAlgorithm.DEFAULT.digest("accused-member"), 2);
+        when(view.getAccusedMembers()).thenAnswer(_ -> Stream.of(accused));
+        when(context.getRingCount()).thenReturn((short) 20);
+
+        var state = provider.getMemberAnomalyStates().values().iterator().next();
+        assertThat(state.anomalyScore()).isCloseTo(0.1, within(0.001));
+    }
+
     @Test
     void shouldCapScoreAtOne() {
         var accusedDigest = DigestAlgorithm.DEFAULT.digest("heavily-accused");

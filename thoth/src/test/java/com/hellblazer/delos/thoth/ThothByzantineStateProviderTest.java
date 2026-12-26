@@ -13,9 +13,14 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Tests for ThothByzantineStateProvider.
@@ -204,6 +209,54 @@ class ThothByzantineStateProviderTest {
         // Should be expired now
         assertThat(shortExpiryProvider.getTrackedMemberCount()).isEqualTo(0);
         assertThat(shortExpiryProvider.getMemberState(identifier)).isEmpty();
+    }
+
+    /** One failure now and then must not add up for ever */
+    @Test
+    void eachFailureExpires() {
+        var now = new AtomicReference<>(Instant.parse("2026-12-26T00:00:00Z"));
+        var clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(_ -> now.get());
+        var provider = new ThothByzantineStateProvider(Duration.ofMinutes(15), clock);
+        var identifier = new SelfAddressingIdentifier(DigestAlgorithm.DEFAULT.digest("now and then"));
+
+        for (int i = 0; i < 20; i++) {
+            provider.recordValidationFailure(identifier, "Failure" + i);
+            var state = provider.getMemberState(identifier).orElseThrow();
+            assertThat(state.anomalyScore()).isLessThanOrEqualTo(0.6);
+            assertThat(state.activeSignals()).hasSizeLessThanOrEqualTo(2).endsWith("VALIDATION_FAILURE:Failure" + i);
+            now.updateAndGet(at -> at.plus(Duration.ofMinutes(10)));
+        }
+        now.updateAndGet(at -> at.plus(Duration.ofMinutes(10)));
+        assertThat(provider.getMemberAnomalyStates()).isEmpty();
+        assertThat(provider.getTrackedMemberCount()).isZero();
+    }
+
+    /** A member that is slow, cut off or behind has not been shown to do anything wrong */
+    @Test
+    void whatProvesNothingIsAWarningAtMost() {
+        var config = IntelligenceConfig.defaults();
+        var identifier = new SelfAddressingIdentifier(DigestAlgorithm.DEFAULT.digest("slow"));
+        for (int i = 0; i < 200; i++) {
+            provider.recordQuorumFailure(identifier);
+            provider.recordTimeout(identifier);
+            provider.recordConnectionFailure(identifier, "none");
+            provider.recordUnknownKeys(DigestAlgorithm.DEFAULT.digest("slow"));
+        }
+        assertThat(provider.getMemberState(identifier).orElseThrow().anomalyScore()).isEqualTo(0.5)
+                                                                                   .isLessThan(
+                                                                                   config.criticalThreshold());
+        provider.recordSignatureFailure(identifier, "forged");
+        provider.recordSignatureFailure(identifier, "forged");
+        assertThat(provider.getMemberState(identifier).orElseThrow().anomalyScore()).isEqualTo(1.0);
+    }
+
+    /** Whoever forges a signature also writes which keys it was made with, so that must cost it something */
+    @Test
+    void aSignatureWithUnknownKeysCounts() {
+        var id = DigestAlgorithm.DEFAULT.digest("forger");
+        provider.recordUnknownKeys(id);
+        assertThat(provider.getMemberState(new SelfAddressingIdentifier(id)).orElseThrow().anomalyScore()).isEqualTo(0.2);
     }
 
     @Test

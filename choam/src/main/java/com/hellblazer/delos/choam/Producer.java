@@ -28,6 +28,7 @@ import com.hellblazer.delos.ethereal.Ethereal;
 import com.hellblazer.delos.ethereal.LevelValues;
 import com.hellblazer.delos.ethereal.memberships.ChRbcGossip;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -58,6 +59,7 @@ public class Producer {
     static final         int                          MAX_BLOCK_BYTES    = 3 * 1024 * 1024;
     private static final int                          MAX_PENDING_BLOCKS = 10000;  // Max pending block entries (legacy)
     private static final int                          MAX_PENDING_VALIDATIONS = 100000;  // Max orphan validations (legacy)
+    private final ScheduledExecutorService scheduler;
     private final        AtomicReference<HashedBlock> checkpoint         = new AtomicReference<>();
     private final        com.hellblazer.delos.choam.consensus.ConsensusOracle consensusOracle;
     private final        HaltWatch                    haltWatch;
@@ -117,6 +119,7 @@ public class Producer {
         this.previousBlock.set(lastBlock);
         this.checkpoint.set(checkpoint);
         this.nextViewId = nextViewId;
+        this.scheduler = scheduler;
         initialBlock = lastBlock;
 
         final Parameters params = view.params();
@@ -173,7 +176,7 @@ public class Producer {
             log.trace("Pid: {} for: {} on: {}", pid, getViewId(), params().member().getId());
             config.setPid(pid).setnProc((short) view.roster().size());
         }
-        serialize = Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory());
+        serialize = Executors.newSingleThreadExecutor(Threads.factory(scheduler, "Producer[" + label + "]"));
         config.setLabel("Producer" + getViewId() + " on: " + params().member().getId());
         // Use the consensus key signer for Producer phase
         config.setSigner(view.getSigner()).setLevelValues(
@@ -185,6 +188,7 @@ public class Producer {
         var ethereal = new Ethereal(etherealConfig, TxDataSource.maxUnitSize(params().producer().maxBatchByteSize()), ds, this::serial,
                                     this::epochOpened, label, view.verifiersByPid(),
                                     data -> vouches(data, t -> valid.test(t) || notes.vouches(t)), journal);
+        ethereal.startThreadsWith(Threads.factory(scheduler, "Ethereal Consumer[" + label + "]"));
         ethereal.whenEpochBegins(this::newEpoch);
         ethereal.whenLost(this::submitAgain);
         this.finalBlock = FinalBlock.of(ethereal);
@@ -209,7 +213,7 @@ public class Producer {
             }
         };
         // Told by consensus, which holds its locks and must not wait for this member to stop
-        journal.onFailure(e -> Thread.ofVirtual().start(Utils.wrapped(() -> {
+        journal.onFailure(e -> Threads.start(scheduler, Utils.wrapped(() -> {
             log.error("Cannot write the consensus log of: {} on: {}", getViewId(), params.member().getId(), e);
             transitions.failed();
         }, log)));
@@ -247,7 +251,7 @@ public class Producer {
             return;
         }
         try {
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            Threads.start(scheduler, Utils.wrapped(() -> {
                 final Block prev = previousBlock.get().block;
                 // genesis block won't ever be 0
                 if (prev.hasGenesis() || (prev.hasReconfigure() && prev.getReconfigure().getCheckpointTarget() == 0)) {

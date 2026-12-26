@@ -38,6 +38,8 @@ Gossip rounds:
    - Samples up to `maxTransfer` delegates (reservoir sampling)
    - Responds with `have` + `update` list
 3. **Initiator** merges received delegates into local state
+   - A delegate is taken only when it is for this context, is a member of it, signed the delegation itself, and the key
+     log says that the named delegator did delegate to it. No more than `maxTransfer` are looked at in one update
 4. Repeat on successor rings with exponential backoff
 
 Key parameters:

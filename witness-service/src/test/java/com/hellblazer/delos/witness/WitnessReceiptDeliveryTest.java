@@ -124,6 +124,115 @@ class WitnessReceiptDeliveryTest {
         assertTrue(all.completed);
     }
 
+    /** An event that never gets its signatures was kept for good, and so was who asked for it */
+    @Test
+    void anEventThatDoesNotGetItsSignaturesIsForgotten() {
+        var unfinished = event("unfinished");
+        var finished = event("finished");
+        var asked = sign(unfinished);
+        var answered = sign(finished);
+        witness(unfinished, 0, THRESHOLD - 1);
+        witness(finished, 0, THRESHOLD);
+
+        service.cleanupExpired(Duration.ofMinutes(10));
+        assertEquals(ValidationStatus.PENDING, poll(asked).getStatus());
+
+        service.cleanupExpired(Duration.ZERO);
+
+        assertEquals(1, receiptManager.getInFlightCount());
+        assertEquals(1, receiptManager.getBLSInFlightCount(), "the signatures are still kept");
+        assertEquals(ValidationStatus.INVALID, poll(asked).getStatus());
+        assertEquals(ValidationStatus.THRESHOLD_MET, poll(answered).getStatus());
+
+        // and can be witnessed when it is asked for again
+        var again = sign(unfinished);
+        witness(unfinished, 0, THRESHOLD);
+        assertEquals(ValidationStatus.THRESHOLD_MET, poll(again).getStatus());
+        assertEquals(THRESHOLD, receiptManager.getCollectionState(unfinished).signatureCount());
+    }
+
+    @Test
+    void aSubscriberToViewChangesThatLeavesIsForgotten() {
+        @SuppressWarnings("unchecked")
+        ServerCallStreamObserver<ViewChange> call = mock(ServerCallStreamObserver.class);
+        service.subscribeViewChanges(ViewChangeSubscription.getDefaultInstance(), call);
+        var left = ArgumentCaptor.forClass(Runnable.class);
+        verify(call).setOnCancelHandler(left.capture());
+
+        left.getValue().run();
+        service.propagateViewChange(ViewChange.newBuilder().setNewEpoch(1).build());
+
+        verify(call, never()).onNext(any());
+    }
+
+    /** Asking for a receipt is not news to those who have it */
+    @Test
+    void subscribersAreNotSentAReceiptAgainWhenSomeoneAsksForIt() {
+        var event = event("asked for");
+        var aggregates = new Collected<WitnessReceipt>();
+        service.subscribeAggregateReceipts(ReceiptFilter.getDefaultInstance(), aggregates);
+        witness(event, 0, THRESHOLD);
+
+        service.getAggregateReceipt(
+        ReceiptRequest.newBuilder().setEventCoordinates(event.toEventCoords()).setTimeoutMs(200).build(),
+        new Collected<>());
+
+        assertEquals(1, aggregates.values.size());
+    }
+
+    /** They were kept under 48 bits of the digest and the number, so one event had the signatures of another */
+    @Test
+    void eventsOfTwoIdentifiersAreCollectedApart() {
+        var one = event("one");
+        var other = new EventCoordinates(event("other").getIdentifier(), one.getSequenceNumber(), one.getDigest(),
+                                         one.getIlk());
+        witness(one, 0, THRESHOLD);
+
+        assertEquals(THRESHOLD, receiptManager.getCollectionState(one).signatureCount());
+        assertEquals(0, receiptManager.getCollectionState(other).signatureCount());
+        assertNotEquals(sign(one).getCollectionId(), sign(other).getCollectionId());
+    }
+
+    @Test
+    void signaturesOfTwoFormatsDoNotAddUp() {
+        var event = event("mixed");
+        witness(event, 0, THRESHOLD - 1);
+        receiptManager.addSignature(event, event("ed25519").getIdentifier(), ALGORITHM.digest("signature"));
+
+        assertFalse(receiptManager.getCollectionState(event).isThresholdAchieved());
+        assertEquals(THRESHOLD - 1, receiptManager.getCollectionState(event).signatureCount());
+        assertEquals(1, receiptManager.getInFlightCount());
+
+        receiptManager.completeCollection(event);
+        assertEquals(0, receiptManager.getInFlightCount());
+    }
+
+    /** Two signatures for one seat are one bit in the receipt, which then never verifies */
+    @Test
+    void aSeatOfTheCommitteeCountsOnce() {
+        var event = event("one seat");
+        witness(event, 0, THRESHOLD - 1);
+        var signature = BLSKeyPair.generate(BLSTestFixtures.deterministicRandom(99), TekuBLSProvider.getInstance())
+                                  .sign("one seat".getBytes());
+        receiptManager.addBLSSignature(event, event("second in seat 0").getIdentifier(), 0, signature);
+
+        assertFalse(receiptManager.getCollectionState(event).isThresholdAchieved());
+        assertEquals(THRESHOLD - 1, receiptManager.getCollectionState(event).signatureCount());
+
+        witness(event, THRESHOLD - 1, THRESHOLD);
+        assertTrue(receiptManager.getCollectionState(event).isThresholdAchieved());
+    }
+
+    @Test
+    void askingForASignatureAgainDoesNotStartOver() {
+        var event = event("again");
+        var future = sign(event);
+        witness(event, 0, THRESHOLD);
+
+        assertEquals(future.getCollectionId(), sign(event).getCollectionId());
+        assertEquals(ValidationStatus.THRESHOLD_MET, poll(future).getStatus());
+    }
+
     @SuppressWarnings("unchecked")
     @Test
     void aCancelledSubscriptionIsSentNothing() {

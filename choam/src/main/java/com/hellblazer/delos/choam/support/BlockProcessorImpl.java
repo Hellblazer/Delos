@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,6 +53,7 @@ public class BlockProcessorImpl implements BlockProcessor {
     private final AtomicInteger emptyPolls = new AtomicInteger(0);
     private final Parameters params;
     private volatile Thread linear;
+    private          ThreadFactory threads = Thread.ofVirtual().factory();
     private volatile Consumer<StallDetectedEvent> stallListener;
     private volatile BooleanSupplier idle = () -> false;
     private volatile Runnable idleAsLong = () -> { };
@@ -121,10 +123,14 @@ public class BlockProcessorImpl implements BlockProcessor {
     @Override
     public void start() {
         if (linear == null) {
-            linear = Thread.ofVirtual()
-                           .name("Linear[%s on: %s]".formatted(params.context().getId(), params.member().getId()))
-                           .start(this::consumer);
+            linear = threads.newThread(this::consumer);
+            linear.start();
         }
+    }
+
+    @Override
+    public void setThreadFactory(ThreadFactory threads) {
+        this.threads = threads;
     }
 
     /**

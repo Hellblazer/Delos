@@ -10,6 +10,7 @@ package com.hellblazer.delos.thoth;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.Validations;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
@@ -58,7 +59,7 @@ class ValidationConflicts {
 
     /**
      * @return the validations to append now. The others are in conflict with a stored one, and replace it later if they
-     * are good and it is not
+     * are better
      */
     Validations settle(Validations offered) {
         return settle(EventCoordinates.from(offered.getCoordinates()), offered);
@@ -82,11 +83,14 @@ class ValidationConflicts {
             var validator = EventCoordinates.from(v.getValidator());
             var signature = JohnHancock.from(v.getSignature());
             var other = stored.get(validator);
-            if (other == null || other.equals(signature) || local.getKeyState(validator) != null) {
+            if (other == null || local.getKeyState(validator) != null) {
                 // nothing to replace, or the log can tell for itself
                 return true;
             }
-            settle(event, validator, other, signature);
+            if (!other.equals(signature)) {
+                settle(event, validator, signature);
+            }
+            // also if it is the stored one, which may have given way by the time that this is appended
             return false;
         }).toList();
         return now.size() == offered.getValidationsCount() ? offered : offered.toBuilder()
@@ -115,7 +119,7 @@ class ValidationConflicts {
         }).toList();
     }
 
-    private void settle(KeyEvent event, EventCoordinates validator, JohnHancock stored, JohnHancock offered) {
+    private void settle(KeyEvent event, EventCoordinates validator, JohnHancock offered) {
         if (!permits.tryAcquire()) {
             log.debug("Too many conflicts, leaving the validation of: {} by: {}", event.getCoordinates(), validator);
             return;
@@ -124,9 +128,8 @@ class ValidationConflicts {
             executor.execute(() -> {
                 try {
                     var state = group.getKeyState(validator);
-                    if (state != null && ReceivedSignatures.verifies(state, event, offered)
-                    && !ReceivedSignatures.verifies(state, event, stored)) {
-                        local.appendValidations(event.getCoordinates(), Map.of(validator, offered));
+                    if (state != null) {
+                        replace(event, validator, state, offered);
                     }
                 } catch (RuntimeException e) {
                     log.debug("Not settled: the validation of: {} by: {}", event.getCoordinates(), validator, e);
@@ -137,6 +140,15 @@ class ValidationConflicts {
         } catch (RejectedExecutionException e) {
             // this member is stopping
             permits.release();
+        }
+    }
+
+    /** One at a time, and with what is stored now: another may have been settled since this one came */
+    private synchronized void replace(KeyEvent event, EventCoordinates validator, KeyState state, JohnHancock offered) {
+        var validations = local.getValidations(event.getCoordinates());
+        var stored = validations == null ? null : validations.get(validator);
+        if (stored != null && ReceivedSignatures.replaces(state, event, stored, offered)) {
+            local.appendValidations(event.getCoordinates(), Map.of(validator, offered));
         }
     }
 }
