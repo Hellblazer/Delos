@@ -886,6 +886,9 @@ public class ViewManagement {
             }
             Threads.start(scheduler, Utils.wrapped(() -> {
                 view.viewChange(() -> {
+                    if (!view.started.get()) {
+                        return;
+                    }
                     final var hex = bound.view();
                     var oldView = currentView.get();
 
@@ -921,6 +924,9 @@ public class ViewManagement {
                         //                        populate(new ArrayList<>(context.activeMembers()));
                     }
                 });
+                if (!view.started.get()) {
+                    return;
+                }
                 view.keep(Stream.concat(bound.successors().stream(), bound.initialSeedSet().stream())
                                 .map(NoteWrapper::getIdentifier)
                                 .collect(Collectors.toSet()));

@@ -162,7 +162,7 @@ class Binding {
     }
 
     void complete(Member member, Round round, ListenableFuture<Gateway> futureSailor) {
-        if (round.complete.isDone()) {
+        if (!view.started.get() || round.complete.isDone()) {
             return;
         }
         Gateway g = null;
@@ -349,7 +349,16 @@ class Binding {
             return false;
         }
         var futureSailor = fs.get();
-        futureSailor.addListener(() -> complete(member, round, futureSailor), r -> Threads.start(scheduler, r));
+        // Made here and not once there is an answer, so that whoever waits for the end of the view waits for this too
+        var answer = Threads.factory(scheduler, "Gateway: " + node.getId()).newThread(Utils.wrapped(() -> {
+            view.unanswered.remove(futureSailor);
+            complete(member, round, futureSailor);
+        }, log));
+        view.unanswered.add(futureSailor);
+        futureSailor.addListener(answer::start, Runnable::run);
+        if (!view.started.get()) { // stopped meanwhile, perhaps before this could be cancelled
+            futureSailor.cancel(true);
+        }
 
         return true;
     }

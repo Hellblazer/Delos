@@ -153,6 +153,8 @@ public class View {
     private final    EventValidation                             validation;
     private final    Verifiers                                   verifiers;
     private final    Threads                                     threads             = new Threads();
+    /** The requests to join that have no answer yet */
+    final            Set<Future<?>>                              unanswered          = ConcurrentHashMap.newKeySet();
     private final    ScheduledExecutorService                    scheduler;
     private volatile ScheduledFuture<?>                          futureGossip;
     private final Asides asides = new Asides();
@@ -376,6 +378,7 @@ public class View {
         pendingRebuttals.clear();
         context.active().forEach(context::offline);
         scheduler.shutdown();
+        unanswered.forEach(call -> call.cancel(true));
         final var current = futureGossip;
         futureGossip = null;
         if (current != null) {
