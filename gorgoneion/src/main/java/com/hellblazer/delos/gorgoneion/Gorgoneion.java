@@ -940,7 +940,7 @@ public class Gorgoneion implements Closeable {
     }
 
     private boolean validateCredentials(Credentials credentials, Digest from) {
-        if (!isAuthentic(credentials, from)) {
+        if (!isAuthentic(credentials, from, parameters.maxDuration())) {
             return false;
         }
         // Replay attack prevention, last: only authenticated credentials may occupy the cache or use up a nonce
@@ -957,8 +957,10 @@ public class Gorgoneion implements Closeable {
     /**
      * Whether the applicant has made these credentials: a majority has endorsed the nonce, and the present keys of the
      * applicant have signed it and the attestation. The key log alone does not show that, as anyone can have it.
+     *
+     * @param maxAge how old the nonce and the attestation can be
      */
-    private boolean isAuthentic(Credentials credentials, Digest from) {
+    private boolean isAuthentic(Credentials credentials, Digest from, Duration maxAge) {
         var sn = credentials.getNonce();
         final var issuer = Digest.from(sn.getNonce().getIssuer());
         if (!credentialValidator.isMember(issuer)) {
@@ -978,7 +980,7 @@ public class Gorgoneion implements Closeable {
         }
         var nonceTimestamp = sn.getNonce().getTimestamp();
         var nInstant = CredentialValidator.toInstant(nonceTimestamp);
-        if (!credentialValidator.isTimestampValid(nonceTimestamp)) {
+        if (!credentialValidator.isTimestampValid(nInstant, maxAge)) {
             log.warn("Invalid credential nonce, invalid timestamp: {} (tolerance: {}ms) from: {} on: {}", nInstant,
                      parameters.clockSkewTolerance().toMillis(), from, member.getId());
             return false;
@@ -1037,7 +1039,7 @@ public class Gorgoneion implements Closeable {
         var attestationTimestamp = sa.getAttestation().getTimestamp();
         var aInstant = CredentialValidator.toInstant(attestationTimestamp);
         // Validate attestation timestamp and ensure it's not before the nonce timestamp
-        if (!credentialValidator.isTimestampValid(attestationTimestamp) ||
+        if (!credentialValidator.isTimestampValid(aInstant, maxAge) ||
             !credentialValidator.isTimestampAtOrAfter(attestationTimestamp, nonceTimestamp)) {
             log.warn("Invalid credential attestation, invalid timestamp: {} (tolerance: {}ms) for: {} from: {} on: {}",
                      aInstant, parameters.clockSkewTolerance().toMillis(), identifier, from, member.getId());
@@ -1225,16 +1227,20 @@ public class Gorgoneion implements Closeable {
         @Override
         public Validation_ validate(Credentials credentials, Digest from) {
             // The member that asks may lie, so this is not left to it. The replay cache is: all members are asked about the
-            // same nonce, and one can be asked again
+            // same nonce, and one can be asked again. They are asked one after the other, for as long as a registration can
+            // take, so what the first member found recent enough is older here
+            var maxAge = parameters.maxDuration().plus(parameters.registrationTimeout());
             try {
-                if (!isAuthentic(credentials, from)) {
+                if (!isAuthentic(credentials, from, maxAge)) {
                     throw new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid credentials"));
                 }
+                return verificationOf(credentials);
             } catch (StatusRuntimeException e) {
                 log.warn("Invalid credentials from: {} on: {} - {}", from, member.getId(), e.getStatus().getDescription());
                 throw e;
+            } catch (RuntimeException e) {
+                throw refusal(e);
             }
-            return verificationOf(credentials);
         }
 
         private boolean validate(Nonce request, Digest from) {

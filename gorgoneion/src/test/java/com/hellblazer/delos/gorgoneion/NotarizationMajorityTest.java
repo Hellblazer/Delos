@@ -158,8 +158,29 @@ public class NotarizationMajorityTest {
         }
     }
 
+    /** The members are asked one after the other, so the last is asked later than the first by up to the timeout */
+    @Test
+    public void aMemberVouchesForOneThatAskedInTime() {
+        var limits = Parameters.newBuilder().build();
+        var signer = client.getIdentifier().getSigner();
+        var longest = limits.maxDuration().plus(limits.registrationTimeout());
+        var slow = Instant.now().minus(longest).plusSeconds(15);
+        var stale = Instant.now().minus(longest).minusSeconds(5);
+        assertTrue(slow.plus(limits.maxDuration()).isBefore(Instant.now()));
+
+        var timeout = Duration.ofSeconds(10);
+        var asked = GorgoneionHarness.credentials(nonce(client, members, slow), client.kerl(), signer, slow);
+        assertTrue(endorsement.validate(asked, timeout).hasSignature());
+        var late = GorgoneionHarness.credentials(nonce(client, members, stale), client.kerl(), signer);
+        assertThrows(StatusRuntimeException.class, () -> endorsement.validate(late, timeout));
+    }
+
     private SignedNonce nonce(ControlledIdentifierMember applicant, List<ControlledIdentifierMember> endorsers) {
-        var now = Instant.now();
+        return nonce(applicant, endorsers, Instant.now());
+    }
+
+    private SignedNonce nonce(ControlledIdentifierMember applicant, List<ControlledIdentifierMember> endorsers,
+                              Instant now) {
         var nonce = Nonce.newBuilder()
                          .setMember(applicant.getIdentifier().getIdentifier().toIdent())
                          .setIssuer(members.getFirst().getId().toDigeste())
