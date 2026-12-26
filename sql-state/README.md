@@ -183,13 +183,17 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - a change to the schema `delos_internal` or to anything in it. Reading it is allowed
 - `SHUTDOWN` in all its forms, and `DROP ALL OBJECTS`
 - `ALTER USER` and `DROP USER`, as the members connect with the one user there is
+- `ABORT_SESSION` and `CANCEL_SESSION`, as the members execute everything in one session
 - `SET ALLOW_LITERALS` and `SET CLUSTER`, after which the members cannot go on
 
-**Refused after the genesis**, unless the group allows it, as this Java code runs in the process of every member:
+**Refused after the genesis**, unless the group allows it, as this is Java code that runs in the process of every member,
+or reaches what is outside of the database and not the same on all members:
 
 - scripts and migrations
 - `CREATE ALIAS`, `CREATE TRIGGER`, `CREATE AGGREGATE`, `CREATE LINKED TABLE`, and `CREATE TABLE` with an `ENGINE`
 - `SET DATABASE_EVENT_LISTENER` and `SET JAVA_OBJECT_SERIALIZER`
+- `LINK_SCHEMA`, which loads a driver and connects to another database
+- files: `FILE_READ`, `FILE_WRITE`, `CSVREAD`, `CSVWRITE`, `BACKUP TO`, `SCRIPT TO` and `RUNSCRIPT`
 
 Aliases and triggers that the genesis made can be called and dropped by anyone later. A group that needs code after the
 genesis says so in its genesis data:
@@ -794,8 +798,8 @@ When metrics are implemented, expose via:
 - **State consistency**: Identical execution via block hash seeding
 - **Auditability**: All state changes traced to CHOAM transaction ID
 - **Isolation**: Single JDBC connection prevents concurrent access
-- **Senders**: No change to `delos_internal`, no shutdown, and no Java code after the genesis unless the group allows it,
-  see [What a Sender May Do](#what-a-sender-may-do)
+- **Senders**: No change to `delos_internal`, no shutdown, and no Java code or files after the genesis unless the group
+  allows it, see [What a Sender May Do](#what-a-sender-may-do)
 - **Durability**: Checkpoints provide recovery points
 - **Determinism**: RANDOM/TIME reproducible across replicas
 

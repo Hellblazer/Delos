@@ -20,7 +20,7 @@ import org.h2.schema.Schema;
  * it again.
  *
  * @param reserved    the name of the schema that no sender changes. Reading it is allowed
- * @param codeAllowed true if the SQL may bring Java code, which runs in the process of every member
+ * @param codeAllowed true if the SQL may bring Java code, which runs in the process of every member, and use files
  * @author hal.hildebrand
  */
 public record SenderSql(String reserved, boolean codeAllowed) {
@@ -40,6 +40,14 @@ public record SenderSql(String reserved, boolean codeAllowed) {
         if (CURRENT.get() != null) {
             throw DbException.getUnsupportedException(statement + " in a transaction");
         }
+    }
+
+    /**
+     * Refuse what reads or writes files of the members or connects to another database, unless Java code is allowed. The
+     * members do not have the same files, and the driver of a connection can run code
+     */
+    public static void reachesOutside(String statement) {
+        bringsCode(statement);
     }
 
     /** Refuse a statement that brings Java code, unless that is allowed */

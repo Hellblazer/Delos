@@ -97,8 +97,7 @@ public class SenderSqlTest {
         found();
         for (var form : List.of(sql, "execute immediate '" + sql.replace("'", "''") + "'",
                                 "call run('" + sql.replace("'", "''") + "')")) {
-            var call = Txn.newBuilder().setCall(new Mutator(null, state.getSession()).call(form)).build();
-            for (var txn : List.of(batch(form), call)) {
+            for (var txn : List.of(batch(form), call(form))) {
                 refused(txn);
             }
         }
@@ -131,6 +130,41 @@ public class SenderSqlTest {
         found();
         refused(batch(sql));
         refused(batch("execute immediate '" + sql.replace("'", "''") + "'"));
+        goesOn();
+    }
+
+    /** The members execute everything in one session. A query is refused in a batch as it is */
+    @ParameterizedTest
+    @ValueSource(strings = { "call abort_session(session_id())", "call cancel_session(session_id())",
+                             "select abort_session(session_id()) from (values 1)" })
+    public void theSessionIsNotEnded(String sql) throws Exception {
+        found();
+        refused(call(sql));
+        refused(call("call run('" + sql + "')"));
+        refused(batch("call run('" + sql + "')"));
+        refused(batch("insert into t values (casewhen(abort_session(session_id()), 7, 8))"));
+        goesOn();
+    }
+
+    /** The driver of the connection that LINK_SCHEMA makes runs what is in its URL, and members do not have the same files */
+    @ParameterizedTest
+    @ValueSource(strings = { "call link_schema('n', 'org.h2.Driver', 'jdbc:h2:mem:x;INIT=create alias n for ''x.Y''', '', '', 'PUBLIC')",
+                             "select * from link_schema('n', '', 'jdbc:h2:mem:x', '', '', 'PUBLIC')",
+                             "call file_write('x', '%s')", "call file_read('%s')", "call csvwrite('%s', 'select 1')",
+                             "select * from csvread('%s')", "create table n as select * from csvread('%s')",
+                             "backup to '%s'", "script to '%s'", "runscript from '%s'" })
+    public void nothingOutsideAfterTheGenesis(String form) throws Exception {
+        found();
+        var there = Files.writeString(directory.toPath().resolve("there"), "select 1;");
+        var absent = directory.toPath().resolve("absent");
+        for (var file : List.of(there, absent)) {
+            var sql = form.formatted(file);
+            refused(call(sql));
+            refused(call("call run('" + sql.replace("'", "''") + "')"));
+            refused(batch("call run('" + sql.replace("'", "''") + "')"));
+        }
+        assertEquals("select 1;", Files.readString(there));
+        assertFalse(Files.exists(absent));
         goesOn();
     }
 
@@ -199,6 +233,10 @@ public class SenderSqlTest {
             assertTrue(statement.executeQuery("select height from delos_internal.current").next());
         }
         goesOn();
+    }
+
+    private Txn call(String sql) {
+        return Txn.newBuilder().setCall(new Mutator(null, state.getSession()).call(sql)).build();
     }
 
     private static Txn batch(String... sql) {
