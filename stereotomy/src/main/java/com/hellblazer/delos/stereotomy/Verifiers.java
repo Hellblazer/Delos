@@ -11,6 +11,7 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.InceptionEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
@@ -136,6 +137,11 @@ public interface Verifiers {
 
     Optional<Verifier> verifierFor(Identifier identifier);
 
+    /** @see KnownKeys#verifierFor(Identifier, List) */
+    default Optional<Verifier> verifierFor(Identifier identifier, List<EstablishmentEvent> shown) {
+        return verifierFor(identifier);
+    }
+
     enum Standing {
         /** The keys are the current ones */
         CURRENT,
@@ -209,6 +215,11 @@ public interface Verifiers {
         @Override
         public Optional<Verifier> verifierFor(Identifier identifier) {
             return delegate().verifierFor(identifier);
+        }
+
+        @Override
+        public Optional<Verifier> verifierFor(Identifier identifier, List<EstablishmentEvent> shown) {
+            return delegate().verifierFor(identifier, shown);
         }
 
         @Override

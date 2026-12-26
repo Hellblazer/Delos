@@ -1,0 +1,168 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.stereotomy;
+
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
+import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.security.SecureRandom;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** A certificate shows the rotations that led to the keys that signed it, so a peer that has not heard of them takes it */
+public class ShownKeysTest {
+    private MemKERL             copy;
+    private KnownKeys           known;
+    private Owner               owner;
+    private StereotomyValidator validator;
+
+    @BeforeEach
+    public void before() throws Exception {
+        copy = new MemKERL(DigestAlgorithm.DEFAULT);
+        known = new KnownKeys(copy);
+        owner = new Owner(1);
+        validator = new StereotomyValidator(new Verifiers.DelegatedVerifiers(known));
+    }
+
+    @Test
+    public void aRotationThatIsNotKnownIsShown() throws Exception {
+        known.learn(owner.id.getIdentifier(), owner.log());
+        var before = owner.certificate();
+        validator.validate(before);
+        for (int i = 0; i < 3; i++) {
+            owner.id.seal(InteractionSpecification.newBuilder());
+            owner.id.rotate();
+        }
+        var after = owner.certificate();
+        validator.validate(after);
+        validator.validate(before); // nothing was stored
+        assertEquals(0, copy.getKeyState(owner.id.getIdentifier()).getSequenceNumber().intValue());
+
+        known.learn(owner.id.getIdentifier(), owner.log());
+        validator.validate(after);
+        assertThrows(CertificateException.class, () -> validator.validate(before));
+    }
+
+    @Test
+    public void oneThatIsNotKnownShowsAllFromItsInception() throws Exception {
+        validator.validate(owner.certificate());
+        owner.id.seal(InteractionSpecification.newBuilder());
+        owner.id.rotate();
+        validator.validate(owner.certificate());
+        assertNull(copy.getKeyState(owner.id.getIdentifier()));
+
+        var shown = ShownKeys.in(owner.certificate());
+        assertEquals(2, shown.size());
+        assertTrue(last(shown).isPresent());
+        assertTrue(last(shown.subList(1, 2)).isEmpty(), "no inception");
+        assertTrue(last(List.of(shown.get(0), shown.get(0))).isEmpty(), "twice the same");
+        var other = ShownKeys.in(new Owner(2).certificate());
+        assertTrue(last(other).isEmpty(), "of another");
+        assertTrue(last(List.of(shown.get(0), other.get(0))).isEmpty(), "one of another");
+    }
+
+    /** The key was replaced with one that the event before does not commit to */
+    @Test
+    public void keysThatWereNotCommittedToAreRefused() throws Exception {
+        known.learn(owner.id.getIdentifier(), owner.log());
+        owner.id.rotate();
+        owner.id.rotate();
+        var shown = ShownKeys.in(owner.certificate());
+        assertEquals(3, shown.size());
+        assertTrue(last(shown).isPresent());
+        assertTrue(last(List.of(shown.get(0), shown.get(2))).isEmpty());
+    }
+
+    /** Two rotations at one place: the one that is known here counts */
+    @Test
+    public void anotherRotationInThePlaceOfTheKnownOneIsRefused() throws Exception {
+        var other = new Owner(1);
+        assertEquals(owner.id.getIdentifier(), other.id.getIdentifier());
+        owner.id.rotate();
+        other.entropy.setSeed(new byte[] { 9 });
+        other.id.rotate();
+        other.id.rotate();
+        validator.validate(other.certificate());
+        known.learn(owner.id.getIdentifier(), owner.log());
+        validator.validate(owner.certificate());
+        assertThrows(CertificateException.class, () -> validator.validate(other.certificate()));
+    }
+
+    /** A certificate has a limited size, and a peer that is not far behind needs the last ones */
+    @Test
+    public void theLastOnesAreShownOfALongLog() throws Exception {
+        for (int i = 0; i < 100; i++) {
+            owner.id.rotate();
+        }
+        known.learn(owner.id.getIdentifier(), owner.log());
+        for (int i = 0; i < 5; i++) {
+            owner.id.rotate();
+        }
+        var certificate = owner.certificate();
+        assertTrue(certificate.getEncoded().length < 20 * 1024, "size: " + certificate.getEncoded().length);
+        assertTrue(ShownKeys.in(certificate).size() < 105);
+        validator.validate(certificate);
+    }
+
+    @Test
+    public void aDelegatedIdentifierShowsItsRotations() throws Exception {
+        var delegated = owner.id.newIdentifier(IdentifierSpecification.newBuilder());
+        var shown = ShownKeys.in(certificate(delegated));
+        assertEquals(1, shown.size());
+        validator.validate(certificate(delegated));
+        delegated.rotate();
+        validator.validate(certificate(delegated));
+        assertEquals(2, ShownKeys.in(certificate(delegated)).size());
+    }
+
+    private Optional<EstablishmentEvent> last(List<EstablishmentEvent> shown) {
+        return ShownKeys.last(owner.id.getIdentifier(), shown, null, DigestAlgorithm.DEFAULT);
+    }
+
+    private static X509Certificate certificate(ControlledIdentifier<?> id) {
+        return id.provision(Instant.now(), Duration.ofHours(1), SignatureAlgorithm.DEFAULT).getX509Certificate();
+    }
+
+    /** Those with one seed have the same identifier and the same next key */
+    private static class Owner {
+        private final SecureRandom                                   entropy;
+        private final ControlledIdentifier<SelfAddressingIdentifier> id;
+        private final MemKERL                                        kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+
+        private Owner(int seed) throws Exception {
+            entropy = SecureRandom.getInstance("SHA1PRNG");
+            entropy.setSeed(new byte[] { 6, 6, (byte) seed });
+            id = new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier();
+        }
+
+        private X509Certificate certificate() {
+            return ShownKeysTest.certificate(id);
+        }
+
+        private KERL_ log() {
+            var log = KERL_.newBuilder();
+            kerl.kerl(id.getIdentifier()).stream().map(KERL.EventWithAttachments::toKeyEvente).forEach(log::addEvents);
+            return log.build();
+        }
+    }
+}

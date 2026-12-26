@@ -36,7 +36,7 @@ public class StereotomyValidator implements CertificateValidator {
         }
         final var qb64Id = qb64(basicId);
         Decoded decoder = decoded.get();
-        var verifier = verifiers.verifierFor(decoded.get().identifier());
+        var verifier = verifiers.verifierFor(decoded.get().identifier(), ShownKeys.in(cert));
         if (verifier.isEmpty()) {
             throw new CertificateException(String.format("No verifier for identifier: %s", decoded.get().identifier()));
         }

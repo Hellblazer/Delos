@@ -440,6 +440,24 @@ public class KnownKeys implements Verifiers {
         return storeOf(identifier).getKeyState(identifier) == null ? Optional.empty() : Optional.of(new Current(identifier));
     }
 
+    /**
+     * The verifier for a certificate, with the keys of the last event that it shows. Only the owner has these, if the
+     * event goes on from the last establishment event known here. The events of one that is not known have to start with
+     * its inception: whether others know of a later one is asked when it wants to join.
+     *
+     * @param shown - the establishment events in the certificate, the first one first
+     */
+    @Override
+    public Optional<Verifier> verifierFor(Identifier identifier, List<EstablishmentEvent> shown) {
+        var known = establishment(identifier);
+        var last = ShownKeys.last(identifier, shown, known.orElse(null), kerl.getDigestAlgorithm());
+        if (last.isEmpty() || known.isPresent() && last.get().getSequenceNumber().longValue() == known.get()
+                                                                                                      .sequenceNumber()) {
+            return verifierFor(identifier);
+        }
+        return last.map(e -> new Shown(e.getKeys(), e.getSigningThreshold()));
+    }
+
     private static KeyEvent previous(KERL kerl, KeyEvent event) {
         return event.getSequenceNumber().longValue() == 0 ? null : kerl.getKeyEvent(event.getPrevious());
     }
@@ -499,6 +517,20 @@ public class KnownKeys implements Verifiers {
                 }
             }
             return log.getEventsCount() > before;
+        }
+    }
+
+    private static class Shown extends DefaultVerifier {
+        private final SigningThreshold threshold;
+
+        private Shown(List<PublicKey> keys, SigningThreshold threshold) {
+            super(keys);
+            this.threshold = threshold;
+        }
+
+        @Override
+        public boolean verify(JohnHancock signature, InputStream message) {
+            return verify(threshold, signature, message);
         }
     }
 

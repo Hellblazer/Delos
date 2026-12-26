@@ -857,7 +857,9 @@ public class StereotomyImpl implements Stereotomy {
             var dn = new BcX500NameDnImpl(formatted);
 
             return new CertificateWithPrivateKey(
-            Certificates.selfSign(false, dn, keyPair, validFrom, validFrom.plus(valid), extensions),
+            Certificates.selfSign(false, dn, keyPair, validFrom, validFrom.plus(valid),
+                                  Stream.concat(extensions.stream(), Stream.of(ShownKeys.of(getState(), kerl)))
+                                        .toList()),
             keyPair.getPrivate());
         }
 
