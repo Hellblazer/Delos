@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.fireflies.Binding.Bound;
+import com.hellblazer.delos.fireflies.Binding.Chained;
 import com.hellblazer.delos.fireflies.View.Node;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.proto.*;
@@ -62,7 +63,7 @@ public class ViewManagement {
         Digest previousView,
         Digest currentView,
         HexBloom diadem,
-        Digest link,
+        Chained chained,
         List<SelfAddressingIdentifier> joining,
         List<Digest> leaving,
         Set<SignedNote> seedSet,
@@ -75,7 +76,7 @@ public class ViewManagement {
     private static final int MAX_KEYS_SIZE = 2 * 1024 * 1024;
 
     private interface PendingJoin {
-        void joined(HexBloom installed, Digest link, Collection<SignedNote> seeds);
+        void joined(HexBloom installed, Chained chained, Collection<SignedNote> seeds);
 
         void refused(StatusRuntimeException reason);
     }
@@ -131,10 +132,14 @@ public class ViewManagement {
     /** The runs of the members that have asked to join the current view here, and of those that it has admitted */
     private final    Map<Digest, ByteString>                       asking       = new ConcurrentHashMap<>();
     private volatile Map<Digest, ByteString>                       admitted     = Map.of();
+    /** What this member had said last when it started, until it is in a later view. Null if there is nothing */
+    private volatile CastVotes                                     remembered;
     /**
-     * Whether this member was in the current view before it started, and does not know any more what it has said there. It
-     * says nothing until the next view then, as that could be something else
+     * Whether what this member said before it started is lost. It could have been in any view from the current one on, so it
+     * says nothing any more until the group has admitted it again
      */
+    private volatile boolean                                       forgotten;
+    /** Whether this member may have said something in the current view that it does not know. Then it says nothing there */
     private volatile boolean                                       silent;
     private final    View                                          view;
     private final    AtomicReference<ViewChange>                   vote         = new AtomicReference<>();
@@ -144,7 +149,7 @@ public class ViewManagement {
      * Of the current view to all before it, back to the random one that the first member began with. The votes carry it, as
      * a view has the same id again when it has the same members again. Set under the view lock
      */
-    private volatile Digest                                        link;
+    private volatile Chained                                       chained;
     private final    ScheduledExecutorService                      scheduler;
     private volatile boolean                                       bootstrap;
     private volatile CompletableFuture<Void>                       onJoined;
@@ -192,9 +197,10 @@ public class ViewManagement {
         // Capture InstallResult from inside lock for post-lock completion
         var bootstrapResult = new AtomicReference<InstallResult>();
         view.viewChange(() -> {
-            link = digestAlgo.random(); // or votes from before all have started again would count
+            chained = new Chained(digestAlgo.random(), 0); // or votes from before all have started again would count
             bootstrapResult.set(installCore(
                 new Ballot(currentView(), Collections.emptyList(), Collections.singletonList(node.getId()), digestAlgo)));
+            view.recall(true);
             view.scheduleViewChange();
         });
 
@@ -256,6 +262,34 @@ public class ViewManagement {
     /** @return the attempt of the next vote of this member */
     int nextAttempt() {
         return attempt.get();
+    }
+
+    /**
+     * @param last - what this member has said last, or null if it has not said anything yet
+     * @param lost - if it does not know
+     */
+    void remember(CastVotes last, boolean lost) {
+        remembered = last;
+        forgotten = lost;
+        silent = !knows();
+    }
+
+    /** @return whether this member knows what it has said in the current view */
+    private boolean knows() {
+        final var last = remembered;
+        if (forgotten) {
+            return false;
+        }
+        if (last == null || height() > last.getHeight()) {
+            return true; // it has said nothing in this one
+        }
+        // The gateways can be behind this member. What it has said in the views before the last one is not kept
+        return height() == last.getHeight() && link().toDigeste().equals(last.getLink());
+    }
+
+    /** @return what this member has said in the current view before it started, or null if it has not */
+    CastVotes saidBefore() {
+        return remembered != null && height() == remembered.getHeight() && knows() ? remembered : null;
     }
 
     /** Go on after what this member has said in the current view before it started */
@@ -460,7 +494,7 @@ public class ViewManagement {
             final var builder = ViewChange.newBuilder()
                                           .setObserver(node.getId().toDigeste())
                                           .setCurrent(currentView().toDigeste())
-                                          .setLink(link.toDigeste())
+                                          .setLink(link().toDigeste())
                                           .setAttempt(attempt.get())
                                           .addAllJoins((again == null ? joins.keySet() : again.joining()).stream()
                                                                                                          .map(Digest::toDigeste)
@@ -570,15 +604,15 @@ public class ViewManagement {
         pendingJoins.clear();
         asking.clear();
         admitted = Map.copyOf(runs);
-        silent = false;
 
         final var installed = HexBloom.construct(context.memberCount(), context.allMembers().map(Participant::getId),
                                                  view.bootstrapView(), params.crowns());
         // stop() resets the live identifier and link without the view lock, so what was installed is passed on, not re-read
         final var installedView = installed.compactWrapped();
-        final var installedLink = link.prefix(installedView);
+        final var installedAs = chained.next(installedView);
         setDiadem(installed);
-        link = installedLink;
+        chained = installedAs;
+        silent = !knows();
         attempt.set(0);
         // After the view is set, as this makes the note of this member for it. The others ignore a note for another view,
         // and accuse the epoch of the last one they took. This member would not know that epoch, and could not rebut
@@ -587,7 +621,7 @@ public class ViewManagement {
         // Announced here, under the lock, so that listeners see installs in order. Delivery is asynchronous
         view.notifyListeners(installedView, joining, ballot.leaving);
 
-        return new InstallResult(previousView, installedView, installed, installedLink, joining,
+        return new InstallResult(previousView, installedView, installed, installedAs, joining,
                                  ballot.leaving, seedSet, pending, late);
     }
 
@@ -602,7 +636,7 @@ public class ViewManagement {
         // Complete all pending joins
         result.pendingCallbacks().forEach(r -> {
             try {
-                r.joined(result.diadem(), result.link(), result.seedSet());
+                r.joined(result.diadem(), result.chained(), result.seedSet());
             } catch (Throwable t) {
                 log.error("Exception in pending join on: {}", node.getId(), t);
             }
@@ -751,7 +785,7 @@ public class ViewManagement {
                     if (callback != null) {
                         log.info("ViewManagement.join() invoking orphaned callback for already-member: {} on: {}", from, node.getId());
                         try {
-                            callback.joined(diadem.get(), link, context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
+                            callback.joined(diadem.get(), chained, context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
                                                   .stream()
                                                   .filter(p -> p != null && p.note != null)
                                                   .map(p -> p.note.getWrapped())
@@ -762,7 +796,7 @@ public class ViewManagement {
                     }
                     // The one that asks now waits for an answer to this call
                     try {
-                        joined(diadem.get(), link, context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
+                        joined(diadem.get(), chained, context.sample(params.maximumTxfr(), Entropy.bitsStream(), node.getId())
                                       .stream()
                                       .filter(p -> p != null && p.note != null)
                                       .map(p -> p.note.getWrapped())
@@ -836,10 +870,10 @@ public class ViewManagement {
             // The last call is the one that the member still waits for
             var pending = new PendingJoin() {
                 @Override
-                public void joined(HexBloom installedDiadem, Digest link, Collection<SignedNote> seeds) {
+                public void joined(HexBloom installedDiadem, Chained chained, Collection<SignedNote> seeds) {
                     log.info("Gateway established for: {} view: {}  context: {} cardinality: {} on: {}", from,
                              installedDiadem.compactWrapped(), context.getId(), cardinality(), node.getId());
-                    ViewManagement.this.joined(installedDiadem, link, seeds, from, responseObserver, startNanos);
+                    ViewManagement.this.joined(installedDiadem, chained, seeds, from, responseObserver, startNanos);
                 }
 
                 @Override
@@ -937,8 +971,8 @@ public class ViewManagement {
                     context.activate(node);
                     diadem.set(hex);
                     currentView.set(hex.compact());
-                    link = bound.link();
-                    silent = !view.recall(link, bound.admitted());
+                    chained = bound.chained();
+                    view.recall(bound.admitted());
 
                     bound.successors().forEach(view::addToView);
                     bound.initialSeedSet().forEach(view::addToView);
@@ -983,12 +1017,16 @@ public class ViewManagement {
     }
 
     Digest link() {
-        return link;
+        return chained.link();
+    }
+
+    long height() {
+        return chained.height();
     }
 
     /** @return whether the vote is on the current view, and not on an earlier one that had the same members */
     boolean isOnCurrentView(ViewChange change) {
-        return currentView().toDigeste().equals(change.getCurrent()) && link.toDigeste().equals(change.getLink());
+        return currentView().toDigeste().equals(change.getCurrent()) && link().toDigeste().equals(change.getLink());
     }
 
     boolean joined() {
@@ -1101,7 +1139,7 @@ public class ViewManagement {
     HexBloom resetBootstrapView() {
         final var hex = new HexBloom(view.bootstrapView(), params.crowns());
         setDiadem(hex);
-        link = digestAlgo.getOrigin();
+        chained = new Chained(digestAlgo.getOrigin(), 0);
         return hex;
     }
 
@@ -1288,7 +1326,7 @@ public class ViewManagement {
         return observers.contains(node.getId());
     }
 
-    private void joined(HexBloom installedDiadem, Digest link, Collection<SignedNote> seedSet, Digest from,
+    private void joined(HexBloom installedDiadem, Chained chained, Collection<SignedNote> seedSet, Digest from,
                         StreamObserver<JoinResponse> responseObserver,
                         long startNanos) {
         var unique = new HashSet<>(seedSet);
@@ -1315,7 +1353,8 @@ public class ViewManagement {
                              .setTrust(BootstrapTrust.newBuilder()
                                                      .addAllSuccessors(successors)
                                                      .setDiadem(installedDiadem.toHexBloome())
-                                                     .setLink(link.toDigeste()))
+                                                     .setLink(chained.link().toDigeste())
+                                                     .setHeight(chained.height()))
                              .build();
         log.info("Gateway initial seeding: {} successors: {} for: {} on: {}", gateway.getInitialSeedSetCount(),
                  successors.size(), from, node.getId());

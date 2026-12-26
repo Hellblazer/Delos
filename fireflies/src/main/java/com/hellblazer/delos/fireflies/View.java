@@ -184,7 +184,8 @@ public class View {
 
     /**
      * @param voteStore - keeps what this member votes. It is for this member in this context alone. If it starts again in
-     *                  the same view it goes on from there, and without it says nothing until the next view
+     *                  the same view it goes on from there, and without it says nothing until the group has admitted it
+     *                  again
      * @throws IllegalArgumentException if the bias of the context is less than {@link #MINIMUM_BIAS}
      */
     public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
@@ -711,6 +712,7 @@ public class View {
             if (!changing.equals(currentView())) {
                 viewManagement.clearVote();
                 clearObservations();
+                resume();
             } // else the votes stand, and are counted again
             scheduleViewChange();
         }
@@ -880,6 +882,7 @@ public class View {
                 viewManagement.clearVote();
                 // These votes were on the view that is now installed
                 clearObservations();
+                resume();
                 // Always schedule next view change after successful consensus
                 // The old timer in the map is stale (it may have already fired)
                 // so we must replace it to ensure maybeViewChange is called for the new view
@@ -1037,11 +1040,7 @@ public class View {
     boolean initiate(SignedViewChange viewChange) {
         var said = new Said(viewChange, digestAlgo);
         try {
-            voteStore.store(CastVotes.newBuilder()
-                                     .setLink(viewManagement.link().toDigeste())
-                                     .addAllSaid(cast.values().stream().map(Said::signed).toList())
-                                     .addSaid(viewChange)
-                                     .build());
+            voteStore.store(said().addSaid(viewChange).build());
         } catch (RuntimeException e) {
             log.error("Not said, as it cannot be stored: {} view: {} on: {}", said.level, currentView(), node.getId(), e);
             return false;
@@ -1052,35 +1051,53 @@ public class View {
     }
 
     /**
-     * The gateways have given the view that this member starts in. It may have been there before, and have voted.
+     * The gateways have given the view that this member starts in. It may have been there before, or in a later one that
+     * they have not come to yet, and have voted.
      *
-     * @param admitted - whether the view has admitted this run of the member, and so has not heard an earlier one
-     * @return whether this member knows all that it has said in the view
+     * @param admitted - whether the view has admitted this run of the member, so that no other can have been in it
      */
-    boolean recall(Digest link, boolean admitted) {
-        final var stored = voteStore.load().orElse(null);
-        if (stored == null) {
-            if (!admitted) {
-                log.warn("Silent until the next view, as it may have voted in: {} before on: {}", currentView(),
-                         node.getId());
-                return false;
+    void recall(boolean admitted) {
+        final var last = admitted ? null : voteStore.load().orElse(null);
+        if (admitted) {
+            // Or it would not be known after a start that nothing was said
+            try {
+                voteStore.store(said().build());
+            } catch (RuntimeException e) {
+                log.error("Cannot store that nothing was said yet in: {} on: {}", currentView(), node.getId(), e);
             }
-        } else if (stored.getLink().equals(link.toDigeste())) {
-            for (var signed : stored.getSaidList()) {
-                var said = new Said(signed, digestAlgo);
-                if (!isSigned(said)) {
-                    said = new Said(node.signAgain(signed), digestAlgo);
-                }
-                cast.put(said.level, said);
-                votes.put(said);
-            }
-            viewManagement.resume(stored.getSaidList().stream().map(SignedViewChange::getChange).toList());
-            log.info("Goes on after: {} votes and confirmations in: {} on: {}", stored.getSaidCount(), currentView(),
+        } else if (last == null) {
+            log.warn("Silent until admitted again, as it is not known what was said in: {} before on: {}", currentView(),
                      node.getId());
         }
-        return true;
+        viewManagement.remember(last, !admitted && last == null);
+        resume();
     }
 
+    /** Take up what this member has said in the current view before it started */
+    private void resume() {
+        final var last = viewManagement.saidBefore();
+        if (last == null) {
+            return;
+        }
+        for (var signed : last.getSaidList()) {
+            var said = new Said(signed, digestAlgo);
+            if (!isSigned(said)) {
+                said = new Said(node.signAgain(signed), digestAlgo);
+            }
+            cast.put(said.level, said);
+            votes.put(said);
+        }
+        viewManagement.resume(last.getSaidList().stream().map(SignedViewChange::getChange).toList());
+        log.info("Goes on after: {} votes and confirmations in: {} on: {}", last.getSaidCount(), currentView(),
+                 node.getId());
+    }
+
+    private CastVotes.Builder said() {
+        return CastVotes.newBuilder()
+                        .setLink(viewManagement.link().toDigeste())
+                        .setHeight(viewManagement.height())
+                        .addAllSaid(cast.values().stream().map(Said::signed).toList());
+    }
 
     void introduced() {
         introduced.set(true);

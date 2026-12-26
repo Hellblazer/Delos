@@ -20,7 +20,7 @@ import java.util.Optional;
 
 /**
  * Keeps the votes of one member in one context in a file. Do not restore an older copy of it: the member could then vote
- * for a second time. Without the file it is silent until the next view, which is safe.
+ * for a second time. Without the file it is silent until it is admitted to the group again, which is safe.
  *
  * @author hal.hildebrand
  */

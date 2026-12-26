@@ -201,9 +201,11 @@ message Join {
 
 // What a member has said on the next view, as it keeps it for when it starts again
 message CastVotes {
-  // Of the view that it was said in
+  // Of the view that it was said in, the last one that the member has said something in
   crypto.Digeste link = 1;
   repeated SignedViewChange said = 2;
+  // The number of views before that one
+  int64 height = 3;
 }
 
 message Gateway {
@@ -221,6 +223,8 @@ message BootstrapTrust {
   repeated SignedNote successors = 2;
   // Of the view to those before it, which the votes on the next view carry
   crypto.Digeste link = 3;
+  // The number of views before it
+  int64 height = 4;
 }
 
 message JoinAcknowledgment {

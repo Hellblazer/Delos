@@ -13,8 +13,8 @@ import java.util.Optional;
 
 /**
  * Keeps what a member has said on the next view while it is stopped. A member that starts again in the same view, and has
- * forgotten that, could say something else and so help to split the view. Without a store it says nothing until the next
- * view, and is missing until then.
+ * forgotten that, could say something else and so help to split the view. Without a store it says nothing any more until it
+ * has left the group and is admitted again, and is missing until then: it can have been in a later view than the others.
  *
  * @author hal.hildebrand
  */

@@ -145,7 +145,22 @@ public class GatewayReplyTest {
         assertFalse(complete.isDone());
         reply(linked(ALGO.digest("link")), remaining);
 
-        assertEquals(ALGO.digest("link"), gateway.getNow(null).link());
+        assertEquals(ALGO.digest("link"), gateway.getNow(null).chained().link());
+    }
+
+    /** Else the joining member could take a view that it has voted in for a later one */
+    @Test
+    public void aGatewayCannotChangeTheHeightForOthers() {
+        var remaining = new AtomicInteger(3);
+        var higher = linked(ALGO.digest("link")).toBuilder();
+        higher.getTrustBuilder().setHeight(7);
+
+        reply(higher.build(), remaining);
+        reply(linked(ALGO.digest("link")), remaining);
+        assertFalse(complete.isDone());
+        reply(linked(ALGO.digest("link")), remaining);
+
+        assertEquals(0, gateway.getNow(null).chained().height());
     }
 
     @Test
