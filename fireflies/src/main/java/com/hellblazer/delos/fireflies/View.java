@@ -616,7 +616,7 @@ public class View {
             context.add(m);
         } else {
             current = m.getNote();
-            if (current != null && !follows(note, current)) {
+            if (current != null && !replaces(note, current)) {
                 if (metrics != null) {
                     metrics.recordFilteredNote();
                 }
@@ -641,7 +641,7 @@ public class View {
             NoteWrapper held;
             synchronized (member) {
                 held = member.getNote();
-                if (held != note && held != null && !follows(note, held)) {
+                if (held != note && held != null && !replaces(note, held)) {
                     return false; // a later one came meanwhile
                 }
                 accused = member.isAccused();
@@ -1487,7 +1487,7 @@ public class View {
             return false;
         }
 
-        if (!isValidMask(note.getMask(), context)) {
+        if (!viewManagement.isOfJoin(note) && !isValidMask(note.getMask(), context)) {
             log.debug("Invalid mask of: {} cardinality: {} on: {}", note.getId(), note.getMask().cardinality(),
                       node.getId());
             if (metrics != null) {
@@ -1518,6 +1518,16 @@ public class View {
         var keys = standing(note) == Verifiers.Standing.UNCHECKED ? 0 : Long.compareUnsigned(
         note.getEstablishment().sequenceNumber(), other.getEstablishment().sequenceNumber());
         return keys > 0 || keys == 0 && note.getEpoch() > other.getEpoch();
+    }
+
+    /**
+     * What a member says in the present view replaces what it said before that, also if it has begun to count its epochs
+     * again since.
+     */
+    private boolean replaces(NoteWrapper note, NoteWrapper held) {
+        var view = currentView();
+        return follows(note, held) || view.equals(note.currentView()) && !view.equals(held.currentView())
+        && note.getEstablishment().equals(held.getEstablishment());
     }
 
     private Verifiers.Standing standing(NoteWrapper note) {
@@ -1833,13 +1843,20 @@ public class View {
         return viewManagement.addJoin(note);
     }
 
+    /** Whether the member has joined with the note, and this node has none of it for the present view */
+    private boolean isMissing(NoteWrapper note) {
+        var member = context.getMember(note.getId());
+        var held = member == null ? null : member.getNote();
+        return (held == null || !currentView().equals(held.currentView())) && viewManagement.isOfJoin(note);
+    }
+
     /**
      * add an inbound note to the view
      *
      * @param note
      */
     private boolean addToCurrentView(NoteWrapper note, Digest from) {
-        if (!currentView().equals(note.currentView())) {
+        if (!currentView().equals(note.currentView()) && !isMissing(note)) {
             log.trace("Ignoring note in invalid view: {} current: {} from {} on: {}", note.currentView(), currentView(),
                       note.getId(), node.getId());
             if (standing(note) == Verifiers.Standing.REPLACED) {
@@ -2245,7 +2262,7 @@ public class View {
         final var current = currentView();
         context.active()
                .filter(m -> m.getNote() != null)
-               .filter(m -> current.equals(m.getNote().currentView()))
+               .filter(m -> current.equals(m.getNote().currentView()) || viewManagement.isOfJoin(m.getNote()))
                .filter(m -> !shunned.contains(m.getId()))
                .filter(m -> !bff.contains(m.getNote().getHash()))
                .filter(m -> standing(m.getNote()) != Verifiers.Standing.REPLACED)
@@ -2416,7 +2433,7 @@ public class View {
             context.activeMembers()
                    .stream()
                    .filter(m -> m.getNote() != null)
-                   .filter(m -> current.equals(m.getNote().currentView()))
+                   .filter(m -> current.equals(m.getNote().currentView()) || viewManagement.isOfJoin(m.getNote()))
                    .filter(m -> !notesBff.contains(m.getNote().getHash()))
                    .filter(m -> standing(m.getNote()) != Verifiers.Standing.REPLACED)
                    .map(m -> m.getNote().getWrapped())
@@ -3130,7 +3147,7 @@ public class View {
                 validate(from, request);
 
                 Participant member = context.getActiveMember(from);
-                if (member == null || member.getNote() == null) {
+                if (member == null || member.getNote() == null || !cv.equals(member.getNote().currentView())) {
                     addToCurrentView(new NoteWrapper(request.getNote(), digestAlgo), from);
                     member = context.getActiveMember(from);
                     if (member == null) {

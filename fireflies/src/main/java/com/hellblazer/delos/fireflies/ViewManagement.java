@@ -100,6 +100,8 @@ public class ViewManagement {
      * in the next view change. This ensures all nodes have consistent join generation tracking.
      */
     final            List<Digest>                                  previousBallotJoining = new CopyOnWriteArrayList<>();
+    /** Those that joined with the present view, or null if this member has installed none since it joined itself */
+    private volatile Admitted                                      admitted;
     final            AtomicLong                                    cachedDiademVersion = new AtomicLong(-1L);
     /**
      * Tracks the round when the last join was added to the joins map.
@@ -439,6 +441,18 @@ public class ViewManagement {
     }
 
     /**
+     * A joiner has a note for the view it is in only once it has heard of that view, and it may die before. Until then the
+     * note that it joined with says where to reach it, and is what an accusation of it is about.
+     *
+     * @return whether the member has joined with this note in the present view
+     */
+    boolean isOfJoin(NoteWrapper note) {
+        var last = admitted;
+        return last != null && last.members.contains(note.getId()) && last.from.equals(note.currentView())
+        && note.getMask().cardinality() == last.majority && note.getMask().length() <= last.rings;
+    }
+
+    /**
      * Atomically install the new view and capture result for post-lock completion.
      * This method must be called inside the write lock and performs all consensus-critical operations.
      * The returned InstallResult can then be passed to {@link #completeInstall(InstallResult)}
@@ -487,6 +501,7 @@ public class ViewManagement {
                                    .map(p -> p.note.getWrapped())
                                    .collect(Collectors.toSet());
 
+        admitted = new Admitted(previousView, Set.copyOf(ballot.joining()), context.getRingCount(), context.majority());
         context.rebalance(context.size() + ballot.joining.size());
         var joining = new ArrayList<SelfAddressingIdentifier>();
         var pending = new ArrayList<PendingJoin>();
@@ -1371,5 +1386,12 @@ public class ViewManagement {
         public String toString() {
             return String.format("{v: %s, h: %s, j: %s, l: %s}", view, hash, joining.size(), leaving.size());
         }
+    }
+
+    /**
+     * @param from     - the view that the members have asked to join
+     * @param rings    - of that view, and the majority, which the masks of their notes are made for
+     */
+    private record Admitted(Digest from, Set<Digest> members, int rings, int majority) {
     }
 }
