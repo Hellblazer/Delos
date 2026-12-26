@@ -47,6 +47,7 @@ import org.h2.jdbcx.JdbcConnectionPool;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -425,6 +426,51 @@ public class DelegationForkTest {
             own = log.getKeyEvent(log.getKeyState(owner.getIdentifier()).getCoordinates());
         }
         node.space().update(List.of(item(interaction), item(own)), node.kerl());
+        assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(owner.getIdentifier()).getDigest());
+    }
+
+    /**
+     * The owner had rotations sealed and went on without them. Whoever took them sends them all, each time, and those
+     * from before the own rotation come first
+     *
+     * @param updates after how many the own rotation is there. A few rotations are tried in any case
+     */
+    @ParameterizedTest
+    @CsvSource({ "4,1", "16,16" })
+    public void theRotationAfterManyAbandonedOnesIsTaken(int abandoned, int updates) throws Exception {
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
+        var delegator = new StereotomyImpl(keys, log, entropy(1)).newIdentifier();
+        var owner = delegator.newIdentifier(IdentifierSpecification.newBuilder());
+        for (int i = 0; i < 100; i++) {
+            owner.seal(InteractionSpecification.newBuilder());
+        }
+        var node = node();
+        copy(log, node.kerl(), delegator.getIdentifier());
+        copy(log, node.kerl(), owner.getIdentifier());
+        var thiefLog = new MemKERL(ALGORITHM);
+        copy(log, thiefLog, delegator.getIdentifier());
+        copy(log, thiefLog, owner.getIdentifier());
+        var falsehood = thiefLog.getKeyEvent(
+        new StereotomyImpl(stolen(keys, log, owner.getIdentifier()), thiefLog, entropy(5)).controlOf(
+        owner.getIdentifier()).seal(seals(log.getKeyEvent(owner.getCoordinates()))));
+        node.kerl().append(falsehood);
+
+        var batch = new ArrayList<KeyEventWithAttachmentAndValidations_>();
+        for (int i = 0; i < abandoned; i++) {
+            var rotation = owner.delegateRotate(RotationSpecification.newBuilder());
+            delegator.seal(seals(rotation));
+            batch.add(item(rotation));
+            batch.add(item(log.getKeyEvent(owner.seal(InteractionSpecification.newBuilder()))));
+        }
+        var own = owner.delegateRotate(RotationSpecification.newBuilder());
+        delegator.seal(seals(own));
+        batch.add(item(own));
+        copy(log, node.kerl(), delegator.getIdentifier());
+
+        for (int i = 0; i < updates; i++) {
+            node.space().update(batch, node.kerl());
+        }
         assertEquals(own.hash(ALGORITHM), node.kerl().getKeyState(owner.getIdentifier()).getDigest());
     }
 

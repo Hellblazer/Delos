@@ -138,7 +138,7 @@ public class DelegationSealDhtTest extends AbstractDhtTest {
         var delegator = new StereotomyImpl(keys, log, entropy(1)).newIdentifier();
         var sealers = replicas(delegator.getIdentifier());
         var delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
-        var someAreOutside = sealers.size() < dhts.size();
+        var someAreOutside = context.getRingCount() < dhts.size();
         while (someAreOutside && sealers.containsAll(replicas(delegate.getIdentifier()))) {
             delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
         }

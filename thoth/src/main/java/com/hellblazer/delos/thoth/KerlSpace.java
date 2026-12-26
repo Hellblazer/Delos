@@ -116,6 +116,8 @@ public class KerlSpace {
     private final        Appending          appending;
     // one batch at a time: batches often have the same identifiers
     private final        ReentrantLock      updating = new ReentrantLock();
+    // how often rotations were left untried, see recover
+    private              int                unfinished; // guarded by updating
 
     public KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm) {
         this(connectionPool, member, algorithm, Appending.AT_ONCE);
@@ -386,7 +388,8 @@ public class KerlSpace {
      * follow it, and what one member sends must not be checked over and over. That of a delegate need not be followed by
      * them: the other member may have kept one that another has replaced. Anyone can send rotations of a delegate, so those
      * without a seal are left out first, and with them all that goes on from them. A delegator can seal any number of
-     * rotations that do not count, so there is a limit to the work. What is left then comes again
+     * rotations that do not count, so there is a limit to the work. What is left then comes again, and as the same ones come
+     * before it each time, the next update begins with a later one
      *
      * @param arrivals what has come of one identifier, in order
      */
@@ -399,9 +402,15 @@ public class KerlSpace {
         var refused = new HashSet<Digest>();
         var left = (long) MAX_WORK * arrivals.size();
         var tries = 0;
-        for (var arrival : arrivals) {
-            var rotation = arrival.event();
-            if (!(rotation instanceof RotationEvent) || holds(rotation, kerl)) {
+        var rotations = arrivals.stream()
+                                .map(Arrival::event)
+                                .filter(RotationEvent.class::isInstance)
+                                .collect(Collectors.toCollection(ArrayList::new));
+        if (!rotations.isEmpty() && rotations.getFirst() instanceof DelegatedRotationEvent) {
+            Collections.rotate(rotations, -(unfinished % rotations.size()));
+        }
+        for (var rotation : rotations) {
+            if (holds(rotation, kerl)) {
                 continue;
             }
             var digest = rotation.hash(algorithm);
@@ -410,6 +419,7 @@ public class KerlSpace {
             }
             if (tries++ >= MAX_TRIES && left < 0) {
                 log.info("Too many rotations of: {} on: {}", rotation.getIdentifier(), member);
+                unfinished = (unfinished + 1) & Integer.MAX_VALUE;
                 return;
             }
             try {
