@@ -7,6 +7,8 @@
  */
 package com.hellblazer.delos.stereotomy.db;
 
+import org.h2.mvstore.MVStore;
+import org.h2.mvstore.MVStoreException;
 import org.h2.store.fs.FileBaseDefault;
 import org.h2.store.fs.FilePath;
 import org.h2.store.fs.FilePathWrapper;
@@ -21,8 +23,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -47,6 +54,101 @@ public class WholeChunksTest {
     @Test
     public void aDatabaseIsWhole() throws Exception {
         cut(false);
+    }
+
+    /** The disk may keep the header, and not what was written before it */
+    @Test
+    public void whatTheHeaderNamesIsThereBeforeIt() throws Exception {
+        FilePath.register(new Lossy());
+        disk = new Disk(new byte[2 * PAGE]);
+        var name = WholeChunks.name(directory.resolve("a.mv.db").toFile()).replace("chunks:", "chunks:lossy:");
+        for (int pages : new int[] { 1, 3 }) {
+            var chunk = new byte[pages * PAGE];
+            Arrays.fill(chunk, (byte) pages);
+            try (var file = FilePath.get(name).open("rw")) {
+                file.write(ByteBuffer.wrap(chunk), 2 * PAGE);
+                file.write(ByteBuffer.allocate(2 * PAGE), 0);
+            }
+            assertArrayEquals(chunk, Arrays.copyOfRange(disk.durable, 2 * PAGE, (2 + pages) * PAGE));
+        }
+    }
+
+    /**
+     * The power fails between any two writes and syncs, and again after the store was opened with what that had left. The
+     * store uses its space again
+     */
+    @Test
+    public void aStoreIsWholeWheneverThePowerFails() throws Exception {
+        FilePath.register(new Lossy());
+        var name = WholeChunks.name(directory.resolve("store.mv.db").toFile()).replace("chunks:", "chunks:lossy:");
+        for (int seed = 0; seed < 8; seed++) {
+            var random = new Random(seed);
+            var size = new int[] { 60, 600, 6000, 20000 }[seed % 4]; // some commits are a chunk of one block
+            var values = new HashMap<Integer, byte[]>();
+            var left = new byte[0];
+            for (int life = 0; life < 3; life++) {
+                disk = new Disk(left);
+                left = live(name, values, size, random, "seed: " + seed + " life: " + life);
+            }
+        }
+    }
+
+    /** @return what one of the last cuts has left */
+    private byte[] live(String name, Map<Integer, byte[]> values, int size, Random random, String at) {
+        var cuts = new ArrayList<byte[]>();
+        var synced = new HashSet<Integer>();
+        var watched = disk;
+        try (var store = new MVStore.Builder().fileName(name).autoCommitDisabled().open()) {
+            store.setRetentionTime(0);
+            var map = store.<Integer, byte[]>openMap("values");
+            synced.addAll(map.keySet());
+            watched.changing = () -> {
+                if (random.nextInt(4) == 0) {
+                    var cut = watched.afterPowerLoss(random, random.nextInt(4));
+                    cuts.add(cut);
+                    whole(cut, synced, values, at + " cut: " + cuts.size());
+                }
+            };
+            for (int i = 0; i < 60; i++) {
+                int key = values.size();
+                var value = new byte[1 + random.nextInt(size)];
+                random.nextBytes(value);
+                values.put(key, value);
+                map.put(key, value);
+                store.commit();
+                if (map.size() > 25) {
+                    var old = map.getKey(random.nextInt(12));
+                    synced.remove(old);
+                    map.remove(old);
+                    store.commit();
+                }
+                if (random.nextInt(12) == 0) {
+                    store.sync();
+                    synced.clear();
+                    synced.addAll(map.keySet());
+                }
+            }
+            watched.changing = null;
+            store.closeImmediately();
+        }
+        return cuts.get(cuts.size() - 1 - random.nextInt(5));
+    }
+
+    private void whole(byte[] cut, Set<Integer> synced, Map<Integer, byte[]> values, String at) {
+        var before = disk;
+        disk = new Disk(cut);
+        try (var store = new MVStore.Builder().fileName("chunks:lossy:" + directory.resolve("cut.mv.db"))
+                                              .autoCommitDisabled()
+                                              .open()) {
+            var map = store.<Integer, byte[]>openMap("values");
+            assertTrue(map.keySet().containsAll(synced), at);
+            map.forEach((key, value) -> assertArrayEquals(values.get(key), value, at));
+            store.closeImmediately();
+        } catch (MVStoreException e) {
+            throw new AssertionError(at, e);
+        } finally {
+            disk = before;
+        }
     }
 
     @Test
@@ -122,10 +224,17 @@ public class WholeChunksTest {
     private static class Disk {
         private byte[] durable;
         private byte[] written;
+        private volatile Runnable changing;
 
         private Disk(byte[] content) {
             durable = content;
             written = content.clone();
+        }
+
+        private void changes() {
+            if (changing != null) {
+                changing.run();
+            }
         }
 
         private synchronized byte[] afterPowerLoss(Random random, int kind) {
@@ -151,6 +260,11 @@ public class WholeChunksTest {
         }
 
         @Override
+        public boolean canWrite() {
+            return true;
+        }
+
+        @Override
         public FileChannel open(String mode) throws IOException {
             return name.endsWith(".mv.db") ? new LossyFile(disk) : super.open(mode);
         }
@@ -166,6 +280,7 @@ public class WholeChunksTest {
         @Override
         public void force(boolean metaData) {
             synchronized (disk) {
+                disk.changes();
                 disk.durable = disk.written.clone();
             }
         }
@@ -209,6 +324,7 @@ public class WholeChunksTest {
                 int length = src.remaining();
                 disk.written = Arrays.copyOf(disk.written, Math.max(disk.written.length, (int) position + length));
                 src.get(disk.written, (int) position, length);
+                disk.changes();
                 return length;
             }
         }

@@ -69,6 +69,16 @@ public class MVBlockStoreTest {
      * A commit by another thread takes the maps one at a time while a put goes on, so what it holds is not the store as
      * it was at any one moment
      */
+    @Test
+    public void anInterruptedThreadSyncsAndStaysInterrupted(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) {
+        try (var file = new MVStore.Builder().fileName(directory.resolve("blocks").toString()).open()) {
+            Thread.currentThread().interrupt();
+            new MVBlockStore(DigestAlgorithm.DEFAULT, file).sync();
+            assertTrue(Thread.interrupted());
+            assertFalse(file.isClosed());
+        }
+    }
+
     /** There is no file to sync */
     @Test
     public void aStoreInMemorySyncs() {

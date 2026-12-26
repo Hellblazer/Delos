@@ -27,6 +27,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -76,7 +77,7 @@ public class PowerLossTest {
         var synced = Thread.ofPlatform().start(store::sync);
         synced.join(200); // it waits, or it is wrong
         disk.held.countDown();
-        synced.join();
+        assertTrue(synced.join(Duration.ofSeconds(30)));
 
         try (var found = new MVStore.Builder().fileName(cut(new Random(0), 0).toString()).open()) {
             assertEquals(1, found.<String, Integer>openMap("other").get("key"));

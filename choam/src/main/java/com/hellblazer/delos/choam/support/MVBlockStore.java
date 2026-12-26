@@ -202,14 +202,17 @@ public class MVBlockStore implements BlockStore {
             log.trace("Nothing to GC from: {}", from);
             return;
         }
-        while (gcd.hasNext()) {
-            ULong test = gcd.next();
-            if (test.equals(to)) {
-                log.trace("Reached last checkpoint: {}", test);
-                return;
+        // one commit for all, as each waits for the disk
+        transactionally(() -> {
+            while (gcd.hasNext()) {
+                ULong test = gcd.next();
+                if (test.equals(to)) {
+                    log.trace("Reached last checkpoint: {}", test);
+                    return;
+                }
+                delete(test);
             }
-            delete(test);
-        }
+        });
     }
 
     @Override
@@ -526,22 +529,20 @@ public class MVBlockStore implements BlockStore {
             log.trace("Retaining reconfiguration: {}", block);
             return;
         }
-        transactionally(() -> {
-            var bytes = blocks.remove(block);
-            if (bytes != null) {
-                try {
-                    final var b = Block.parseFrom(bytes);
-                    log.trace("Deleting block type: {} height: {}", b.getBodyCase(),
-                              ULong.valueOf(b.getHeader().getHeight()));
-                } catch (InvalidProtocolBufferException e) {
-                }
+        var bytes = blocks.remove(block);
+        if (bytes != null) {
+            try {
+                final var b = Block.parseFrom(bytes);
+                log.trace("Deleting block type: {} height: {}", b.getBodyCase(),
+                          ULong.valueOf(b.getHeader().getHeight()));
+            } catch (InvalidProtocolBufferException e) {
             }
-            certifications.remove(block);
-            var digest = hashes.remove(block);
-            if (digest != null) {
-                hashToHeight.remove(digest);
-            }
-        });
+        }
+        certifications.remove(block);
+        var digest = hashes.remove(block);
+        if (digest != null) {
+            hashToHeight.remove(digest);
+        }
     }
 
     /*
@@ -625,8 +626,17 @@ public class MVBlockStore implements BlockStore {
     public void sync() {
         // Not the sync alone: a commit returns at once if the thread in the background has just taken the changes, and
         // that writes them on yet another thread. This waits for both
-        if (blocks.store.getFileStore() != null) { // null if it is in memory
+        if (blocks.store.getFileStore() == null) {
+            return; // it is in memory
+        }
+        // An interrupted thread does not wait for them, and is no longer interrupted after it
+        var interrupted = Thread.interrupted();
+        try {
             blocks.store.executeFilestoreOperation(blocks.store::sync);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

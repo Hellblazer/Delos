@@ -18,18 +18,21 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 
 /**
- * The file of an MVStore, or of an H2 database, that holds a chunk as a whole or not at all when the power fails.
+ * The file of an MVStore, or of an H2 database, that opens with whole chunks when the power has failed.
  * <p>
- * A commit of the store is one write of a chunk, with a header at its start and a footer at its end. When the store is
- * opened, a chunk that has both is taken as good. But a disk may keep the ends of what was written last and not the
- * middle. So the last block of a chunk, with the footer, is written once all before it is on the disk. The chunk itself
- * is only sure to last after a sync, or once the next chunk is there. H2 itself does not sync a database while it is open.
+ * A disk may keep what was written last and not what was written before it, unless the file was synced in between. H2
+ * does not sync a database while it is open, nor a store, and goes by the order of its writes: a chunk that has its
+ * header and its footer is taken as good, the header of the store names a chunk that is there, and the space of a chunk
+ * is only used again once others have replaced it. So each write here starts once the one before it is on the disk, and
+ * the last block of a chunk, which has the footer, is written once the rest of the chunk is on the disk. What was
+ * written last is only sure to last after a sync, or once something else has been written.
  *
  * @author hal.hildebrand
  */
 public class WholeChunks extends FilePathWrapper {
     private static final int    BLOCK  = 4096; // of an MVStore. A disk writes it as a whole
     private static final String FILE   = "file:";
+    private static final int    FOOTER = 128; // the end of a chunk
     private static final String H2     = "jdbc:h2:";
     private static final int    HEADER = 2 * BLOCK; // two copies of the header of the store
     private static final String SCHEME = "chunks";
@@ -96,6 +99,7 @@ public class WholeChunks extends FilePathWrapper {
     private static class Channel extends FileBaseDefault {
         private final FileChannel file;
         private final boolean     synced;
+        private       boolean     unsynced; // guarded by this
 
         private Channel(FileChannel file, boolean synced) {
             this.file = file;
@@ -103,8 +107,9 @@ public class WholeChunks extends FilePathWrapper {
         }
 
         @Override
-        public void force(boolean metaData) throws IOException {
+        public synchronized void force(boolean metaData) throws IOException {
             file.force(metaData);
+            unsynced = false;
         }
 
         @Override
@@ -112,9 +117,11 @@ public class WholeChunks extends FilePathWrapper {
             return file.read(dst, position);
         }
 
+        /** A file without room for the headers was being made when the power failed. It is made again */
         @Override
         public long size() throws IOException {
-            return file.size();
+            var size = file.size();
+            return size < HEADER ? 0 : size;
         }
 
         @Override
@@ -123,29 +130,23 @@ public class WholeChunks extends FilePathWrapper {
         }
 
         @Override
-        public int write(ByteBuffer src, long position) throws IOException {
-            int written = put(src, position);
-            if (synced) {
-                file.force(false);
-            }
-            return written;
-        }
-
-        private int put(ByteBuffer src, long position) throws IOException {
+        public synchronized int write(ByteBuffer src, long position) throws IOException {
             int length = src.remaining();
+            int end = src.limit();
             if (position >= HEADER && length > BLOCK) {
-                int end = src.limit();
-                src.limit(end - BLOCK);
-                try {
-                    writeAll(src, position);
-                } finally {
-                    src.limit(end);
+                long last = position + length - BLOCK;
+                if (hasFooterOf(src, position)) {
+                    writeAll(ByteBuffer.allocate(BLOCK), last);
                 }
-                file.force(false);
-                writeAll(src, position + length - BLOCK);
-                return length;
+                writeAll(src.limit(end - BLOCK), position);
+                writeAll(src.limit(end), last);
+            } else {
+                writeAll(src, position);
             }
-            return file.write(src, position);
+            if (synced) {
+                force(false);
+            }
+            return length;
         }
 
         @Override
@@ -154,11 +155,35 @@ public class WholeChunks extends FilePathWrapper {
         }
 
         @Override
-        protected void implTruncate(long size) throws IOException {
+        protected synchronized void implTruncate(long size) throws IOException {
+            sync();
             file.truncate(size);
+            unsynced = true;
+        }
+
+        /**
+         * Whether the footer of the chunk is in its place before it is written. A chunk that was whole, and was given up
+         * when the store was opened, leaves the one of a chunk with the same number, and that would do for this one
+         */
+        private boolean hasFooterOf(ByteBuffer chunk, long position) throws IOException {
+            var there = ByteBuffer.allocate(FOOTER);
+            while (there.hasRemaining()) {
+                if (file.read(there, position + chunk.remaining() - there.remaining()) < 0) {
+                    return false;
+                }
+            }
+            return there.flip().equals(chunk.slice(chunk.limit() - FOOTER, FOOTER));
+        }
+
+        private void sync() throws IOException {
+            if (unsynced) {
+                force(false);
+            }
         }
 
         private void writeAll(ByteBuffer src, long position) throws IOException {
+            sync();
+            unsynced = true;
             while (src.hasRemaining()) {
                 position += file.write(src, position);
             }
