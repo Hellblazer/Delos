@@ -159,8 +159,9 @@ public class DelosNode {
 
         // X.509 certificates from the KERI identity, a new one when its keys change
         certificate = new MemberCertificate(member, Duration.ofDays(365));
-        // The keys of the others are those of the first log that comes with a valid statement. A node that is to be safe
-        // from one that has stolen keys compares the log with what others have of it, see ProcessDomain
+        // The keys of the others are those of the first log that comes with a valid statement, and a restart forgets which
+        // log was first. A node that is to be safe from one that has stolen keys keeps the logs on disk and compares a new
+        // one with what others have of it, see ProcessDomain
         keys = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT), (_, _) -> FirstSight.Verdict.TAKE);
 
         // Register our own endpoint
