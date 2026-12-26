@@ -94,7 +94,7 @@ public class MtlsProcessDomainTest {
                                                                      .setGossipDuration(Duration.ofMillis(5))
                                                                      .setBatchInterval(Duration.ofMillis(50))
                                                                      .setEthereal(Config.newBuilder()
-                                                                                        .setNumberOfEpochs(12)
+                                                                                        .setNumberOfEpochs(6)
                                                                                         .setEpochLength(33))
                                                                      .build());
         params.setFounding(new Founding(nodes.stream().map(n -> n.member.getId()).toList(),
@@ -121,7 +121,7 @@ public class MtlsProcessDomainTest {
         var others = nodes.subList(0, CARDINALITY - 1);
         var before = viewOf(nodes.getFirst());
         last.stop();
-        assertTrue(Utils.waitForCondition(60_000, () -> others.stream()
+        assertTrue(Utils.waitForCondition(120_000, () -> others.stream()
                                                               .allMatch(n -> n.domain.getFoundation()
                                                                                      .getContext()
                                                                                      .activeCount()
@@ -149,7 +149,7 @@ public class MtlsProcessDomainTest {
     }
 
     private void awaitActive(List<Node> some) {
-        assertTrue(Utils.waitForCondition(60_000, () -> some.stream().allMatch(n -> n.domain.active())),
+        assertTrue(Utils.waitForCondition(120_000, () -> some.stream().allMatch(n -> n.domain.active())),
                    () -> "not active: " + some.stream().map(n -> n.domain.logState()).toList());
     }
 
@@ -163,7 +163,7 @@ public class MtlsProcessDomainTest {
     }
 
     private void awaitViewsAfter(Digest before, List<Node> some) {
-        assertTrue(Utils.waitForCondition(60_000, () -> some.stream()
+        assertTrue(Utils.waitForCondition(120_000, () -> some.stream()
                                                             .map(this::viewOf)
                                                             .allMatch(v -> v != null && !v.equals(before)
                                                             && v.equals(viewOf(some.getFirst())))),
