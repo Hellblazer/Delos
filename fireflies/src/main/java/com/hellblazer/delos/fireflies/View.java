@@ -1744,8 +1744,14 @@ public class View {
         }
         final var inView = Digest.from(observation.getChange().getCurrent());
         if (!viewManagement.isOnCurrentView(observation.getChange())) {
-            log.trace("Invalid view change: {} current: {} from {} on: {}", inView, currentView(), svu.observer,
-                      node.getId());
+            if (inView.equals(currentView())) {
+                // An old vote, or one of the two has missed views and has to join again
+                log.debug("Vote on a view: {} with another history from: {} on: {}", inView, svu.observer,
+                          node.getId());
+            } else {
+                log.trace("Invalid view change: {} current: {} from {} on: {}", inView, currentView(), svu.observer,
+                          node.getId());
+            }
             return false;
         }
         final var cast = observations.get(svu.observer);

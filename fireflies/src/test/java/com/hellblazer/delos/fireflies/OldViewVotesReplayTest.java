@@ -73,7 +73,33 @@ public class OldViewVotesReplayTest {
         final var first = onlyView(views, 8);
         final var observers = observers(views);
         final var victim = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        final var old = new ArrayList<SignedViewChange>();
+        // The second time the votes are of a view that was already reached by a join and a leave
+        for (int i = 0; i < 2; i++) {
+            old.addAll(joinAndLeave(views, first, victim));
+            assertEquals(ids(observers), ids(observers(views)));
 
+            // One member sends another the votes it saved, in the third message of a gossip exchange
+            var replayer = victim.getContext().predecessor(0, victim.getNode(), _ -> true).getId();
+            victim.new Service().update(State.newBuilder()
+                                             .setView(first.toDigeste())
+                                             .setRing(0)
+                                             .setUpdate(Update.newBuilder().addAllObservations(old))
+                                             .build(), replayer);
+            assertTrue(victim.isObservationsEmpty(), "old votes are taken");
+        }
+
+        // Only the round timers run
+        for (int i = 0; i < 300; i++) {
+            views.forEach(View::tick);
+        }
+        assertEquals(first, onlyView(views, 8));
+        views.forEach(v -> assertNull(v.observation(v.getNode().getId()), "somebody voted"));
+    }
+
+    /** @return the votes for the join, which were cast in the view that is there again after the leave */
+    private List<SignedViewChange> joinAndLeave(List<View> views, Digest first, View victim) {
+        final var observers = observers(views);
         // The join, voted for by the observers
         var joiner = new ControlledIdentifierMember(stereotomy.newIdentifier());
         var joinNote = note(joiner, first, victim);
@@ -97,7 +123,6 @@ public class OldViewVotesReplayTest {
         views.forEach(View::finalizeViewChange);
         final var again = onlyView(views, 8);
         assertEquals(first, again, "the id of the view does not come back");
-        assertEquals(ids(observers), ids(observers(views)));
         assertEquals(1, views.stream().map(v -> v.viewManagement.link()).distinct().count());
 
         // No member holds an old vote, none has voted in this view, and gossip hands out none
@@ -107,22 +132,7 @@ public class OldViewVotesReplayTest {
             assertNull(v.getContext().getMember(joiner.getId()));
             assertFalse(v.getShunnedMembers().contains(joiner.getId()));
         }
-
-        // One member sends another the votes it saved, in the third message of a gossip exchange
-        var replayer = victim.getContext().predecessor(0, victim.getNode(), _ -> true).getId();
-        victim.new Service().update(State.newBuilder()
-                                         .setView(again.toDigeste())
-                                         .setRing(0)
-                                         .setUpdate(Update.newBuilder().addAllObservations(oldVotes))
-                                         .build(), replayer);
-        assertTrue(victim.isObservationsEmpty(), "old votes are taken");
-
-        // Only the round timers run
-        for (int i = 0; i < 300; i++) {
-            views.forEach(View::tick);
-        }
-        assertEquals(again, onlyView(views, 8));
-        views.forEach(v -> assertNull(v.observation(v.getNode().getId()), "somebody voted"));
+        return oldVotes;
     }
 
     /** All members may have been stopped, and then the first one forms a view with the id that it had before */

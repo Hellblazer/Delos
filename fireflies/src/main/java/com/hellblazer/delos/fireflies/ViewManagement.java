@@ -526,19 +526,20 @@ public class ViewManagement {
 
         final var installed = HexBloom.construct(context.memberCount(), context.allMembers().map(Participant::getId),
                                                  view.bootstrapView(), params.crowns());
+        // stop() resets the live identifier and link without the view lock, so what was installed is passed on, not re-read
+        final var installedView = installed.compactWrapped();
+        final var installedLink = link.prefix(installedView);
         setDiadem(installed);
-        link = link.prefix(currentView());
+        link = installedLink;
         attempt.set(0);
         // After the view is set, as this makes the note of this member for it. The others ignore a note for another view,
         // and accuse the epoch of the last one they took. This member would not know that epoch, and could not rebut
         view.reset();
-        // stop() resets the live identifier without the view lock, so what was installed is passed on, not re-read
-        final var installedView = installed.compactWrapped();
 
         // Announced here, under the lock, so that listeners see installs in order. Delivery is asynchronous
         view.notifyListeners(installedView, joining, ballot.leaving);
 
-        return new InstallResult(previousView, installedView, installed, link, joining,
+        return new InstallResult(previousView, installedView, installed, installedLink, joining,
                                  ballot.leaving, seedSet, pending, late);
     }
 
