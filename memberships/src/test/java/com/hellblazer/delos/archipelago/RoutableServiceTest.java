@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -120,6 +121,24 @@ class RoutableServiceTest {
         // Verify no stack trace or class names are exposed
         assertThat(exception.getMessage()).doesNotContain("com.internal");
         assertThat(exception.getMessage()).doesNotContain(":123");
+    }
+
+    /** A call that no thread takes gets an answer, so that the caller does not wait for its deadline */
+    @Test
+    void shouldAnswerARejectedCall() {
+        routableService.bind(context, service, null);
+
+        runInContext(() -> routableService.evaluate(responseObserver, (Consumer<TestService>) _ -> {
+            throw new RejectedExecutionException();
+        }));
+        runInContext(() -> routableService.evaluate(responseObserver,
+                                                    (BiConsumer<TestService, FernetServerInterceptor.HashedToken>) (_, _) -> {
+            throw new RejectedExecutionException();
+        }));
+
+        var captor = ArgumentCaptor.forClass(StatusRuntimeException.class);
+        verify(responseObserver, times(2)).onError(captor.capture());
+        assertThat(captor.getAllValues()).allMatch(e -> e.getStatus().getCode() == Status.Code.UNAVAILABLE);
     }
 
     /**
