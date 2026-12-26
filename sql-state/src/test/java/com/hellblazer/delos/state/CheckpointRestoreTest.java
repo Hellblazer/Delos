@@ -26,6 +26,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.file.Files;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -294,6 +295,66 @@ public class CheckpointRestoreTest {
                                     "alter table b add constraint f foreign key(x) references u nocheck"),
                             List.of("create table s as select * from status", "insert into s select x from v",
                                     "insert into u(k) values (1)", "insert into s select n from u"));
+    }
+
+    /**
+     * H2 makes them up when the constraint is added, from the name of the table and what is taken then. Statements can use
+     * them, and one that takes such a name fails where it is taken
+     */
+    @Test
+    public void theIndexesOfConstraintsKeepTheirNames() throws Exception {
+        var full = stateMachine();
+        full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+        execute(full, 1, "create table p(id int primary key, v int)", "create table \"q\"\"x\"(id int primary key, b int unique)",
+                "create table t(a int, b int, c int not null, constraint c primary key(c))",
+                "alter table t add constraint f foreign key(a) references p",
+                "alter table t add constraint f_index_u unique(b)", "alter table t add constraint r foreign key(b) references t",
+                "alter table p rename to pp", "alter table t rename constraint f_index_u to u",
+                "alter table t alter column b set data type bigint", "create table p(id int primary key)",
+                "alter table \"q\"\"x\" rename to q");
+        var restored = stateMachine();
+        restored.getBootstrapper()
+                .accept(block(1), checkpoint(Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(1)).toPath())));
+
+        var names = indexNames(full);
+        assertEquals(8, names.size(), names.toString());
+        assertEquals(names, indexNames(restored));
+
+        var after = new ArrayList<String>();
+        for (var name : names) {
+            after.add("alter index \"" + name + "\" rename to \"renamed " + name + '"');
+        }
+        after.add("alter table p drop primary key");
+        after.add("alter table p add primary key(id)");
+        after.add("alter table t drop constraint u");
+        after.add("alter table t add constraint u unique(b)");
+        for (var state : List.of(full, restored)) {
+            execute(state, 2, after.toArray(String[]::new));
+        }
+        assertEquals(indexNames(full), indexNames(restored));
+        same(full, restored, 2, "after the indexes were renamed");
+    }
+
+    /** What a sender writes there is not in the checkpoint, so it has no effect */
+    @Test
+    public void theMarksOfAScriptAreNotForSenders() throws Exception {
+        checkpointsAreEqual(List.of("create table t(id int not null, b int) with \"DELOS_ROWS_AS_INSERTED\", "
+                                    + "\"DELOS_INDEX_NAME:8:U_INDEX_MINE\", \"DELOS_INDEX_NAME:x\""),
+                            List.of("alter table t add constraint u unique(b)", "alter table t add primary key(id)",
+                                    "insert into t values (3, 1), (1, 2)", "create table s(id int)",
+                                    "insert into s select id from t", "create index mine on t(id, b)"));
+    }
+
+    private static List<String> indexNames(SqlStateMachine state) throws SQLException {
+        var names = new ArrayList<String>();
+        try (var connection = state.newConnection(); var statement = connection.createStatement();
+             var result = statement.executeQuery(
+             "select index_name from information_schema.indexes where table_schema = 'PUBLIC' order by 1")) {
+            while (result.next()) {
+                names.add(result.getString(1));
+            }
+        }
+        return names;
     }
 
     /** The mark for the order of the rows goes with those a table has */

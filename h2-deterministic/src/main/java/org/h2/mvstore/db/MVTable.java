@@ -7,8 +7,13 @@ package org.h2.mvstore.db;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -41,6 +46,7 @@ import org.h2.table.Table;
 import org.h2.table.TableBase;
 import org.h2.table.TableType;
 import org.h2.util.DebuggingThreadLocal;
+import org.h2.util.StringUtils;
 import org.h2.util.Utils;
 import org.h2.value.DataType;
 import org.h2.value.TypeInfo;
@@ -123,9 +129,15 @@ public class MVTable extends TableBase {
     /** Delos: in the script of a table whose rows are not kept by its primary key, see getCreateSQL */
     private static final String ROWS_AS_INSERTED = "DELOS_ROWS_AS_INSERTED";
 
+    /** Delos: in a script, before the name of the index of a constraint, see getScriptSQL */
+    private static final String INDEX_NAME = "DELOS_INDEX_NAME:";
+
     private boolean rowsAsInserted;
 
-    /** Delos: other than the one above */
+    /** Delos: the names of the indexes that the constraints of a script will add, by what each name would start with */
+    private final Map<String, String> indexNames = new HashMap<>();
+
+    /** Delos: other than those above */
     private final boolean hasEngineParams;
 
     private final MVPrimaryIndex primaryIndex;
@@ -158,18 +170,90 @@ public class MVTable extends TableBase {
         for (Index index : indexes) {
             if (index.getIndexType().isPrimaryKey()
                     && getMainIndexColumn(index.getIndexType(), index.getIndexColumns()) != SearchRow.ROWID_INDEX) {
-                String after = (!isPersistIndexes() && !isPersistData() ? "\nNOT PERSISTENT" : "")
-                        + (isHidden ? "\nHIDDEN" : "");
-                return sql.substring(0, sql.length() - after.length())
-                        + (hasEngineParams ? ", " : "\nWITH ") + '"' + ROWS_AS_INSERTED + '"' + after;
+                return with(sql, hasEngineParams, ROWS_AS_INSERTED);
             }
         }
         return sql;
     }
 
+    private String with(String sql, boolean hasParams, String param) {
+        String after = (!isPersistIndexes() && !isPersistData() ? "\nNOT PERSISTENT" : "")
+                + (isHidden ? "\nHIDDEN" : "");
+        StringBuilder builder = new StringBuilder(sql.substring(0, sql.length() - after.length()))
+                .append(hasParams ? ", " : "\nWITH ");
+        return StringUtils.quoteIdentifier(builder, param).append(after).toString();
+    }
+
+    /**
+     * Delos: H2 makes up the names of the indexes of constraints, from the name the table has then and the names that are
+     * taken. The names are not in the script of H2, so a restored database would have others, and a statement that renames
+     * such an index, or gives its name to another, would not do the same there.
+     */
+    public String getScriptSQL() {
+        String sql = getCreateSQL();
+        ArrayList<Constraint> constraints = getConstraints();
+        if (sql == null || constraints == null) {
+            return sql;
+        }
+        TreeSet<String> params = new TreeSet<>();
+        for (Constraint constraint : constraints) {
+            if (constraint.getTable() != this) {
+                continue;
+            }
+            for (Index index : indexes) {
+                if (index.getIndexType().getBelongsToConstraint() && constraint.usesIndex(index)) {
+                    String prefix = constraint.getConstraintType() == Constraint.Type.PRIMARY_KEY
+                            ? Constants.PREFIX_PRIMARY_KEY : constraint.getName() + "_INDEX_";
+                    params.add(INDEX_NAME + prefix.length() + ':' + prefix + index.getName());
+                }
+            }
+        }
+        boolean hasParams = hasEngineParams || !sql.equals(super.getCreateSQL());
+        for (String param : params) {
+            sql = with(sql, hasParams, param);
+            hasParams = true;
+        }
+        return sql;
+    }
+
+    private void takeIndexNames(List<String> params, boolean restoring) {
+        for (Iterator<String> i = params.iterator(); i.hasNext();) {
+            String param = i.next();
+            if (param.startsWith(INDEX_NAME)) {
+                i.remove();
+                if (restoring) {
+                    int colon = param.indexOf(':', INDEX_NAME.length());
+                    int name = colon + 1 + Integer.parseInt(param.substring(INDEX_NAME.length(), colon));
+                    indexNames.put(param.substring(colon + 1, name), param.substring(name));
+                }
+            }
+        }
+    }
+
+    private String indexName(String made, IndexType indexType) {
+        String prefix = null;
+        for (String candidate : indexNames.keySet()) {
+            if (made.startsWith(candidate) && candidate.equals(Constants.PREFIX_PRIMARY_KEY) == indexType.isPrimaryKey()
+                    && (prefix == null || candidate.length() > prefix.length())) {
+                prefix = candidate;
+            }
+        }
+        if (prefix == null) {
+            return made;
+        }
+        String name = indexNames.get(prefix);
+        indexNames.values().removeIf(name::equals); // constraints can share an index, which the first of them adds
+        return name;
+    }
+
     public MVTable(CreateTableData data, Store store) {
         super(data);
-        rowsAsInserted = data.tableEngineParams != null && data.tableEngineParams.remove(ROWS_AS_INSERTED);
+        // a sender can write them too, but a member that restored a checkpoint would not know of it
+        boolean restoring = SenderSql.CURRENT.get() == null;
+        rowsAsInserted = data.tableEngineParams != null && data.tableEngineParams.remove(ROWS_AS_INSERTED) && restoring;
+        if (data.tableEngineParams != null) {
+            takeIndexNames(data.tableEngineParams, restoring);
+        }
         hasEngineParams = data.tableEngineParams != null && !data.tableEngineParams.isEmpty();
         this.isHidden = data.isHidden;
         boolean b = false;
@@ -369,6 +453,9 @@ public class MVTable extends TableBase {
     public Index addIndex(SessionLocal session, String indexName, int indexId, IndexColumn[] cols,
             int uniqueColumnCount, IndexType indexType, boolean create, String indexComment) {
         cols = prepareColumns(database, cols, indexType);
+        if (indexType.getBelongsToConstraint() || indexType.isPrimaryKey()) {
+            indexName = indexName(indexName, indexType);
+        }
         boolean isSessionTemporary = isTemporary() && !isGlobalTemporary();
         if (!isSessionTemporary) {
             database.lockMeta(session);

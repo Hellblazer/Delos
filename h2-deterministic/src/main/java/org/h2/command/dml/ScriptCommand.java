@@ -43,6 +43,7 @@ import org.h2.index.Cursor;
 import org.h2.index.Index;
 import org.h2.message.DbException;
 import org.h2.mvstore.DataUtils;
+import org.h2.mvstore.db.MVTable;
 import org.h2.result.LocalResult;
 import org.h2.result.ResultInterface;
 import org.h2.result.Row;
@@ -315,7 +316,7 @@ public class ScriptCommand extends ScriptBase {
                     continue;
                 }
                 table.lock(session, Table.READ_LOCK);
-                String createTableSql = table.getCreateSQL();
+                String createTableSql = table instanceof MVTable t ? t.getScriptSQL() : table.getCreateSQL();
                 if (createTableSql == null) {
                     // null for metadata tables
                     continue;
