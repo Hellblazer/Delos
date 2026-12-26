@@ -93,9 +93,6 @@ import static com.hellblazer.delos.fireflies.comm.gossip.FfClient.getCreate;
  * @since 220
  */
 public class View {
-    // A round does not wait for longer than this, even if hardly any member answers
-    private static final Duration LONGEST_ROUND = Duration.ofSeconds(5);
-
     /** Rounds of the timers to wait for the votes that are missing, when they may decide the view change */
     static final int MAX_UNDECIDED = 10;
     /** The observers of a view agree on the next one if fewer than one in three of them are faulty */
@@ -206,7 +203,7 @@ public class View {
         var service = new Service();
         this.comm = communications.create(node, context.getId(), service,
                                           r -> new FfServer(communications.getClientIdentityProvider(), r, metrics),
-                                          getCreate(metrics), Fireflies.getLocalLoopback(node));
+                                          getCreate(metrics, params.callTimeout()), Fireflies.getLocalLoopback(node));
         this.approaches = gateway.create(node, context.getId(), service,
                                          service.getClass().getCanonicalName() + ":approach",
                                          r -> new EntranceServer(gateway.getClientIdentityProvider(), r, metrics),
@@ -2058,7 +2055,8 @@ public class View {
         underWay.forEach(exchanges -> CompletableFuture.anyOf(exchanges.toArray(CompletableFuture[]::new))
                                                        .thenRun(half::countDown));
         try {
-            half.await(LONGEST_ROUND.toMillis(), TimeUnit.MILLISECONDS);
+            // no longer than for one call, even if hardly any member answers
+            half.await(params.callTimeout().toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

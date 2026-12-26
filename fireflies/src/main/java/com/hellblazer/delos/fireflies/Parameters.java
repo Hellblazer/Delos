@@ -7,6 +7,8 @@
  */
 package com.hellblazer.delos.fireflies;
 
+import com.hellblazer.delos.fireflies.comm.gossip.FfClient;
+
 import java.time.Duration;
 
 /**
@@ -15,13 +17,18 @@ import java.time.Duration;
 public record Parameters(int joinRetries, int minimumBiffCardinality, int viewChangeRounds,
                          int finalizeViewRounds, double fpr, int maximumTxfr, Duration retryDelay, int maxPending,
                          Duration seedingTimeout, int validationRetries, int crowns, Duration populateDuration,
-                         int maxReseedDepth) {
+                         int maxReseedDepth, Duration callTimeout) {
 
     public static Builder newBuilder() {
         return new Builder();
     }
 
     public static class Builder {
+        /**
+         * How long a call to another member may take. A round of gossip does not wait for longer either. The answer has
+         * to get through in this time, so a slow network needs more
+         */
+        private Duration callTimeout            = FfClient.DEFAULT_TIMEOUT;
         /**
          * Number of crowns for the view's hexbloom
          */
@@ -79,7 +86,19 @@ public record Parameters(int joinRetries, int minimumBiffCardinality, int viewCh
         public Parameters build() {
             return new Parameters(joinRetries, minimumBiffCardinality, viewChangeRounds,
                                   finalizeViewRounds, fpr, maximumTxfr, retryDelay, maxPending, seedingTimout,
-                                  validationRetries, crowns, populateDuration, maxReseedDepth);
+                                  validationRetries, crowns, populateDuration, maxReseedDepth, callTimeout);
+        }
+
+        public Duration getCallTimeout() {
+            return callTimeout;
+        }
+
+        public Builder setCallTimeout(Duration callTimeout) {
+            if (!callTimeout.isPositive()) {
+                throw new IllegalArgumentException("No time for a call: " + callTimeout);
+            }
+            this.callTimeout = callTimeout;
+            return this;
         }
 
         public int getCrowns() {
