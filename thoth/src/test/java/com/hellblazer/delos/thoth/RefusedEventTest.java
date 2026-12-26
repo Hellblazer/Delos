@@ -12,9 +12,13 @@ import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.stereotomy.KeyCoordinates;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -24,9 +28,11 @@ import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.joou.ULong;
 
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.ConcurrentSkipListMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -77,6 +83,52 @@ public class RefusedEventTest extends AbstractDhtTest {
         identifier.seal(InteractionSpecification.newBuilder());
         identifier.rotate();
         assertEquals(2, log.getKeyState(identifier.getIdentifier()).getSequenceNumber().intValue());
+    }
+
+    /**
+     * Someone else has the current key, and all replicas have what it wrote. The owner rotates, and its own interactions
+     * come with the rotation to each of them.
+     */
+    @Test
+    public void aRotationBringsTheInteractionsOfItsOwner() throws Exception {
+        var dht = dhts.firstEntry().getValue();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var keys = new MemKeyStore();
+        var entropy = SecureRandom.getInstanceStrong();
+        var owner = new StereotomyImpl(keys, source, entropy).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var inception = source.getKeyEvent(owner.getCoordinates());
+        var key = keys.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.seal(InteractionSpecification.newBuilder());
+        var own = source.kerl(identifier).stream().map(e -> e.event().toKeyEvent_()).toList();
+
+        dht.append(inception.toKeyEvent_());
+        var previous = inception;
+        for (int i = 0; i < 3; i++) {
+            previous = ProtobufEventFactory.INSTANCE.interaction(
+            InteractionSpecification.newBuilder()
+                                    .setPriorEventDigest(previous.hash(DigestAlgorithm.DEFAULT))
+                                    .setLastEvent(previous.getCoordinates())
+                                    .setIdentifier(identifier)
+                                    .addAllSeals(List.of(EventSeal.construct(identifier, inception.hash(
+                                    DigestAlgorithm.DEFAULT), i)))
+                                    .setSigner(new Signer.SignerImpl(key.getPrivate(), ULong.MIN))
+                                    .build());
+            dht.append(previous.toKeyEvent_());
+        }
+
+        new StereotomyImpl(keys, dht.asKERL(), entropy).controlOf(identifier).rotate();
+
+        for (var d : dhts.values()) {
+            var events = d.getKERL(identifier.toIdent()).getEventsList();
+            assertEquals(4, events.size());
+            assertEquals(own, events.subList(0, 3)
+                                    .stream()
+                                    .map(e -> ProtobufEventFactory.from(e).event().toKeyEvent_())
+                                    .toList());
+            assertTrue(events.getLast().hasRotation());
+        }
     }
 
     /** All replicas get the log that is appended, not only the member that appends it */

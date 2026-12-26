@@ -487,6 +487,82 @@ public class KerlForkTest {
         assertEquals(4, replica.kerl(owner.getIdentifier()).size());
     }
 
+    /**
+     * Someone else has the current key and a majority of the replicas has what it wrote. The controller goes on from its
+     * own events, also after a restart, and its rotation takes the place of the others.
+     */
+    @ParameterizedTest
+    @CsvSource({ "memory,0", "memory,2", "database,0", "database,2" })
+    public void theOwnerGoesOnFromItsOwnEvents(String kind, int own) throws Exception {
+        var file = new java.io.File(keys, "keys");
+        var kerl = kerl(kind);
+        var stereotomy = new StereotomyImpl(keyStore(file), kerl, entropy);
+        var owner = stereotomy.newIdentifier();
+        var identifier = owner.getIdentifier();
+        var key = keyStore(file).getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        for (int i = 0; i < own; i++) {
+            owner.seal(InteractionSpecification.newBuilder());
+        }
+        var mine = kerl.kerl(identifier).stream().map(e -> e.event().hash(DigestAlgorithm.DEFAULT)).toList();
+
+        var replicas = kerl(kind);
+        replicas.append(kerl.getKeyEvent(owner.getLastEstablishmentEvent()));
+        var previous = replicas.getKeyEvent(owner.getLastEstablishmentEvent());
+        for (int i = 0; i < 3; i++) {
+            var other = interaction(identifier, previous.getCoordinates(), previous.hash(DigestAlgorithm.DEFAULT), key,
+                                    EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("thief"), 0));
+            replicas.append(other);
+            previous = other;
+        }
+
+        var again = new StereotomyImpl(keyStore(file), replicas, entropy).controlOf(identifier);
+        assertThrows(InvalidKeyEventException.class, () -> again.seal(InteractionSpecification.newBuilder()));
+        again.rotate();
+
+        var after = replicas.kerl(identifier).stream().map(e -> e.event().hash(DigestAlgorithm.DEFAULT)).toList();
+        assertEquals(own + 2, after.size());
+        assertEquals(mine, after.subList(0, own + 1));
+        again.seal(InteractionSpecification.newBuilder());
+        assertEquals(own + 2, replicas.getKeyState(identifier).getSequenceNumber().intValue());
+        again.rotate();
+        assertEquals(own + 4, replicas.kerl(identifier).size());
+    }
+
+    /** An interaction that reached only some replicas is one of the controller's own, and comes with what follows it */
+    @ParameterizedTest
+    @ValueSource(strings = { "seal", "rotate" })
+    public void anUnconfirmedInteractionComesWithTheNextEvent(String next) throws Exception {
+        var fail = new AtomicBoolean();
+        var replica = new MemKERL(DigestAlgorithm.DEFAULT);
+        var file = new java.io.File(keys, "keys");
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT) {
+            @Override
+            public KeyState append(KeyEvent event) {
+                replica.append(event);
+                if (fail.get()) {
+                    throw new IllegalStateException("too few replicas");
+                }
+                return super.append(event);
+            }
+        };
+        var owner = new StereotomyImpl(keyStore(file), kerl, entropy).newIdentifier();
+        var identifier = owner.getIdentifier();
+        fail.set(true);
+        assertThrows(IllegalStateException.class, () -> owner.seal(InteractionSpecification.newBuilder()));
+        fail.set(false);
+        assertEquals(1, kerl.kerl(identifier).size());
+
+        var again = new StereotomyImpl(keyStore(file), kerl, entropy).controlOf(identifier);
+        var seal = EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("next"), 0);
+        if (next.equals("seal")) {
+            again.seal(InteractionSpecification.newBuilder().addAllSeals(List.of(seal)));
+        } else {
+            again.rotate();
+        }
+        assertEquals(3, kerl.kerl(identifier).size());
+        assertEquals(kerl.getKeyState(identifier), replica.getKeyState(identifier));
+    }
+
     /** The same when the process that made the rotation has stopped, whatever it does first and whatever the rotation had */
     @ParameterizedTest
     @ValueSource(strings = { "seal", "rotate", "rotate with a specification" })
@@ -847,6 +923,7 @@ public class KerlForkTest {
             inception = elsewhere.getKeyEvent(identifier.getLastEstablishmentEvent());
             var third = new MemKERL(DigestAlgorithm.DEFAULT);
             third.append(inception);
+            var thirdKeys = copy(keyStore, inception, elsewhere);
 
             identifier.seal(InteractionSpecification.newBuilder());
             oldInteraction = elsewhere.getKeyEvent(identifier.getCoordinates());
@@ -854,7 +931,7 @@ public class KerlForkTest {
             laterOldInteraction = elsewhere.getKeyEvent(identifier.getCoordinates());
 
             // the two rotations of one inception share coordinates, and differ in their next keys
-            var rotatedElsewhere = new StereotomyImpl(keyStore, third, entropy).controlOf(identifier.getIdentifier());
+            var rotatedElsewhere = new StereotomyImpl(thirdKeys, third, entropy).controlOf(identifier.getIdentifier());
             var spec = RotationSpecification.newBuilder();
             kerl.append(inception);
             ownerKeys = copy(keyStore, inception, elsewhere);

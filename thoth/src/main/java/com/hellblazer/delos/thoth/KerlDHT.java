@@ -372,7 +372,17 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             log.debug("Operation rejected - DHT stopped: {} on: {}", "append(KeyEvent_)", member.getId());
             return null;
         }
+        var states = appendTogether(Collections.singletonList(event));
+        return states.isEmpty() ? KeyState_.getDefaultInstance() : states.getFirst();
+    }
+
+    /**
+     * The events of one identifier go to its replicas together. A replica with other interactions in their place takes
+     * them only with the rotation that follows.
+     */
+    private List<KeyState_> appendTogether(List<KeyEvent_> events) {
         var startNanos = System.nanoTime();
+        var event = events.getFirst();
         Digest identifier = digestOf(event, digestAlgorithm());
         if (identifier == null) {
             throw new IllegalArgumentException("append(KeyEvent_) requires event with valid identifier");
@@ -380,7 +390,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
 
         // Phase 2: Lightweight pre-quorum structural validation (Hybrid Validation)
         // Check basic event structure without cryptographic validation
-        if (!DhtValidationPipeline.validateEventStructure(event)) {
+        if (!events.stream().allMatch(DhtValidationPipeline::validateEventStructure)) {
             var reason = "STRUCTURAL_VALIDATION_FAILURE: Event has invalid structure (missing identifier, signatures, or type)";
             log.warn("Pre-quorum structural validation failed: {} for identifier: {}", reason, identifier);
             byzantineProvider.recordValidationFailure(identifier, reason);
@@ -398,7 +408,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         var slice = context.bftSubset(identifier);
         var iterator = new SliceIterator<>(context.getId().toString(), member, slice, dhtComms, scheduler).atOnce();
         try {
-            iterator.iterate(unlessRefused(result, link -> link.append(Collections.singletonList(event))),
+            iterator.iterate(unlessRefused(result, link -> link.append(events)),
                              (futureSailor, tally, link, respondingMember) -> mutate(gathered, futureSailor, respondingMember,
                                                                      identifier, isTimedOut,
                                                                       tally, link, "append kerl", () -> completeIt(result, gathered, "appendEvent")),
@@ -406,7 +416,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             var ks = await(result, gathered, "append");
             dhtMetrics.recordWriteLatency("appendEvent", System.nanoTime() - startNanos);
             dhtMetrics.incrementQuorumSuccess("appendEvent");
-            return ks.getKeyStatesCount() == 0 ? KeyState_.getDefaultInstance() : ks.getKeyStatesList().getFirst();
+            return ks.getKeyStatesList();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             dhtMetrics.recordWriteLatency("appendEvent", System.nanoTime() - startNanos);
@@ -429,6 +439,19 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
     }
 
+    private List<KeyState_> appendAll(List<KeyEvent_> events) {
+        var states = new ArrayList<KeyState_>();
+        for (int from = 0, to; from < events.size(); from = to) {
+            var identifier = digestOf(events.get(from), digestAlgorithm());
+            to = from + 1;
+            while (to < events.size() && Objects.equals(identifier, digestOf(events.get(to), digestAlgorithm()))) {
+                to++;
+            }
+            states.addAll(appendTogether(events.subList(from, to)));
+        }
+        return states;
+    }
+
     @Override
     public List<KeyState_> append(List<KeyEvent_> events) {
         if (events == null) {
@@ -441,9 +464,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         if (events.isEmpty()) {
             return Collections.emptyList();
         }
-        List<KeyState_> states = new ArrayList<>();
-        events.stream().map(this::append).forEach(states::add);
-        return states;
+        return appendAll(events);
     }
 
     @Override
@@ -455,9 +476,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
             log.debug("Operation rejected - DHT stopped: {} on: {}", "append(List<KeyEvent_>, List<AttachmentEvent>)", member.getId());
             return Collections.emptyList();
         }
-        List<KeyState_> states = new ArrayList<>();
-        events.stream().map(this::append).forEach(states::add);
-
+        var states = appendAll(events);
         if (attachments != null) {
             attachments.forEach(this::append);
         }
