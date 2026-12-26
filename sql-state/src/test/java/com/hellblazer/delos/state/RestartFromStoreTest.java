@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * All members of a committee stop, and start again on the stores they had.
@@ -80,6 +81,7 @@ public class RestartFromStoreTest {
     @ParameterizedTest(name = "members: {0}")
     @ValueSource(ints = { 4, 5, 7 })
     public void aCommitteeKilledAtWorkGoesOnEachTime(int members) throws Exception {
+        assumeTrue(members < 7 || Boolean.getBoolean("large_tests"), "takes minutes");
         try (var committee = committee(true, "before", members)) {
             run(committee, members);
             assertEquals("loading", committee.ask("load 1000"));
