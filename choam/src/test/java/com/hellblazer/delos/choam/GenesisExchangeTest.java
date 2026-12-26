@@ -560,6 +560,21 @@ public class GenesisExchangeTest {
         var founding = founding(4);
         var forged = join(members.get(3), founding).toBuilder();
         forged.getMemberBuilder().setSignature(members.get(2).sign(forged.getMember().getVm().toByteString()).toSig());
+        assertNotCountersigned(forged, founding);
+    }
+
+    /** Without the key the founder's units have no value for the vote on timing units */
+    @Test
+    public void aJoinWithoutAValueKey() throws Exception {
+        var founding = founding(4);
+        var join = join(members.get(3), founding).toBuilder();
+        var vm = join.getMember().getVm().toBuilder().clearValueKey().clearValueKeyProof().build();
+        join.getMemberBuilder().setVm(vm).setSignature(members.get(3).sign(vm.toByteString()).toSig());
+        assertNotCountersigned(join, founding);
+    }
+
+    /** The third founder says that it and the fourth have countersigned the join of the fourth */
+    private void assertNotCountersigned(Join.Builder forged, Founding founding) throws Exception {
         for (int i = 0; i < 3; i++) {
             new Node(i, 4).start();
         }
@@ -580,7 +595,8 @@ public class GenesisExchangeTest {
         Thread.sleep(300);
         for (int i = 0; i < 2; i++) {
             var joins = nodes.get(i).ask().getJoinsList().stream().filter(j -> j.getJoin().equals(forged.build())).toList();
-            assertTrue(joins.stream().allMatch(j -> j.getCountersignaturesCount() == 2), "countersigned a forgery");
+            assertEquals(1, joins.size(), "the genesis is made, so the join was fixed");
+            assertEquals(2, joins.getFirst().getCountersignaturesCount(), "countersigned the join");
         }
     }
 
@@ -664,11 +680,11 @@ public class GenesisExchangeTest {
     private NextView key(SigningMember member) {
         var pair = SignatureAlgorithm.DEFAULT.generateKeyPair(entropy);
         var pub = bs(pair.getPublic());
-        return new NextView(ViewMember.newBuilder()
+        return new NextView(ValueKeysTest.name(ViewMember.newBuilder()
                                       .setId(member.getId().toDigeste())
                                       .setConsensusKey(pub)
-                                      .setSignature(member.sign(pub.toByteString()).toSig())
-                                      .build(), pair);
+                                      .setSignature(member.sign(pub.toByteString()).toSig())).build(), pair,
+                            ValueKeysTest.keyOf(member.getId()));
     }
 
     private Join join(SigningMember member, Founding founding) {

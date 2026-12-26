@@ -54,7 +54,7 @@ public class EtherealConsensusOracleFactory implements ConsensusOracleFactory {
     /**
      * Constructs an EtherealConsensusOracleFactory with required dependencies.
      *
-     * @param etherealConfigBase base configuration for Ethereal (must not be null)
+     * @param etherealConfigBase base configuration for Ethereal, with the level values of the members (must not be null)
      * @param contextId          context identifier (must not be null)
      * @param member             signing member (must not be null)
      * @param membership         membership context (must not be null)
@@ -68,6 +68,7 @@ public class EtherealConsensusOracleFactory implements ConsensusOracleFactory {
                                           Context<Member> membership, Router communications,
                                           ScheduledExecutorService scheduler, Signer signer, int maxBatchByteSize) {
         this.etherealConfigBase = Objects.requireNonNull(etherealConfigBase, "etherealConfigBase cannot be null");
+        Objects.requireNonNull(etherealConfigBase.getLevelValues(), "a committee needs the values of its members");
         this.contextId = Objects.requireNonNull(contextId, "contextId cannot be null");
         this.member = Objects.requireNonNull(member, "member cannot be null");
         this.membership = Objects.requireNonNull(membership, "membership cannot be null");

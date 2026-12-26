@@ -75,10 +75,14 @@ class Associate extends Administration {
                   choam.params().member().getId());
         Signer signer = new SignerImpl(nextView.consensusKeyPair().getPrivate(), ULong.MIN);
         var pv = choam.pendingViews();
+        var view = new ViewContext(context, choam.params(), pv, signer, validators, choam.constructBlock());
+        var values = ValueKeys.values(viewOf(viewChange), viewChange.hash, view.roster(),
+                                      choam.params().member().getId(), nextView.valueKeyPair(),
+                                      choam.params().digestAlgorithm());
         producer = new Producer(choam.viewStateHolder().getNextViewId(),
-                                new ViewContext(context, choam.params(), pv, signer, validators, choam.constructBlock()),
+                                view,
                                 viewChange, lastCheckpoint, choam.getLabel(), choam.getScheduler(), choam::isValid,
-                                seat.journal(), firstCheckpoint, choam.blockChainState().getHead().height());
+                                seat.journal(), firstCheckpoint, choam.blockChainState().getHead().height(), values);
         producer.start();
         keepKeys(choam::knownMembers);
     }

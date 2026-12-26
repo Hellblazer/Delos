@@ -42,28 +42,45 @@ It covers one unit of one creator. The next model takes from it that a creator h
 
 # Do correct members choose the same leader unit?
 
-Each round of the order has a leader (the timing unit). [LeaderVote.tla](LeaderVote.tla) takes one candidate. The units on the levels above it vote on it, and a member decides from the units it has.
+Each round of the order has a leader (the timing unit). [LeaderVote.tla](LeaderVote.tla) takes one candidate. The units on the levels above it vote on it, and a member decides from the units it has. The rule is the one of [ADR-0021](../../docs/adr/0021-ethereal-vote-with-member-values.md). Where it takes a coin from the members' values, the model lets each unit have either, also different ones on one level.
 
 **Result.** No two units lead to different decisions (OneDecision). A member passes over a candidate it does not have, and nobody makes that candidate the leader once the member is far enough to look for one (NoneWithoutIt). Members try the candidates of a level in the same order and stop at the first one undecided. Two members that choose a leader for the same round after the same rounds therefore choose the same one. This last step is an argument, not something TLC checks.
 
 | Configuration | Changed | Result |
 |---|---|---|
-| LeaderSafe, LeaderSafeFive | committees of four and of five, f = 1 | both hold, up to 14 levels above the candidate |
+| LeaderSafe, LeaderSafeFive | committees of four and of five, f = 1 | both hold, up to 11 levels above the candidate |
 | LeaderSmallQuorum | two parents and two votes are enough, not three | OneDecision is violated |
 | LeaderOneVote | one vote is enough | OneDecision is violated |
 | LeaderFewParents | two parents on the level below are enough | NoneWithoutIt is violated |
 | LeaderEarly | a member looks for a leader two levels up, not three | NoneWithoutIt is violated |
+| LeaderOldRule | the rule before ADR-0021, with these coins | OneDecision is violated |
 | LeaderReachYes, LeaderReachNo | | show that a candidate is accepted, and that one is refused |
 
-Java at `0149f59e`:
+A committee of seven, with two faulty members and up to 10 levels, was checked by hand on 2026-12-25 and is not part of the check, as it takes minutes. Both hold.
+
+Java, as of ADR-0021:
 
 * Make is a unit as `Adder.validateParents` accepts it: a quorum of parents on the level below, one of them by the same creator. Any member may choose any such parents, so nothing here depends on who is faulty.
-* Vote and Decides are `voteUsing` and `decide` of [UnanimousVoter.java](../../ethereal/src/main/java/com/hellblazer/delos/ethereal/linear/UnanimousVoter.java), and Common is its `commonVote`.
+* InRounds is the vote and the decision of [UnanimousVoter.java](../../ethereal/src/main/java/com/hellblazer/delos/ethereal/linear/UnanimousVoter.java), and a coin is a bit of the least value among the parents, from `LevelValues`.
 * FirstLevel is `FIRST_DECIDED_ROUND` of [Extender.java](../../ethereal/src/main/java/com/hellblazer/delos/ethereal/linear/Extender.java), and `absent` its step over a creator that has no unit on the level.
 
-`ExtenderTest` and `ExtenderDeterminismTest` test the choice in Java, on fixed graphs.
+`VoteInRoundsTest`, `CommitteeSizeTest`, `ExtenderTest` and `ExtenderDeterminismTest` test the choice in Java.
 
-The model covers agreement only. Progress and the order of the units below a leader are not in it. The change of epoch is the next model.
+The model covers agreement only. When a decision comes, and the order of the units below a leader, are not in it. The change of epoch has a model of its own, below.
+
+# Does every level have a leader?
+
+[LevelVotes.tla](LevelVotes.tla) takes all candidates of a level together. If all of them lost, the level would have no leader, and nothing more would be ordered in the epoch. The model counts how many units of the next level miss each candidate.
+
+**Result.** There is always a candidate that less than a quorum of them miss (SomeCannotLose). No unit two levels up can then have a quorum of parents against it. With "popular" as the vote of the units that are open on the third level, all are for it there. The step from the count to the decision is the argument in ADR-0021, not something TLC checks.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| LevelFour, LevelFive, LevelSeven | committees of 4, 5 and 7, with quorums of 3, 4 and 5 | SomeCannotLose holds |
+| LevelSevenHalf, LevelNineHalf | committees of 7 and 9, with quorums of 4 and 5 | SomeCannotLose holds |
+| LevelSevenLoses | "unpopular" as the vote of the open units on the third level | SomeWins is violated: all candidates can lose |
+
+`VoteInRoundsTest.everyLevelHasAPopularCandidate` tests it in Java.
 
 # Does the order survive the change of epoch and a restart?
 

@@ -14,6 +14,8 @@ import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.cryptography.Signer.MockSigner;
 import com.hellblazer.delos.ethereal.WeakThresholdKey.NoOpWeakThresholdKey;
 import org.joou.ULong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
 
@@ -74,6 +76,9 @@ import java.util.Objects;
  *                        default 5). A member which is further behind than that cannot catch up with this consensus, so
  *                        it is to be the same for all members. The units of an epoch, with their data, are in memory as
  *                        long as it is held: with full batches of 2 MB and four members about 70 MB each.
+ * @param levelValues     The values of the members for each level, from which the vote on a timing unit takes its coin.
+ *                        All members are to have the same kind. The default has no proofs, see
+ *                        {@link LevelValues#unproven}
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,
@@ -81,7 +86,8 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      double fpr, long unitTimeoutMillis, long timeoutCheckIntervalMillis,
                      long shutdownDrainTimeoutMillis, long parentFailureRetryTimeoutMillis,
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
-                     long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize, int epochsHeld) {
+                     long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize, int epochsHeld,
+                     LevelValues levelValues) {
 
     /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
     @Deprecated
@@ -138,6 +144,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
     }
 
     public static class Builder implements Cloneable {
+        private static final Logger log = LoggerFactory.getLogger(Config.class);
 
         private int                    bias                         = 3;
         private ConsumerErrorHandler   consumerErrorHandler;
@@ -161,6 +168,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private int                    consumerThreadCount          = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
         private int                    replayCacheSize              = 10_000; // Default 10,000 entries
         private int                    epochsHeld                   = 5;
+        private LevelValues            levelValues;
         private WeakThresholdKey       wtk;
 
         public Builder() {
@@ -183,6 +191,10 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
             }
 
             // not kept in the builder, which may build for another nProc next
+            if (levelValues == null) {
+                log.warn("Members can pick their values for the vote on timing units, as these have no proofs on: {}({})",
+                         label, pid);
+            }
             var key = wtk == null ? new NoOpWeakThresholdKey(Config.quorum(nProc, bias)) : wtk;
             Objects.requireNonNull(signer, "Signer cannot be null");
             Objects.requireNonNull(digestAlgorithm, "Digest Algorithm cannot be null");
@@ -232,7 +244,8 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                               unitTimeoutMillis, timeoutCheckIntervalMillis, shutdownDrainTimeoutMillis,
                               parentFailureRetryTimeoutMillis, consumerErrorHandler, gossipRetryLimit,
                               gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize,
-                              epochsHeld);
+                              epochsHeld,
+                              levelValues == null ? LevelValues.unproven(digestAlgorithm) : levelValues);
         }
 
         @Override
@@ -327,6 +340,15 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
 
         public WeakThresholdKey getWtk() {
             return wtk;
+        }
+
+        public LevelValues getLevelValues() {
+            return levelValues;
+        }
+
+        public Builder setLevelValues(LevelValues levelValues) {
+            this.levelValues = levelValues;
+            return this;
         }
 
         public Builder setWtk(WeakThresholdKey wtk) {

@@ -207,7 +207,9 @@ public class UnitOrderedOnceTest {
                               List.of(Set.of(0, 1, 2), Set.of(1, 2, 3), Set.of(0, 1, 2), Set.of(0, 1, 3)),
                               List.of(Set.of(0, 2, 3), Set.of(1, 2, 3), Set.of(0, 2, 3), Set.of(0, 2, 3)),
                               List.of(Set.of(0, 2, 3), Set.of(1, 2, 3), Set.of(0, 2, 3), Set.of(0, 2, 3)));
-        var units = units(N_PROC, 5, 0, (level, pid) -> parents.get(level - 1).get(pid));
+        // The level above has all parents, so that the vote ends
+        var units = units(N_PROC, 6, 0, (level, pid) -> level > parents.size() ? Set.of(0, 1, 2, 3)
+                                                                               : parents.get(level - 1).get(pid));
         var candidate = units.getFirst();
         // the units that have not heard of the candidate come first
         var late = new ArrayList<>(units.stream().filter(u -> !u.above(candidate)).toList());

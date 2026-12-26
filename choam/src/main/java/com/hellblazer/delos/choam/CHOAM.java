@@ -1544,11 +1544,12 @@ public class CHOAM implements ConsensusEngine {
                   params.digestAlgorithm().digest(pubKey.getEncoded()),
                   params.digestAlgorithm().digest(signed.toSig().toByteString()),
                   committee == null ? "<no formation>" : committee.getClass().getSimpleName(), params.member().getId());
-        var next = new NextView(ViewMember.newBuilder()
-                                          .setId(params.member().getId().toDigeste())
-                                          .setConsensusKey(pubKey)
-                                          .setSignature(signed.toSig())
-                                          .build(), keyPair);
+        var valueKey = ValueKeys.generate();
+        var next = new NextView(ValueKeys.name(ViewMember.newBuilder()
+                                                         .setId(params.member().getId().toDigeste())
+                                                         .setConsensusKey(pubKey)
+                                                         .setSignature(signed.toSig()), valueKey.publicKey()).build(),
+                                keyPair, valueKey);
         try {
             // The block that names the key before this one has to last at least as long as this one. A member that comes
             // back without the block, and with this key, would drop the key of its seat

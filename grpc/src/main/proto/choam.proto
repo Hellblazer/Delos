@@ -172,6 +172,9 @@ message ViewMember {
   crypto.Digeste diadem = 3;
   crypto.PubKey consensusKey = 4;
   crypto.Sig signature = 5;
+  /* the BLS key of the member's values for the vote on timing units, compressed, and the proof that it has the key */
+  bytes valueKey = 6;
+  bytes valueKeyProof = 7;
 }
 
 message SignedViewMember {
@@ -296,6 +299,7 @@ message ConsensusKey {
   ViewMember member = 1;
   string algorithm = 2;
   bytes privateKey = 3;
+  bytes valueSecret = 4;
 }
 
 message ConsensusKeys {

@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.ethereal.Dag;
 import com.hellblazer.delos.ethereal.DagFactory;
 import com.hellblazer.delos.ethereal.DagReader;
+import com.hellblazer.delos.ethereal.LevelValues;
 import com.hellblazer.delos.ethereal.Unit;
 import org.junit.jupiter.api.Test;
 
@@ -32,6 +33,7 @@ import static org.mockito.Mockito.*;
  * @author hal.hildebrand
  */
 public class VoteMemoizationAtomicityTest {
+    private static final LevelValues VALUES = LevelValues.unproven(DigestAlgorithm.DEFAULT);
 
     /** The decider leaves votes out when it can stop early, so the votes below may still have to be computed */
     @Test
@@ -42,13 +44,13 @@ public class VoteMemoizationAtomicityTest {
         }
         var computed = 0;
         for (var candidate : dag.unitsOnLevel(0)) {
-            var upwards = new UnanimousVoter(dag, candidate, new ConcurrentHashMap<>(), "upwards");
+            var upwards = new UnanimousVoter(dag, candidate, new ConcurrentHashMap<>(), "upwards", VALUES);
             for (int level = 1; level <= dag.maxLevel(); level++) {
                 for (var unit : dag.unitsOnLevel(level)) {
                     if (unit == null) {
                         continue;
                     }
-                    var alone = new UnanimousVoter(dag, candidate, new ConcurrentHashMap<>(), "alone");
+                    var alone = new UnanimousVoter(dag, candidate, new ConcurrentHashMap<>(), "alone", VALUES);
                     assertEquals(upwards.voteUsing(unit), alone.voteUsing(unit));
                     computed++;
                 }
@@ -68,7 +70,7 @@ public class VoteMemoizationAtomicityTest {
         var uc = createMockUnit(0, 0);
         var u = createMockUnit(1, 2);
 
-        var voter = new UnanimousVoter(dag, uc, votingMemo, "test");
+        var voter = new UnanimousVoter(dag, uc, votingMemo, "test", VALUES);
 
         // Pre-populate cache
         var firstVote = voter.voteUsing(u);
@@ -122,7 +124,7 @@ public class VoteMemoizationAtomicityTest {
             units[i] = createMockUnitWithHash(1, 2 + i, DigestAlgorithm.DEFAULT.digest(("unit-" + i).getBytes()));
         }
 
-        var voter = new UnanimousVoter(dag, uc, votingMemo, "test");
+        var voter = new UnanimousVoter(dag, uc, votingMemo, "test", VALUES);
 
         // Launch 16 threads each processing different units
         var nThreads = 16;
@@ -168,7 +170,7 @@ public class VoteMemoizationAtomicityTest {
         var uc = createMockUnit(0, 0);
         var u = createMockUnit(1, 2);
 
-        var voter = new UnanimousVoter(dag, uc, votingMemo, "test");
+        var voter = new UnanimousVoter(dag, uc, votingMemo, "test", VALUES);
 
         var writerDone = new CountDownLatch(1);
         var readersReady = new CountDownLatch(10);
