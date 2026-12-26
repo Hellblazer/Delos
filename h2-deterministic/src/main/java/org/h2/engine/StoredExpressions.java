@@ -17,6 +17,7 @@ import org.h2.message.DbException;
 import org.h2.table.ColumnTemplate;
 import org.h2.table.Table;
 import org.h2.table.TableFilter;
+import org.h2.table.TableView;
 import org.h2.util.HasSQL;
 
 import java.util.HashSet;
@@ -26,9 +27,21 @@ import java.util.HashSet;
  * was then, and goes on with that when the view is replaced. A database that is opened, or restored from a script,
  * compiles it with the view of now, and finds other values. So these are compiled again when the schema has changed.
  */
-final class StoredExpressions {
+public final class StoredExpressions {
 
     private StoredExpressions() {
+    }
+
+    /**
+     * The SQL of an expression has the query without the WITH clause of it, so a script that has the expression could not
+     * be read
+     */
+    public static void refuseWith(Expression expression) {
+        var dependencies = new HashSet<DbObject>();
+        expression.isEverything(ExpressionVisitor.getDependenciesVisitor(dependencies));
+        if (dependencies.stream().anyMatch(d -> d instanceof TableView view && view.isTableExpression())) {
+            throw DbException.getUnsupportedException("WITH in a default, generated value or check");
+        }
     }
 
     static void compile(SessionLocal session) {

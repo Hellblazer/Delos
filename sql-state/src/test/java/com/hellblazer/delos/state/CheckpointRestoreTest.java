@@ -434,6 +434,49 @@ public class CheckpointRestoreTest {
         }
     }
 
+    /** A script has the query of such an expression without its WITH clause, so no other member could read it */
+    @Test
+    public void aStoredExpressionWithAWithClauseIsRefused() throws Exception {
+        var with = "(with c as (select id from t) select max(id) from c)";
+        var create = List.of("create table t(id int)", "insert into t values (1)", "create table u(id int, n int)",
+                             "create domain d as int");
+        var accepted = new ArrayList<String>();
+        for (var refused : List.of("create table x(id int check (id in (with c as (select 1) select * from c)))",
+                                   "create table x(id int, check (id > " + with + "))",
+                                   "create table x(id int default " + with + ")",
+                                   "create table x(id int, n int on update " + with + ")",
+                                   "create table x(id int, n int generated always as (id + " + with + "))",
+                                   "create domain x as int check (value in " + with + ")",
+                                   "create domain x as int default " + with,
+                                   "create domain x as int on update " + with,
+                                   "alter table u add check (id in " + with + ")",
+                                   "alter table u add column m int default " + with,
+                                   "alter table u alter column n set default " + with,
+                                   "alter table u alter column n set on update " + with,
+                                   "alter domain d add check (value in " + with + ")",
+                                   "alter domain d set default " + with, "alter domain d set on update " + with)) {
+            var full = stateMachine();
+            full.getExecutor().genesis(block(0).hash, SenderSqlTest.CODE_ALLOWED);
+            execute(full, 1, create.toArray(String[]::new));
+            try {
+                execute(full, 2, refused);
+                accepted.add(refused);
+            } catch (ExecutionException e) {
+                // as it should be, and nothing of it stays
+                execute(full, 3, "create table c(id int)", "create table x(id int)", "insert into u(id) values (7)",
+                        "update u set id = 8", "alter table t rename to t2");
+                var content = Files.readAllBytes(full.getCheckpointer().apply(ULong.valueOf(3)).toPath());
+                var restored = stateMachine();
+                restored.getBootstrapper().accept(block(3), checkpoint(content));
+                for (var state : List.of(full, restored)) {
+                    execute(state, 4, "insert into u(id) values (9)");
+                }
+                same(full, restored, 4, refused);
+            }
+        }
+        assertEquals(List.of(), accepted);
+    }
+
     /** It is only a stored view that can't have one */
     @Test
     public void aStatementWithAWithClauseIsNotAffected() throws Exception {
