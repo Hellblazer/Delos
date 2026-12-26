@@ -10,6 +10,7 @@ package com.hellblazer.delos.thoth;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.stereotomy.*;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
@@ -21,9 +22,13 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
+import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.thoth.exception.DhtException;
 import com.hellblazer.delos.utils.Utils;
+import org.h2.jdbcx.JdbcConnectionPool;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -95,6 +100,64 @@ public class DelegationSealDhtTest extends AbstractDhtTest {
             return state != null && state.getDigest().equals(event.hash(ALGORITHM));
         } catch (DhtException e) {
             return false; // the replicas do not agree yet
+        }
+    }
+
+    /** Straight into the store of the member, which holds the log of the delegator too */
+    private void write(SigningMember member, List<KeyEvent> delegator, List<KeyEvent> events) {
+        var url = "jdbc:h2:mem:%s-%s;DB_CLOSE_ON_EXIT=FALSE".formatted(member.getId(), prefix);
+        var store = JdbcConnectionPool.create(url, "", "");
+        try (var kerl = new UniKERLDirectPooled(store, ALGORITHM, Delegations.SAME_LOG).create()) {
+            delegator.stream()
+                     .filter(e -> kerl.getKeyEvent(e.getCoordinates()) == null)
+                     .forEach(e -> kerl.append(e));
+            kerl.append(events, List.of());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        } finally {
+            store.dispose();
+        }
+    }
+
+    /**
+     * One replica has a false rotation, which had a seal first. The owner's own follows an interaction that this replica
+     * refuses therefore, so it only gets both together, and only once it has found the seal
+     */
+    @Test
+    public void aReplicaThatHasAFalseRotationGetsTheOwnersFromTheOthers() throws Exception {
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
+        var delegator = new StereotomyImpl(keys, log, entropy(1)).newIdentifier();
+        var delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
+        var inception = log.getKeyEvent(delegate.getCoordinates());
+        var thiefLog = new MemKERL(ALGORITHM);
+        log.kerl(delegator.getIdentifier()).forEach(e -> thiefLog.append(e.event()));
+        thiefLog.append(inception);
+        var stolen = new StereotomyImpl(stolen(keys, log, delegate.getIdentifier()), thiefLog, entropy(2)).controlOf(
+        delegate.getIdentifier()).delegateRotate(RotationSpecification.newBuilder());
+        delegator.seal(sealOf(stolen));
+        delegate.seal(InteractionSpecification.newBuilder());
+        var interaction = log.getKeyEvent(log.getKeyState(delegate.getIdentifier()).getCoordinates());
+        var own = delegate.delegateRotate(RotationSpecification.newBuilder());
+        delegate.commit(own, commitment(own, delegator.seal(sealOf(own))));
+
+        var sealing = log.kerl(delegator.getIdentifier()).stream().map(e -> (KeyEvent) e.event()).toList();
+        sealing.forEach(e -> logs.get(0).append(e));
+        var replicas = dhts.keySet()
+                           .stream()
+                           .filter(context.bftSubset(
+                           ALGORITHM.digest(delegate.getIdentifier().toIdent().toByteString()))::contains)
+                           .toList();
+        var behind = replicas.getFirst();
+        write(behind, sealing, List.of(inception, stolen));
+        replicas.stream().skip(1).forEach(m -> write(m, sealing, List.of(inception, interaction, own)));
+
+        var url = "jdbc:h2:mem:%s-%s;DB_CLOSE_ON_EXIT=FALSE".formatted(behind.getId(), prefix);
+        var store = JdbcConnectionPool.create(url, "", "");
+        try (var kerl = new UniKERLDirectPooled(store, ALGORITHM, Delegations.SAME_LOG).create()) {
+            assertTrue(Utils.waitForCondition(20_000, 50, () -> isAt(kerl, own)));
+        } finally {
+            store.dispose();
         }
     }
 

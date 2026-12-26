@@ -389,7 +389,9 @@ public class DelegationForkTest {
         /** each goes on from the same interactions, and none has a seal */
         BESIDE_EACH_OTHER,
         /** one that has a seal, over and over. Another was sealed after it */
-        REPEATED
+        REPEATED,
+        /** each goes on from the same interactions and has a seal. Another was sealed after them */
+        SEALED_BESIDE_EACH_OTHER
     }
 
     /** Anyone can send rotations of a delegate, so they must not cost much */
@@ -421,21 +423,24 @@ public class DelegationForkTest {
             }
             known = log.getKeyState(delegate.getIdentifier()).getDigest(); // the interactions are taken
         }
-        if (rotations == NotTaken.REPEATED) {
+        if (rotations == NotTaken.REPEATED || rotations == NotTaken.SEALED_BESIDE_EACH_OTHER) {
             for (int i = 0; i < count; i++) {
                 batch.add(item(log.getKeyEvent(delegate.seal(InteractionSpecification.newBuilder()))));
             }
-            var repeated = falseRotation(keys, log, delegator, delegate, 3);
-            var later = falseRotation(keys, log, delegator, delegate, 4);
-            delegator.seal(seals(repeated));
+            var different = rotations == NotTaken.REPEATED ? 1 : count;
+            for (int i = 0; i < count; i++) {
+                var rotation = falseRotation(keys, log, delegator, delegate, 100 + i % different);
+                if (i < different) {
+                    delegator.seal(seals(rotation));
+                }
+                batch.add(item(rotation));
+            }
+            var later = falseRotation(keys, log, delegator, delegate, 99);
             delegator.seal(seals(later));
             copy(log, node.kerl(), delegator.getIdentifier());
             copy(log, node.kerl(), delegate.getIdentifier());
             node.kerl().append(later);
             known = later.hash(ALGORITHM);
-            for (int i = 0; i < count; i++) {
-                batch.add(item(repeated));
-            }
         }
         var inARow = rotations == NotTaken.UNSEALED || rotations == NotTaken.WITHOUT_THE_FIRST;
         for (int i = 0; i < count && inARow; i++) {

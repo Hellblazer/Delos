@@ -100,6 +100,8 @@ public class KerlSpace {
     static final int MAX_ITEM_BYTES   = 4 * 1024 * 1024 - 64 * 1024;
     /** The answers that the whole log of one identifier is gathered from, at most */
     static final int MAX_LOG_REPLIES  = 8;
+    /** How much is done for the rotations of one identifier in an update, for each event of it that has come */
+    static final int MAX_WORK         = 8;
     /** What the event of a position is, at most: the base64 of a digest of any algorithm */
     static final int MAX_EVENT_TEXT   = 128;
 
@@ -381,7 +383,8 @@ public class KerlSpace {
      * Take rotations together with the interactions that they follow, up to the first that cannot be taken. Later ones
      * follow it, and what one member sends must not be checked over and over. That of a delegate need not be followed by
      * them: the other member may have kept one that another has replaced. Anyone can send rotations of a delegate, so those
-     * without a seal are left out first, and with them all that goes on from them
+     * without a seal are left out first, and with them all that goes on from them. A delegator can seal any number of
+     * rotations that do not count, so there is a limit to the work. What is left then comes again
      *
      * @param arrivals what has come of one identifier, in order
      */
@@ -392,6 +395,7 @@ public class KerlSpace {
                 .filter(e -> !(e instanceof DelegatedRotationEvent) || holds(e, kerl) || isSealed(e, kerl))
                 .forEach(e -> byDigest.put(e.hash(algorithm), e));
         var refused = new HashSet<Digest>();
+        var left = (long) MAX_WORK * arrivals.size();
         for (var arrival : arrivals) {
             var rotation = arrival.event();
             if (!(rotation instanceof RotationEvent) || holds(rotation, kerl)) {
@@ -403,6 +407,11 @@ public class KerlSpace {
             }
             try {
                 var chain = chain(rotation, byDigest, refused, kerl);
+                left -= chain.size();
+                if (left < 0) {
+                    log.info("Too many rotations of: {} on: {}", rotation.getIdentifier(), member);
+                    return;
+                }
                 if (chain.size() > 1 || !chain.isEmpty() && rotation instanceof DelegatedRotationEvent) {
                     kerl.append(chain, Collections.emptyList());
                 }
@@ -418,6 +427,7 @@ public class KerlSpace {
             }
             refused.clear(); // the log is another one now
             // what is attached to them, and what follows
+            left -= arrivals.size();
             arrivals.forEach(a -> take(a, kerl));
         }
     }
