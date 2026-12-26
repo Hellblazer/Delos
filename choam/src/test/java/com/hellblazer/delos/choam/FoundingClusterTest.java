@@ -59,6 +59,7 @@ import java.util.stream.IntStream;
 import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -366,6 +367,27 @@ public class FoundingClusterTest {
         for (var n : group) {
             assertEquals(1, contents(n).stream().filter(transaction.getContent()::equals).count());
         }
+    }
+
+    /** With the same files, which the one that is closed has given up */
+    @Test
+    public void aMemberThatIsClosedCanComeBackInTheSameProcess() throws Exception {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        var closed = nodes.get(3);
+        closed.stop();
+        assertTrue(closed.choam.close(Duration.ofSeconds(30)), () -> atWorkNow("closed").toString());
+        assertTrue(closed.choam.close(Duration.ofSeconds(30)), "closing it again does no harm");
+
+        var back = new Node(3, FOUNDERS, closed.home);
+        assertNotNull(back.choam.getBlockStore().getLastBlock(), "it has the blocks it had");
+        back.start();
+        var message = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("back")).build();
+        nodes.get(0).choam.getSession().submit(message, Duration.ofSeconds(60)).get(90, TimeUnit.SECONDS);
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> contents(back).contains(message.toByteString())),
+                   this::states);
     }
 
     /** Whoever stops a member can wait until none of its threads is at work, and close what it uses */

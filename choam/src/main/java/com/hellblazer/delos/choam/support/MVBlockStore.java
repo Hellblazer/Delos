@@ -607,6 +607,11 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
+    public void close() {
+        blocks.getStore().close();
+    }
+
+    @Override
     public void sync() {
         blocks.store.sync();
     }

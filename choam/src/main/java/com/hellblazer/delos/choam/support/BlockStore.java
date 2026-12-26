@@ -185,6 +185,9 @@ public interface BlockStore {
      */
     HashedCertifiedBlock getLastBlock();
 
+    /** Close the store, and the file it is in. Nothing can be read or put after this */
+    void close();
+
     /** Have all that was put on the disk itself, so that it outlasts a loss of power and not only the process */
     void sync();
 

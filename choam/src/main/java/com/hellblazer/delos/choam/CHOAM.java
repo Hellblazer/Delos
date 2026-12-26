@@ -743,6 +743,26 @@ public class CHOAM implements ConsensusEngine {
         Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
     }
 
+    /**
+     * {@link #stop() Stop}, wait until nothing that this has started is still at work, and close the block store, so that
+     * its file can be opened again. Other members can no longer call this one. As {@link #awaitTermination}, not to be
+     * called by what this runs.
+     *
+     * @return false if something is still at work after this time. The block store is not closed then
+     */
+    public boolean close(Duration timeout) throws InterruptedException {
+        stop();
+        comm.deregister(params.context().getId());
+        submissionComm.deregister(params.context().getId());
+        if (!awaitTermination(timeout)) {
+            log.warn("Not closing the block store, something is still at work after: {} on: {}", timeout,
+                     params.member().getId());
+            return false;
+        }
+        store.close();
+        return true;
+    }
+
     @Override
     public void accept(HashedCertifiedBlock next) {
         if (!extend(next)) {
