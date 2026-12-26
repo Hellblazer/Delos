@@ -184,11 +184,15 @@ message Redirect {
 message Join {
   crypto.Digeste view = 1;
   SignedNote note = 2;
+  // The log of the one that joins, up to its current keys
+  stereotomy.KERL_ keys = 3;
 }
 
 message Gateway {
   BootstrapTrust trust = 1;
   repeated SignedNote initialSeedSet = 2;
+  // The logs of those that the notes are of, those of the successors first
+  repeated stereotomy.KERL_ keys = 3;
 }
 
 message BootstrapTrust {

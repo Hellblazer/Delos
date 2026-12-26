@@ -96,6 +96,51 @@ public class KnownKeys implements Verifiers {
             learn(identifier, log);
             return FirstSight.Verdict.TAKE;
         }
+        return take(identifier, log, firstSight);
+    }
+
+    /**
+     * Take the log of a stranger from one that has it, see {@link #meet(Identifier, KERL_)}. An answer may hold only
+     * some of the events.
+     *
+     * @param source - gives the events that follow the one with the digest, or all if it is null
+     */
+    @Override
+    public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source) {
+        if (establishment(identifier).isPresent()) {
+            learn(identifier, source);
+            return FirstSight.Verdict.TAKE;
+        }
+        var whole = KERL_.newBuilder();
+        var size = 0;
+        Digest after = null;
+        while (true) {
+            var answer = source.apply(after);
+            if (answer.getEventsCount() == 0) {
+                return meet(identifier, whole.build());
+            }
+            size += answer.getSerializedSize();
+            if (size > maxStrangers) {
+                return FirstSight.Verdict.REFUSE; // or it could go on forever
+            }
+            whole.addAllEvents(answer.getEventsList());
+            after = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1))
+                                        .event()
+                                        .hash(kerl.getDigestAlgorithm());
+        }
+    }
+
+    /** Take a log that has been compared with those of others already, see {@link #meet(Identifier, KERL_)} */
+    @Override
+    public void adopt(Identifier identifier, KERL_ log) {
+        if (establishment(identifier).isPresent()) {
+            learn(identifier, log);
+        } else {
+            take(identifier, log, (_, _) -> FirstSight.Verdict.TAKE);
+        }
+    }
+
+    private FirstSight.Verdict take(Identifier identifier, KERL_ log, FirstSight firstSight) {
         if (log.getSerializedSize() > maxStrangers) {
             return FirstSight.Verdict.REFUSE;
         }

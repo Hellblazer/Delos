@@ -18,6 +18,8 @@ import com.hellblazer.delos.fireflies.proto.*;
 import com.hellblazer.delos.fireflies.proto.Update.Builder;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.ring.SliceIterator;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Utils;
@@ -38,6 +40,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Management of the view state logic
@@ -66,6 +69,9 @@ public class ViewManagement {
     ) { }
 
     /** One that waits here for the next view, to be told of it or that it has to ask again */
+    /** Of all key logs in one gateway, in bytes. A message has to stay below 4 MB */
+    private static final int MAX_KEYS_SIZE = 2 * 1024 * 1024;
+
     private interface PendingJoin {
         void joined(HexBloom installed, Collection<SignedNote> seeds);
 
@@ -266,6 +272,7 @@ public class ViewManagement {
             log.debug("Ignored enjoin of view: {} from: {} invalid identifier on: {}", joinView, from, node.getId());
             throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid identifier"));
         }
+        view.meet(note, join.getKeys());
         if (!view.verify(note)) {
             log.debug("Ignored enjoin of view: {} from: {} invalid signature on: {}", joinView, from, node.getId());
             throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid signature"));
@@ -534,6 +541,7 @@ public class ViewManagement {
      * @param result the InstallResult from {@link #installCore(Ballot)}
      */
     void completeInstall(InstallResult result) {
+        view.keep(result.joining());
         // Complete all pending joins
         result.pendingCallbacks().forEach(r -> {
             try {
@@ -649,6 +657,12 @@ public class ViewManagement {
             return;
         }
 
+        try {
+            view.meet(note, join.getKeys());
+        } catch (StatusRuntimeException e) {
+            responseObserver.onError(e);
+            return;
+        }
         if (!view.verify(note)) {
             log.warn("ViewManagement.join() INVALID SIGNATURE - rejecting from: {} on: {}", from, node.getId());
             responseObserver.onError(
@@ -883,6 +897,9 @@ public class ViewManagement {
                         //                        populate(new ArrayList<>(context.activeMembers()));
                     }
                 });
+                view.keep(Stream.concat(bound.successors().stream(), bound.initialSeedSet().stream())
+                                .map(NoteWrapper::getIdentifier)
+                                .collect(Collectors.toSet()));
             }, log));
         };
     }
@@ -1216,6 +1233,7 @@ public class ViewManagement {
                  installedDiadem.compactWrapped(), currentView(), diadem.get().compactWrapped(), from, node.getId());
         var gateway = Gateway.newBuilder()
                              .addAllInitialSeedSet(initialSeeds)
+                             .addAllKeys(keysOf(successors, initialSeeds))
                              .setTrust(BootstrapTrust.newBuilder()
                                                      .addAllSuccessors(successors)
                                                      .setDiadem(installedDiadem.toHexBloome()))
@@ -1236,6 +1254,26 @@ public class ViewManagement {
             metrics.recordOutboundGatewaySize(serializedSize);
             metrics.recordInboundJoinDuration(System.nanoTime() - startNanos);
         }
+    }
+
+    /** The logs of the successors come first, as the joining member can do without the others */
+    private List<KERL_> keysOf(Collection<SignedNote> successors, Collection<SignedNote> seeds) {
+        var logs = new ArrayList<KERL_>();
+        var size = 0;
+        for (var id : Stream.concat(successors.stream(), seeds.stream())
+                            .map(sn -> Identifier.from(sn.getNote().getIdentifier()))
+                            .distinct()
+                            .toList()) {
+            var keys = view.keysOf(id, View.MAX_KEY_EVENTS);
+            size += keys.getSerializedSize();
+            if (size > MAX_KEYS_SIZE) {
+                break;
+            }
+            if (keys.getEventsCount() > 0) {
+                logs.add(keys);
+            }
+        }
+        return logs;
     }
 
     /** @return whether so many of the observers are shunned that the rest cannot agree on a view */

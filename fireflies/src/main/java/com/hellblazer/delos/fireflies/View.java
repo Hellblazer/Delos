@@ -38,6 +38,7 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.EventValidation;
+import com.hellblazer.delos.stereotomy.FirstSight;
 import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
@@ -833,7 +834,7 @@ public class View {
 
     boolean hasMajorityObservations(boolean bootstrap) {
         // Votes of a later attempt are only here with a majority of the first
-        return bootstrap && context.size() == 1 || votesOf(0).size() >= context.majority();
+        return bootstrap && context.size() == 1 || votesOf(0).size() >= viewMajority();
     }
 
     boolean hasPendingRebuttals() {
@@ -1390,9 +1391,9 @@ public class View {
     }
 
     /**
-     * Whether a note is signed with other keys than the current ones known here. If they came later, the member that
-     * passed it on is asked for the events, as it took the note itself. If they were replaced, it is told so, as it may
-     * not know. The view is not held up by that.
+     * Whether a note is signed with other keys than the current ones known here. If they came later, or none are known,
+     * the member that passed it on is asked for the events, as it took the note itself. If they were replaced, it is
+     * told so, as it may not know. The view is not held up by that.
      *
      * @param from  - the member that passed it on, or null to ask and tell nobody
      * @param again - takes the note, called in the view once the events are known
@@ -1401,7 +1402,20 @@ public class View {
         var identifier = note.getIdentifier();
         return switch (standing(note)) {
             case CURRENT, UNCHECKED -> false;
-            case UNKNOWN -> true;
+            case UNKNOWN -> {
+                aside(from, note.getId(), link -> {
+                    if (verifiers.meet(identifier, after -> link.keyEvents(keyEventsAfter(identifier, after)))
+                    == FirstSight.Verdict.TAKE) {
+                        stable(() -> {
+                            if (viewManagement.contains(note.getId())) {
+                                keep(List.of(identifier));
+                            }
+                            again.run();
+                        });
+                    }
+                });
+                yield true;
+            }
             case LATER -> {
                 askForKeys(identifier, note.getId(), from, again);
                 yield true;
@@ -1412,6 +1426,37 @@ public class View {
                 yield true;
             }
         };
+    }
+
+    GatewayLogs gatewayLogs(int majority) {
+        return new GatewayLogs(verifiers, majority, digestAlgo);
+    }
+
+    /** @return the log of the identifier up to its current keys, empty if none is kept here */
+    KERL_ keysOf(Identifier identifier, int limit) {
+        return verifiers.eventsAfter(identifier, null, limit);
+    }
+
+    /** These are members now */
+    void keep(Collection<? extends Identifier> identifiers) {
+        verifiers.keep(identifiers);
+    }
+
+    /**
+     * Take the log that comes with a request to join, so that the note can be verified. This may ask others, so it is
+     * not called in the view.
+     */
+    void meet(NoteWrapper note, KERL_ keys) {
+        switch (verifiers.meet(note.getIdentifier(), keys)) {
+            case TAKE -> {
+            }
+            case REFUSE -> {
+                log.warn("Refused the keys of: {} on: {}", note.getId(), node.getId());
+                throw new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid keys"));
+            }
+            case RETRY -> throw new StatusRuntimeException(
+            Status.UNAVAILABLE.withDescription("Cannot compare the keys now"));
+        }
     }
 
     /** @param again - called in the view if there are new keys */
@@ -1580,6 +1625,11 @@ public class View {
         if (!currentView().equals(note.currentView())) {
             log.trace("Ignoring note in invalid view: {} current: {} from {} on: {}", note.currentView(), currentView(),
                       note.getId(), node.getId());
+            if (standing(note) == Verifiers.Standing.REPLACED) {
+                // The member that passed it on may have none for this view, as those that know better hold theirs back
+                otherKeys(note, from, () -> {
+                });
+            }
             if (metrics != null) {
                 metrics.recordFilteredNote();
             }
@@ -2424,6 +2474,15 @@ public class View {
             return true;
         }
 
+        /** The others have heard of new keys before there was a note with them. The one before is not passed on any more */
+        synchronized void renew() {
+            if (standing(note) == Verifiers.Standing.REPLACED) {
+                nextNote();
+                clearAccusations();
+                recover(this);
+            }
+        }
+
         /**
          * Generate a new note using the new epoch, or the first one if the keys are new
          *
@@ -2743,6 +2802,9 @@ public class View {
             if (identifier instanceof SelfAddressingIdentifier id
             && verifiers.standing(id, seal) == Verifiers.Standing.LATER) {
                 askForKeys(id, id.getDigest(), from, () -> {
+                    if (id.equals(node.getIdentifier())) {
+                        node.renew();
+                    }
                 });
             }
         }

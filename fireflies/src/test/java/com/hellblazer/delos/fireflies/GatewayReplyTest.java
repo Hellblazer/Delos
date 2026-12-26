@@ -24,7 +24,17 @@ import com.hellblazer.delos.fireflies.proto.SignedNote;
 import com.hellblazer.delos.membership.MockMember;
 import org.junit.jupiter.api.Test;
 
+import com.hellblazer.delos.stereotomy.ControlledIdentifier;
+import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.KnownKeys;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.Verifiers;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
@@ -50,6 +60,7 @@ public class GatewayReplyTest {
     private final CompletableFuture<Binding.Bound>    gateway  = new CompletableFuture<>();
     private final CompletableFuture<Boolean>          complete = new CompletableFuture<>();
     private final Binding                             binding  = binding();
+    private       GatewayLogs                         logs     = new GatewayLogs(Verifiers.NONE, 2, ALGO);
 
     @Test
     public void aGatewayWithADiademThatCannotBeReadIsCounted() {
@@ -144,13 +155,105 @@ public class GatewayReplyTest {
         assertFalse(gateway.isDone());
     }
 
+    /** The first gateway makes up a member, or its keys. It takes another honest one to go on */
+    @Test
+    public void theKeysAreThoseThatTwoGatewaysHave() throws Exception {
+        var owner = owner();
+        var before = owner.log();
+        var thief = owner();
+        owner.id().rotate();
+        thief.id().seal(InteractionSpecification.newBuilder());
+        thief.id().rotate();
+        var known = new KnownKeys(new MemKERL(ALGO));
+        logs = new GatewayLogs(known, 2, ALGO);
+        var remaining = new AtomicInteger(4);
+        var view = diadem(owner.member());
+
+        reply(withKeys(gateway(view, owner.note()), thief.log()), remaining);
+        reply(withKeys(gateway(view, owner.note()), owner.log()), remaining);
+        assertFalse(complete.isDone(), "both name the same view, but one of them lies");
+        reply(withKeys(gateway(view, owner.note()), before), remaining); // this one is behind, and fits both
+        assertTrue(known.establishment(owner.id().getIdentifier()).isEmpty());
+    }
+
+    @Test
+    public void theLaterKeysAreTakenIfAnotherHasABeginning() throws Exception {
+        var owner = owner();
+        var before = owner.log();
+        owner.id().rotate();
+        var known = new KnownKeys(new MemKERL(ALGO));
+        logs = new GatewayLogs(known, 2, ALGO);
+        var remaining = new AtomicInteger(3);
+        var view = diadem(owner.member());
+
+        reply(withKeys(gateway(view, owner.note()), before, before), remaining);
+        assertFalse(complete.isDone(), "one gateway counts once");
+        reply(withKeys(gateway(view, owner.note()), owner.log()), remaining);
+        assertEquals(true, complete.getNow(null));
+        assertEquals(1, known.establishment(owner.id().getIdentifier()).orElseThrow().sequenceNumber());
+    }
+
+    /** Else those that withhold the keys could hold up the join: it goes on without them at the last answer */
+    @Test
+    public void theLastAnswerDecides() throws Exception {
+        var owner = owner();
+        var known = new KnownKeys(new MemKERL(ALGO));
+        logs = new GatewayLogs(known, 2, ALGO);
+        var remaining = new AtomicInteger(3);
+        var view = diadem(owner.member());
+
+        reply(withKeys(gateway(view, owner.note()), owner.log()), remaining);
+        reply(gateway(view, note("stranger")), remaining);
+        assertFalse(complete.isDone());
+        reply(withKeys(gateway(view, note("stranger")), owner.log()), remaining);
+        assertEquals(true, complete.getNow(null));
+        assertTrue(known.establishment(owner.id().getIdentifier()).isPresent());
+    }
+
+    /** Always the same identifier with the same next keys */
+    private static Owner owner() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 6 });
+        var kerl = new MemKERL(ALGO);
+        return new Owner(new StereotomyImpl(new MemKeyStore(), kerl, entropy).newIdentifier(), kerl);
+    }
+
+    private record Owner(ControlledIdentifier<SelfAddressingIdentifier> id, MemKERL kerl) {
+        private KERL_ log() {
+            return KERL_.newBuilder()
+                        .addAllEvents(kerl.kerl(id.getIdentifier())
+                                          .stream()
+                                          .map(KERL.EventWithAttachments::toKeyEvente)
+                                          .toList())
+                        .build();
+        }
+
+        private Digest member() {
+            return id.getIdentifier().getDigest();
+        }
+
+        private SignedNote note() {
+            var note = GatewayReplyTest.note().toBuilder();
+            note.getNoteBuilder().setIdentifier(id.getIdentifier().toIdent());
+            return note.build();
+        }
+    }
+
+    private static Gateway withKeys(Gateway gateway, KERL_... keys) {
+        return gateway.toBuilder().addAllKeys(List.of(keys)).build();
+    }
+
     private void reply(Gateway reply, AtomicInteger remaining) {
-        binding.complete(new MockMember(ALGO.digest("gateway")), gateway, trusts, new HashSet<>(), VIEW, 2, complete,
+        binding.complete(new MockMember(ALGO.digest("gateway")), gateway, trusts, new HashSet<>(), logs, VIEW, 2, complete,
                          remaining, Futures.immediateFuture(reply), new AtomicInteger());
     }
 
     private static HexBloome diadem(String content) {
-        return HexBloom.construct(1, Stream.of(ALGO.digest(content)), ALGO.getOrigin(), 2).toHexBloome();
+        return diadem(ALGO.digest(content));
+    }
+
+    private static HexBloome diadem(Digest member) {
+        return HexBloom.construct(1, Stream.of(member), ALGO.getOrigin(), 2).toHexBloome();
     }
 
     private static Gateway gateway(HexBloome diadem, SignedNote successor) {

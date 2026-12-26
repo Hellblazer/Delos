@@ -23,6 +23,8 @@ import com.hellblazer.delos.fireflies.proto.SignedNote;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 import com.hellblazer.delos.stereotomy.EventValidation;
+import com.hellblazer.delos.stereotomy.FirstSight;
+import com.hellblazer.delos.stereotomy.FirstSight.Verdict;
 import com.hellblazer.delos.stereotomy.KnownKeys;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.Verifiers;
@@ -40,12 +42,14 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -57,6 +61,9 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class RotatedMemberTest {
     private static final int CARDINALITY = 5;
+
+    /** What each member finds when it compares the log of a stranger with those of others */
+    private volatile FirstSight strangers = (_, _) -> Verdict.REFUSE;
 
     private final List<Runnable>                   closing = new ArrayList<>();
     private final List<KnownKeys>                  known   = new ArrayList<>();
@@ -91,8 +98,7 @@ public class RotatedMemberTest {
                 comms.close(Duration.ofSeconds(0));
                 gateway.close(Duration.ofSeconds(0));
             });
-            var keys = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT));
-            members.forEach(m -> keys.learn(m.getIdentifier().getIdentifier(), m.kerl()));
+            var keys = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT), (id, log) -> strangers.compare(id, log));
             known.add(keys);
             DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
                                                                 .setBias(3)
@@ -102,6 +108,57 @@ public class RotatedMemberTest {
             views.add(new View(context, member, "0", EventValidation.NONE, keys, comms, Parameters.newBuilder().build(),
                                gateway, DigestAlgorithm.DEFAULT, null));
         }
+    }
+
+    /** Nobody knows another one. One has replaced its keys before, which only itself knows */
+    @Test
+    public void strangersFormAView() throws Exception {
+        strangers = (_, _) -> Verdict.TAKE;
+        members.get(2).getIdentifier().rotate();
+        form();
+        assertTrue(Utils.waitForCondition(30_000, () -> known.stream()
+                                                            .allMatch(k -> members.stream()
+                                                                                  .allMatch(m -> knows(k, m)))),
+                   "some do not know the keys of all");
+    }
+
+    /** Else it would be refused forever: the observers know only the keys that it had before */
+    @Test
+    public void aKnownMemberJoinsWithNewKeys() throws Exception {
+        introduce();
+        members.getLast().getIdentifier().rotate();
+        form();
+        assertTrue(known.stream().allMatch(k -> knows(k, members.getLast())));
+    }
+
+    /** The first answers do not tell enough */
+    @Test
+    public void aJoinIsTriedAgainWhenTheKeysCannotBeCompared() throws Exception {
+        var asked = new AtomicInteger();
+        strangers = (_, _) -> asked.incrementAndGet() <= 3 ? Verdict.RETRY : Verdict.TAKE;
+        form();
+        assertTrue(asked.get() > 3);
+    }
+
+    @Test
+    public void oneWithConflictingKeysIsNotAdmitted() throws Exception {
+        var refused = members.getLast().getIdentifier().getIdentifier();
+        strangers = (id, _) -> id.equals(refused) ? Verdict.REFUSE : Verdict.TAKE;
+        var seeds = List.of(new Seed(members.getFirst().getIdentifier().getIdentifier(), "0"));
+        lone(views.getFirst());
+        var joined = new CountDownLatch(CARDINALITY - 2);
+        var last = new CountDownLatch(1);
+        views.getLast().start(last::countDown, Duration.ofMillis(5), seeds);
+        views.subList(1, CARDINALITY - 1).forEach(v -> v.start(joined::countDown, Duration.ofMillis(5), seeds));
+        assertTrue(joined.await(60, TimeUnit.SECONDS), "did not form");
+        assertFalse(last.await(2, TimeUnit.SECONDS));
+        assertTrue(known.getFirst().establishment(refused).isEmpty());
+        assertEquals(CARDINALITY - 1, views.getFirst().getContext().activeCount());
+    }
+
+    private static boolean knows(KnownKeys keys, ControlledIdentifierMember member) {
+        return keys.establishment(member.getIdentifier().getIdentifier())
+                   .equals(Optional.of(EstablishmentSeal.of(member.getEvent(), DigestAlgorithm.DEFAULT)));
     }
 
     /** Nobody but the member has the rotation when it makes its note */
@@ -169,6 +226,9 @@ public class RotatedMemberTest {
                                                                             .orElseThrow()
                                                                             .equals(now))),
                    "some still take the old key");
+        // The owner heard of it from the others, before it made a note
+        assertTrue(Utils.waitForCondition(30_000, () -> now.equals(
+        views.getLast().getNode().getNote().getEstablishment())), "the owner has no note that the others take");
     }
 
     /** With other verifiers the others may take what the member did not sign, and it has to answer that */
@@ -192,6 +252,7 @@ public class RotatedMemberTest {
     /** With the current key a thief can choose the epoch, but not once it is replaced */
     @Test
     public void newKeysComeBeforeAnyEpoch() throws Exception {
+        introduce();
         var view = lone(views.getFirst());
         var member = members.getLast();
         var node = views.getLast().getNode();
@@ -232,6 +293,7 @@ public class RotatedMemberTest {
 
     @Test
     public void onlyMembersAreGivenKeyEvents() {
+        introduce();
         var service = views.getFirst().new Service();
         var asker = members.getLast();
         var asked = members.get(1);
@@ -271,6 +333,7 @@ public class RotatedMemberTest {
     /** Two observers have different notes of one joiner */
     @Test
     public void theLatestNoteOfAJoinerIsKept() throws Exception {
+        introduce();
         var one = lone(views.getFirst());
         var joiner = members.getLast();
         var note = views.getLast().getNode();
@@ -341,6 +404,16 @@ public class RotatedMemberTest {
     }
 
     private void start() throws Exception {
+        introduce();
+        form();
+    }
+
+    /** Give each the logs of all */
+    private void introduce() {
+        known.forEach(keys -> members.forEach(m -> keys.learn(m.getIdentifier().getIdentifier(), m.kerl())));
+    }
+
+    private void form() throws Exception {
         var gossip = Duration.ofMillis(5);
         lone(views.getFirst());
         var seeds = List.of(new Seed(members.getFirst().getIdentifier().getIdentifier(), "0"));

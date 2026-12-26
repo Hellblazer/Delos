@@ -99,6 +99,15 @@ public interface Verifiers {
         return FirstSight.Verdict.TAKE;
     }
 
+    /** @see KnownKeys#meet(Identifier, Function) */
+    default FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source) {
+        return FirstSight.Verdict.TAKE;
+    }
+
+    /** @see KnownKeys#adopt(Identifier, KERL_) */
+    default void adopt(Identifier identifier, KERL_ log) {
+    }
+
     /** @see KnownKeys#keep(Collection) */
     default void keep(Collection<? extends Identifier> identifiers) {
     }
@@ -162,6 +171,16 @@ public interface Verifiers {
         @Override
         public FirstSight.Verdict meet(Identifier identifier, KERL_ log) {
             return delegate().meet(identifier, log);
+        }
+
+        @Override
+        public FirstSight.Verdict meet(Identifier identifier, Function<Digest, KERL_> source) {
+            return delegate().meet(identifier, source);
+        }
+
+        @Override
+        public void adopt(Identifier identifier, KERL_ log) {
+            delegate().adopt(identifier, log);
         }
 
         @Override

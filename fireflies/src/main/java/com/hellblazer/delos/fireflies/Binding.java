@@ -172,7 +172,7 @@ class Binding {
     }
 
     void complete(Member member, CompletableFuture<Bound> gateway, HashMultiset<Bootstrapping> trusts,
-                          Set<SignedNote> iss, Digest v, int majority, CompletableFuture<Boolean> complete,
+                          Set<SignedNote> iss, GatewayLogs logs, Digest v, int majority, CompletableFuture<Boolean> complete,
                           AtomicInteger remaining, ListenableFuture<Gateway> futureSailor, AtomicInteger abandon) {
         if (complete.isDone()) {
             return;
@@ -226,7 +226,7 @@ class Binding {
         try {
             // Replies are handled each on a thread of its own
             synchronized (trusts) {
-                tally(g, member, gateway, trusts, iss, v, majority, complete, remaining);
+                tally(g, member, gateway, trusts, iss, logs, v, majority, complete, remaining);
             }
         } catch (RuntimeException e) {
             log.warn("Unusable gateway from: {} on: {}", member.getId(), node.getId(), e);
@@ -235,18 +235,19 @@ class Binding {
     }
 
     private void tally(Gateway g, Member member, CompletableFuture<Bound> gateway, HashMultiset<Bootstrapping> trusts,
-                       Set<SignedNote> iss, Digest v, int majority, CompletableFuture<Boolean> complete,
+                       Set<SignedNote> iss, GatewayLogs logs, Digest v, int majority, CompletableFuture<Boolean> complete,
                        AtomicInteger remaining) {
         if (complete.isDone()) {
             return;
         }
         var offered = new Bootstrapping(g.getTrust());
         // Notes that cannot be read are refused here, as the notes of all that agree are used
-        offered.successors.forEach(sn -> new NoteWrapper(sn, digestAlgo));
+        var successors = offered.successors.stream().map(sn -> new NoteWrapper(sn, digestAlgo)).toList();
         g.getInitialSeedSetList().forEach(sn -> new NoteWrapper(sn, digestAlgo));
         iss.addAll(g.getInitialSeedSetList());
         trusts.elementSet().stream().filter(offered::equals).forEach(e -> e.successors.addAll(offered.successors));
         trusts.add(offered);
+        logs.add(offered.diadem, g, successors);
         log.trace("Initial seed set count: {} view: {} from: {} on: {}", g.getInitialSeedSetCount(), v, member.getId(),
                   node.getId());
 
@@ -254,9 +255,11 @@ class Binding {
                           .stream()
                           .filter(e -> e.getCount() >= majority)
                           .map(Multiset.Entry::getElement)
+                          .filter(e -> logs.agreeOn(e.diadem) || remaining.get() <= 1 && logs.areOfUse(e.diadem))
                           .findFirst()
                           .orElse(null);
         if (trust != null) {
+            logs.adopt(); // before the notes are looked at
             var bound = new Bound(trust.crown,
                                   membersOf(trust.crown, trust.successors), membersOf(trust.crown, iss));
             if (gateway.complete(bound)) {
@@ -315,7 +318,7 @@ class Binding {
     }
 
     private boolean join(Member member, CompletableFuture<Bound> gateway, Optional<ListenableFuture<Gateway>> fs,
-                         HashMultiset<Bootstrapping> trusts, Set<SignedNote> initialSeedSet, Digest v, int majority,
+                         HashMultiset<Bootstrapping> trusts, Set<SignedNote> initialSeedSet, GatewayLogs logs, Digest v, int majority,
                          CompletableFuture<Boolean> complete, AtomicInteger remaining, AtomicInteger abandon) {
         if (complete.isDone()) {
             log.trace("join round already completed for: {} on: {}", member.getId(), node.getId());
@@ -334,7 +337,8 @@ class Binding {
         }
         var futureSailor = fs.get();
         futureSailor.addListener(
-        () -> complete(member, gateway, trusts, initialSeedSet, v, majority, complete, remaining, futureSailor, abandon),
+        () -> complete(member, gateway, trusts, initialSeedSet, logs, v, majority, complete, remaining, futureSailor,
+                       abandon),
         r -> Thread.ofVirtual().start(r));
 
         return true;
@@ -344,6 +348,7 @@ class Binding {
         return Join.newBuilder()
                    .setView(v.toDigeste())
                    .setNote(node.getNote().getWrapped())
+                   .setKeys(view.keysOf(node.getIdentifier(), Integer.MAX_VALUE))
                    .build();
     }
 
@@ -426,6 +431,7 @@ class Binding {
             // Of this round only: an answer to an earlier one may still arrive
             final HashMultiset<Bootstrapping> trusts = HashMultiset.create();
             final var initialSeedSet = new HashSet<SignedNote>();
+            final var logs = view.gatewayLogs(majority);
             var complete = new CompletableFuture<Boolean>();
             final var abandon = new AtomicInteger();
             complete.whenComplete((success, error) -> {
@@ -498,7 +504,8 @@ class Binding {
             var remaining = new AtomicInteger(sample.size());
             redirecting.iterate((link) -> join(v, link, gateway, join, abandon, complete),
                                 (futureSailor, _, _, member) -> join(member, gateway, futureSailor, trusts,
-                                                                     initialSeedSet, v, majority, complete, remaining, abandon),
+                                                                     initialSeedSet, logs, v, majority, complete, remaining,
+                                                                     abandon),
                                 () -> {
                                     if (!view.started.get() || gateway.isDone() || complete.isDone()) {
                                         return;
