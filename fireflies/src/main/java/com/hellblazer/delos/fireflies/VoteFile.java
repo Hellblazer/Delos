@@ -51,8 +51,8 @@ public class VoteFile implements VoteStore {
         } catch (NoSuchFileException e) {
             return Optional.empty();
         } catch (IOException e) {
-            log.error("Cannot read the votes in: {}", file, e);
-            return Optional.empty();
+            // Not empty: the member would vote again for what it has voted on
+            throw new UncheckedIOException("Cannot read the votes in: " + file, e);
         }
     }
 

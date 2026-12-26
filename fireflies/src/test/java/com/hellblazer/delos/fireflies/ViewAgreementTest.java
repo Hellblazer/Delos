@@ -2197,6 +2197,19 @@ public class ViewAgreementTest {
         assertNull(vote(again));
     }
 
+    /** It has voted, and would vote for something else */
+    @Test
+    public void aMemberIsSilentIfItsVotesCannotBeReadOnceItJoins() throws Exception {
+        var r = restart();
+        var store = (Kept) stores.get(r.before.getNode().getId());
+        store.loads = 1; // for the run
+        var again = restarted(r.before, store);
+        assertEquals(r.before.run(), again.run());
+        again.addJoin(r.other);
+        assertFalse(again.viewManagement.mayVote());
+        assertNull(vote(again));
+    }
+
     /** What is said as the view stops is stored with all before it, or not said */
     @Test
     public void nothingIsForgottenAsTheViewStops() throws Exception {
@@ -2231,9 +2244,14 @@ public class ViewAgreementTest {
         private volatile CastVotes kept;
         private volatile boolean   full;
         private volatile Runnable  storing;
+        /** Those that go well until one that does not */
+        private volatile int       loads = Integer.MAX_VALUE;
 
         @Override
         public Optional<CastVotes> load() {
+            if (loads-- == 0) {
+                throw new IllegalStateException("not read");
+            }
             return Optional.ofNullable(kept);
         }
 

@@ -45,24 +45,27 @@ public class VoteFileTest {
         }
     }
 
-    /** Then the member is silent, as when there is no file */
+    /** If it were empty, the member would vote again for what it has voted on */
     @Test
-    public void aFileThatCannotBeReadHoldsNothing() throws Exception {
+    public void aFileThatCannotBeReadIsNotEmpty() throws Exception {
         var file = dir.resolve("votes");
-        for (var content : new byte[][] { {}, { 1, 2, 3 } }) {
-            Files.write(file, content);
-            assertEquals(Optional.empty(), load(file));
-        }
+        Files.write(file, new byte[] { 1, 2, 3 });
+        assertThrows(UncheckedIOException.class, () -> load(file));
         var whole = votes(3).toByteArray();
         Files.write(file, java.util.Arrays.copyOf(whole, whole.length - 1));
-        assertEquals(Optional.empty(), load(file));
+        assertThrows(UncheckedIOException.class, () -> load(file));
+        var votes = new VoteFile(file);
+        assertThrows(UncheckedIOException.class, votes::load);
+        votes.store(votes(4)); // of the new run
+        assertEquals(Optional.of(votes(4)), votes.load());
+        votes.close();
     }
 
     @Test
     public void votesThatCannotBeWrittenAreRefused() throws Exception {
         var file = Files.createDirectories(dir.resolve("votes").resolve("not empty")).getParent();
         var votes = new VoteFile(file);
-        votes.load();
+        assertThrows(UncheckedIOException.class, votes::load);
         assertThrows(UncheckedIOException.class, () -> votes.store(votes(1)));
         votes.close();
     }

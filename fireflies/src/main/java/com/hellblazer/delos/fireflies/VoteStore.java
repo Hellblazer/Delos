@@ -30,7 +30,10 @@ public interface VoteStore {
         }
     };
 
-    /** @return what was stored last, or empty if there is nothing, or nothing that can be read */
+    /**
+     * @return what was stored last, or empty if nothing was
+     * @throws RuntimeException if it cannot be told. The member is silent then
+     */
     Optional<CastVotes> load();
 
     /**
