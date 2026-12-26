@@ -80,6 +80,18 @@ public class GatewayReplyTest {
         assertEquals(1, gateway.getNow(null).successors().size());
     }
 
+    /** Else it is found unreadable in the change to the view that is joined, which then never ends */
+    @Test
+    public void aNoteWithKeysThatCannotBeReadIsRefused() {
+        var malformed = note().toBuilder();
+        malformed.getNoteBuilder().getEstablishmentBuilder().getDigestBuilder().setType(99).addHash(1);
+        var remaining = new AtomicInteger(3);
+
+        reply(gateway(diadem("one"), malformed.build()), remaining);
+        assertEquals(2, remaining.get());
+        assertTrue(trusts.isEmpty());
+    }
+
     /** The crowns are right, so the view has the right name, but the joining member would wait for one more forever */
     @Test
     public void aGatewayCannotChangeTheCardinalityForOthers() {

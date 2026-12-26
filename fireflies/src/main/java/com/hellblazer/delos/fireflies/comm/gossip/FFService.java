@@ -6,6 +6,7 @@
  */
 package com.hellblazer.delos.fireflies.comm.gossip;
 
+import com.hellblazer.delos.fireflies.proto.Rotated;
 import com.hellblazer.delos.fireflies.proto.KeyEventsAfter;
 import com.hellblazer.delos.fireflies.proto.Gossip;
 import com.hellblazer.delos.fireflies.proto.SayWhat;
@@ -19,6 +20,8 @@ import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 public interface FFService {
 
     KERL_ keyEvents(KeyEventsAfter request, Digest from);
+
+    void rotated(Rotated notice, Digest from);
 
     Gossip rumors(SayWhat request, Digest from);
 

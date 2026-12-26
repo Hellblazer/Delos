@@ -84,6 +84,11 @@ public interface Verifiers {
         return new FixedVerifiers(FixedVerifiers.fromKeyState_(states));
     }
 
+    /** @see KnownKeys#establishment(Identifier) */
+    default Optional<EstablishmentSeal> establishment(Identifier identifier) {
+        return Optional.empty();
+    }
+
     /** @see KnownKeys#eventsAfter(Identifier, Digest, int) */
     default KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
         return KERL_.getDefaultInstance();
@@ -101,10 +106,10 @@ public interface Verifiers {
 
     /**
      * @param named - the event that a statement of the identifier names as the one of its keys
-     * @return where that event stands in the log of the identifier. Those that keep no log take every one for current
+     * @return where that event stands in the log of the identifier. Those that keep no logs cannot tell
      */
     default Standing standing(Identifier identifier, EstablishmentSeal named) {
-        return Standing.CURRENT;
+        return Standing.UNCHECKED;
     }
 
     Optional<Verifier> verifierFor(EventCoordinates coordinates);
@@ -117,7 +122,11 @@ public interface Verifiers {
         /** A later establishment event is known here, or another one in this place. Such a statement does not count */
         REPLACED,
         /** Later than the last establishment event that is known here */
-        LATER
+        LATER,
+        /** No event of the identifier is known here */
+        UNKNOWN,
+        /** No logs are kept here, so nothing is known of the place that a statement names */
+        UNCHECKED
     }
 
     class DelegatedVerifiers implements Verifiers {
@@ -129,6 +138,11 @@ public interface Verifiers {
 
         public void setDelegate(Verifiers delegate) {
             this.delegate = delegate;
+        }
+
+        @Override
+        public Optional<EstablishmentSeal> establishment(Identifier identifier) {
+            return delegate().establishment(identifier);
         }
 
         @Override

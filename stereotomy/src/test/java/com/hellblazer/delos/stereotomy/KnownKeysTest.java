@@ -65,7 +65,7 @@ public class KnownKeysTest {
     @Test
     public void whereAnEstablishmentEventStands() throws Exception {
         var first = owner.establishment();
-        assertEquals(Standing.LATER, known.standing(owner.identifier(), first));
+        assertEquals(Standing.UNKNOWN, known.standing(owner.identifier(), first));
         learn(owner);
         assertEquals(Standing.CURRENT, known.standing(owner.identifier(), first));
         owner.interact();
@@ -146,7 +146,7 @@ public class KnownKeysTest {
     }
 
     @Test
-    public void theKeysAreFoundAfterManyEvents() {
+    public void theKeysAreFoundAfterManyEvents() throws Exception {
         learn(owner);
         for (int i = 0; i < 7; i++) {
             owner.interact();
@@ -162,6 +162,15 @@ public class KnownKeysTest {
         assertFalse(known.learn(owner.identifier(), after -> {
             assertTrue(asked.incrementAndGet() < 3, "one that repeats itself is asked forever");
             return owner.log();
+        }));
+
+        // each goes on from the one before, but the copy has another event at the first place
+        var thief = new Controller(OWNER);
+        asked.set(0);
+        assertFalse(known.learn(owner.identifier(), after -> {
+            assertTrue(asked.incrementAndGet() < 3, "one that makes up events is asked forever");
+            thief.interact();
+            return KERL_.newBuilder().addEvents(thief.log().getEvents(asked.get())).build();
         }));
     }
 

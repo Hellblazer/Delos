@@ -24,10 +24,11 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.signature;
  * @author hal.hildebrand
  */
 public class NoteWrapper {
-    private final Digest     currentView;
-    private final Digest     hash;
-    private final BitSet     mask;
-    private final SignedNote note;
+    private final Digest            currentView;
+    private final EstablishmentSeal establishment;
+    private final Digest            hash;
+    private final BitSet            mask;
+    private final SignedNote        note;
 
     public NoteWrapper(SignedNote note, DigestAlgorithm algo) {
         assert note != null;
@@ -35,6 +36,8 @@ public class NoteWrapper {
         this.hash = algo.digest(note.getNote().toByteString()); // whoever passes it on could change the signature
         this.mask = BitSet.valueOf(note.getNote().getMask().asReadOnlyByteBuffer());
         currentView = Digest.from(note.getNote().getCurrentView());
+        var named = note.getNote().getEstablishment();
+        establishment = new EstablishmentSeal(named.getSequenceNumber(), Digest.from(named.getDigest()));
     }
 
     public Digest currentView() {
@@ -63,8 +66,7 @@ public class NoteWrapper {
 
     /** The event that established the keys which the note is signed with, as the note names it */
     public EstablishmentSeal getEstablishment() {
-        var named = note.getNote().getEstablishment();
-        return new EstablishmentSeal(named.getSequenceNumber(), Digest.from(named.getDigest()));
+        return establishment;
     }
 
     public BitSet getMask() {
@@ -81,17 +83,6 @@ public class NoteWrapper {
 
     public Builder newBuilder() {
         return Note.newBuilder(note.getNote());
-    }
-
-    /**
-     * One with later keys comes after all with the keys before, whatever their epochs: whoever has a replaced key can
-     * choose the epoch.
-     *
-     * @return true if this note is later than the other one of the member
-     */
-    public boolean follows(NoteWrapper other) {
-        var keys = Long.compareUnsigned(getEstablishment().sequenceNumber(), other.getEstablishment().sequenceNumber());
-        return keys > 0 || keys == 0 && getEpoch() > other.getEpoch();
     }
 
 }

@@ -18,6 +18,7 @@ service Fireflies {
   rpc enjoin (Join) returns (google.protobuf.Empty) {}
   rpc ping (Ping) returns (google.protobuf.Empty) {}
   rpc keyEvents (KeyEventsAfter) returns (stereotomy.KERL_) {}
+  rpc rotated (Rotated) returns (google.protobuf.Empty) {}
 }
 
 message Ping {
@@ -28,6 +29,12 @@ message KeyEventsAfter {
   stereotomy.Ident identifier = 1;
   // The last establishment event that is known, not set if there is none
   crypto.Digeste after = 2;
+}
+
+// The answer to a statement that is signed with replaced keys: the sender knows this later establishment event
+message Rotated {
+  stereotomy.Ident identifier = 1;
+  EstablishedBy establishment = 2;
 }
 
 message SayWhat {

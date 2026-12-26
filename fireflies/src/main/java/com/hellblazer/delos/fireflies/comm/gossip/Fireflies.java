@@ -51,6 +51,10 @@ public interface Fireflies extends Link {
             }
 
             @Override
+            public void rotated(Rotated notice) {
+            }
+
+            @Override
             public ListenableFuture<Empty> ping(Ping ping, Duration timeout) {
                 var fs = SettableFuture.<Empty>create();
                 fs.set(Empty.getDefaultInstance());
@@ -68,6 +72,8 @@ public interface Fireflies extends Link {
     Gossip gossip(SayWhat sw);
 
     KERL_ keyEvents(KeyEventsAfter request);
+
+    void rotated(Rotated notice);
 
     ListenableFuture<Empty> ping(Ping ping, Duration timeout);
 

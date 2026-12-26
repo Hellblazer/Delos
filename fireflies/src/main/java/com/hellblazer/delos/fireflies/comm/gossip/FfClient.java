@@ -99,6 +99,14 @@ public class FfClient implements Fireflies {
     }
 
     @Override
+    public void rotated(Rotated notice) {
+        timed().rotated(notice);
+        if (metrics != null) {
+            metrics.recordOutboundBandwidth(notice.getSerializedSize());
+        }
+    }
+
+    @Override
     public ListenableFuture<Empty> ping(Ping ping, Duration timeout) {
         return channel.wrap(FirefliesGrpc.newFutureStub(channel))
                       .withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS)

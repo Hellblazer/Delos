@@ -155,7 +155,7 @@ public class ViewManagement {
         var before = new AtomicReference<NoteWrapper>();
         var kept = joins.merge(note.getId(), note, (held, next) -> {
             before.set(held);
-            return next.follows(held) ? next : held;
+            return view.follows(next, held) ? next : held;
         });
         if (before.get() == null) {
             joinArrived();

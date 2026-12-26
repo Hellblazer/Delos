@@ -24,6 +24,7 @@ import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.KnownKeys;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
@@ -137,6 +138,40 @@ public class RotatedMemberTest {
         views.forEach(v -> assertEquals(view, v.getCurrentViewId()));
     }
 
+    /** The owner says nothing after its rotation, and only one member has it */
+    @Test
+    public void aMemberThatPassesOnAnOldNoteIsToldOfTheRotation() throws Exception {
+        start();
+        var rotated = members.getLast();
+        var id = rotated.getIdentifier().getIdentifier();
+        rotated.getIdentifier().rotate();
+        var now = EstablishmentSeal.of(rotated.getEvent(), DigestAlgorithm.DEFAULT);
+        assertTrue(known.get(1).learn(id, rotated.kerl()));
+        assertTrue(Utils.waitForCondition(30_000, () -> known.stream()
+                                                            .allMatch(k -> k.establishment(id)
+                                                                            .orElseThrow()
+                                                                            .equals(now))),
+                   "some still take the old key");
+    }
+
+    /** With other verifiers the others may take what the member did not sign, and it has to answer that */
+    @Test
+    public void aMemberAnswersWhatTheOthersTake() throws Exception {
+        var view = loneWithoutLogs(members.getFirst());
+        var node = view.getNode();
+        var forged = note(node.getNote(), members.getLast().getIdentifier().getSigner(), 7, "elsewhere",
+                          new EstablishmentSeal(-1, node.getNote().getEstablishment().digest()));
+        assertTrue(view.addToView(forged));
+        assertEquals("0", node.getNote().getEndpoint());
+        assertTrue(view.follows(node.getNote(), forged), "the place it names is not checked, so it must not count");
+
+        var epoch = node.getNote().getEpoch();
+        members.getFirst().getIdentifier().rotate();
+        node.nextNote();
+        assertEquals(1, node.getNote().getEstablishment().sequenceNumber());
+        assertEquals(epoch + 1, node.getNote().getEpoch());
+    }
+
     /** With the current key a thief can choose the epoch, but not once it is replaced */
     @Test
     public void newKeysComeBeforeAnyEpoch() throws Exception {
@@ -226,7 +261,7 @@ public class RotatedMemberTest {
         var before = note.getNote();
         note.nextNote(one.currentView());
         var after = note.getNote();
-        assertTrue(after.follows(before));
+        assertTrue(one.follows(after, before));
 
         assertTrue(one.addJoin(before.getWrapped()));
         var filter = one.viewManagement.getJoinsBff(1, 0.000001);
@@ -239,6 +274,28 @@ public class RotatedMemberTest {
         assertEquals(List.of(after.getWrapped()),
                      one.viewManagement.processJoins(filter, 0.000001).getUpdatesList());
         assertEquals(Set.of(joiner.getId()), one.viewManagement.joins());
+    }
+
+    private View loneWithoutLogs(ControlledIdentifierMember member) throws Exception {
+        var comms = new LocalServer(UUID.randomUUID().toString(), member).router(ServerConnectionCache.newBuilder(),
+                                                                                 executor);
+        var gateway = new LocalServer(UUID.randomUUID().toString(), member).router(ServerConnectionCache.newBuilder(),
+                                                                                   executor);
+        comms.start();
+        gateway.start();
+        closing.add(() -> {
+            comms.close(Duration.ofSeconds(0));
+            gateway.close(Duration.ofSeconds(0));
+        });
+        DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
+                                                            .setBias(3)
+                                                            .setpByz(0.1)
+                                                            .setCardinality(CARDINALITY)
+                                                            .build();
+        var view = new View(context, member, "0", EventValidation.NONE, Verifiers.NONE, comms,
+                            Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
+        views.add(view);
+        return lone(view);
     }
 
     private View lone(View view) throws Exception {

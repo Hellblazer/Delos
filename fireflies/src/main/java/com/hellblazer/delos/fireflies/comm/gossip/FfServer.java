@@ -132,6 +132,28 @@ public class FfServer extends FirefliesImplBase {
     }
 
     @Override
+    public void rotated(Rotated request, StreamObserver<Empty> responseObserver) {
+        Digest from = identity.getFrom();
+        if (from == null) {
+            responseObserver.onError(new IllegalStateException("Member has been removed"));
+            return;
+        }
+        router.evaluate(responseObserver, s -> {
+            try {
+                s.rotated(request, from);
+            } catch (StatusRuntimeException e) {
+                responseObserver.onError(e);
+                return;
+            }
+            responseObserver.onNext(Empty.getDefaultInstance());
+            responseObserver.onCompleted();
+            if (metrics != null) {
+                metrics.recordInboundBandwidth(request.getSerializedSize());
+            }
+        });
+    }
+
+    @Override
     public void update(State request, StreamObserver<Empty> responseObserver) {
         long start = metrics != null ? System.nanoTime() : 0;
         if (metrics != null) {

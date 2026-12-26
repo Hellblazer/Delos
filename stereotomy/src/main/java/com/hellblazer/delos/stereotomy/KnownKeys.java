@@ -26,6 +26,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 
 /**
@@ -40,10 +42,13 @@ import java.util.function.Function;
 public class KnownKeys implements Verifiers {
     private static final Logger log = LoggerFactory.getLogger(KnownKeys.class);
 
-    private final KERL.AppendKERL kerl;
+    private final KERL.AppendKERL                                 kerl;
+    /** The last establishment events, as they are read for each note in each round of gossip */
+    private final ConcurrentMap<Identifier, EstablishmentSeal> last = new ConcurrentHashMap<>();
 
     /**
-     * @param kerl - the copy of this node. Nothing else is asked, so it answers at once
+     * @param kerl - the copy of this node. Nothing else is asked, so it answers at once. New events have to come through
+     *             {@link #learn(Identifier, KERL_)}
      */
     public KnownKeys(KERL.AppendKERL kerl) {
         this.kerl = kerl;
@@ -70,10 +75,15 @@ public class KnownKeys implements Verifiers {
     }
 
     /** The establishment event of the current keys, or empty if the identifier is unknown */
+    @Override
     public Optional<EstablishmentSeal> establishment(Identifier identifier) {
+        return Optional.ofNullable(last.computeIfAbsent(identifier, this::read));
+    }
+
+    private EstablishmentSeal read(Identifier identifier) {
         var state = kerl.getKeyState(identifier);
-        return state == null ? Optional.empty() : Optional.of(
-        EstablishmentSeal.of(kerl.getKeyEvent(state.getLastEstablishmentEvent()), kerl.getDigestAlgorithm()));
+        return state == null ? null : EstablishmentSeal.of(kerl.getKeyEvent(state.getLastEstablishmentEvent()),
+                                                           kerl.getDigestAlgorithm());
     }
 
     /**
@@ -90,14 +100,14 @@ public class KnownKeys implements Verifiers {
                 var event = ProtobufEventFactory.from(e).event();
                 if (!identifier.equals(event.getIdentifier())) {
                     log.warn("Event: {} is not one of: {}", event.getCoordinates(), identifier);
-                    return !before.equals(establishment(identifier));
+                    break;
                 }
                 kerl.append(event);
             } catch (RuntimeException refused) {
                 log.info("Refused an event of: {} : {}", identifier, refused.toString());
             }
         }
-        return !before.equals(establishment(identifier));
+        return !before.equals(Optional.ofNullable(last.compute(identifier, (i, _) -> read(i))));
     }
 
     /**
@@ -118,19 +128,25 @@ public class KnownKeys implements Verifiers {
             if (answer.getEventsCount() == 0) {
                 return false;
             }
-            var last = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1)).event();
-            if (last.getSequenceNumber().longValue() <= reached) {
-                return false; // else it could go on forever
+            var end = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1)).event();
+            var digest = end.hash(kerl.getDigestAlgorithm());
+            var held = kerl.getKeyEvent(end.getCoordinates());
+            if (held == null || !held.hash(kerl.getDigestAlgorithm()).equals(digest)
+            || end.getSequenceNumber().longValue() <= reached) {
+                return false; // made up or sent before, and there could be more of it without an end
             }
-            reached = last.getSequenceNumber().longValue();
-            after = last.hash(kerl.getDigestAlgorithm());
+            reached = end.getSequenceNumber().longValue();
+            after = digest;
         }
     }
 
     @Override
     public Standing standing(Identifier identifier, EstablishmentSeal named) {
         var current = establishment(identifier);
-        if (current.isEmpty() || Long.compareUnsigned(named.sequenceNumber(),
+        if (current.isEmpty()) {
+            return Standing.UNKNOWN;
+        }
+        if (Long.compareUnsigned(named.sequenceNumber(),
                                                           current.get().sequenceNumber()) > 0) {
             return Standing.LATER;
         }
