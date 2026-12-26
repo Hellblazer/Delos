@@ -65,6 +65,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -458,12 +459,87 @@ public class View {
     }
 
     /**
+     * Drop those accusations of the member that are not signed with the current keys of the accuser. The accused does not
+     * take them, so it would be shunned for not answering them.
+     */
+    private void dropReplaced(Participant accused, Predicate<AccusationWrapper> which) {
+        if (shunned.contains(accused.getId())) {
+            return;
+        }
+        synchronized (accused) {
+            var replaced = accused.getAccusations().filter(which).filter(a -> !isSigned(a)).toList();
+            if (replaced.isEmpty()) {
+                return;
+            }
+            replaced.forEach(a -> {
+                log.info("Dropped, the keys were replaced of: {} that accused: {} ring: {} on: {}", a.getAccuser(),
+                         accused.getId(), a.getRingNumber(), node.getId());
+                accused.invalidateAccusationOnRing(a.getRingNumber());
+            });
+            if (accused.isAccused()) {
+                return;
+            }
+            stopRebuttalTimer(accused);
+        }
+        recover(accused);
+        checkInvalidations(accused);
+    }
+
+    /** @return whether it is signed with the current keys of the accuser */
+    private boolean isSigned(AccusationWrapper accusation) {
+        return verify(new SelfAddressingIdentifier(accusation.getAccuser()), accusation.getSignature(),
+                      accusation.getWrapped().getAccusation().toByteString());
+    }
+
+    /** @return whether it is signed with the current keys of the observer */
+    private boolean isSigned(SVU vote) {
+        return verify(new SelfAddressingIdentifier(vote.observer), JohnHancock.from(vote.viewChange.getSignature()),
+                      vote.viewChange.getChange().toByteString());
+    }
+
+    /**
+     * The keys of this node were replaced, so what it signed before does not count any more with those that know. It signs
+     * again what it still says on the present view: its accusations, which get their time anew, and its votes.
+     */
+    private void signAgain() {
+        stable(() -> {
+            context.allMembers().forEach(accused -> {
+                synchronized (accused) {
+                    var own = accused.getAccusations()
+                                     .filter(a -> a.getAccuser().equals(node.getId()))
+                                     .filter(a -> !isSigned(a))
+                                     .map(node::signAgain)
+                                     .toList();
+                    if (own.isEmpty()) {
+                        return;
+                    }
+                    if (shunned.contains(accused.getId())) {
+                        own.forEach(accused::addAccusation);
+                        return;
+                    }
+                    var timer = pendingRebuttals.remove(accused.getId());
+                    if (timer != null) {
+                        timer.cancel();
+                    }
+                    own.forEach(a -> hold(a, accused));
+                }
+            });
+            var votes = observations.get(node.getId());
+            if (votes != null) {
+                votes.replaceAll((_, vote) -> isSigned(vote) ? vote : new SVU(node.signAgain(vote.viewChange), digestAlgo));
+            }
+        });
+    }
+
+    /**
      * The time of the member to rebut is over
      *
      * @param timer - the one that ran out, set under the monitor of the member
      */
     private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer) {
         stable(() -> {
+            // The accused may know of keys replaced since, and then has nothing to rebut
+            dropReplaced(accused, _ -> true);
             synchronized (accused) {
                 if (context.getMember(accused.getId()) != accused) {
                     return;
@@ -539,8 +615,9 @@ public class View {
                 return false;
             }
             boolean accused;
+            NoteWrapper held;
             synchronized (member) {
-                var held = member.getNote();
+                held = member.getNote();
                 if (held != note && held != null && !follows(note, held)) {
                     return false; // a later one came meanwhile
                 }
@@ -551,6 +628,12 @@ public class View {
             recover(member);
             if (accused) {
                 checkInvalidations(member);
+            }
+            if (held != null && !held.getEstablishment().equals(note.getEstablishment())) {
+                // Its votes stay until it has signed them again. One that is behind may need them to follow the others
+                context.allMembers()
+                       .toList()
+                       .forEach(p -> dropReplaced(p, a -> a.getAccuser().equals(member.getId())));
             }
             if (!viewManagement.joined() && context.size() == viewManagement.cardinality()) {
                 assert context.size() == viewManagement.cardinality();
@@ -1180,6 +1263,11 @@ public class View {
                 log.trace("Failed gossip: {} view: {} from: {} on: {}", sre.getStatus(), currentView(), p.getId(),
                           node.getId());
                 break;
+            case UNAUTHENTICATED:
+                // The keys of this node were replaced since it connected. The next connection shows the new ones
+                log.debug("Not the current keys for gossip view: {} from: {} on: {}", currentView(), p.getId(),
+                          node.getId());
+                break;
             case RESOURCE_EXHAUSTED:
                 log.trace("Resource exhausted for gossip: {} view: {} from: {} on: {}", sre.getStatus(), currentView(),
                           p.getId(), node.getId());
@@ -1252,6 +1340,11 @@ public class View {
         if (accused.getEpoch() != accusation.getEpoch()) {
             log.trace("Accusation discarded, epoch: {}  for: {} != epoch: {} on: {}", accusation.getEpoch(),
                       accused.getId(), accused.getEpoch(), node.getId());
+            return false;
+        }
+
+        if (!accused.getNote().getEstablishment().equals(accusation.getEstablishment())) {
+            log.trace("Accusation discarded, of a note with other keys of: {} on: {}", accused.getId(), node.getId());
             return false;
         }
 
@@ -1544,7 +1637,8 @@ public class View {
         }
         final var cast = observations.get(svu.observer);
         final var present = cast == null ? null : cast.get(svu.attempt);
-        if (present != null) {
+        // The observer signs its votes again once its keys were replaced
+        if (present != null && (present.viewChange.equals(observation) || isSigned(present))) {
             if (!present.viewChange.getChange().equals(observation.getChange())) {
                 log.debug("Another vote of attempt: {} view: {} from: {} on: {}", svu.attempt, inView, svu.observer,
                           node.getId());
@@ -1571,8 +1665,8 @@ public class View {
             return false;
         }
         log.trace("Observation: {} view change: {} from: {} on: {}", svu.attempt, inView, svu.observer, node.getId());
-        if (observations.computeIfAbsent(svu.observer, _ -> new ConcurrentSkipListMap<>())
-                        .putIfAbsent(svu.attempt, svu) != null) {
+        final var votes = observations.computeIfAbsent(svu.observer, _ -> new ConcurrentSkipListMap<>());
+        if (present == null ? votes.putIfAbsent(svu.attempt, svu) != null : !votes.replace(svu.attempt, present, svu)) {
             return false;
         }
         uncounted.add(svu.attempt);
@@ -1910,6 +2004,11 @@ public class View {
             break;
         case FAILED_PRECONDITION:
             log.trace("Failed: {}: {} view: {} from: {} on: {}", type, sre.getStatus(), currentView(), member.getId(),
+                      node.getId());
+            break;
+        case UNAUTHENTICATED:
+            // The keys of this node were replaced since it connected. The next connection shows the new ones
+            log.debug("Not the current keys: {} view: {} from: {} on: {}", type, currentView(), member.getId(),
                       node.getId());
             break;
         case RESOURCE_EXHAUSTED:
@@ -2329,12 +2428,15 @@ public class View {
         private final    ControlledIdentifierMember wrapped;
         private final    AtomicBoolean              following = new AtomicBoolean();
         private volatile Keys                       keys;
+        /** The last establishment event when this node signed again what it had said before */
+        private volatile EventCoordinates           followed;
 
         public Node(ControlledIdentifierMember wrapped, String endpoint) {
             super(wrapped.getId());
             this.wrapped = wrapped;
             this.endpoint = endpoint;
             note = sign(noteOf(0));
+            followed = isKnown(keys) ? keys.event : null;
             log.info("Endpoint: {} on: {}", endpoint, wrapped.getId());
         }
 
@@ -2387,8 +2489,23 @@ public class View {
                                        .setRingNumber(ringNumber)
                                        .setAccuser(getId().toDigeste())
                                        .setAccused(m.getId().toDigeste())
-                                       .setCurrentView(currentView().toDigeste())
-                                       .build();
+                                       .setCurrentView(currentView().toDigeste());
+            var note = m.getNote();
+            if (note != null) {
+                accusation.setEstablishment(establishedBy(note.getEstablishment()));
+            }
+            return sign(accusation.build());
+        }
+
+        private AccusationWrapper signAgain(AccusationWrapper accusation) {
+            return sign(accusation.getWrapped().getAccusation());
+        }
+
+        private SignedViewChange signAgain(SignedViewChange vote) {
+            return vote.toBuilder().setSignature(wrapped.sign(vote.getChange().toByteString()).toSig()).build();
+        }
+
+        private AccusationWrapper sign(Accusation accusation) {
             return new AccusationWrapper(SignedAccusation.newBuilder()
                                                          .setAccusation(accusation)
                                                          .setSignature(wrapped.sign(accusation.toByteString()).toSig())
@@ -2495,19 +2612,31 @@ public class View {
          * of them only when it has something to say. Not in the round, as the log may be read from afar.
          */
         void followKeys() {
-            var known = keys;
-            if (known.event.equals(wrapped.getIdentifier().getLastEstablishmentEvent())
-            || !following.compareAndSet(false, true)) {
+            var last = wrapped.getIdentifier().getLastEstablishmentEvent();
+            if (last.equals(followed) || !following.compareAndSet(false, true)) {
                 return;
             }
             Thread.ofVirtual().start(Utils.wrapped(() -> {
                 try {
-                    keys();
+                    if (!isKnown(keys())) {
+                        keys = null; // so that it is learned in the next round
+                        return;
+                    }
                     renew();
+                    View.this.signAgain();
+                    followed = last;
                 } finally {
                     following.set(false);
                 }
             }, log));
+        }
+
+        /** @return whether the verifiers here have the keys of this node. If its log could not be read, they have not */
+        private boolean isKnown(Keys own) {
+            return switch (verifiers.standing(getIdentifier(), own.establishment)) {
+                case LATER, UNKNOWN -> false;
+                case CURRENT, REPLACED, UNCHECKED -> true;
+            };
         }
 
         /** The others have heard of new keys before there was a note with them. The one before is not passed on any more */

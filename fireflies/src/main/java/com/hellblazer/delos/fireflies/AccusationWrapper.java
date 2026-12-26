@@ -12,6 +12,7 @@ import com.hellblazer.delos.fireflies.proto.SignedAccusation;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.stereotomy.EstablishmentSeal;
 
 /**
  * @author hal.hildebrand
@@ -40,6 +41,12 @@ public class AccusationWrapper {
 
     public long getEpoch() {
         return signedAccusation.getAccusation().getEpoch();
+    }
+
+    /** @return the event that the note names, which this accusation is about */
+    public EstablishmentSeal getEstablishment() {
+        var named = signedAccusation.getAccusation().getEstablishment();
+        return new EstablishmentSeal(named.getSequenceNumber(), Digest.from(named.getDigest()));
     }
 
     public Digest getHash() {

@@ -56,6 +56,7 @@ message Accusation {
   crypto.Digeste accuser = 3;
   crypto.Digeste accused = 4;
   crypto.Digeste currentView = 5;
+  EstablishedBy establishment = 6; // of the note that this is about, as the epochs start again with new keys
 }
 
 message SignedAccusation {

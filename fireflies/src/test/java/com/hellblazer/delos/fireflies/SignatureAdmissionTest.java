@@ -369,6 +369,7 @@ public class SignatureAdmissionTest {
                                    .setAccuser(accuser.getId().toDigeste())
                                    .setAccused(accused.getId().toDigeste())
                                    .setCurrentView(in.toDigeste())
+                                   .setEstablishment(accused.getSignedNote().getNote().getEstablishment())
                                    .build();
         return new AccusationWrapper(SignedAccusation.newBuilder()
                                                      .setAccusation(accusation)
