@@ -22,7 +22,10 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -245,8 +248,11 @@ class WitnessBootstrapIntegrationTest {
 
     @Test
     void shouldLeaveNoDetectorThreadBehind() throws Exception {
+        // tests that ran before in this process can have left theirs
+        var others = detectorThreads();
         bootstrap.start(firefliesContext, receiptManager);
-        var threads = Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().equals("byzantine-detector")).toList();
+        var threads = detectorThreads();
+        threads.removeAll(others);
         assertFalse(threads.isEmpty());
 
         bootstrap.stop();
@@ -255,6 +261,14 @@ class WitnessBootstrapIntegrationTest {
             thread.join(5_000);
             assertFalse(thread.isAlive(), "still running after the stop");
         }
+    }
+
+    private static Set<Thread> detectorThreads() {
+        return Thread.getAllStackTraces()
+                     .keySet()
+                     .stream()
+                     .filter(t -> t.getName().equals("byzantine-detector"))
+                     .collect(Collectors.toCollection(HashSet::new));
     }
 
     @Test
