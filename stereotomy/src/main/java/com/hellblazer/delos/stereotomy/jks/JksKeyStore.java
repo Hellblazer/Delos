@@ -41,6 +41,7 @@ import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -192,21 +193,14 @@ public class JksKeyStore implements StereotomyKeyStore {
     }
 
     @Override
-    public synchronized void removeInteraction(InteractionEvent interaction) {
-        var others = getInteractions(interaction.getIdentifier()).stream()
-                                                                 .filter(e -> !e.toKeyEvent_()
-                                                                                .equals(interaction.toKeyEvent_()))
-                                                                 .toList();
+    public synchronized void removeInteractions(Identifier identifier, List<InteractionEvent> removed) {
+        var events = removed.stream().map(KeyEvent::toKeyEvent_).collect(Collectors.toSet());
+        var others = getInteractions(identifier).stream().filter(e -> !events.contains(e.toKeyEvent_())).toList();
         if (others.isEmpty()) {
-            removeInteractions(interaction.getIdentifier());
+            drop(interactions(identifier));
         } else {
-            hold(interaction.getIdentifier(), others);
+            hold(identifier, others);
         }
-    }
-
-    @Override
-    public synchronized void removeInteractions(Identifier identifier) {
-        drop(interactions(identifier));
     }
 
     @Override

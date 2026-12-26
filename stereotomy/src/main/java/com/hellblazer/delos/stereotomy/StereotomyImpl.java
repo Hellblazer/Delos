@@ -34,6 +34,8 @@ import com.hellblazer.delos.stereotomy.processing.KeyStateProcessor;
 import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
 import com.hellblazer.delos.stereotomy.processing.UnmetWitnessThresholdException;
 import org.joou.ULong;
+import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,6 +59,9 @@ import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifi
  */
 public class StereotomyImpl implements Stereotomy {
     private static final Logger             log = LoggerFactory.getLogger(StereotomyImpl.class);
+    // What is sent at once is below the 4 MB that a gRPC message may have, and so are the states that come back
+    private static final int                MAX_UNCONFIRMED       = 1_000;
+    private static final int                MAX_UNCONFIRMED_BYTES = 2 * 1024 * 1024;
     final                EventFactory       eventFactory;
     final                KERL.AppendKERL    kerl;
     private final        SecureRandom       entropy;
@@ -234,6 +239,11 @@ public class StereotomyImpl implements Stereotomy {
      */
     private KeyState latest(KeyState state) {
         var stored = kerl.getKeyState(state.getIdentifier());
+        var kept = keyStore.getInteractions(state.getIdentifier());
+        if (stored != null && !kept.isEmpty() && stored.getDigest()
+                                                       .equals(kept.getLast().hash(kerl.getDigestAlgorithm()))) {
+            return stored;
+        }
         var establishment = stored != null && state.getIdentifier().equals(stored.getIdentifier())
                             && stored.getLastEstablishmentEvent()
                                      .getSequenceNumber()
@@ -249,7 +259,7 @@ public class StereotomyImpl implements Stereotomy {
         }
         var known = stored == null || !stored.getLastEstablishmentEvent().equals(establishment)
                     || stored.getDigest().equals(latest.getDigest());
-        for (var own : keyStore.getInteractions(state.getIdentifier())) {
+        for (var own : kept) {
             if (latest.getDigest().equals(own.getPriorEventDigest())) { // or it was before the rotation
                 latest = new KeyStateProcessor(kerl).apply(latest, own);
                 known |= stored != null && stored.getDigest().equals(latest.getDigest());
@@ -313,7 +323,7 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     /**
-     * Append a rotation, and forget the keys it replaces. The interactions before it come with it if the log does not have
+     * Append a rotation, and forget the keys it replaces with the interactions that were made with them. The interactions before it come with it if the log does not have
      * them, as it may have others in their place. Unless the log accepts or refuses it, the rotation is kept,
      * and is appended again before any other event of the identifier. It is kept with the keys, so that this holds when
      * the process stops as well.
@@ -331,18 +341,44 @@ public class StereotomyImpl implements Stereotomy {
             throw e;
         }
         retireKeys(replaced);
-        keyStore.removeInteractions(identifier);
+        // the log may have had the rotation before, and those after it are still needed
+        keyStore.removeInteractions(identifier, replacedWith(attempt.rotation()));
         keyStore.removeUnconfirmed(identifier);
         return state;
     }
 
-    /** @return the interactions made here that lead to the event, or none if the log has them */
+    /** @return the interactions kept here that do not follow the rotation */
+    private List<InteractionEvent> replacedWith(RotationEvent rotation) {
+        var replaced = new ArrayList<InteractionEvent>();
+        var digest = rotation.hash(kerl.getDigestAlgorithm());
+        for (var own : keyStore.getInteractions(rotation.getIdentifier())) {
+            if (own.getPriorEventDigest().equals(digest)) {
+                digest = own.hash(kerl.getDigestAlgorithm());
+            } else {
+                replaced.add(own);
+            }
+        }
+        return replaced;
+    }
+
+    /** @return the interactions made here that lead to the event and that the log does not have, the first one first */
     private List<InteractionEvent> before(KeyEvent event) {
-        var previous = kerl.getKeyState(event.getPrevious());
-        return previous != null && previous.getDigest().equals(event.getPriorEventDigest()) ? List.of()
-                                                                                            : leadingTo(
-                                                                                              event.getIdentifier(),
-                                                                                              event.getPriorEventDigest());
+        var lacking = new ArrayDeque<InteractionEvent>();
+        List<InteractionEvent> own = null;
+        for (var next = event; ; next = lacking.getFirst()) {
+            var previous = kerl.getKeyState(next.getPrevious());
+            if (previous != null && previous.getDigest().equals(next.getPriorEventDigest())) {
+                break;
+            }
+            if (own == null) {
+                own = leadingTo(event.getIdentifier(), event.getPriorEventDigest());
+            }
+            if (lacking.size() == own.size()) {
+                break;
+            }
+            lacking.addFirst(own.get(own.size() - 1 - lacking.size()));
+        }
+        return List.copyOf(lacking);
     }
 
     /** @param before - the events that lead to this one, if the log does not have them */
@@ -365,13 +401,25 @@ public class StereotomyImpl implements Stereotomy {
     /**
      * Append an interaction. It is kept with the keys before that, as it may reach some replicas even if this fails, and
      * the next event has to follow it. If the log refuses it, someone else has used the key: a rotation is what helps.
+     * What is kept has to be good, as no rotation would be taken after it.
+     *
+     * @param state the state it follows
      */
-    private KeyState append(InteractionEvent interaction, List<AttachmentEvent> attachments) {
+    private KeyState append(KeyState state, InteractionEvent interaction, List<AttachmentEvent> attachments) {
+        new KeyEventProcessor(kerl).process(state, interaction);
+        var before = before(interaction);
+        if (before.size() >= MAX_UNCONFIRMED
+        || Stream.concat(before.stream(), Stream.of(interaction)).mapToLong(e -> e.toKeyEvent_().getSerializedSize()).sum()
+        > MAX_UNCONFIRMED_BYTES) {
+            throw new IllegalStateException(
+            "Too much to append at once: %s with: %s interactions before it that the log does not have".formatted(
+            interaction.getCoordinates(), before.size()));
+        }
         keyStore.storeInteraction(interaction);
         try {
-            return append(before(interaction), interaction, attachments);
+            return append(before, interaction, attachments);
         } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
-            keyStore.removeInteraction(interaction);
+            keyStore.removeInteractions(interaction.getIdentifier(), List.of(interaction));
             throw e;
         }
     }
@@ -396,7 +444,7 @@ public class StereotomyImpl implements Stereotomy {
         var attachment = eventFactory.attachment(event, new AttachmentImpl(
         EventSeal.construct(interaction.getIdentifier(), interaction.hash(kerl.getDigestAlgorithm()),
                             interaction.getSequenceNumber().longValue())));
-        delegator.setState(append(interaction, Collections.singletonList(attachment)));
+        delegator.setState(append(delegator.getState(), interaction, Collections.singletonList(attachment)));
         var delegatedState = kerl.append(event);
         if (delegatedState == null) {
             log.warn("Unable to append inception event for identifier: {}", event.getIdentifier());
@@ -505,7 +553,7 @@ public class StereotomyImpl implements Stereotomy {
     }
 
     private KeyState seal(KeyState state, InteractionSpecification.Builder spec) {
-        return append(interaction(state, spec), Collections.emptyList());
+        return append(state, interaction(state, spec), Collections.emptyList());
     }
 
     private abstract static class AbstractCtrlId implements KeyState {

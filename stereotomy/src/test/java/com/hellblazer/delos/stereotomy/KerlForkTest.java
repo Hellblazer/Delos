@@ -14,6 +14,8 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Signer.SignerImpl;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
@@ -37,7 +39,6 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 import org.h2.jdbc.JdbcConnection;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
-import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -608,6 +609,152 @@ public class KerlForkTest {
         }
         assertEquals(3, kerl.kerl(identifier).size());
         assertEquals(kerl.getKeyState(identifier), replica.getKeyState(identifier));
+    }
+
+    /** Neither has reached the log, so the log does not have the event that the rotation follows */
+    @Test
+    public void anUnconfirmedRotationAfterAnUnconfirmedInteraction() throws Exception {
+        var log = new Unreachable();
+        var owner = new StereotomyImpl(new MemKeyStore(), log, entropy).newIdentifier();
+        log.fail = true;
+        assertThrows(IllegalStateException.class, () -> owner.seal(InteractionSpecification.newBuilder()));
+        assertThrows(IllegalStateException.class, owner::rotate);
+        assertThrows(IllegalStateException.class, owner::rotate);
+        log.fail = false;
+        owner.rotate();
+        assertEquals(List.of("icp", "ixn", "rot"), ilks(log, owner.getIdentifier()));
+        owner.seal(InteractionSpecification.newBuilder());
+        assertEquals(4, log.kerl(owner.getIdentifier()).size());
+    }
+
+    /** What no log would take is not kept, as no rotation could follow it */
+    @Test
+    public void anInteractionThatIsNotPermittedDoesNotBlockTheRotation() throws Exception {
+        var log = new Unreachable();
+        var owner = new StereotomyImpl(new MemKeyStore(), log, entropy).newIdentifier(
+        IdentifierSpecification.newBuilder().setEstablishmentEventsOnly());
+        log.fail = true;
+        assertThrows(InvalidKeyEventException.class, () -> owner.seal(InteractionSpecification.newBuilder()));
+        log.fail = false;
+        owner.rotate();
+        assertEquals(List.of("icp", "rot"), ilks(log, owner.getIdentifier()));
+    }
+
+    /** A rotation has to bring those that the log does not have, in one message */
+    @Test
+    public void interactionsThatTheLogLacksAreLimited() throws Exception {
+        var log = new Unreachable();
+        var owner = new StereotomyImpl(new MemKeyStore(), log, entropy).newIdentifier();
+        log.fail = true;
+        for (int i = 0; i < 1_000; i++) {
+            assertThrows(IllegalStateException.class, () -> owner.seal(InteractionSpecification.newBuilder()));
+        }
+        var refused = assertThrows(IllegalStateException.class,
+                                   () -> owner.seal(InteractionSpecification.newBuilder()));
+        assertTrue(refused.getMessage().startsWith("Too much"), refused.getMessage());
+        log.fail = false;
+        owner.rotate();
+        assertEquals(1_002, log.kerl(owner.getIdentifier()).size());
+    }
+
+    /** Only what differs is sent, however long the log is */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void aRotationBringsOnlyWhatTheLogLacks(String kind) throws Exception {
+        var keyStore = new MemKeyStore();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
+        var identifier = owner.getIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        for (int i = 0; i < 4; i++) {
+            owner.seal(InteractionSpecification.newBuilder());
+        }
+        var own = source.kerl(identifier).stream().map(KERL.EventWithAttachments::event).toList();
+        var sent = new java.util.ArrayList<Integer>();
+        var log = kerl(kind);
+        own.subList(0, 3).forEach(log::append);
+        var last = own.get(2);
+        for (int i = 0; i < 3; i++) {
+            last = interaction(identifier, last.getCoordinates(), last.hash(DigestAlgorithm.DEFAULT), key,
+                               EventSeal.construct(identifier, DigestAlgorithm.DEFAULT.digest("thief"), i));
+            log.append(last);
+        }
+        var watched = (KERL.AppendKERL) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                                                                                 new Class<?>[] {
+                                                                                 KERL.AppendKERL.class },
+                                                                                 (_, method, args) -> {
+                                                                                     if (method.getName().equals("append")
+                                                                                     && args.length == 2) {
+                                                                                         sent.add(
+                                                                                         ((List<?>) args[0]).size());
+                                                                                     }
+                                                                                     return method.invoke(log, args);
+                                                                                 });
+        new StereotomyImpl(keyStore, watched, entropy).controlOf(identifier).rotate();
+        assertEquals(List.of(3), sent);
+        var events = log.kerl(identifier).stream().map(KERL.EventWithAttachments::event).toList();
+        assertEquals(6, events.size());
+        assertEquals(own.stream().map(KeyEvent::toKeyEvent_).toList(),
+                     events.subList(0, 5).stream().map(KeyEvent::toKeyEvent_).toList());
+    }
+
+    /** The delegator may report its seal more than once, and the delegated identifier has gone on by then */
+    @Test
+    public void aRepeatedCommitLeavesWhatFollowsTheRotation() throws Exception {
+        var log = new Unreachable();
+        var keyStore = new MemKeyStore();
+        var stereotomy = new StereotomyImpl(keyStore, log, entropy);
+        var delegator = stereotomy.newIdentifier();
+        var inception = stereotomy.newDelegatedIdentifier(delegator.getIdentifier(),
+                                                          IdentifierSpecification.newBuilder());
+        var sealed = delegator.seal(InteractionSpecification.newBuilder());
+        var seal = EventSeal.construct(sealed.getIdentifier(), sealed.getDigest(),
+                                       sealed.getSequenceNumber().longValue());
+        var delegated = stereotomy.commit(inception, ProtobufEventFactory.INSTANCE.attachment(inception,
+                                                                                              new AttachmentImpl(
+                                                                                              seal)));
+        log.fail = true;
+        assertThrows(IllegalStateException.class, () -> delegated.seal(InteractionSpecification.newBuilder()));
+        log.fail = false;
+        var rotation = delegated.delegateRotate(RotationSpecification.newBuilder());
+        var commitment = ProtobufEventFactory.INSTANCE.attachment(rotation, new AttachmentImpl(seal));
+        delegated.commit(rotation, commitment);
+        assertEquals(List.of("dip", "ixn", "drt"), ilks(log, delegated.getIdentifier()));
+        assertTrue(keyStore.getInteractions(delegated.getIdentifier()).isEmpty());
+
+        delegated.seal(InteractionSpecification.newBuilder());
+        delegated.commit(rotation, commitment);
+        assertEquals(1, keyStore.getInteractions(delegated.getIdentifier()).size());
+        delegated.seal(InteractionSpecification.newBuilder());
+        assertEquals(List.of("dip", "ixn", "drt", "ixn", "ixn"), ilks(log, delegated.getIdentifier()));
+    }
+
+    private static List<String> ilks(KERL kerl, Identifier identifier) {
+        return kerl.kerl(identifier).stream().map(e -> e.event().getIlk()).toList();
+    }
+
+    private static class Unreachable extends MemKERL {
+        private volatile boolean fail;
+
+        private Unreachable() {
+            super(DigestAlgorithm.DEFAULT);
+        }
+
+        @Override
+        public KeyState append(KeyEvent event) {
+            if (fail) {
+                throw new IllegalStateException("too few replicas");
+            }
+            return super.append(event);
+        }
+
+        @Override
+        public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
+            if (fail) {
+                throw new IllegalStateException("too few replicas");
+            }
+            return super.append(events, attachments);
+        }
     }
 
     /** The same when the process that made the rotation has stopped, whatever it does first and whatever the rotation had */

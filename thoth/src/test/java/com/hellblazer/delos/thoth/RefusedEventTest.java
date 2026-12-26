@@ -120,6 +120,7 @@ public class RefusedEventTest extends AbstractDhtTest {
 
         new StereotomyImpl(keys, dht.asKERL(), entropy).controlOf(identifier).rotate();
 
+        // what each of them reads from the others: ReconciliationTest has the stores
         for (var d : dhts.values()) {
             var events = d.getKERL(identifier.toIdent()).getEventsList();
             assertEquals(4, events.size());

@@ -100,7 +100,7 @@ public class FileKeyStoreTest extends StereotomyTests {
                        .map(e -> (InteractionEvent) e.event())
                        .toList();
         made.forEach(store::storeInteraction);
-        store.removeInteraction(made.get(1));
+        store.removeInteractions(owner.getIdentifier(), List.of(made.get(1)));
 
         var read = KeyStore.getInstance("jceks");
         try (var in = new FileInputStream(file)) {
@@ -109,7 +109,7 @@ public class FileKeyStoreTest extends StereotomyTests {
         var again = new FileKeyStore(read, password, file);
         assertEquals(List.of(made.get(0).toKeyEvent_(), made.get(2).toKeyEvent_()),
                      again.getInteractions(owner.getIdentifier()).stream().map(KeyEvent::toKeyEvent_).toList());
-        again.removeInteractions(owner.getIdentifier());
+        again.removeInteractions(owner.getIdentifier(), made);
         assertTrue(again.getInteractions(owner.getIdentifier()).isEmpty());
     }
 }

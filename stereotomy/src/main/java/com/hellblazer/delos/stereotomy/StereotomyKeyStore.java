@@ -45,16 +45,15 @@ public interface StereotomyKeyStore {
 
     void removeNextKey(KeyCoordinates keyCoordinates);
 
-    void removeInteraction(InteractionEvent interaction);
-
-    /** All of the identifier, once its key is replaced */
-    void removeInteractions(Identifier identifier);
+    void removeInteractions(Identifier identifier, List<InteractionEvent> interactions);
 
     void removeUnconfirmed(Identifier identifier);
 
     /**
      * Keep an interaction that was made with the current key, after those kept before. The log can not tell which they
-     * are: whoever gets hold of the key can write others there.
+     * are: whoever gets hold of the key can write others there. So a store that does not have all of them, because it is
+     * an older copy or was not saved after the last one, has the controller take its own for those of someone else, and
+     * its next rotation removes them from the log.
      */
     void storeInteraction(InteractionEvent interaction);
 

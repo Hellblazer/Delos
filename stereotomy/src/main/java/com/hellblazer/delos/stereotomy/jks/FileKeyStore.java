@@ -26,6 +26,7 @@ import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateException;
+import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -65,14 +66,8 @@ public class FileKeyStore extends JksKeyStore {
     }
 
     @Override
-    public synchronized void removeInteraction(InteractionEvent interaction) {
-        super.removeInteraction(interaction);
-        save();
-    }
-
-    @Override
-    public synchronized void removeInteractions(Identifier identifier) {
-        super.removeInteractions(identifier);
+    public synchronized void removeInteractions(Identifier identifier, List<InteractionEvent> interactions) {
+        super.removeInteractions(identifier, interactions);
         save();
     }
 

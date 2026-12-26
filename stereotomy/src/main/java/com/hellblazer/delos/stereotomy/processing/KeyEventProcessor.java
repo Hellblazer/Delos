@@ -114,7 +114,7 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
      * those that it follows. So they are taken together, or not at all.
      *
      * @param events events in the order of their log. Those that count here are the first ones up to a rotation, if the
-     *               first is an interaction that follows the last establishment event of this log
+     *               first is an interaction that follows the last establishment event of this log or an interaction after it
      * @return those events, each verified, with the state after it. Empty if the first event is to be appended as any
      * other, as the interactions do not conflict with the log, or no rotation follows them
      * @throws InvalidKeyEventException if one of the events is not valid
@@ -124,7 +124,9 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
             return Collections.emptyList();
         }
         var current = kerl.getKeyState(first.getIdentifier());
-        if (current == null || !current.getLastEstablishmentEvent().equals(first.getPrevious())) {
+        var start = kerl.getKeyState(first.getPrevious());
+        if (current == null || start == null || !start.getDigest().equals(first.getPriorEventDigest())
+        || !start.getLastEstablishmentEvent().equals(current.getLastEstablishmentEvent())) {
             return Collections.emptyList();
         }
         var length = 0;
@@ -140,7 +142,7 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
             return Collections.emptyList();
         }
         var recovered = new ArrayList<Recovered>();
-        var state = kerl.getKeyState(first.getPrevious());
+        var state = start;
         for (var event : events.subList(0, length + 1)) {
             if (!state.getDigest().equals(event.getPriorEventDigest())) {
                 throw new InvalidKeyEventException(
