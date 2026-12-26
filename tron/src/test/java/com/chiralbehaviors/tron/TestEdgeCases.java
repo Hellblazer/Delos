@@ -10,6 +10,10 @@ package com.chiralbehaviors.tron;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 
 /**
  * Tests for FSM edge cases including stack depth limits, push/pop with context changes,
@@ -67,6 +71,23 @@ public class TestEdgeCases {
         assertEquals(EdgeCaseStates.NESTED, fsm.getCurrentState());
         fsm.getTransitions().popBack();
         assertEquals(EdgeCaseStates.INITIAL, fsm.getCurrentState());
+    }
+
+    /**
+     * The default transition is taken with a logger that traces, too
+     */
+    @Test
+    public void testDefaultTransitionIsTraced() {
+        var log = (Logger) LoggerFactory.getLogger("traced");
+        log.setLevel(Level.TRACE);
+        log.setAdditive(false);
+        var fsm = Fsm.construct(new EdgeCaseProtocol(), EdgeCaseFsm.class, EdgeCaseStates.STATE_WITH_DEFAULT, false);
+        fsm.setLog(log);
+        fsm.enterStartState();
+
+        fsm.getTransitions().noop();
+
+        assertEquals(EdgeCaseStates.STATE1, fsm.getCurrentState());
     }
 
     /**
@@ -318,6 +339,17 @@ public class TestEdgeCases {
             @Override
             public EdgeCaseFsm noop() {
                 return STATE1;
+            }
+        },
+        STATE_WITH_DEFAULT {
+            @Default
+            public EdgeCaseFsm any() {
+                return STATE1;
+            }
+
+            @Override
+            public EdgeCaseFsm noop() {
+                throw fsm().invalidTransitionOn();
             }
         },
         STATE_WITH_ENTRY {
