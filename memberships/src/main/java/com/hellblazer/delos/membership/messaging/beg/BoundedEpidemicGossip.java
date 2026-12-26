@@ -99,8 +99,8 @@ public class BoundedEpidemicGossip {
     private final Map<Digest, Integer>                             contacts      = new ConcurrentHashMap<>();
     /** The exchanges that have not ended */
     private final Map<Exchange, CompletableFuture<Void>>           underWay      = new ConcurrentHashMap<>();
-    /** The members that took longer than a round waits, and have not answered in time since */
-    private final Set<Digest>                                      late          = ConcurrentHashMap.newKeySet();
+    /** The exchanges that took longer than a round waits */
+    private final Map<Exchange, Late>                              late          = new ConcurrentHashMap<>();
     /** How long the last round would wait, in nanoseconds */
     private volatile long                                          patience      = FOR_THE_SLOWER.toNanos();
     /** Held to receive an answer, and by stop() so that none is received after it */
@@ -515,7 +515,7 @@ public class BoundedEpidemicGossip {
                 if (succeeded) {
                     lastSuccessfulRound.accumulateAndGet(buffer.round(), Math::max);
                     if (System.nanoTime() - began <= patience) {
-                        late.remove(with.getId());
+                        late.computeIfPresent(exchange, (_, l) -> l.inTime());
                     }
                 }
                 underWay.remove(exchange);
@@ -559,23 +559,29 @@ public class BoundedEpidemicGossip {
      * Wait until half of the members have ended their exchanges, and then for the others: {@link #FOR_THE_SLOWER} in all,
      * or twice what the half took if that is more. Messages age by rounds, so a round has to stand for progress: over a
      * slow network it takes longer. One that takes too long is late, and is waited for again once it has answered in
-     * time. While it is late the rounds run ahead of it, and messages may be gone before it has asked for them.
+     * time, the more often the more often it was late. While it is late the rounds run ahead of it, and messages may be
+     * gone before it has asked for them. This goes for each ring apart, as one that answers on a ring can still be
+     * silent on another.
      *
-     * @param exchanges those under way, by member
+     * @param exchanges those under way
      */
-    private void await(Map<Digest, CompletableFuture<Void>> exchanges) {
+    private void await(Map<Exchange, CompletableFuture<Void>> exchanges) {
         var began = System.nanoTime();
-        var half = new CountDownLatch((exchanges.size() + 1) / 2);
-        exchanges.values().forEach(e -> e.thenRun(half::countDown));
+        var byMember = new HashMap<Digest, CompletableFuture<Void>>();
+        exchanges.forEach((e, ended) -> byMember.merge(e.with(), ended, (a, b) -> CompletableFuture.allOf(a, b)));
+        var half = new CountDownLatch((byMember.size() + 1) / 2);
+        byMember.values().forEach(e -> e.thenRun(half::countDown));
         try {
             half.await();
             var limit = Math.max(FOR_THE_SLOWER.toNanos(), 2 * (System.nanoTime() - began));
             patience = limit;
-            var expected = exchanges.keySet().stream().filter(m -> !late.contains(m)).toList();
+            var expected = exchanges.keySet().stream().filter(e -> !late.getOrDefault(e, Late.NEVER).isLate()).toList();
             var others = new CountDownLatch(expected.size());
-            expected.forEach(m -> exchanges.get(m).thenRun(others::countDown));
+            expected.forEach(e -> exchanges.get(e).thenRun(others::countDown));
             if (!others.await(limit - (System.nanoTime() - began), TimeUnit.NANOSECONDS)) {
-                expected.stream().filter(m -> !exchanges.get(m).isDone()).forEach(late::add);
+                expected.stream()
+                        .filter(e -> !exchanges.get(e).isDone())
+                        .forEach(e -> late.merge(e, Late.NEVER.again(), (l, _) -> l.again()));
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -590,14 +596,14 @@ public class BoundedEpidemicGossip {
             var successors = context.successors(member.getId(), m -> true, member);
             Collections.shuffle(successors);
             // One that does not answer holds up neither the others nor what they sent
-            var exchanges = new HashMap<Digest, CompletableFuture<Void>>();
+            var exchanges = new HashMap<Exchange, CompletableFuture<Void>>();
             for (var successor : successors) {
                 if (successor.m() != null) {
-                    exchanges.merge(successor.m().getId(), exchange(successor.m(), successor.ring()),
-                                    (a, b) -> CompletableFuture.allOf(a, b));
+                    exchanges.put(new Exchange(successor.m().getId(), successor.ring()),
+                                  exchange(successor.m(), successor.ring()));
                 }
             }
-            late.retainAll(exchanges.keySet());
+            late.keySet().retainAll(exchanges.keySet());
             await(exchanges);
             contacts.values().removeIf(round -> round < buffer.round() - RECENT_ROUNDS);
 
@@ -639,6 +645,28 @@ public class BoundedEpidemicGossip {
             );
         } catch (RejectedExecutionException e) {
             // Scheduler shut down, ignore
+        }
+    }
+
+    /**
+     * How often an exchange took longer than a round waits, and how many have to end in time before it is waited for
+     * again: twice as many each time, or one that answers now and then could make every second round a long one.
+     */
+    record Late(int times, int owed) {
+        static final Late NEVER = new Late(0, 0);
+        private static final int MOST = 10;
+
+        Late again() {
+            var next = Math.min(times + 1, MOST);
+            return new Late(next, 1 << next - 1);
+        }
+
+        Late inTime() {
+            return new Late(times, Math.max(0, owed - 1));
+        }
+
+        boolean isLate() {
+            return owed > 0;
         }
     }
 
@@ -826,7 +854,14 @@ public class BoundedEpidemicGossip {
             if (!validatePredecessor(reconcile.getRing(), from, "update")) {
                 return;
             }
-            buffer.receive(reconcile.getUpdatesList(), from);
+            receiving.readLock().lock();
+            try {
+                if (started.get()) {
+                    buffer.receive(reconcile.getUpdatesList(), from);
+                }
+            } finally {
+                receiving.readLock().unlock();
+            }
         }
 
         /**
