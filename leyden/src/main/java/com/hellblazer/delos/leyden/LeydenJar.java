@@ -539,7 +539,8 @@ public class LeydenJar {
     }
 
     /**
-     * Count the member as holding the binding, and take it once a majority does. The caller holds the mvMapLock
+     * Count the member as holding the binding, and take it once so many do that one of them is honest. A binding that was
+     * bound is held by that many, and one that was removed by fewer. The caller holds the mvMapLock
      */
     private void replicate(Digest hash, Bound bound, Digest from) {
         var lapses = tombstones.get(hash);
@@ -554,7 +555,7 @@ public class LeydenJar {
         var states = pending.computeIfAbsent(digest, k -> new CopyOnWriteArrayList<>());
         for (var cs : states) {
             if (cs.test(bound, from)) {
-                if (cs.count() >= context.majority()) {
+                if (cs.count() > context.toleranceLevel()) {
                     add(hash, bound, digest);
                     pending.remove(digest);
                 }
@@ -628,8 +629,16 @@ public class LeydenJar {
 
     private class Borders implements BinderService {
 
+        private void checkMember(Digest from) {
+            if (!context.isMember(from)) {
+                log.warn("Refused, not a member: {} on: {}", from, member.getId());
+                throw new StatusRuntimeException(Status.PERMISSION_DENIED.withDescription("Not a member"));
+            }
+        }
+
         @Override
         public void bind(Binding request, Digest from) {
+            checkMember(from);
             var bound = request.getBound();
             if (!validator.validateBind(bound)) {
                 log.warn("Invalid Bind Token on: {}", member.getId());
@@ -648,6 +657,7 @@ public class LeydenJar {
 
         @Override
         public Bound get(Key request, Digest from) {
+            checkMember(from);
             if (!validator.validateGet(request.getKey().toByteArray())) {
                 log.warn("Invalid Get Token on: {}", member.getId());
                 throw new StatusRuntimeException(Status.INVALID_ARGUMENT);
@@ -662,6 +672,7 @@ public class LeydenJar {
 
         @Override
         public void unbind(Key request, Digest from) {
+            checkMember(from);
             if (!validator.validateUnbind(request.getKey().toByteArray())) {
                 log.warn("Invalid Unbind Token on: {}", member.getId());
                 throw new StatusRuntimeException(Status.INVALID_ARGUMENT);

@@ -26,6 +26,8 @@ import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.h2.mvstore.MVStore;
 import org.junit.jupiter.api.AfterEach;
@@ -325,6 +327,38 @@ public class LeydenJarTest {
             var holders = holders(key);
             dhts.keySet().stream().filter(m -> !holders.contains(m)).forEach(m -> assertFalse(holds(m, key)));
         }
+    }
+
+    /** That is what bind() takes for done, so the other holders have to come to it from there */
+    @Test
+    public void aBindingThatOneHonestMemberHoldsReachesAllHolders() {
+        var key = key("held by few");
+        var holders = holders(key);
+        var few = context.toleranceLevel() + 1;
+        assertTrue(few < holders.size() - 1);
+        for (var holder : holders.subList(0, few)) {
+            ((BinderService) field(dhts.get(holder), "borders")).bind(binding(key, "v"), holder.getId());
+        }
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(lj -> lj.start(Duration.ofMillis(5)));
+
+        assertTrue(Utils.waitForCondition(30_000, () -> holders.stream().allMatch(h -> holds(h, key))));
+    }
+
+    @Test
+    public void aStrangerIsRefused() {
+        var key = key("strange");
+        var holder = holders(key).getFirst();
+        var service = (BinderService) field(dhts.get(holder), "borders");
+        service.bind(binding(key, "v"), holder.getId());
+        var stranger = DigestAlgorithm.DEFAULT.digest("stranger");
+
+        for (var call : List.<Runnable>of(() -> service.bind(binding(key, "other"), stranger),
+                                          () -> service.unbind(key, stranger), () -> service.get(key, stranger))) {
+            var refused = assertThrows(StatusRuntimeException.class, call::run);
+            assertEquals(Status.Code.PERMISSION_DENIED, refused.getStatus().getCode());
+        }
+        assertEquals("v", service.get(key, holder.getId()).getValue().toStringUtf8());
     }
 
     /** One member that accepts calls and never answers does not keep the others from repairing and changing bindings */
