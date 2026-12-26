@@ -49,7 +49,7 @@ The old rule could not take these values. It used the common vote both to fill i
 
 Two quorums have an honest member in common, and reliable broadcast gives all honest members the same unit for a member and height. So on a level where a vote needs a quorum, the units never have both votes among them. If a unit decides, a quorum on the level below has the vote, so every unit of its level has a parent with it, and so has every level above. This does not depend on what the values are. Bad values cost time.
 
-A TLA+ model of the vote was checked with any values, also different ones for each unit, for 4, 5 and 7 members.
+A [TLA+ model of the vote](../../formal/ethereal/LeaderVote.tla) was checked with any values, also different ones for each unit, for 4, 5 and 7 members.
 
 A member may choose without having a candidate at all. If it has a unit three levels above the candidate's level and not the candidate, then nothing below that unit is above the candidate, so quorums of unpopular votes have decided against it. Passing over the candidate is the decision that all others come to.
 
@@ -59,7 +59,7 @@ If all candidates of a level were decided unpopular, the level would have no tim
 
 Let there be n members and a quorum of q. A unit at d = 1 is above at least q candidates, so it misses at most n - q. The at most n units there miss a candidate n - q times on average, so there is a candidate that at most n - q of them miss. That is less than a quorum, as two quorums have a member in common. No unit at d = 2 then has a quorum of parents against this candidate, so each votes for it or has no vote. With that all units at d = 3 are for it, and it is decided popular at d = 5 at the latest. This needs no values, and holds for a bias of 2 and of 3.
 
-The first draft of this rule had unpopular at d = 3. With 7 members, all of them honest, an order of delivery was found in which every candidate of a level lost. A TLA+ model of all candidates of a level together shows both: some candidate can always win with 7 members and quorums of 5 or 4, and with 9 and 5, and none needs to win with the first draft.
+The first draft of this rule had unpopular at d = 3. With 7 members, all of them honest, an order of delivery was found in which every candidate of a level lost. A [TLA+ model of all candidates of a level together](../../formal/ethereal/LevelVotes.tla) shows both: some candidate can always win with 7 members and quorums of 5 or 4, and with 9 and 5, and none needs to win with the first draft.
 
 ## What it does not cover
 
