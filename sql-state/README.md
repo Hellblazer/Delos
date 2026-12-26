@@ -484,23 +484,19 @@ sqlStateMachine.execute(migration);  // Replicated across all nodes
 ### 1. Initialize SQL State Machine
 
 ```java
-// Create H2 database connection
-JdbcConnection conn = new JdbcConnection(
-    DriverManager.getConnection("jdbc:h2:mem:state")
-);
-
-// Create state machine
 SqlStateMachine stateMachine = new SqlStateMachine(
-    session,              // CHOAM session
-    conn,
-    executors,
-    params
+    member.getId(),
+    context.getId(),      // of the group: the same on all members
+    "jdbc:h2:mem:state",
+    new Properties(),
+    checkpointDirectory
 );
 
-// Initialize internal schema
-stateMachine.initialize();
-
-// State machine ready for transactions
+// CHOAM executes the blocks with it, and checkpoints and restores it
+RuntimeParameters.Builder runtime = RuntimeParameters.newBuilder()
+    .setProcessor(stateMachine.getExecutor())
+    .setCheckpointer(stateMachine.getCheckpointer())
+    .setRestorer(stateMachine.getBootstrapper());
 ```
 
 ### 2. Execute Basic CRUD Operations

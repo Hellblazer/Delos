@@ -238,6 +238,7 @@ public class SqlStateMachine {
     /** null if the database does not outlive the process */
     private final StateFiles                    files;
     private final Digest                        id;
+    private final Digest                        group;
     private final Object                        lifecycle      = new Object();
     /** the database holds what was not closed cleanly, and no chain has replaced it yet */
     private volatile boolean                    unclean;
@@ -348,12 +349,24 @@ public class SqlStateMachine {
         this(DigestAlgorithm.DEFAULT.getOrigin(), url, info, cpDir);
     }
 
+    /** As a member of no group in particular: the salt of its database user is that of every other such state */
     public SqlStateMachine(Digest id, String url, Properties info, File cpDir) {
+        this(id, DigestAlgorithm.DEFAULT.getOrigin(), url, info, cpDir);
+    }
+
+    /**
+     * @param id    who this is, for the log
+     * @param group the id of the group that has this state. The salt of the database user is made from it, so it has to be
+     *              the same on all members, and should not be that of another group
+     * @param info  the settings of the database, and its USER and PASSWORD if it has them
+     */
+    public SqlStateMachine(Digest id, Digest group, String url, Properties info, File cpDir) {
         // Validate JVM compatibility before any initialization
         validateJvmCompatibility();
         ThreadLocalFactories.require();
 
         this.id = id;
+        this.group = group;
         this.url = url;
         this.checkpointDirectory = cpDir;
         if (checkpointDirectory.exists()) {
@@ -464,10 +477,10 @@ public class SqlStateMachine {
     private JdbcConnection connect() {
         // There is no block yet to take the entropy from. H2 needs some for the salt of a password, which is part of the
         // state and so has to be the same on all members, and after a failed login to any database of this process
-        return withContext(seededWith(DigestAlgorithm.DEFAULT.getOrigin()), () -> {
+        return withContext(seededWith(group), () -> {
             JdbcConnection c;
             try {
-                c = new JdbcConnection(url, info, "", "", false);
+                c = new JdbcConnection(url, info, null, null, false); // the user and password in the properties, if any
             } catch (SQLException e) {
                 throw new IllegalStateException("Unable to create connection using " + url, e);
             }

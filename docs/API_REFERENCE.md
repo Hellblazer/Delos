@@ -211,8 +211,12 @@ runs), and resubmit until the effect is there to read.
 
 **Key Methods**:
 ```java
-SqlStateMachine(Digest id, String url, Properties info, File checkpointDirectory)
+SqlStateMachine(Digest id, Digest group, String url, Properties info, File checkpointDirectory)
+    // id: who this is, for the log
+    // group: the id of the group. The salt of the database user is made from it, so all members give the same
     // url: the H2 JDBC URL of this node's database
+SqlStateMachine(Digest id, String url, Properties info, File checkpointDirectory)
+    // The same salt as every other state made this way
 
 // For CHOAM's RuntimeParameters
 TxnExec getExecutor()                                       // a TransactionExecutor
