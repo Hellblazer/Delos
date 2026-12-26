@@ -110,8 +110,8 @@ public class KeyEventProcessor implements Validator, KeyEventVerifier {
     /**
      * Decide whether events go in the place of what the log has after the last establishment event. The controller, or
      * whoever has its current key, can sign conflicting interactions, and a log that has the wrong one refuses all that
-     * follows the other. The rotation settles which of them count, as only the controller has the pre-committed next key:
-     * those that it follows. So they are taken together, or not at all.
+     * follows the other. Only the controller has the pre-committed next key, so the interactions that its rotation follows
+     * are those that count, whoever signed them. So they are taken together, or not at all.
      *
      * @param events events in the order of their log. Those that count here are the first ones up to a rotation, if the
      *               first is an interaction that follows the last establishment event of this log

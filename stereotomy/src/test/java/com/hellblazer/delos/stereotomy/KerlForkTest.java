@@ -415,6 +415,31 @@ public class KerlForkTest {
         assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
     }
 
+    /** Whoever has the key can make as many false interactions as they like */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void manyFalseInteractionsDoNotKeepTheRotationOut(String kind) throws Exception {
+        var keyStore = new MemKeyStore();
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
+        var key = keyStore.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.rotate();
+        var own = source.kerl(owner.getIdentifier()).stream().map(e -> e.event()).toList();
+
+        var kerl = kerl(kind);
+        kerl.append(own.getFirst());
+        var previous = own.getFirst();
+        for (int i = 0; i < 4_000; i++) {
+            previous = interaction(owner.getIdentifier(), previous.getCoordinates(),
+                                   previous.hash(DigestAlgorithm.DEFAULT), key,
+                                   EventSeal.construct(owner.getIdentifier(), DigestAlgorithm.DEFAULT.digest("fork"), i));
+            kerl.append(previous);
+        }
+        kerl.append(own, List.of());
+        assertEquals(source.getKeyState(owner.getIdentifier()), kerl.getKeyState(owner.getIdentifier()));
+    }
+
     /** Each event of a log is read in a loop, not in a call within the last one */
     @Test
     public void aLongLogIsRead() {

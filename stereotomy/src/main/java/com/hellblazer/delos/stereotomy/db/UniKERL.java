@@ -47,6 +47,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.sql.Connection;
+import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -205,11 +206,25 @@ abstract public class UniKERL implements DigestKERL {
         if (other == null) {
             return;
         }
-        context.deleteFrom(ATTACHMENT).where(ATTACHMENT.FOR.eq(other)).execute();
-        context.deleteFrom(RECEIPT).where(RECEIPT.FOR.eq(other)).execute();
-        context.deleteFrom(VALIDATION).where(VALIDATION.FOR.eq(other)).execute();
-        // the current state goes with it if it was the last event, and is set as the new events are appended
-        context.deleteFrom(EVENT).where(EVENT.COORDINATES.eq(other)).execute();
+        // The last first: the database would follow a whole log from its first event in calls within each other
+        var following = new ArrayDeque<Long>();
+        var open = new ArrayDeque<Long>(List.of(other));
+        while (!open.isEmpty()) {
+            var at = open.remove();
+            following.push(at);
+            open.addAll(context.select(COORDINATES.ID)
+                               .from(COORDINATES)
+                               .join(EVENT)
+                               .on(COORDINATES.DIGEST.eq(EVENT.DIGEST))
+                               .where(EVENT.COORDINATES.eq(at))
+                               .fetch(COORDINATES.ID));
+        }
+        for (var at : following) {
+            // the current state goes with the event if it was the last one, and is set as the new events are appended
+            context.deleteFrom(EVENT).where(EVENT.COORDINATES.eq(at)).execute();
+            // and with the coordinates all that is attached
+            context.deleteFrom(COORDINATES).where(COORDINATES.ID.eq(at)).execute();
+        }
     }
 
     public static void append(DSLContext context, KeyEvent event, KeyState newState, DigestAlgorithm digestAlgorithm) {
