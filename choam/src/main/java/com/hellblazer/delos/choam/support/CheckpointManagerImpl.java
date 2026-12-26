@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 /**
  * Default implementation of CheckpointManager for CHOAM consensus.
@@ -244,7 +245,8 @@ public class CheckpointManagerImpl implements CheckpointManager {
     /**
      * Evicts the oldest checkpoints when the cache exceeds maxCachedCheckpoints, and removes their states from the store.
      * Each is the whole state, and nothing starts from one that old: the blocks after it are gone too.
-     * Keeps the most recent checkpoints (highest height values).
+     * Keeps the most recent checkpoints (highest height values), and that of the last checkpoint block with those after it:
+     * a member that starts again needs the state of that block, until the block of the next one is certified.
      * <p>
      * Thread-safe: Uses synchronization to prevent TOCTOU race conditions
      * between size check and eviction operations.
@@ -258,11 +260,13 @@ public class CheckpointManagerImpl implements CheckpointManager {
                 return;
             }
 
+            var certified = checkpoint.get().height(); // null before the first
             // Find checkpoints to evict (keep the newest ones)
             var toEvict = cachedCheckpoints.keySet()
                                            .stream()
                                            .sorted(Comparator.naturalOrder())
                                            .limit(cachedCheckpoints.size() - maxCached)
+                                           .filter(height -> certified == null || height.compareTo(certified) < 0)
                                            .toList();
 
             for (var height : toEvict) {
@@ -271,8 +275,10 @@ public class CheckpointManagerImpl implements CheckpointManager {
                           height, maxCached, params.member().getId());
             }
 
-            // with those that a run before this one has left
-            cachedCheckpoints.keySet().stream().min(Comparator.naturalOrder()).ifPresent(blockStore::removeCheckpointsBefore);
+            // with those that a run before this one has left, one of which can be that of the last checkpoint block
+            Stream.concat(cachedCheckpoints.keySet().stream(), Stream.ofNullable(certified))
+                  .min(Comparator.naturalOrder())
+                  .ifPresent(blockStore::removeCheckpointsBefore);
 
             if (!toEvict.isEmpty()) {
                 log.info("Evicted {} old checkpoint(s) from cache, kept {} on: {}",
