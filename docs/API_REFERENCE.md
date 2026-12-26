@@ -704,7 +704,9 @@ boolean check(Assertion assertion) throws SQLException
 boolean check(Assertion assertion, ULong timestamp) throws SQLException
     // No history of mappings is kept: unless a grant to exactly this subject on exactly this object was open then,
     // this throws PastCheckRefusedException when a mapping, or the grants of a deleted subject or object, were
-    // overwritten after the timestamp. batchCheck and checkContentChange refuse the same way
+    // overwritten after the timestamp. batchCheck and checkContentChange refuse the same way.
+    // A timestamp this member has not come to, as that of a write it has not applied yet, throws
+    // FutureCheckRefusedException, from batchCheck too: ask again later. checkContentChange denies with INVALID_ZOOKIE
 List<Subject> expand(Object object) throws SQLException
     // Every subject that check accepts for the object, asserted directly or through a mapping
 List<Subject> read(Object... objects) throws SQLException

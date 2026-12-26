@@ -19,6 +19,7 @@ import com.hellblazer.delos.context.DynamicContextImpl;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.delphinius.Oracle;
 import com.hellblazer.delos.delphinius.Oracle.Assertion;
+import com.hellblazer.delos.delphinius.FutureCheckRefusedException;
 import com.hellblazer.delos.delphinius.PastCheckRefusedException;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.model.delphinius.ShardedOracle;
@@ -191,6 +192,7 @@ public class ShardedRetryTest {
         oracle.map(user, users).get(10, TimeUnit.SECONDS);
         clock.set(30);
 
+        assertThrows(FutureCheckRefusedException.class, () -> oracle.check(grant, ULong.valueOf(31)));
         assertThrows(PastCheckRefusedException.class, () -> oracle.check(throughMapping, ULong.valueOf(15)));
         assertTrue(oracle.check(throughMapping, ULong.valueOf(25)));
         assertTrue(oracle.check(grant, ULong.valueOf(15)), "a grant of its own needs no history");

@@ -10,6 +10,7 @@ package com.hellblazer.delos.model.delphinius;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.delphinius.AbstractOracle;
+import com.hellblazer.delos.delphinius.FutureCheckRefusedException;
 import com.hellblazer.delos.state.IdempotencyKey;
 import com.hellblazer.delos.state.IdempotencyKeyConflictException;
 import com.hellblazer.delos.state.Mutator;
@@ -157,9 +158,9 @@ public class ShardedOracle extends AbstractOracle {
 
     @Override
     public boolean check(Assertion assertion, ULong valid) throws SQLException {
-        // Cannot query the future
-        if (valid.compareTo(clock.get()) > 0) {
-            return false;
+        var now = clock.get();
+        if (valid.compareTo(now) > 0) {
+            throw new FutureCheckRefusedException(valid, now);
         }
         // Use temporal check at the specified timestamp
         return checkAt(assertion, valid.longValue());
