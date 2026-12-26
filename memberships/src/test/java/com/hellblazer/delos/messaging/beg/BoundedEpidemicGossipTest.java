@@ -45,7 +45,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
-import java.util.function.IntSupplier;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -181,6 +182,18 @@ class BoundedEpidemicGossipUnitTest {
     @Timeout(60)
     void slowCallsLoseNoMessages() throws Exception {
         var random = new Random(17);
+        losesNoMessages(_ -> _ -> 300 + random.nextInt(600));
+    }
+
+    /** The others are done at once, and a round has to wait for the one */
+    @Test
+    void oneSlowMemberLosesNoMessages() throws Exception {
+        var slow = members.getFirst();
+        losesNoMessages(from -> to -> from.equals(slow) || to.equals(slow) ? 600 : 0);
+    }
+
+    /** @param latency - of each call from the one member to the other, in milliseconds */
+    private void losesNoMessages(Function<Member, ToIntFunction<Member>> latency) throws Exception {
         var received = new ConcurrentSkipListSet<String>();
         var prefix = UUID.randomUUID().toString();
         for (int i = 0; i < members.size(); i++) {
@@ -188,7 +201,7 @@ class BoundedEpidemicGossipUnitTest {
             routers.add(router);
             router.start();
             var gossip = new BoundedEpidemicGossip(context, members.get(i), Parameters.newBuilder().build(),
-                                                   slow(router, () -> 300 + random.nextInt(600)), null,
+                                                   slow(router, latency.apply(members.get(i))), null,
                                                    BoundedEpidemicGossip.defaultMessageAdapter(context,
                                                                                                DigestAlgorithm.DEFAULT));
             var to = i;
@@ -222,7 +235,7 @@ class BoundedEpidemicGossipUnitTest {
     }
 
     /** @return the router, but calls to other members take that many milliseconds */
-    private static Router slow(Router router, IntSupplier latency) {
+    private static Router slow(Router router, ToIntFunction<Member> latency) {
         return (Router) java.lang.reflect.Proxy.newProxyInstance(Router.class.getClassLoader(),
                                                                  new Class<?>[] { Router.class }, (_, method, args) -> {
             for (int i = 0; args != null && i < args.length; i++) {
@@ -242,18 +255,23 @@ class BoundedEpidemicGossipUnitTest {
 
                             @Override
                             public Reconcile gossip(MessageBff bff) {
-                                try {
-                                    var answer = client.gossip(bff);
-                                    Thread.sleep(latency.getAsInt());
-                                    return answer;
-                                } catch (InterruptedException e) {
-                                    throw new IllegalStateException(e);
-                                }
+                                var answer = client.gossip(bff);
+                                pause();
+                                return answer;
                             }
 
                             @Override
                             public void update(ReconcileContext update) {
+                                pause();
                                 client.update(update);
+                            }
+
+                            private void pause() {
+                                try {
+                                    Thread.sleep(latency.applyAsInt(client.getMember()));
+                                } catch (InterruptedException e) {
+                                    throw new IllegalStateException(e);
+                                }
                             }
                         };
                     };

@@ -74,8 +74,8 @@ public class BoundedEpidemicGossip {
     /** An exchange in one of this many rounds past counts as recent */
     private static final int RECENT_ROUNDS             = 3;
 
-    /** A round waits at least this long for the slower half of the members */
-    private static final Duration FOR_THE_SLOWER = Duration.ofSeconds(1);
+    /** A round waits so long for the slower half of the members before it goes on without them, an exchange is two calls */
+    private static final Duration FOR_THE_SLOWER = Duration.ofSeconds(2);
 
     private final MessageAdapter                                   adapter;
     private final MessageBuffer                                    buffer;
@@ -556,9 +556,10 @@ public class BoundedEpidemicGossip {
     }
 
     /**
-     * Wait until half of the members have ended their exchanges, and then for the others: a second in all, or twice what
-     * the half took. Messages age by rounds, so a round has to stand for progress: over a slow network it takes longer.
-     * One that takes too long is late, and is waited for again once it has answered in time.
+     * Wait until half of the members have ended their exchanges, and then for the others: {@link #FOR_THE_SLOWER} in all,
+     * or twice what the half took if that is more. Messages age by rounds, so a round has to stand for progress: over a
+     * slow network it takes longer. One that takes too long is late, and is waited for again once it has answered in
+     * time. While it is late the rounds run ahead of it, and messages may be gone before it has asked for them.
      *
      * @param exchanges those under way, by member
      */
