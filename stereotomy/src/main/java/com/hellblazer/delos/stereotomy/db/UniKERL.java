@@ -355,8 +355,12 @@ abstract public class UniKERL implements DigestKERL {
                           EventCoordinates.from(validations.getCoordinates()), signatures);
     }
 
+    /**
+     * The {@code stereotomy.appendEvent} SQL alias. The replicated state has the events of all of its identifiers in one
+     * order, so a delegated event needs the seal of its delegator in it
+     */
     public static byte[] appendEvent(Connection connection, byte[] event, String ilk, int digestCode) {
-        final var uni = new UniKERLDirect(connection, DigestAlgorithm.fromDigestCode(digestCode));
+        final var uni = new UniKERLDirect(connection, DigestAlgorithm.fromDigestCode(digestCode), Delegations.SAME_LOG);
         var keyEvent = ProtobufEventFactory.toKeyEvent(event, ilk);
         if (keyEvent == null) {
             throw new InvalidKeyEventException("Not an event of type: %s".formatted(ilk));
@@ -368,14 +372,15 @@ abstract public class UniKERL implements DigestKERL {
     }
 
     /**
-     * The {@code stereotomy.appendEvents} SQL alias, for events that go into the log together
+     * The {@code stereotomy.appendEvents} SQL alias, for events that go into the log together. As in {@link #appendEvent}, a
+     * delegated event needs its seal
      *
      * @param serialized the bytes of a {@code KeyEventsContext} message
      * @return the bytes of a {@code KeyStates} message with the state after each event
      */
     public static byte[] appendEvents(Connection connection, byte[] serialized, int digestCode)
     throws InvalidProtocolBufferException {
-        var uni = new UniKERLDirect(connection, DigestAlgorithm.fromDigestCode(digestCode));
+        var uni = new UniKERLDirect(connection, DigestAlgorithm.fromDigestCode(digestCode), Delegations.SAME_LOG);
         var events = KeyEventsContext.parseFrom(serialized)
                                      .getKeyEventList()
                                      .stream()
