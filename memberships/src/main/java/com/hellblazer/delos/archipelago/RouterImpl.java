@@ -94,8 +94,9 @@ public class RouterImpl implements Router {
     }
 
     /**
-     * The limit of one caller. The client of a member keeps below it by itself, see {@link MtlsClient}. So this refuses
-     * only those that do not, however slow the answers are
+     * The limit of one caller. It does not fall with slow answers. Over the network the client of a member keeps below it
+     * by itself, see {@link MtlsClient}. A call that the client gave up can keep its place while the server still works on
+     * it. In process, and in an enclave, the client has no limit, so this is the only one.
      */
     public static Limit defaultServerLimit() {
         return FixedLimit.of(MAX_CALLS);

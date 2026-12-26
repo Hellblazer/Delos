@@ -100,6 +100,15 @@ public class LocalServerTest {
     }
 
     @Test
+    public void slowAnswersDoNotLowerTheLimit() {
+        var limit = RouterImpl.defaultServerLimit();
+        for (int i = 0; i < 100; i++) {
+            limit.onSample(0, TimeUnit.SECONDS.toNanos(5), 100, i % 2 == 0);
+        }
+        assertEquals(RouterImpl.MAX_CALLS, limit.getLimit());
+    }
+
+    @Test
     public void eachCallerHasItsOwnLimit() throws Exception {
         var a = new SigningMemberImpl(Utils.getMember(0), ULong.MIN);
         var b = new SigningMemberImpl(Utils.getMember(1), ULong.MIN);
