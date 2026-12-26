@@ -114,6 +114,7 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
     private final ExecutorService                                             validationExecutor;
     private final Service                                                     service        = new Service();
     private final AtomicBoolean                                               started        = new AtomicBoolean();
+    private volatile Digest                                                   registered; // the context may change
     private final Duration                                                    operationTimeout;
     private final Duration                                                    lastAnswers;
     private final Duration                                                    shutdownTimeout;
@@ -1030,8 +1031,9 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         if (!started.compareAndSet(false, true)) {
             return;
         }
-        dhtComms.register(context.getId(), service, validator);
-        reconcileComms.register(context.getId(), reconciliation, validator);
+        registered = context.getId();
+        dhtComms.register(registered, service, validator);
+        reconcileComms.register(registered, reconciliation, validator);
 
         // Register Byzantine provider with coordinator (Phase 5)
         if (byzantineCoordinator != null) {
@@ -1065,8 +1067,8 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
         }
 
         // 3. Deregister communications (prevents new inbound)
-        dhtComms.deregister(context.getId());
-        reconcileComms.deregister(context.getId());
+        dhtComms.deregister(registered);
+        reconcileComms.deregister(registered);
 
         // a round of reconciliation uses the pool, which is about to go
         reconciliation.stop(shutdownTimeout.dividedBy(2));

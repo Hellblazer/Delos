@@ -158,28 +158,31 @@ public class KnownKeys implements Verifiers {
         return FirstSight.Verdict.REFUSE; // or it could go on forever
     }
 
-    /** Take a log that has been compared with those of others already, see {@link #meet(Identifier, KERL_, Predicate)} */
+    /**
+     * Take a log that has been compared with those of others already, see {@link #meet(Identifier, KERL_, Predicate)}
+     *
+     * @return false if it was not taken: it is not valid, another one was met meanwhile, or the store fails
+     */
     @Override
-    public void adopt(Identifier identifier, KERL_ log) {
-        answered(() -> {
-            adoptFrom(identifier, log);
-            return null;
-        }, null);
+    public boolean adopt(Identifier identifier, KERL_ log) {
+        return answered(() -> adoptFrom(identifier, log), false);
     }
 
-    private void adoptFrom(Identifier identifier, KERL_ log) {
+    private boolean adoptFrom(Identifier identifier, KERL_ log) {
         if (kerl.getKeyState(identifier) != null) {
             learn(identifier, log);
-            return;
+            return true;
         }
         var stranger = new Stranger(identifier);
-        if (stranger.add(log)) {
-            // Enough others agree on this one, so it takes the place of another one that is held
-            var held = stranger(identifier);
-            var other = held == null ? null : held.log.build();
-            take(stranger, _ -> true, (_, compared) -> compared.equals(other) ? FirstSight.Verdict.REFUSE
-                                                                              : FirstSight.Verdict.TAKE);
+        if (!stranger.add(log)) {
+            return false;
         }
+        // Enough others agree on this one, so it takes the place of another one that is held
+        var held = stranger(identifier);
+        var other = held == null ? null : held.log.build();
+        return take(stranger, _ -> true, (_, compared) -> compared.equals(other) ? FirstSight.Verdict.REFUSE
+                                                                                 : FirstSight.Verdict.TAKE)
+        == FirstSight.Verdict.TAKE;
     }
 
     /**
@@ -313,7 +316,12 @@ public class KnownKeys implements Verifiers {
 
     private void keep(Stranger stranger) {
         // The copy may be on disk, and all that verify wait for the lock
-        append(stranger.log.getEventsList().stream().map(e -> ProtobufEventFactory.from(e).event()).toList(), kerl);
+        var events = stranger.log.getEventsList().stream().map(e -> ProtobufEventFactory.from(e).event()).toList();
+        try {
+            kerl.append(events, Collections.emptyList()); // all or none: a part would end with keys that are replaced
+        } catch (KeyEventProcessingException | InvalidKeyEventException refused) {
+            append(events, kerl);
+        }
         drop(stranger); // unless it has learned more meanwhile
     }
 

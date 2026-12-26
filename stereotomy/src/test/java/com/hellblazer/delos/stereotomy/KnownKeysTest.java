@@ -250,7 +250,8 @@ public class KnownKeysTest {
         thief.rotateToOtherKeys();
         known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
         assertEquals(Verdict.TAKE, known.meet(id, thief.log(), saidBy(thief)));
-        known.adopt(id, owner.log());
+        assertFalse(known.adopt(id, KERL_.getDefaultInstance()));
+        assertTrue(known.adopt(id, owner.log()));
         assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
     }
 

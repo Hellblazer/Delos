@@ -1595,8 +1595,10 @@ public class View {
         || !memberLogs.agreed(currentView(), identifier, from, log, context.toleranceLevel())) {
             return false;
         }
+        if (!verifiers.adopt(identifier, log)) {
+            return false;
+        }
         View.log.info("Taken as the view did, the keys of: {} on: {}", note.getId(), node.getId());
-        verifiers.adopt(identifier, log);
         return true;
     }
 

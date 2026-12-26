@@ -95,6 +95,7 @@ public class PooledLogsTest {
         FailsAfterOne.class.getName()));
         assertThrows(LogsUnavailableException.class, () -> known.keep(List.of(id)));
         assertEquals(Standing.CURRENT, known.standing(id, keys));
+        assertNull(logs.getKeyState(id), "or the replaced keys would be the current ones after a restart");
 
         execute("drop trigger stereotomy.fails");
         known.keep(List.of(id));
