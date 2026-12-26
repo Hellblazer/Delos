@@ -850,8 +850,8 @@ class WitnessReceiptManagerTest {
     }
 
     @Test
-    @DisplayName("completeCollection: Does NOT clean up BLS aggregator (old behavior)")
-    void testCompleteCollectionLeavesBlsData() {
+    @DisplayName("completeCollection: cleans up the BLS aggregator as well")
+    void testCompleteCollectionCleansUpBlsData() {
         // Given: Manager with completed BLS collection
         var k = 5;
         var threshold = 4;
@@ -877,16 +877,11 @@ class WitnessReceiptManagerTest {
         assertThat(manager.getInFlightCount()).isEqualTo(1);
         assertThat(manager.getBLSInFlightCount()).isEqualTo(1);
 
-        // When: Use old completeCollection() (not completeBLSCollection)
         manager.completeCollection(event);
 
-        // Then: CollectionState removed but BLS data remains
         assertThat(manager.getInFlightCount()).isZero();
-        assertThat(manager.getBLSInFlightCount()).isEqualTo(1);  // Still there!
-        assertThat(manager.getBLSAggregate(event)).isPresent();  // Still accessible
-
-        // Cleanup for next test
-        manager.completeBLSCollection(event);
+        assertThat(manager.getBLSInFlightCount()).as("signatures that come later would never count").isZero();
+        assertThat(manager.getAggregateReceipt(event)).as("the stored receipt").isPresent();
     }
 
     @Test
@@ -918,6 +913,18 @@ class WitnessReceiptManagerTest {
             ends.get(i).accept(event);
             assertThat(validator.getStats().activeEvents()).as("way %s", i).isZero();
         }
+
+        // one that comes after the receipt is stored leaves nothing either
+        var event = createEventCoordinates("stored", 300L);
+        for (int i = 0; i < 4; i++) {
+            manager.validateAndAddBLSSignature(event, createTestMember(i), i,
+                                               createBLSKeyPair(i).sign(createEventMessage(event)));
+        }
+        manager.completeCollection(event);
+        assertThat(manager.validateAndAddBLSSignature(event, createTestMember(4), 4,
+                                                      createBLSKeyPair(4).sign(createEventMessage(event))))
+        .isEqualTo(ValidationStatus.REJECTED_QUORUM_MET);
+        assertThat(validator.getStats().activeEvents()).isZero();
     }
 
     // Helper methods

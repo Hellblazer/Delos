@@ -9,6 +9,7 @@ package com.hellblazer.delos.witness;
 
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.context.Context;
+import com.hellblazer.delos.cryptography.bls.BLSProvider;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.witness.aggregation.storage.config.WitnessReceiptConfiguration;
@@ -16,6 +17,7 @@ import com.hellblazer.delos.witness.aggregation.storage.factory.ReceiptStoreFact
 import com.hellblazer.delos.witness.detection.*;
 import com.hellblazer.delos.witness.migration.MigrationPhase;
 import com.hellblazer.delos.witness.aggregation.SignatureFormat;
+import com.hellblazer.delos.witness.validation.AggregateValidator;
 import com.hellblazer.delos.witness.validation.BLSKeyRotationLookup;
 import com.hellblazer.delos.witness.validation.FirefliesShunningIntegration;
 import com.hellblazer.delos.witness.validation.WitnessSignatureValidator;
@@ -62,6 +64,7 @@ public class WitnessBootstrap implements AutoCloseable {
     private final WitnessServiceConfig config;
     private Server grpcServer;
     private WitnessServiceImpl witnessService;
+    private WitnessReceiptManager receiptManager;
     private WitnessCHOAM witnessCHOAM;
     private WitnessFirefliesIntegration firefliesIntegration;
     private ScheduledExecutorService scheduler;
@@ -203,10 +206,9 @@ public class WitnessBootstrap implements AutoCloseable {
     /**
      * Start witness service with CHOAM integration and recovery (Phase 1A-3-D).
      * <p>
-     * This is the recommended method for production use. It provides:
-     * - Real CHOAM instance for Byzantine fault-tolerant persistence
-     * - Automatic recovery from checkpoint on startup
-     * - Block replay for missed transactions
+     * The service takes the height of the view from the blocks of the CHOAM. Receipts are not written to it: none can be
+     * recovered from its blocks or checkpoints. What a restart keeps is what is in the receipt store, see
+     * {@link #withDataSource(DataSource)}
      *
      * @param firefliesContext Fireflies consensus context (for committee selection)
      * @param choam CHOAM instance for persistence and recovery
@@ -226,7 +228,9 @@ public class WitnessBootstrap implements AutoCloseable {
      * <p>
      * Use this method when you need full control over WitnessReceiptManager
      * creation. For most cases, prefer {@link #start(Context)} which creates
-     * the manager automatically with configured storage.
+     * the manager automatically with configured storage. The receipt configuration and the data source given here are not
+     * used then: the manager has its own stores. Its parameters have to be those of this service, the migration phase
+     * included.
      *
      * @param firefliesContext Fireflies consensus context (for committee selection)
      * @param witnessReceiptManager Receipt manager (Phase 1A-1 component)
@@ -252,6 +256,8 @@ public class WitnessBootstrap implements AutoCloseable {
     private void start(Context<?> firefliesContext,
                       WitnessReceiptManager witnessReceiptManager,
                       CHOAM choam) throws IOException {
+        receiptManager = witnessReceiptManager;
+
         // Initialize metrics bootstrap (Phase 1C Byzantine detection metrics)
         metricsBootstrap = new WitnessMetricsBootstrap();
         metricsBootstrap.startReporters();
@@ -292,7 +298,7 @@ public class WitnessBootstrap implements AutoCloseable {
         if (choam != null) {
             performRecovery(choam, witnessCHOAM);
         } else {
-            log.warn("CHOAM not provided - running without persistence/recovery");
+            log.info("No CHOAM: views come from Fireflies only");
         }
 
         // Create migration components for Ed25519 to BLS transition
@@ -301,7 +307,7 @@ public class WitnessBootstrap implements AutoCloseable {
             0L
         );
         var compatibilityLayer = new com.hellblazer.delos.witness.migration.ReceiptCompatibilityLayer(
-            migrationStateTracker
+            migrationStateTracker, new AggregateValidator(BLSProvider.getDefault()), witnessContext, parameters()
         );
 
         // Initialize Phase 1C-3-A: Key rotation and Byzantine detection
@@ -691,6 +697,14 @@ public class WitnessBootstrap implements AutoCloseable {
      */
     public WitnessFirefliesIntegration getFirefliesIntegration() {
         return firefliesIntegration;
+    }
+
+    /**
+     * Where the program around the service brings the signatures of the witnesses, once it has verified them. Available
+     * after start().
+     */
+    public WitnessReceiptManager getReceiptManager() {
+        return receiptManager;
     }
 
     /**

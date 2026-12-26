@@ -28,6 +28,7 @@ fi
 
 cd "$(dirname "$0")/../.."
 demo=examples/local-demo
+export COMPOSE_PROJECT_NAME=delos-simulation # one that is set would win over the name in the file, and "down -v" removes
 compose=(docker compose -f "$demo/compose-simulation.yaml")
 
 refuse_if_running() {

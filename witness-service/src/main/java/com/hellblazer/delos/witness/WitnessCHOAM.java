@@ -22,11 +22,12 @@ import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
- * WitnessCHOAM: CHOAM-based persistent state machine for witness receipt collections.
+ * WitnessCHOAM: the collections of witness receipts, and the views they are in.
+ *
+ * Collections are kept in memory, by each member for itself. None are written to the CHOAM log yet, and a restart loses
+ * those under way. The finished receipts are in the store of the {@link WitnessReceiptManager}.
  *
  * Manages receipt collection lifecycle with:
- * - Persistence to CHOAM log for Byzantine fault tolerance
- * - Recovery from persistent storage (checkpoint + replayed transactions)
  * - View change coordination with drain periods
  * - In-flight collection tracking across cluster
  *
@@ -82,13 +83,8 @@ public class WitnessCHOAM {
     }
 
     /**
-     * Initiate receipt collection with CHOAM persistence.
-     * <p>
-     * Records collection in CHOAM log for:
-     * - Replication across Byzantine committee
-     * - Recovery from failures
-     * - Distributed consensus on collection state
-     * </p>
+     * Initiate receipt collection, in the memory of this member. For an event that has its collection the id is that of
+     * the first
      */
     public String initiateCollection(EventCoordinates eventCoordinates, long epoch) {
         // State machine manages local state
@@ -103,12 +99,17 @@ public class WitnessCHOAM {
                 viewHeight,
                 WitnessStateMachine.ReceiptCollectionState.INITIATING
             );
-            sequences.put(collectionId, seq);
+            sequences.putIfAbsent(collectionId, seq);
         } finally {
             viewLock.readLock().unlock();
         }
+        // Nothing more happens to a collection that is complete, before or by now, and so nothing would remove this
+        var state = stateMachine.getState(eventCoordinates);
+        if (state == null || state.state() == WitnessStateMachine.ReceiptCollectionState.COMPLETE) {
+            sequences.remove(collectionId);
+        }
 
-        log.debug("Initiated receipt collection with CHOAM persistence: collection_id={}, event={}",
+        log.debug("Initiated receipt collection: collection_id={}, event={}",
             collectionId, eventCoordinates);
         return collectionId;
     }
@@ -192,10 +193,12 @@ public class WitnessCHOAM {
 
     /**
      * Mark collection as failed (timeout or error).
-     * Persists failure reason for recovery and accountability.
+     * One that is complete, or has its signatures, does not fail.
      */
     public void failCollection(EventCoordinates eventCoordinates, String reason) {
-        stateMachine.failCollection(eventCoordinates, reason);
+        if (!stateMachine.failCollection(eventCoordinates, reason)) {
+            return;
+        }
 
         var state = stateMachine.getState(eventCoordinates);
         if (state != null) {

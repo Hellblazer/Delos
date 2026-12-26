@@ -246,7 +246,8 @@ public class WitnessReceiptManager {
      * Add witness Ed25519 signature to receipt collection for event.
      * <p>
      * Signatures are deduplicated by member - each member can contribute one signature.
-     * They stay in memory: there is no aggregate receipt of them to store. An event with a stored receipt takes none.
+     * They stay in memory: there is no aggregate receipt of them to store. An event takes none any more once its BLS
+     * signatures are dropped and its receipt is in the store.
      * </p>
      *
      * @param event  Event coordinates being witnessed
@@ -502,6 +503,7 @@ public class WitnessReceiptManager {
         lock.writeLock().lock();
         try {
             if (isStored(event)) {
+                forgetValidation(event);
                 if (metrics != null) {
                     metrics.incrementRejectedLate();
                 }
@@ -653,10 +655,24 @@ public class WitnessReceiptManager {
         });
     }
 
-    /** The thread that brought the last signature stores the receipt after it has given up the lock, so it may come later */
-    private void storeFinished(EventCoordinates event) {
-        if (blsAggregator != null) {
-            store(event);
+    /**
+     * End the collection for the event. The thread that brought the last signature stores the receipt after it has given up
+     * the lock, so it may come later: a finished receipt is stored here first, with the lock, and the collection stays if
+     * the store does not take it. The next cleanup tries again
+     */
+    private void endCollection(EventCoordinates event) {
+        lock.writeLock().lock();
+        try {
+            if (blsAggregator != null) {
+                store(event);
+                var state = collections.get(new CollectionKey(event, SignatureFormat.BLS_12_381));
+                if (state != null && state.isThresholdAchieved() && state.storedAt == null) {
+                    return;
+                }
+            }
+            dropCollection(event);
+        } finally {
+            lock.writeLock().unlock();
         }
     }
 
@@ -856,18 +872,13 @@ public class WitnessReceiptManager {
     }
 
     /**
-     * Mark collection as complete (remove from in-flight tracking).
+     * Mark collection as complete (remove from in-flight tracking). One that has its signatures, and whose receipt the
+     * store does not take, stays until the store does
      *
      * @param event Event coordinates
      */
     public void completeCollection(EventCoordinates event) {
-        storeFinished(event);
-        lock.writeLock().lock();
-        try {
-            removeCollections(event);
-        } finally {
-            lock.writeLock().unlock();
-        }
+        endCollection(event);
     }
 
     /**
@@ -933,11 +944,7 @@ public class WitnessReceiptManager {
     }
 
     /**
-     * Complete BLS collection with proper resource cleanup.
-     * <p>
-     * Removes both CollectionState and BLSReceiptAggregator entries.
-     * Use this instead of completeCollection() for BLS collections to ensure
-     * immediate cleanup instead of waiting for time-based expiration.
+     * The same as {@link #completeCollection(EventCoordinates)}, and tells the other members of the receipt.
      * <p>
      * Phase 1A: If gossip broadcaster is configured, broadcasts aggregate receipt
      * to Fireflies overlay for anti-entropy and distributed queries.
@@ -947,7 +954,9 @@ public class WitnessReceiptManager {
     public void completeBLSCollection(EventCoordinates event) {
         Objects.requireNonNull(event, "event required");
 
-        // Phase 1A: Broadcast receipt before cleanup (if broadcaster configured)
+        endCollection(event);
+
+        // Phase 1A: Broadcast the receipt, from memory or the store (if broadcaster configured)
         if (gossipBroadcaster != null) {
             try {
                 var aggregateOpt = getAggregateReceipt(event);
@@ -961,19 +970,6 @@ public class WitnessReceiptManager {
             }
         }
 
-        storeFinished(event);
-        // Remove CollectionState (same as completeCollection)
-        lock.writeLock().lock();
-        try {
-            removeCollections(event);
-        } finally {
-            lock.writeLock().unlock();
-        }
-
-        // Remove BLS aggregator resources if aggregator exists
-        if (blsAggregator != null) {
-            blsAggregator.removeAccumulation(event);
-        }
     }
 
     /**

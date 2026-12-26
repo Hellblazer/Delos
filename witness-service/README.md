@@ -120,11 +120,11 @@ The witness service provides:
 
 ```java
 var bootstrap = new WitnessBootstrap(config);
-bootstrap.start();
+bootstrap.start(firefliesContext);
 
 // Access components
-var storage = bootstrap.getAggregateReceiptStore();
-var detector = bootstrap.getByzantineDetectionOrchestrator();
+var receipts = bootstrap.getReceiptManager();
+var detector = bootstrap.getByzantineCoordinator();
 var keyRotation = bootstrap.getKeyRotationOrchestrator();
 ```
 
@@ -135,12 +135,13 @@ var keyRotation = bootstrap.getKeyRotationOrchestrator();
 ```java
 // Create store via factory
 var config = new WitnessReceiptConfiguration(
-    backendType,           // IN_MEMORY or JDBC
-    1000,                  // cache size
-    Duration.ofHours(1),   // TTL
-    CompressionCodec.FAST  // compression
+    StoreType.JDBC,          // or MEMORY
+    CompressionConfig.BEST,
+    true,                    // with a cache
+    1000,                    // receipts in the cache
+    60                       // minutes that they stay there
 );
-var store = ReceiptStoreFactory.createStore(config, dataSource);
+var store = ReceiptStoreFactory.createAggregateReceiptStore(config, dataSource, null);
 
 // Store with idempotent semantics (First Write Wins)
 store.store("event-key", receipt);  // idempotent - no overwrite
@@ -236,10 +237,11 @@ See `WitnessReceiptManagerIntegrationTest` for full workflow:
 **WitnessReceiptConfiguration**:
 ```java
 new WitnessReceiptConfiguration(
-    StorageBackendType.JDBC,      // IN_MEMORY or JDBC
-    1000,                         // cache size (entries)
-    Duration.ofHours(1),          // cache TTL
-    CompressionCodec.FAST         // compression strategy
+    StoreType.JDBC,          // or MEMORY
+    CompressionConfig.BEST,
+    true,                    // with a cache
+    1000,                    // receipts in the cache
+    60                       // minutes that they stay there
 )
 ```
 
@@ -252,10 +254,12 @@ new WitnessReceiptConfiguration(
 **What a restart keeps**: the aggregate receipts of BLS signatures, if `WitnessBootstrap` has all three of
 `withMigrationPhase(DUAL or BLS_ONLY)`, a configuration with the store `JDBC`, and `withDataSource`. Without a database
 the newest 10,000 are kept in memory. An event whose receipt is gone counts as not witnessed, and can be witnessed again.
-Ed25519 signatures, all that the service takes unless told otherwise, stay in memory and are never stored.
+Ed25519 signatures, all that the service takes unless told otherwise, stay in memory and are never stored. Nothing is
+written to the CHOAM log, so a collection under way is lost.
 
 The service does not gather signatures itself. The program around it verifies them and gives them to
-`WitnessReceiptManager.addBLSSignature`.
+`bootstrap.getReceiptManager().addBLSSignature`. A program that makes its own `WitnessReceiptManager` and starts the
+service with it gives the stores to that one: the configuration and the data source of the bootstrap are not used then.
 
 ## Performance
 
