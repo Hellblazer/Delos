@@ -341,8 +341,9 @@ public class ViewAssembly {
     }
 
     /**
-     * Seat the committee of the chosen view as the proposals have it. A majority has proposed the very same view, so a
-     * correct member has found this committee and majority. This member may not know that view, nor all of its members.
+     * Seat the committee of the chosen view as the proposals have it. More members than can be faulty have proposed the
+     * very same view in this attempt, so a correct member has found this committee and majority. This member may not know
+     * that view, nor all of its members.
      */
     private void select(View winner) {
         var chosen = new Vue(Digest.from(winner.getDiadem()),
@@ -467,8 +468,9 @@ public class ViewAssembly {
      * them, so correct nodes vote over the same proposals, and the choice depends only on what those hold: the counts,
      * and the order of diadems, never the order in which the proposals are read.
      * <p>
-     * The view chosen is the latest of fewer than a majority. A majority still proposes it, since only such views are
-     * counted here. What the split leaves open is which of those views is the newest.
+     * The view chosen is the latest of fewer than a majority. A majority still knows it, and more members than can be
+     * faulty propose it, since only such views are counted here. What the split leaves open is which of those views is the
+     * newest.
      */
     private View mostProposed(Multiset<View> latest) {
         return latest.entrySet()

@@ -332,6 +332,7 @@ public class FoundingClusterTest {
         var first = nodes.get(0);
         var view = first.choam.blockChainState().getView().hash;
         var transaction = first.transactions.stream().toList().getLast();
+        assertEquals(view.toDigeste(), transaction.getView());
         nodes.get(3).stop();
         var back = nodes.get(3).restarted();
         back.start();

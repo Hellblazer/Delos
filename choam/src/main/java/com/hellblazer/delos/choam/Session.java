@@ -246,7 +246,7 @@ public class Session {
         return cf;
     }
 
-    /** Cancel what is submitted. Nothing more is: whoever waited for a result may submit again when it is cancelled */
+    /** Cancel what is submitted, and take no more: whoever waited for a result may submit again as soon as it is cancelled */
     public void cancelAll() {
         closed = true;
         submitted.values().forEach(submission -> submission.result.cancel(true));

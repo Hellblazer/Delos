@@ -194,9 +194,8 @@ public class ViewAssemblyReselectionTest {
             var views = one.proposal();
             assertEquals(i, views.getAttempt());
             assertEquals(2, views.getViewsCount());
-            var without = views.toBuilder().clearViews().addViews(views.getViews(0)).build();
             propose(views, committee.subList(0, 2), one, other);
-            propose(without, committee.subList(2, 3), one, other);
+            propose(without(views), committee.subList(2, 3), one, other);
             epochs(2, one, other);
             assertFalse(one.chosen.isEmpty());
             propose(views, committee.subList(3, 4), one, other);
@@ -209,6 +208,53 @@ public class ViewAssemblyReselectionTest {
         }
         assertEquals(diadem, one.chosen.getLast().diadem());
         assertEquals(one.chosen, other.chosen);
+    }
+
+    /**
+     * A majority knows the newer view. One member proposes it in this attempt and another, which lies, the same view with
+     * other members. Neither committee has more than can be faulty behind it, so neither is chosen.
+     */
+    @Test
+    public void aCommitteeThatOnlyOneMemberProposesIsNotChosen() {
+        // of views with the same number of votes, the one with the lowest diadem is chosen
+        var older = IntStream.iterate(0, i -> i + 1)
+                             .mapToObj(i -> DigestAlgorithm.DEFAULT.digest("older view " + i))
+                             .filter(d -> d.compareTo(diadem) > 0)
+                             .findFirst()
+                             .orElseThrow();
+        var four = new ArrayList<Member>(List.copyOf(members.values()).subList(8, 12));
+        pending = new PendingViews(ImmutablePendingViews.EMPTY.add(older, new StaticContext<>(
+        DigestAlgorithm.DEFAULT.getOrigin(), four, (short) 4, 3, Context.DEFAULT_EPSILON, 0.2, 4)).add(diadem, group()));
+        var one = new Assembly(committee.get(0));
+        propose(without(one.proposal()), committee.subList(0, 3), one);
+        epochs(2, one);
+        assertEquals(older, one.chosen.getLast().diadem());
+        propose(one.proposal(), committee.subList(3, 4), one); // late, but it knows the newer view
+        for (var e = 0; e < 100 && one.proposal().getAttempt() == 0; e++) {
+            epochs(1, one);
+        }
+        var views = one.proposal();
+        assertEquals(1, views.getAttempt());
+
+        propose(views, committee.subList(0, 1), one);
+        var newer = views.getViews(1);
+        assertEquals(diadem, Digest.from(newer.getDiadem()));
+        var stranger = members.keySet()
+                              .stream()
+                              .map(Digest::toDigeste)
+                              .filter(id -> !newer.getCommitteeList().contains(id))
+                              .findFirst()
+                              .orElseThrow();
+        propose(views.toBuilder().setViews(1, newer.toBuilder().setCommittee(0, stranger)).build(),
+                committee.subList(1, 2), one);
+        propose(without(views), committee.subList(2, 3), one);
+        epochs(2, one);
+        assertTrue(one.chosen.stream().noneMatch(v -> v.diadem().equals(diadem)));
+    }
+
+    /** the first of the views only */
+    private static Views without(Views views) {
+        return views.toBuilder().clearViews().addViews(views.getViews(0)).build();
     }
 
     /** Members which are only slow get more time with every choice */

@@ -144,7 +144,7 @@ choam.start();
 int submitted()
     // Number of transactions still waiting for completion
 void cancelAll()
-    // Cancel every pending transaction
+    // Cancel every pending transaction. The session takes no more after it
 ```
 
 **Properties**:
@@ -160,7 +160,7 @@ whoever offers it. No other view takes it. See [ADR-0022](adr/0022-a-transaction
 - There is no transaction id to supply; the Session derives it from the signed transaction
 - While a committee member refuses a submission (rate limited, buffer full, no committee, unreachable), the Session
   sends the same signed transaction again with backoff, until the timeout. Once a member has accepted it, the Session
-  does not send it again
+  gives it to the next one as well if there is no result after 3 seconds, and again after 6, 12 and then every 24
 
 **Example** (low-level):
 <!-- example: session -->
@@ -1002,8 +1002,8 @@ try (Connection conn = state.newConnection();
 | `InvalidTransaction`, thrown by the call | The same, from the two-argument `Session.submit` | As above |
 | `CancellationException` from `get` | `cancelAll()`, as when the member stops, or a checkpoint taken up without the blocks before it, with no retries | It may still be applied, and a retry can apply it twice: check first |
 | `ExecutionException` of `CancellationException` | The same, when the call had retries | Check whether it was applied before retrying |
-| `ExecutionException` of `TransactionFailed` | More members than can be faulty refused it, or no member took it within the timeout | Correct the submission, or retry later. A member whose reply was lost may have taken it |
-| `ExecutionException` of `TimeoutException` | Submitted but not completed within the timeout | It may still commit: check before retrying, check cluster health |
+| `ExecutionException` of `TransactionFailed` | More members than can be faulty refused it as invalid, or every member asked within the timeout refused it | Correct the submission, or retry later. A faulty member can refuse it and have it applied all the same |
+| `ExecutionException` of `TimeoutException` | Not completed within the timeout, and a member may have taken it: it said so, or its answer was lost | It may still commit: check before retrying, check cluster health |
 | `ExecutionException` of `RuntimeException` | The statement failed when executed. The message is H2's, normalized; the cause is not an `SQLException` | Fix the statement |
 
 With retries, the exception reported is the last attempt's, and an earlier attempt may have committed. See
