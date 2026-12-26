@@ -50,8 +50,14 @@ public interface KERL extends KEL {
 
     private List<EventWithAttachments> kerl(KeyEvent event) {
         var result = new ArrayList<EventWithAttachments>();
-        for (var e = event; e != null; e = e.getPrevious() == null ? null : getKeyEvent(e.getPrevious())) {
+        for (var e = event; e != null; ) {
             result.add(new EventWithAttachments(e, getAttachment(e.getCoordinates())));
+            var previous = e.getPrevious() == null ? null : getKeyEvent(e.getPrevious());
+            if (previous != null && previous.getSequenceNumber().compareTo(e.getSequenceNumber()) >= 0) {
+                throw new IllegalStateException(
+                "%s cannot follow: %s".formatted(e.getCoordinates(), previous.getCoordinates()));
+            }
+            e = previous;
         }
         Collections.reverse(result);
         return result;

@@ -394,6 +394,20 @@ public class KerlForkTest {
                      () -> kerl.append(List.of(own.get(1), own.get(2), own.get(3), forged), List.of()));
         assertEquals(before, kerl.getKeyState(identifier));
 
+        // the signature does not cover what an event claims to follow, and the log is read by following that
+        var other = new StereotomyImpl(keyStore, source, entropy).newIdentifier();
+        kerl.append(source.getKeyEvent(other.getCoordinates()));
+        for (int i = shared + 2; i < 5; i++) {
+            for (var claimed : List.of(own.get(i).getCoordinates(), own.getFirst().getCoordinates(), EventCoordinates.NONE,
+                                       other.getCoordinates())) {
+                var events = new java.util.ArrayList<>(own.subList(0, 5));
+                events.set(i, changed(own.get(i), c -> c.setPrevious(claimed.toEventCoords())));
+                assertThrows(InvalidKeyEventException.class, () -> kerl.append(events, List.of()),
+                             "%s claims to follow: %s".formatted(i, claimed));
+                assertEquals(before, kerl.getKeyState(identifier));
+            }
+        }
+
         assertEquals(6, kerl.append(own, List.of()).size());
 
         assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
@@ -413,6 +427,21 @@ public class KerlForkTest {
             // a database does not keep its predecessor
         }
         assertEquals(source.getKeyState(identifier), kerl.getKeyState(identifier));
+    }
+
+    /** What a member sends again and again is looked at once */
+    @ParameterizedTest
+    @ValueSource(strings = { "memory", "database" })
+    public void repeatedInteractionsAreAppendedInLittleTime(String kind) throws Exception {
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var owner = new StereotomyImpl(new MemKeyStore(), source, entropy).newIdentifier();
+        owner.seal(InteractionSpecification.newBuilder());
+        var own = source.kerl(owner.getIdentifier()).stream().map(e -> e.event()).toList();
+        var kerl = kerl(kind);
+        kerl.append(own.getFirst());
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60),
+                                  () -> kerl.append(java.util.Collections.nCopies(8_000, own.getLast()), List.of()));
+        assertEquals(2, kerl.kerl(owner.getIdentifier()).size());
     }
 
     /** Whoever has the key can make as many false interactions as they like */

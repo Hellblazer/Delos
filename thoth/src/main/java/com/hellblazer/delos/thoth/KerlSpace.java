@@ -362,7 +362,8 @@ public class KerlSpace {
     }
 
     /**
-     * Take rotations together with the interactions that they follow
+     * Take rotations together with the interactions that they follow, up to the first that cannot be taken. Later ones
+     * follow it, and what one member sends must not be checked over and over
      *
      * @param arrivals what has come of one identifier, in order
      */
@@ -378,12 +379,15 @@ public class KerlSpace {
                 var chain = chain(rotation, byDigest, kerl);
                 if (chain.size() > 1) {
                     kerl.append(chain, Collections.emptyList());
-                    // what is attached to them, and what follows
-                    arrivals.forEach(a -> take(a, kerl));
                 }
             } catch (RuntimeException e) {
                 log.warn("Discarding: {} on: {}", rotation.getCoordinates(), member, e);
             }
+            if (!holds(rotation, kerl)) {
+                return;
+            }
+            // what is attached to them, and what follows
+            arrivals.forEach(a -> take(a, kerl));
         }
     }
 
