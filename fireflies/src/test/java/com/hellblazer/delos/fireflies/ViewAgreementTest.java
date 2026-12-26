@@ -2134,6 +2134,22 @@ public class ViewAgreementTest {
         assertTrue(vote == null || vote.equals(a.first), "a second vote in the view before");
     }
 
+    /** The gateways are behind it. The view that it was in can list the keys that it has, so it keeps what it has said */
+    @Test
+    public void anObserverWithOtherKeysInTheViewBeforeIsNoOtherRun() throws Exception {
+        apart = true;
+        var a = ahead();
+        assertNotNull(a.second);
+        var id = a.before.getNode().getId();
+        var store = stores.get(id);
+        var said = store.load().orElseThrow();
+        members.get(id).getIdentifier().rotate();
+        var again = restarted(a.before, store, a.in, a.observing);
+        assertFalse(again.getNode().holds(again.viewManagement.listed(id).seal()));
+        assertEquals(a.before.run(), again.run());
+        assertEquals(said, store.load().orElseThrow());
+    }
+
     @Test
     public void anObserverThatHasForgottenSaysNothingElseInTheNextView() throws Exception {
         var a = ahead();
@@ -2339,8 +2355,12 @@ public class ViewAgreementTest {
     }
 
     private static boolean goesOnTo(long height, List<View> views) {
+        return goesOnTo(height, 6_000, views);
+    }
+
+    private static boolean goesOnTo(long height, int rounds, List<View> views) {
         views.stream().filter(v -> !v.isViewChangeScheduledOrOngoing()).forEach(v -> v.scheduleViewChange());
-        for (int i = 0; i < 6_000 && views.stream().anyMatch(v -> v.viewManagement.height() < height); i++) {
+        for (int i = 0; i < rounds && views.stream().anyMatch(v -> v.viewManagement.height() < height); i++) {
             views.forEach(View::tick);
             if (i % 5 == 0) {
                 pass(views, views);
@@ -2353,6 +2373,131 @@ public class ViewAgreementTest {
             }
         }
         return views.stream().allMatch(v -> v.viewManagement.height() == height);
+    }
+
+    /** The view changes for a join, and one of the observers starts again meanwhile. The next view lists that at once */
+    @Test
+    public void anObserverThatForgetsDuringAViewChangeIsListedInTheNextOne() throws Exception {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        SignedNote join = null; // of one that the next view has as no observer, as it has no view here
+        for (int i = 0; i < 200 && join == null; i++) {
+            var candidate = joinOf(member(), views.getFirst()).getNote();
+            var id = new NoteWrapper(candidate, ALGO).getId();
+            var next = views.getFirst().viewManagement.ballot(List.of(), List.of(id)).observers();
+            if (next.stream().noneMatch(l -> l.id().equals(id))
+            && next.stream().anyMatch(l -> l.id().equals(o.getLast().getNode().getId()))) {
+                join = candidate;
+            }
+        }
+        assertNotNull(join);
+        for (var v : views) {
+            v.addJoin(join);
+        }
+        var lost = o.getLast();
+        o.stream().filter(v -> v != lost).forEach(this::vote);
+        var last = lost.getNode().getNote();
+        var again = restarted(lost, VoteStore.NONE);
+        var running = with(views, lost, again);
+        again.getNode().outrun(last);
+        exchange(running);
+        assertTrue(goesOnTo(1, running), "the join");
+        exchange(running);
+        var id = again.getNode().getId();
+        assertNotEquals(again.run(), running.getFirst().viewManagement.listed(id).run(), "it was voted without the restart");
+        assertTrue(goesOnTo(2, ViewManagement.LISTED_ANEW_ROUNDS / 2, running), "the restart");
+        assertEquals(again.run(), running.getFirst().viewManagement.listed(id).run());
+    }
+
+    /** It gives each another run in every view, and votes for the one that is listed itself */
+    @Test
+    public void anObserverWhoseRunsAreNeverListedDoesNotKeepTheViewChanging() {
+        var views = formed(8, 0.1);
+        var liar = observers(views).getFirst();
+        var id = liar.getNode().getId();
+        var others = views.stream().filter(v -> v != liar).toList();
+        var run = liar.run();
+        for (int view = 0; view < 3; view++) {
+            var place = others.getFirst().currentView();
+            for (int i = 0; i < others.size(); i++) {
+                var note = Note.newBuilder(liar.getNode().getNote().getWrapped().getNote())
+                               .setCurrentView(place.toDigeste())
+                               .setEpoch(10 * (view + 1))
+                               .setRun(ByteString.copyFrom(new byte[] { 0, (byte) i }))
+                               .build();
+                others.get(i).addToView(new NoteWrapper(
+                SignedNote.newBuilder().setNote(note).setSignature(liar.getNode().sign(note.toByteString()).toSig()).build(), ALGO));
+            }
+            var listed = others.getFirst().viewManagement.chained.observers();
+            var vote = signed(liar, ViewChange.newBuilder()
+                                              .setObserver(id.toDigeste())
+                                              .setCurrent(place.toDigeste())
+                                              .setRun(run)
+                                              .addAllObservers(listed.stream().map(Observing::toProto).toList())
+                                              .build());
+            others.forEach(v -> v.add(vote));
+            goesOnTo(view + 1, ViewManagement.LISTED_ANEW_ROUNDS / 4, others);
+            assertEquals(run, others.getFirst().viewManagement.listed(id).run());
+        }
+        others.forEach(v -> assertEquals(1, v.viewManagement.height()));
+    }
+
+    /** One member has not heard of the restart when it installs the view that lists it. The limit is the same for all */
+    @Test
+    public void allKnowWhichObserverIsListedAnew() throws Exception {
+        var views = formed(8, 0.1);
+        var lost = observers(views).getFirst();
+        var last = lost.getNode().getNote();
+        var again = restarted(lost, VoteStore.NONE);
+        var running = with(views, lost, again);
+        again.getNode().outrun(last);
+        var unaware = running.stream().filter(v -> !v.viewManagement.isObserver()).findFirst().orElseThrow();
+        exchange(running.stream().filter(v -> v != unaware).toList());
+        assertTrue(goesOnTo(1, running));
+        assertEquals(again.run(), unaware.viewManagement.listed(again.getNode().getId()).run());
+        running.stream()
+               .filter(v -> v != again)
+               .forEach(v -> assertEquals(Set.of(again.getNode().getId()), v.viewManagement.listedAnew.keySet()));
+    }
+
+    /** Only two of four have voted for a view with this observer, and one liar alone cannot have said the same */
+    @Test
+    public void aRunThatMoreThanTheFaultyNameIsListed() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var of = o.getFirst().getNode().getId();
+        var run = ByteString.copyFromUtf8("another");
+        var ballot = o.get(1).viewManagement.ballot(List.of(), List.of());
+        assertEquals(1, o.getFirst().getContext().toleranceLevel());
+        var votes = new ArrayList<ViewVotes.Said>();
+        for (int i = 0; i < 4; i++) {
+            final var names = i < 2;
+            votes.add(voteFor(o.get(i), ballot.observers()
+                                              .stream()
+                                              .filter(l -> names || !l.id().equals(of))
+                                              .map(l -> l.id().equals(of) ? new Observing(of, l.seal(), run) : l)
+                                              .toList()));
+        }
+        var agreed = o.get(1).viewManagement.agreed(List.of(), List.of(), votes);
+        assertEquals(run, agreed.observers().stream().filter(l -> l.id().equals(of)).findFirst().orElseThrow().run());
+    }
+
+    /** All have voted for a view with this observer and know no run of it, so it has none, whoever has heard of it since */
+    @Test
+    public void anObserverWhoseRunNobodyNamesIsListedWithoutOne() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var of = o.getFirst().getNode().getId();
+        var ballot = o.get(1).viewManagement.ballot(List.of(), List.of());
+        var votes = new ArrayList<ViewVotes.Said>();
+        for (int i = 0; i < 4; i++) {
+            votes.add(voteFor(o.get(i), ballot.observers()
+                                              .stream()
+                                              .map(l -> l.id().equals(of) ? new Observing(of, l.seal(), ByteString.EMPTY) : l)
+                                              .toList()));
+        }
+        var agreed = o.get(1).viewManagement.agreed(List.of(), List.of(), votes);
+        assertEquals(ByteString.EMPTY, agreed.observers().stream().filter(l -> l.id().equals(of)).findFirst().orElseThrow().run());
     }
 
     /** Few have voted for a view with this observer, and one of those lies about its run */

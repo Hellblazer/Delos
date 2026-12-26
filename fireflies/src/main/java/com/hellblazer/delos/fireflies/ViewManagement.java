@@ -127,7 +127,7 @@ public class ViewManagement {
      */
     private final    AtomicLong                                    lastShunnedRound = new AtomicLong(0);
     /** The observers that were listed with another run, and the round of that */
-    private final    Map<Digest, Integer>                          listedAnew       = new ConcurrentHashMap<>();
+    final            Map<Digest, Integer>                          listedAnew       = new ConcurrentHashMap<>();
     private final    AtomicInteger                                 attempt      = new AtomicInteger(); // of the next vote
     /** The ballot that another member may have installed, for which this one votes next. Null if there is none */
     private final    AtomicReference<Ballot>                       nextBallot   = new AtomicReference<>();
@@ -148,8 +148,8 @@ public class ViewManagement {
     private final    Lock                                          joinLock     = new ReentrantLock();
     private final    AtomicReference<Digest>                       currentView  = new AtomicReference<>();
     /**
-     * Of the current view to all before it, back to the random one that the first member began with. The votes carry it, as
-     * a view has the same id again when it has the same members again. Set under the view lock
+     * Of the current view to all before it, back to the random one that the first member began with. All messages carry the
+     * place that follows from it, as a view has the same id again when it has the same members again. Set under the view lock
      */
              volatile Chained                                       chained;
     private final    ScheduledExecutorService                      scheduler;
@@ -599,8 +599,10 @@ public class ViewManagement {
         // The circle of life
         var previousView = currentView.get();
         final var previous = chained; // now, as stop() can reset it while the view is installed
-        // Before the members and their notes change
-        final var anew = hasOtherRun().collect(Collectors.toCollection(HashSet::new));
+        // Before the members and their notes change. If those stay the same, this view was made for the runs that differ,
+        // whether it lists them or not. Else a run that this view does not list yet is a reason for the next one
+        final var anew = ballot.leaving().isEmpty() && ballot.joining().isEmpty()
+                         ? hasOtherRun().collect(Collectors.toCollection(HashSet::new)) : new HashSet<Digest>();
         ballot.observers()
               .stream()
               .filter(next -> previous.listed(next.id()) != null && !previous.listed(next.id()).run().equals(next.run()))
@@ -1197,7 +1199,7 @@ public class ViewManagement {
         return of.isEmpty() ? Set.of(node.getId()) : of;
     }
 
-    /** @return whether the vote is on the current view, and not on an earlier one that had the same members */
+    /** @return whether the vote is on the current view, and not on another one that has the same members */
     boolean isOnCurrentView(ViewChange change) {
         return currentView().toDigeste().equals(change.getCurrent());
     }

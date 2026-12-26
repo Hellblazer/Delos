@@ -652,8 +652,14 @@ class Binding {
      * @param height    - how many views there are before it
      * @param history   - of the views from the first to this one
      * @param observers - sorted by id
+     * @param link      - what the messages carry. It follows from all of the place, so nobody can have a member take one that
+     *                  it has voted in for another one
      */
-    record Chained(Digest origin, long height, Digest history, List<Observing> observers) {
+    record Chained(Digest origin, long height, Digest history, List<Observing> observers, Digest link) {
+        Chained(Digest origin, long height, Digest history, List<Observing> observers) {
+            this(origin, height, history, observers, history.prefix(origin).prefix(height));
+        }
+
         static Chained of(BootstrapTrust trust) {
             return new Chained(Digest.from(trust.getOrigin()), trust.getHeight(), Digest.from(trust.getLink()),
                                Observing.of(trust.getObserversList()));
@@ -661,14 +667,6 @@ class Binding {
 
         Chained next(Digest view, List<Observing> observers) {
             return new Chained(origin, height + 1, history.prefix(view), observers);
-        }
-
-        /**
-         * @return what the votes carry. It follows from all of the place, so nobody can have a member take one that it has
-         * voted in for another one
-         */
-        Digest link() {
-            return history.prefix(origin).prefix(height);
         }
 
         /** @return how the view lists the member, or null if it is no observer */

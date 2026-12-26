@@ -1182,7 +1182,11 @@ public class View {
 
     private void takeUp() {
         final var listed = viewManagement.listed(node.getId());
-        if (listed != null && listed.run().equals(run) && !node.holds(listed.seal())) {
+        final var said = voteStore.load().filter(votes -> votes.getRun().equals(run)).orElse(null);
+        // The gateways can be behind this member, and the later view can list the keys that it has
+        final var ahead = said != null && said.hasLink() && said.getHeight() > viewManagement.height()
+        && said.getOrigin().equals(viewManagement.origin().toDigeste());
+        if (!ahead && listed != null && listed.run().equals(run) && !node.holds(listed.seal())) {
             // Started again with other keys than the view lists. Nobody would know why this run is silent
             log.warn("Another run, as the keys of the one that is listed are gone: {} on: {}", currentView(), node.getId());
             run = newRun(voteStore, digestAlgo);
@@ -2034,7 +2038,7 @@ public class View {
     }
 
     /**
-     * Add what an observer has said on the next view if it is for the current view, by its id and its link.
+     * Add what an observer has said on the next view if it is for the current view.
      *
      * @see ViewVotes#takes(Said)
      */
@@ -2053,14 +2057,8 @@ public class View {
             return false;
         }
         if (!viewManagement.isOnCurrentView(observation.getChange())) {
-            if (inView.equals(currentView())) {
-                // An old vote, or one of the two has missed views and has to join again
-                log.debug("Vote on a view: {} with another history from: {} on: {}", inView, said.observer,
-                          node.getId());
-            } else {
-                log.trace("Invalid view change: {} current: {} from {} on: {}", inView, currentView(), said.observer,
-                          node.getId());
-            }
+            log.trace("Invalid view change: {} current: {} from {} on: {}", inView, currentView(), said.observer,
+                      node.getId());
             return false;
         }
         if (!votes.takes(said) && !votes.isAnother(said)) {

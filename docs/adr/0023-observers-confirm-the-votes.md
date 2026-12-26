@@ -24,7 +24,7 @@ The observers of a view vote for the next one, and three quarters of the rings (
 7. A ballot is the members that leave, those that join, and the observers of the view that these make. For each observer it lists the last event that established its keys, and its run.
 8. A run is a random id. A member makes one when it first starts, and keeps it with what it has said (`VoteStore`, `VoteFile`). Its note names it.
 9. In a view only messages of the listed run count, signed with the listed keys, whatever keys the observer has since. It holds these in memory until the next view.
-10. If a ballot is voted for again and no ballot was confirmed, the list comes from the votes of the attempt before. The keys are the last that more than t voters know, and none that the present view has replaced. The run is one that more than t voters name. If there is none, though Q voters list the observer, it is the one that most of them name.
+10. If a ballot is voted for again and no ballot was confirmed, the list comes from the votes of the attempt before. The keys are the last that more than t voters know, and none that the present view has replaced. The run is one that more than t voters name. If there is none, though Q voters list the observer, it is the one that most of them name. If fewer list the observer, each takes the run in the observer's note.
 
 ### Restarts
 
@@ -68,7 +68,7 @@ An operator then has to stop all the members that remain, and only then start a 
 - An observer that times its false votes well can keep a view change from ending, attempt after attempt. If only Q observers count and it is one of them, it need not time them. No two views are installed, but there may be none. There is no rule to break such a tie.
 - An older copy of the vote file, put back, lets an observer vote twice. So does running one member on two hosts. On one host the file is locked.
 - Whoever has stolen listed keys counts as that observer until the next view.
-- The 1000 rounds of rule 13 begin with each view change that finds an observer with another run than listed, whether that change lists it or not. So a restart during a view change, or the second one in a short time, can take that long to be listed. The observer counts as lost until then, and if too many are lost in that time the view stays for good.
+- The 1000 rounds of rule 13 begin with each view that lists another run of the observer, and with each view of the same members that finds it with another run, whether it lists that or not. So the second restart in a short time can take that long to be listed, and so can a first one while the view changes for the restart of another observer. The observer counts as lost until then, and if too many are lost in that time the view stays for good.
 - If an observer has started again and only some voters know it, no run may have enough names. One faulty voter can then have a run listed that does not exist, and the observer waits as above.
 - A member that replaces its keys twice at once can be listed with the first of the two, which it never held here. It does not count until the next view, and nothing starts that for this reason.
 - A member that comes back to a group which it has left for another one does not vote there any more, as long as it keeps that store.
