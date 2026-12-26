@@ -69,7 +69,8 @@ public class GossipCallTimeoutTest {
         var router = mock(Router.class, RETURNS_MOCKS);
         new ChRbcGossip(DigestAlgorithm.DEFAULT.getOrigin(), self, List.of(self), mock(Processor.class), router, null,
                         mock(ScheduledExecutorService.class), config.build());
-        ArgumentCaptor<CreateClientCommunications<Gossiper>> clients = ArgumentCaptor.captor();
+        ArgumentCaptor<CreateClientCommunications<Gossiper>> clients = ArgumentCaptor.forClass(
+        CreateClientCommunications.class);
         verify(router).create(any(), any(), any(), any(), any(), clients.capture(), any(Gossiper.class));
         return limitOf(channel -> clients.getValue().create(channel).gossip(Gossip.getDefaultInstance()));
     }

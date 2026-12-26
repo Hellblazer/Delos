@@ -98,8 +98,10 @@ public class CallTimeoutTest {
         }
     }
 
+    @SuppressWarnings({ "unchecked", "rawtypes" })
     private static <T extends Link> CreateClientCommunications<T> clients(Router router, Class<T> link) {
-        ArgumentCaptor<CreateClientCommunications<T>> clients = ArgumentCaptor.captor();
+        ArgumentCaptor<CreateClientCommunications<T>> clients = ArgumentCaptor.forClass(
+        CreateClientCommunications.class);
         verify(router).create(any(), any(), any(), any(), any(), clients.capture(), any(link));
         return clients.getValue();
     }

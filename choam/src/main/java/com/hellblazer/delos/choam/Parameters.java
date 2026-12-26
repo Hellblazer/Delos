@@ -73,8 +73,9 @@ import java.util.function.Supplier;
  * @param minFreeMemoryRatio       free part of the heap below which a reconfiguration logs a warning
  * @param maxCachedCheckpoints     maximum cached checkpoints in memory
  * @param asyncCheckpointCreation  whether to create checkpoints in background thread
- * @param callTimeout              how long a call to another member may take (100 ms to 5 min, default: 10 s). The calls
- *                                 of the consensus have their own, see {@link Config#gossipCallTimeoutMs}
+ * @param callTimeout              how long a call for blocks, checkpoints, joins or a submission may take (100 ms to
+ *                                 5 min, default: 10 s). The gossip of the consensus has its own limit, see
+ *                                 {@link Config#gossipCallTimeoutMs}, and that of the blocks ({@code combine}) is fixed
  * @author hal.hildebrand
  */
 public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGossip.Parameters combine,
@@ -959,7 +960,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             return callTimeout;
         }
 
-        /** @param callTimeout how long a call to another member may take, 100 ms to 5 min */
+        /** @param callTimeout how long a call for blocks, checkpoints, joins or a submission may take, 100 ms to 5 min */
         public Builder setCallTimeout(Duration callTimeout) {
             this.callTimeout = callTimeout;
             return this;
