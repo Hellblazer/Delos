@@ -12,6 +12,7 @@ import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.stereotomy.DigestKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
@@ -26,6 +27,7 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.thoth.proto.Holdings;
 import com.hellblazer.delos.thoth.proto.Position;
 import com.hellblazer.delos.thoth.proto.Update;
+import com.google.protobuf.InvalidProtocolBufferException;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
@@ -83,8 +85,8 @@ public class KerlSpace {
     /** The events that one request is answered from, at most */
     static final int MAX_EXAMINED     = 4096;
     /**
-     * The endorsements, seals and validations of one event that a filter describes, at most: more than one message
-     * carries, so that the rest could not be sent in any case
+     * The endorsements, seals and validations of one event that a filter describes, at most. The rest is not
+     * reconciled
      */
     static final int MAX_PARTS        = 8192;
     /** A request asks about no further event once its filter has this many elements */
@@ -284,7 +286,8 @@ public class KerlSpace {
                                    if (!held) {
                                        lacking[0] = stored.identifier();
                                    }
-                                   var item = item(stored, held, kerl);
+                                   var lacks = held ? elements.stream().filter(e -> !have.contains(e)).toList() : elements;
+                                   var item = item(stored, held, lacks, dsl, kerl);
                                    if (item == null) {
                                        return true;
                                    }
@@ -543,7 +546,7 @@ public class KerlSpace {
         dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
            .from(VALIDATION)
            .where(VALIDATION.FOR.eq(stored.coordinates()))
-           .forEach(r -> parts.add("validation|%s|%s".formatted(r.value1(), r.value2())));
+           .forEach(r -> parts.add(validation(r)));
         if (parts.size() > MAX_PARTS) {
             // the same ones for every member that holds them
             Collections.sort(parts);
@@ -555,29 +558,81 @@ public class KerlSpace {
     }
 
     /**
-     * @param held whether the partner has the event
+     * @param held  whether the partner has the event
+     * @param lacks what the partner does not have of the event, as in {@link #elements(DSLContext, Stored)}
      * @return the event with its attachment and validations, as much of them as one message takes, or null if there is
      * nothing of it to send
      */
-    private KeyEventWithAttachmentAndValidations_ item(Stored stored, boolean held, DigestKERL kerl) {
+    private KeyEventWithAttachmentAndValidations_ item(Stored stored, boolean held, List<Digest> lacks, DSLContext dsl,
+                                                       DigestKERL kerl) {
         try {
             var item = event(new Digest(algorithm, b64(stored.digest())), kerl);
             if (item == null || item.getSerializedSize() <= MAX_ITEM_BYTES) {
                 return item;
             }
-            log.warn("Too large to send whole: {} on: {}", stored.digest(), member);
-            if (held) {
-                return null;
-            }
+            log.debug("Too large to send whole: {} on: {}", stored.digest(), member);
             var less = item.toBuilder().clearValidations().build();
-            if (less.getSerializedSize() > MAX_ITEM_BYTES) {
+            var attached = less.getSerializedSize() <= MAX_ITEM_BYTES;
+            if (!attached) {
                 less = less.toBuilder().clearAttachment().build();
             }
-            return less.getSerializedSize() <= MAX_ITEM_BYTES ? less : null;
+            if (less.getSerializedSize() > MAX_ITEM_BYTES) {
+                return null;
+            }
+            var some = some(stored, Set.copyOf(lacks), MAX_REPLY_BYTES - less.getSerializedSize(), dsl);
+            if (held && !attached && some.isEmpty()) {
+                return null;
+            }
+            return less.toBuilder()
+                       .setValidations(Validations.newBuilder()
+                                                  .setCoordinates(item.getValidations().getCoordinates())
+                                                  .addAllValidations(some))
+                       .build();
         } catch (RuntimeException e) {
             log.error("Cannot send: {} on: {}", stored.digest(), member, e);
             return null;
         }
+    }
+
+    /**
+     * Anybody can add validations to an event, so those that count may be among many. Any of them may be in the next
+     * message, and the partner has those that it was sent when it asks again.
+     *
+     * @return as many validations that the partner lacks as the bytes allow
+     */
+    private List<Validation_> some(Stored stored, Set<Digest> lacks, int bytes, DSLContext dsl) {
+        var rows = new ArrayList<>(dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
+                                      .from(VALIDATION)
+                                      .where(VALIDATION.FOR.eq(stored.coordinates()))
+                                      .fetch());
+        Entropy.secureShuffle(rows);
+        var some = new ArrayList<Validation_>();
+        var left = bytes;
+        for (var row : rows) {
+            if (!lacks.contains(element(stored.digest(), validation(row)))) {
+                continue;
+            }
+            Validation_ validation;
+            try {
+                validation = Validation_.newBuilder()
+                                        .setValidator(EventCoords.parseFrom(b64(row.value1())))
+                                        .setSignature(Sig.parseFrom(b64(row.value2())))
+                                        .build();
+            } catch (InvalidProtocolBufferException | RuntimeException e) {
+                log.debug("Cannot read a validation of: {} on: {}", stored.digest(), member, e);
+                continue;
+            }
+            left -= validation.getSerializedSize() + 8; // and its tag and length
+            if (left < 0) {
+                break;
+            }
+            some.add(validation);
+        }
+        return some;
+    }
+
+    private static String validation(Record2<String, String> row) {
+        return "validation|%s|%s".formatted(row.value1(), row.value2());
     }
 
     private KeyEventWithAttachmentAndValidations_ event(Digest d, DigestKERL kerl) {

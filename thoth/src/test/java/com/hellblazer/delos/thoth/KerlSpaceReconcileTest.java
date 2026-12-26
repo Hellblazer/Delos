@@ -417,6 +417,34 @@ public class KerlSpaceReconcileTest {
         converge(source, replica);
 
         replica.holds(events);
+        // nor is it left out itself: what one message cannot take comes with later ones
+        assertSame(source, replica, events);
+        assertTrue(silent(source, replica));
+    }
+
+    /** Whoever fills up an event does not keep a partner that has the event from its good validations */
+    @Test
+    public void aValidationAmongManyInventedOnesArrives() throws Exception {
+        var source = node();
+        var replica = node();
+        var event = log(1).getFirst();
+        source.hold(List.of(event));
+        replica.hold(List.of(event));
+        var invented = validator();
+        var large = new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[700], ULong.MIN);
+        var validations = new LinkedHashMap<EventCoordinates, JohnHancock>();
+        for (int i = 0; i < 6_000; i++) {
+            validations.put(new EventCoordinates(invented.getIdentifier(), ULong.valueOf(i), invented.getDigest(),
+                                                 invented.getIlk()), large);
+        }
+        var good = validator();
+        var signature = signature();
+        validations.put(good, signature);
+        source.kerl.appendValidations(event.getCoordinates(), validations);
+
+        converge(source, replica);
+
+        assertEquals(signature, replica.kerl.getValidations(event.getCoordinates()).get(good));
     }
 
     /** An answer is made with one connection, as the others of a pool may be busy with other answers */
