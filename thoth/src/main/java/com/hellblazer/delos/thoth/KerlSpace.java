@@ -25,6 +25,7 @@ import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.thoth.proto.Holdings;
 import com.hellblazer.delos.thoth.proto.Position;
 import com.hellblazer.delos.thoth.proto.Update;
@@ -47,6 +48,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
@@ -378,21 +380,29 @@ public class KerlSpace {
     /**
      * Take rotations together with the interactions that they follow, up to the first that cannot be taken. Later ones
      * follow it, and what one member sends must not be checked over and over. That of a delegate need not be followed by
-     * them: the other member may have kept one that another has replaced. No more of them are checked than the delegator
-     * has sealed
+     * them: the other member may have kept one that another has replaced. Anyone can send rotations of a delegate, so those
+     * without a seal are left out first, and with them all that goes on from them
      *
      * @param arrivals what has come of one identifier, in order
      */
     private void recover(List<Arrival> arrivals, KERL.AppendKERL kerl) {
         var byDigest = new HashMap<Digest, KeyEvent>();
-        arrivals.forEach(a -> byDigest.put(a.event().hash(algorithm), a.event()));
+        arrivals.stream()
+                .map(Arrival::event)
+                .filter(e -> !(e instanceof DelegatedRotationEvent) || holds(e, kerl) || isSealed(e, kerl))
+                .forEach(e -> byDigest.put(e.hash(algorithm), e));
+        var refused = new HashSet<Digest>();
         for (var arrival : arrivals) {
             var rotation = arrival.event();
             if (!(rotation instanceof RotationEvent) || holds(rotation, kerl)) {
                 continue;
             }
+            var digest = rotation.hash(algorithm);
+            if (!byDigest.containsKey(digest)) {
+                continue;
+            }
             try {
-                var chain = chain(rotation, byDigest, kerl);
+                var chain = chain(rotation, byDigest, refused, kerl);
                 if (chain.size() > 1 || !chain.isEmpty() && rotation instanceof DelegatedRotationEvent) {
                     kerl.append(chain, Collections.emptyList());
                 }
@@ -401,10 +411,12 @@ public class KerlSpace {
             }
             if (!holds(rotation, kerl)) {
                 if (rotation instanceof DelegatedRotationEvent) {
+                    refused.add(digest);
                     continue;
                 }
                 return;
             }
+            refused.clear(); // the log is another one now
             // what is attached to them, and what follows
             arrivals.forEach(a -> take(a, kerl));
         }
@@ -414,8 +426,12 @@ public class KerlSpace {
      * @return the rotation and the interactions before it, from the last establishment event of the log on, or empty if
      * one of them is not there. For a delegate from the last one that both have, with the rotations in between, as they
      * can take the place of others
+     *
+     * @param refused the rotations of the delegate that this log did not take. The one that follows a rotation can decide
+     *                whether it counts, but no later one can. So nothing that goes on from two of them can be taken
      */
-    private List<KeyEvent> chain(KeyEvent rotation, Map<Digest, KeyEvent> byDigest, KERL.AppendKERL kerl) {
+    private List<KeyEvent> chain(KeyEvent rotation, Map<Digest, KeyEvent> byDigest, Set<Digest> refused,
+                                 KERL.AppendKERL kerl) {
         var current = kerl.getKeyState(rotation.getIdentifier());
         if (current == null) {
             return Collections.emptyList();
@@ -423,14 +439,18 @@ public class KerlSpace {
         var delegated = rotation instanceof DelegatedRotationEvent;
         var chain = new LinkedList<KeyEvent>();
         chain.add(rotation);
+        var before = 0;
         while (delegated || !chain.getFirst().getPrevious().equals(current.getLastEstablishmentEvent())) {
             var digest = chain.getFirst().getPriorEventDigest();
             var previous = byDigest.get(digest);
             if (previous == null) {
                 // it is not sent if this member has it
                 previous = kerl.getKeyEvent(chain.getFirst().getPrevious());
+                if (previous == null || !previous.hash(algorithm).equals(digest)) {
+                    return Collections.emptyList();
+                }
             }
-            if (previous == null || !previous.hash(algorithm).equals(digest)) {
+            if (refused.contains(digest) && ++before == 2) {
                 return Collections.emptyList();
             }
             if (delegated && previous instanceof EstablishmentEvent && holds(previous, kerl)) {
@@ -442,6 +462,18 @@ public class KerlSpace {
             chain.addFirst(previous);
         }
         return chain;
+    }
+
+    private boolean isSealed(KeyEvent event, KERL.AppendKERL kerl) {
+        try {
+            var state = kerl.getKeyState(event.getIdentifier());
+            return state != null && state.getDelegatingIdentifier()
+                                         .flatMap(delegator -> appending.delegations().seal(kerl, delegator, event))
+                                         .isPresent();
+        } catch (RuntimeException e) {
+            log.warn("Cannot look for the seal of: {} on: {}", event.getCoordinates(), member, e);
+            return false;
+        }
     }
 
     private Arrival read(KeyEventWithAttachmentAndValidations_ item) {
@@ -653,8 +685,16 @@ public class KerlSpace {
             public <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append) {
                 return append.get();
             }
+
+            @Override
+            public Delegations delegations() {
+                return Delegations.SAME_LOG;
+            }
         };
 
         <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append);
+
+        /** @return what finds the seals during an append */
+        Delegations delegations();
     }
 }

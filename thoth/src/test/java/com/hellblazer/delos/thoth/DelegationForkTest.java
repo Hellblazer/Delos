@@ -47,13 +47,17 @@ import org.h2.jdbcx.JdbcConnectionPool;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 public class DelegationForkTest {
@@ -346,6 +350,11 @@ public class DelegationForkTest {
                                       public <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append) {
                                           return seals.with(events, kerl, Duration.ofSeconds(5), append);
                                       }
+
+                                      @Override
+                                      public Delegations delegations() {
+                                          return seals;
+                                      }
                                   });
 
         var batch = new ArrayList<KeyEventWithAttachmentAndValidations_>();
@@ -370,6 +379,77 @@ public class DelegationForkTest {
             space.update(batch, receiver);
         }
         assertNotNull(receiver.getKeyState(delegate.getIdentifier()));
+    }
+
+    private enum NotTaken {
+        /** each goes on from the one before, and none has a seal */
+        UNSEALED,
+        /** each goes on from the one before, and the first is not there */
+        WITHOUT_THE_FIRST,
+        /** each goes on from the same interactions, and none has a seal */
+        BESIDE_EACH_OTHER
+    }
+
+    /** Anyone can send rotations of a delegate, so they must not cost much */
+    @ParameterizedTest
+    @EnumSource
+    public void rotationsThatAreNotTakenDoNotCostMuch(NotTaken rotations) throws Exception {
+        var few = workFor(20, rotations);
+        var many = workFor(80, rotations);
+        assertTrue(many < 8 * few, "for 20: " + few + " for 80: " + many);
+    }
+
+    /** @return how often a log is asked about the delegate, and how many events it is given */
+    private static int workFor(int count, NotTaken rotations) throws Exception {
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
+        var delegator = new StereotomyImpl(keys, log, entropy(1)).newIdentifier();
+        var delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
+        var node = node();
+        copy(log, node.kerl(), delegator.getIdentifier());
+        copy(log, node.kerl(), delegate.getIdentifier());
+        var known = node.kerl().getKeyState(delegate.getIdentifier()).getDigest();
+        var batch = new ArrayList<KeyEventWithAttachmentAndValidations_>();
+        if (rotations == NotTaken.BESIDE_EACH_OTHER) {
+            for (int i = 0; i < count; i++) {
+                batch.add(item(log.getKeyEvent(delegate.seal(InteractionSpecification.newBuilder()))));
+            }
+            for (int i = 0; i < count; i++) {
+                batch.add(item(falseRotation(keys, log, delegator, delegate, i)));
+            }
+            known = log.getKeyState(delegate.getIdentifier()).getDigest(); // the interactions are taken
+        }
+        for (int i = 0; i < count && rotations != NotTaken.BESIDE_EACH_OTHER; i++) {
+            var rotation = delegate.delegateRotate(RotationSpecification.newBuilder());
+            var sealing = delegator.seal(seals(rotation));
+            delegate.commit(rotation, ProtobufEventFactory.INSTANCE.attachment(rotation, new AttachmentImpl(
+            Seal.EventSeal.construct(sealing.getIdentifier(), sealing.getDigest(),
+                                     sealing.getSequenceNumber().longValue()))));
+            batch.add(item(rotation));
+        }
+        if (rotations == NotTaken.WITHOUT_THE_FIRST) {
+            copy(log, node.kerl(), delegator.getIdentifier());
+            batch.removeFirst();
+        }
+        var work = new AtomicInteger();
+        var counting = (KERL.AppendKERL) Proxy.newProxyInstance(DelegationForkTest.class.getClassLoader(),
+                                                                new Class<?>[] { KERL.AppendKERL.class },
+                                                                (_, method, args) -> {
+                                                                    if (args != null && args[0].equals(
+                                                                    delegate.getIdentifier())) {
+                                                                        work.incrementAndGet();
+                                                                    } else if (args != null && args[0] instanceof List<?> events) {
+                                                                        work.addAndGet(events.size());
+                                                                    }
+                                                                    try {
+                                                                        return method.invoke(node.kerl(), args);
+                                                                    } catch (InvocationTargetException e) {
+                                                                        throw e.getCause();
+                                                                    }
+                                                                });
+        node.space().update(batch, counting);
+        assertEquals(known, node.kerl().getKeyState(delegate.getIdentifier()).getDigest());
+        return work.get();
     }
 
     private static KeyEventWithAttachmentAndValidations_ item(KeyEvent event) {

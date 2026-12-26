@@ -134,7 +134,7 @@ This document tracks known issues across Delos components with their status, wor
 
 #### Known Limitations
 
-**A delegator that contradicts itself** (accepted 2026-12-26): if a delegator seals a rotation of its delegate, seals another in its place, and then seals a follower of the first, members can keep different logs of that delegate. No other identifier is affected. See [ADR-0018](adr/0018-key-history-rules.md).
+**A delegator that contradicts itself** (accepted 2026-12-26): if a delegator seals a rotation of its delegate, seals another in its place, and then seals a follower of the first, members can keep different logs of that delegate, and of identifiers that it has delegated in turn. No others are affected. See [ADR-0018](adr/0018-key-history-rules.md).
 
 **No current blocking issues.** All Phase 5 work complete. Optional future enhancements:
 

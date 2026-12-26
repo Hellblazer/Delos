@@ -26,6 +26,7 @@ import com.hellblazer.delos.membership.byzantine.ByzantineIntelligenceCoordinato
 import com.hellblazer.delos.membership.byzantine.ByzantineStateProvider;
 import com.hellblazer.delos.membership.byzantine.IntelligenceConfig;
 import com.hellblazer.delos.ring.SliceIterator;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
 import com.hellblazer.delos.stereotomy.processing.MissingSealException;
 import com.hellblazer.delos.stereotomy.processing.UnmetSigningThresholdException;
@@ -168,6 +169,11 @@ public class KerlDHT implements ProtoKERLService, AutoCloseable {
                                            @Override
                                            public <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append) {
                                                return seals.with(events, kerl, sealTime, append);
+                                           }
+
+                                           @Override
+                                           public Delegations delegations() {
+                                               return seals;
                                            }
                                        });
 

@@ -11,6 +11,7 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.cryptography.cert.CertExtension;
+import com.hellblazer.delos.stereotomy.event.DelegatedEstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.DelegatedInceptionEvent;
 import com.hellblazer.delos.stereotomy.event.DelegatedRotationEvent;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
@@ -153,8 +154,10 @@ final class ShownKeys {
 
     private static boolean follows(EstablishmentEvent event, EstablishmentEvent last) {
         var signature = event.getAuthentication();
-        // Only the log of its delegator shows whether a delegate has made the event, and no certificate has that
+        // Only the log of its delegator shows whether a delegate has made the event, and no certificate has that. A log
+        // refuses a rotation of a delegate that is not marked as one, so the event before tells too
         return event instanceof RotationEvent && !(event instanceof DelegatedRotationEvent)
+        && !(last instanceof DelegatedEstablishmentEvent)
         && event.getSequenceNumber().compareTo(last.getSequenceNumber()) > 0 && last.getNextKeysDigest().isPresent()
         && KeyConfigurationDigester.matches(event.getSigningThreshold(), event.getKeys(), last.getNextKeysDigest().get())
         && signature.signatureCount() <= event.getKeys().size()

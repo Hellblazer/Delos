@@ -46,7 +46,7 @@ KERI has the same rule but goes by what a log holds when the later rotation arri
 
 A certificate cannot show a rotation of a delegate, since it does not hold the log of the delegator. Members learn of it from the logs.
 
-**Accepted limit.** If a delegator seals a rotation, seals another in its place, and then seals a follower of the first, it contradicts itself. Members can then keep different logs of that delegate and go on disagreeing about it. No other identifier is affected. KERI calls such logs irreconcilable and has no rule for them either. The owner accepted this on 2026-12-26.
+**Accepted limit.** If a delegator seals a rotation, seals another in its place, and then seals a follower of the first, it contradicts itself. Members can then keep different logs of that delegate and go on disagreeing about it, and about identifiers that this delegate has delegated in turn. No others are affected. KERI calls such logs irreconcilable and has no rule for them either. The owner accepted this on 2026-12-26.
 
 ### A rotation brings the interactions it follows
 
