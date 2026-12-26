@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -142,6 +143,26 @@ public class KnownKeysTest {
         var other = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT));
         assertTrue(other.learn(owner.identifier(), known.eventsAfter(owner.identifier(), null, ALL)));
         assertEquals(Optional.of(owner.establishment()), other.establishment(owner.identifier()));
+    }
+
+    @Test
+    public void theKeysAreFoundAfterManyEvents() {
+        learn(owner);
+        for (int i = 0; i < 7; i++) {
+            owner.interact();
+        }
+        owner.id.rotate();
+        var source = new KnownKeys(owner.kerl);
+        assertTrue(known.learn(owner.identifier(), after -> source.eventsAfter(owner.identifier(), after, 3)));
+        assertEquals(Optional.of(owner.establishment()), known.establishment(owner.identifier()));
+        assertFalse(known.learn(owner.identifier(), after -> source.eventsAfter(owner.identifier(), after, 3)));
+
+        owner.interact();
+        var asked = new AtomicInteger();
+        assertFalse(known.learn(owner.identifier(), after -> {
+            assertTrue(asked.incrementAndGet() < 3, "one that repeats itself is asked forever");
+            return owner.log();
+        }));
     }
 
     private boolean learn(Controller controller) {

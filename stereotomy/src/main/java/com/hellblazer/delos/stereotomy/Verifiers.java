@@ -6,11 +6,13 @@
  */
 package com.hellblazer.delos.stereotomy;
 
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SigningThreshold;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.stereotomy.event.InceptionEvent;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
@@ -18,6 +20,7 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 
 import java.io.InputStream;
 import java.util.*;
+import java.util.function.Function;
 
 /**
  * @author hal.hildebrand
@@ -81,6 +84,21 @@ public interface Verifiers {
         return new FixedVerifiers(FixedVerifiers.fromKeyState_(states));
     }
 
+    /** @see KnownKeys#eventsAfter(Identifier, Digest, int) */
+    default KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
+        return KERL_.getDefaultInstance();
+    }
+
+    /** @see KnownKeys#learn(Identifier, KERL_) */
+    default boolean learn(Identifier identifier, KERL_ events) {
+        return false;
+    }
+
+    /** @see KnownKeys#learn(Identifier, Function) */
+    default boolean learn(Identifier identifier, Function<Digest, KERL_> source) {
+        return false;
+    }
+
     /**
      * @param named - the event that a statement of the identifier names as the one of its keys
      * @return where that event stands in the log of the identifier. Those that keep no log take every one for current
@@ -111,6 +129,21 @@ public interface Verifiers {
 
         public void setDelegate(Verifiers delegate) {
             this.delegate = delegate;
+        }
+
+        @Override
+        public KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
+            return delegate().eventsAfter(identifier, after, limit);
+        }
+
+        @Override
+        public boolean learn(Identifier identifier, KERL_ events) {
+            return delegate().learn(identifier, events);
+        }
+
+        @Override
+        public boolean learn(Identifier identifier, Function<Digest, KERL_> source) {
+            return delegate().learn(identifier, source);
         }
 
         @Override

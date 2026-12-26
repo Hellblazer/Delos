@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * The keys that this node knows of others, from its own copy of their key event logs. A statement counts here if it is
@@ -54,6 +55,7 @@ public class KnownKeys implements Verifiers {
      * @return the events of the identifier that follow, the first one first, up to the last establishment event. All
      * from the inception on if the event is not in the log
      */
+    @Override
     public KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
         var events = new ArrayList<EventWithAttachments>();
         var state = kerl.getKeyState(identifier);
@@ -80,6 +82,7 @@ public class KnownKeys implements Verifiers {
      *
      * @return true if the identifier has other keys now
      */
+    @Override
     public boolean learn(Identifier identifier, KERL_ events) {
         var before = establishment(identifier);
         for (var e : events.getEventsList()) {
@@ -97,10 +100,38 @@ public class KnownKeys implements Verifiers {
         return !before.equals(establishment(identifier));
     }
 
+    /**
+     * Ask for the events after the last establishment event until there is another one. An answer may hold only some.
+     *
+     * @param source - gives the events that follow the one with the digest, or all if it is null
+     * @return true if the identifier has other keys now
+     */
+    @Override
+    public boolean learn(Identifier identifier, Function<Digest, KERL_> source) {
+        var after = establishment(identifier).map(Establishment::digest).orElse(null);
+        var reached = -1L;
+        while (true) {
+            var answer = source.apply(after);
+            if (learn(identifier, answer)) {
+                return true;
+            }
+            if (answer.getEventsCount() == 0) {
+                return false;
+            }
+            var last = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1)).event();
+            if (last.getSequenceNumber().longValue() <= reached) {
+                return false; // else it could go on forever
+            }
+            reached = last.getSequenceNumber().longValue();
+            after = last.hash(kerl.getDigestAlgorithm());
+        }
+    }
+
     @Override
     public Standing standing(Identifier identifier, Establishment named) {
         var current = establishment(identifier);
-        if (current.isEmpty() || named.sequenceNumber() > current.get().sequenceNumber()) {
+        if (current.isEmpty() || Long.compareUnsigned(named.sequenceNumber(),
+                                                          current.get().sequenceNumber()) > 0) {
             return Standing.LATER;
         }
         // establishment events are never superseded, so another one at that place is never taken here

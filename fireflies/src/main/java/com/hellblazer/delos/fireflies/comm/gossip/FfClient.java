@@ -14,6 +14,7 @@ import com.hellblazer.delos.archipelago.ServerConnectionCache.CreateClientCommun
 import com.hellblazer.delos.fireflies.FireflyMetrics;
 import com.hellblazer.delos.fireflies.proto.*;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
@@ -83,6 +84,16 @@ public class FfClient implements Fireflies {
             var serializedSize = result.getSerializedSize();
             metrics.recordInboundBandwidth(serializedSize);
             metrics.recordGossipResponseSize(serializedSize);
+        }
+        return result;
+    }
+
+    @Override
+    public KERL_ keyEvents(KeyEventsAfter request) {
+        var result = timed().keyEvents(request);
+        if (metrics != null) {
+            metrics.recordOutboundBandwidth(request.getSerializedSize());
+            metrics.recordInboundBandwidth(result.getSerializedSize());
         }
         return result;
     }

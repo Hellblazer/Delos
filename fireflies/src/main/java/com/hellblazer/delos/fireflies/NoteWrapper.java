@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.fireflies.proto.Note;
 import com.hellblazer.delos.fireflies.proto.Note.Builder;
 import com.hellblazer.delos.fireflies.proto.SignedNote;
+import com.hellblazer.delos.stereotomy.Establishment;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 
@@ -60,6 +61,12 @@ public class NoteWrapper {
         return (SelfAddressingIdentifier) Identifier.from(note.getNote().getIdentifier());
     }
 
+    /** The event that established the keys which the note is signed with, as the note names it */
+    public Establishment getEstablishment() {
+        var named = note.getNote().getEstablishment();
+        return new Establishment(named.getSequenceNumber(), Digest.from(named.getDigest()));
+    }
+
     public BitSet getMask() {
         return mask;
     }
@@ -74,6 +81,17 @@ public class NoteWrapper {
 
     public Builder newBuilder() {
         return Note.newBuilder(note.getNote());
+    }
+
+    /**
+     * One with later keys comes after all with the keys before, whatever their epochs: whoever has a replaced key can
+     * choose the epoch.
+     *
+     * @return true if this note is later than the other one of the member
+     */
+    public boolean follows(NoteWrapper other) {
+        var keys = Long.compareUnsigned(getEstablishment().sequenceNumber(), other.getEstablishment().sequenceNumber());
+        return keys > 0 || keys == 0 && getEpoch() > other.getEpoch();
     }
 
 }

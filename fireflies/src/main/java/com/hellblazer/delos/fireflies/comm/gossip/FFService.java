@@ -6,15 +6,19 @@
  */
 package com.hellblazer.delos.fireflies.comm.gossip;
 
+import com.hellblazer.delos.fireflies.proto.KeyEventsAfter;
 import com.hellblazer.delos.fireflies.proto.Gossip;
 import com.hellblazer.delos.fireflies.proto.SayWhat;
 import com.hellblazer.delos.fireflies.proto.State;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 
 /**
  * @author hal.hildebrand
  */
 public interface FFService {
+
+    KERL_ keyEvents(KeyEventsAfter request, Digest from);
 
     Gossip rumors(SayWhat request, Digest from);
 

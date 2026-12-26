@@ -17,10 +17,17 @@ service Fireflies {
   rpc update (State) returns (google.protobuf.Empty) {}
   rpc enjoin (Join) returns (google.protobuf.Empty) {}
   rpc ping (Ping) returns (google.protobuf.Empty) {}
+  rpc keyEvents (KeyEventsAfter) returns (stereotomy.KERL_) {}
 }
 
 message Ping {
   int32 ring = 1;
+}
+
+message KeyEventsAfter {
+  stereotomy.Ident identifier = 1;
+  // The last establishment event that is known, not set if there is none
+  crypto.Digeste after = 2;
 }
 
 message SayWhat {
@@ -49,12 +56,19 @@ message SignedAccusation {
   crypto.Sig signature = 2;
 }
 
+// The event that established the keys which the statement is signed with
+message EstablishedBy {
+  uint64 sequenceNumber = 1;
+  crypto.Digeste digest = 2;
+}
+
 message Note {
   int64 epoch = 1;
   crypto.Digeste currentView = 2;
   stereotomy.Ident identifier = 3;
   bytes mask = 4;
   string endpoint = 5;
+  EstablishedBy establishment = 6;
 }
 
 message ViewChange {

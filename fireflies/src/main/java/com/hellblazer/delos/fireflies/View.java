@@ -35,9 +35,13 @@ import com.hellblazer.delos.membership.ReservoirSampler;
 import com.hellblazer.delos.membership.RoundScheduler;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.Establishment;
+import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.Verifiers;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.utils.BbBackedInputStream;
 import com.hellblazer.delos.utils.Entropy;
@@ -100,6 +104,9 @@ public class View {
      */
     static final int BACKLOG_WARNING = 100;
 
+    /** The most key events in one answer. A member that lacks more asks again */
+    static final int MAX_KEY_EVENTS = 1_000;
+
     private static final Executor DELIVERY = task -> Thread.ofVirtual().start(task);
 
     static final String         FINALIZE_VIEW_CHANGE  = "Finalize View Change";
@@ -139,6 +146,8 @@ public class View {
     private final    Verifiers                                   verifiers;
     private final    ScheduledExecutorService                    scheduler;
     private volatile ScheduledFuture<?>                          futureGossip;
+    /** Those that are being asked for key events */
+    private final    Set<Digest>                                 asking              = ConcurrentHashMap.newKeySet();
     private final    Map<Exchange, CompletableFuture<Void>>      exchanges           = new ConcurrentHashMap<>();
     private volatile Digest                                      announcedViewId;
 
@@ -178,6 +187,7 @@ public class View {
         this.digestAlgo = digestAlgo;
         this.context = context;
         this.roundTimers = roundTimers;
+        this.verifiers = verifiers; // the node makes its first note with it
         this.node = new Node(member, endpoint);
         viewManagement = new ViewManagement(this, context, params, metrics, node, digestAlgo, scheduler);
         announcedViewId = viewManagement.currentView();
@@ -190,7 +200,6 @@ public class View {
                                          r -> new EntranceServer(gateway.getClientIdentityProvider(), r, metrics),
                                          EntranceClient.getCreate(metrics), Entrance.getLocalLoopback(node, service));
         this.validation = validation;
-        this.verifiers = verifiers;
         viewChange = new ReentrantReadWriteLock(true);
     }
 
@@ -488,12 +497,13 @@ public class View {
     }
 
     boolean addToView(NoteWrapper note) {
-        var newMember = false;
+        if (node.getId().equals(note.getId())) {
+            return node.outrun(note);
+        }
         NoteWrapper current = null;
 
         Participant m = context.getMember(note.getId());
         if (m == null) {
-            newMember = true;
             if (!verify(note)) {
                 log.trace("invalid participant note from: {} on: {}", note.getId(), node.getId());
                 if (metrics != null) {
@@ -505,15 +515,11 @@ public class View {
             context.add(m);
         } else {
             current = m.getNote();
-            if (!newMember && current != null) {
-                long nextEpoch = note.getEpoch();
-                long currentEpoch = current.getEpoch();
-                if (nextEpoch <= currentEpoch) {
-                    if (metrics != null) {
-                        metrics.recordFilteredNote();
-                    }
-                    return false;
+            if (current != null && !note.follows(current)) {
+                if (metrics != null) {
+                    metrics.recordFilteredNote();
                 }
+                return false;
             }
         }
 
@@ -533,7 +539,7 @@ public class View {
             boolean accused;
             synchronized (member) {
                 var held = member.getNote();
-                if (held != note && held != null && note.getEpoch() <= held.getEpoch()) {
+                if (held != note && held != null && !note.follows(held)) {
                     return false; // a later one came meanwhile
                 }
                 accused = member.isAccused();
@@ -939,10 +945,11 @@ public class View {
      * Process the updates of the supplied juicy gossip.
      *
      * @param gossip
+     * @param from - the member that sent it
      */
-    void processUpdates(Gossip gossip) {
+    void processUpdates(Gossip gossip, Digest from) {
         processUpdates(gossip.getNotes().getUpdatesList(), gossip.getAccusations().getUpdatesList(),
-                       gossip.getObservations().getUpdatesList(), gossip.getJoins().getUpdatesList());
+                       gossip.getObservations().getUpdatesList(), gossip.getJoins().getUpdatesList(), from);
     }
 
     /**
@@ -959,8 +966,8 @@ public class View {
             return false;
         }
         final var redirect = new NoteWrapper(gossip.getRedirect(), digestAlgo);
-        addToCurrentView(redirect);
-        processUpdates(gossip);
+        addToCurrentView(redirect, member.getId());
+        processUpdates(gossip, member.getId());
         log.debug("Redirected from: {} to: {} on ring: {} on: {}", member.getId(), redirect.getId(), ring,
                   node.getId());
         return true;
@@ -1331,7 +1338,7 @@ public class View {
         }
     }
 
-    private boolean add(NoteWrapper note) {
+    private boolean add(NoteWrapper note, Digest from) {
         if (shunned.contains(note.getId())) {
             log.trace("Note: {} is shunned on: {}", note.getId(), node.getId());
             if (metrics != null) {
@@ -1356,7 +1363,54 @@ public class View {
             return false;
         }
 
+        if (lacksKeys(note, from, () -> addToCurrentView(note, null))) {
+            return false;
+        }
+
         return addToView(note);
+    }
+
+    /**
+     * Whether a note is signed with keys that came later than those known here. Then the member that passed it on is
+     * asked for the events, as it took the note itself. The view is not held up by that. A member is asked one question
+     * at a time, so one that makes up notes or does not answer keeps nobody else from being asked.
+     *
+     * @param from  - the member to ask, or null to ask nobody
+     * @param again - takes the note, called in the view once the events are known
+     */
+    private boolean lacksKeys(NoteWrapper note, Digest from, Runnable again) {
+        var identifier = note.getIdentifier();
+        if (verifiers.standing(identifier, note.getEstablishment()) != Verifiers.Standing.LATER) {
+            return false;
+        }
+        var asked = from == null ? null : context.getMember(from);
+        if (asked != null && !asked.equals(node) && asking.add(from)) {
+            Thread.ofVirtual().start(Utils.wrapped(() -> {
+                try (var link = comm.connect(asked)) {
+                    if (link == null) {
+                        return;
+                    }
+                    if (verifiers.learn(identifier, after -> link.keyEvents(keyEventsAfter(identifier, after)))) {
+                        log.debug("New keys of: {} from: {} on: {}", note.getId(), from, node.getId());
+                        stable(again);
+                    }
+                } catch (StatusRuntimeException | IOException e) {
+                    log.debug("No key events of: {} from: {} : {} on: {}", note.getId(), from, e.toString(),
+                              node.getId());
+                } finally {
+                    asking.remove(from);
+                }
+            }, log));
+        }
+        return true;
+    }
+
+    private KeyEventsAfter keyEventsAfter(Identifier identifier, Digest after) {
+        var request = KeyEventsAfter.newBuilder().setIdentifier(identifier.toIdent());
+        if (after != null) {
+            request.setAfter(after.toDigeste());
+        }
+        return request.build();
     }
 
     /**
@@ -1416,6 +1470,10 @@ public class View {
     }
 
     boolean addJoin(SignedNote sn) {
+        return addJoin(sn, null);
+    }
+
+    private boolean addJoin(SignedNote sn, Digest from) {
         final var note = new NoteWrapper(sn, digestAlgo);
 
         if (!currentView().equals(note.currentView())) {
@@ -1441,12 +1499,16 @@ public class View {
             return false;
         }
 
+        if (lacksKeys(note, from, () -> addJoin(sn, null))) {
+            return false;
+        }
+
         if (!verify(note)) {
             log.debug("Invalid join note, signature invalid from: {} on: {}", note.getId(), node.getId());
             return false;
         }
 
-        return viewManagement.addJoin(note.getId(), note);
+        return viewManagement.addJoin(note);
     }
 
     /**
@@ -1454,7 +1516,7 @@ public class View {
      *
      * @param note
      */
-    private boolean addToCurrentView(NoteWrapper note) {
+    private boolean addToCurrentView(NoteWrapper note, Digest from) {
         if (!currentView().equals(note.currentView())) {
             log.trace("Ignoring note in invalid view: {} current: {} from {} on: {}", note.currentView(), currentView(),
                       note.getId(), node.getId());
@@ -1470,7 +1532,7 @@ public class View {
             log.trace("Note shunned: {} on: {}", note.getId(), node.getId());
             return false;
         }
-        return add(note);
+        return add(note, from);
     }
 
     /**
@@ -1695,7 +1757,7 @@ public class View {
                 stable(() -> redirect(member, gossip, ring));
             } else if (viewManagement.joined()) {
                 try {
-                    Update update = stable(() -> response(gossip));
+                    Update update = stable(() -> response(gossip, member.getId()));
                     if (update != null && !update.equals(Update.getDefaultInstance())) {
                         log.trace("Update for: {} notes: {} accusations: {} joins: {} observations: {} on: {}",
                                   member.getId(), update.getNotesCount(), update.getAccusationsCount(),
@@ -1707,7 +1769,7 @@ public class View {
                     handleSRE("update", ring, member, view, e);
                 }
             } else {
-                stable(() -> processUpdates(gossip));
+                stable(() -> processUpdates(gossip, member.getId()));
             }
         } catch (NoSuchElementException e) {
             if (!viewManagement.joined()) {
@@ -1902,17 +1964,17 @@ public class View {
      * @param accusations
      */
     private void processUpdates(List<SignedNote> notes, List<SignedAccusation> accusations,
-                                List<SignedViewChange> observe, List<SignedNote> joins) {
+                                List<SignedViewChange> observe, List<SignedNote> joins, Digest from) {
         var nCount = notes.stream()
                           .map(s -> new NoteWrapper(s, digestAlgo))
-                          .filter(note -> addToCurrentView(note))
+                          .filter(note -> addToCurrentView(note, from))
                           .count();
         var aCount = accusations.stream()
                                 .map(s -> new AccusationWrapper(s, digestAlgo))
                                 .filter(accusation -> add(accusation))
                                 .count();
         var oCount = observe.stream().filter(observation -> add(observation)).count();
-        var jCount = joins.stream().filter(j -> addJoin(j)).count();
+        var jCount = joins.stream().filter(j -> addJoin(j, from)).count();
         if (notes.size() + accusations.size() + observe.size() + joins.size() != 0) {
             log.trace("Updating, members: {} notes: {}:{} accusations: {}:{} observations: {}:{} joins: {}:{} on: {}",
                       context.size(), nCount, notes.size(), aCount, accusations.size(), oCount, observe.size(), jCount,
@@ -1943,8 +2005,8 @@ public class View {
      * @param gossip
      * @return the Update based on the processing of the reply from the other member
      */
-    private Update response(Gossip gossip) {
-        processUpdates(gossip);
+    private Update response(Gossip gossip, Digest from) {
+        processUpdates(gossip, from);
         return updatesForDigests(gossip);
     }
 
@@ -2101,10 +2163,13 @@ public class View {
     }
 
     /**
-     * @return true if the note is signed by the identifier it names
+     * @return true if the note is signed by the identifier it names, with the keys it names, and these are current
      */
     boolean verify(NoteWrapper note) {
-        return verify(note.getIdentifier(), note.getSignature(), note.getWrapped().getNote().toByteString());
+        // Nothing can follow the highest epoch
+        return note.getEpoch() != Long.MAX_VALUE
+        && verifiers.standing(note.getIdentifier(), note.getEstablishment()) == Verifiers.Standing.CURRENT
+        && verify(note.getIdentifier(), note.getSignature(), note.getWrapped().getNote().toByteString());
     }
 
     private boolean verify(SelfAddressingIdentifier identifier, JohnHancock signature, ByteString byteString) {
@@ -2137,22 +2202,15 @@ public class View {
     }
 
     public class Node extends Participant implements SigningMember {
-        private final ControlledIdentifierMember wrapped;
+        private final    String                     endpoint;
+        private final    ControlledIdentifierMember wrapped;
+        private volatile Keys                       keys;
 
         public Node(ControlledIdentifierMember wrapped, String endpoint) {
             super(wrapped.getId());
             this.wrapped = wrapped;
-            var n = Note.newBuilder()
-                        .setEpoch(0)
-                        .setEndpoint(endpoint)
-                        .setIdentifier(wrapped.getIdentifier().getIdentifier().toIdent())
-                        .setMask(ByteString.copyFrom(nextMask().toByteArray()))
-                        .build();
-            var signedNote = SignedNote.newBuilder()
-                                       .setNote(n)
-                                       .setSignature(wrapped.sign(n.toByteString()).toSig())
-                                       .build();
-            note = new NoteWrapper(signedNote, digestAlgo);
+            this.endpoint = endpoint;
+            note = sign(noteOf(0));
             log.info("Endpoint: {} on: {}", endpoint, wrapped.getId());
         }
 
@@ -2284,28 +2342,75 @@ public class View {
 
         synchronized void nextNote(Digest view) {
             NoteWrapper current = note;
-            long newEpoch = current == null ? 0 : note.getEpoch() + 1;
-            nextNote(newEpoch, view);
+            nextNote(current == null ? 0 : current.getEpoch() + 1, view);
         }
 
         /**
-         * Generate a new note using the new epoch
+         * Make a note that comes after one of this node that is around, from before a restart. Only its epoch is taken,
+         * the rest is what is set here.
+         *
+         * @return true if there is a new note
+         */
+        synchronized boolean outrun(NoteWrapper other) {
+            if (!other.follows(note) || !keys().establishment.equals(other.getEstablishment())
+            || other.getEpoch() == Long.MAX_VALUE || !wrapped.verify(other.getSignature(), other.getWrapped()
+                                                                                                .getNote()
+                                                                                                .toByteString())) {
+                return false;
+            }
+            nextNote(other.getEpoch() + 1, currentView());
+            clearAccusations();
+            recover(this);
+            return true;
+        }
+
+        /**
+         * Generate a new note using the new epoch, or the first one if the keys are new
          *
          * @param newEpoch
          */
         void nextNote(long newEpoch, Digest view) {
-            final var current = note;
-            var n = current.newBuilder()
-                           .setIdentifier(note.getIdentifier().toIdent())
-                           .setEpoch(newEpoch)
-                           .setMask(ByteString.copyFrom(nextMask().toByteArray()))
-                           .setCurrentView(view.toDigeste())
-                           .build();
-            var signedNote = SignedNote.newBuilder()
-                                       .setNote(n)
-                                       .setSignature(wrapped.sign(n.toByteString()).toSig())
-                                       .build();
-            note = new NoteWrapper(signedNote, digestAlgo);
+            note = sign(noteOf(newEpoch).setCurrentView(view.toDigeste()));
+        }
+
+        private Note.Builder noteOf(long epoch) {
+            return Note.newBuilder()
+                       .setEpoch(epoch)
+                       .setEndpoint(endpoint)
+                       .setIdentifier(getIdentifier().toIdent())
+                       .setMask(ByteString.copyFrom(nextMask().toByteArray()));
+        }
+
+        /** Sign the note with the current keys and name them in it */
+        private NoteWrapper sign(Note.Builder next) {
+            var before = note;
+            while (true) {
+                var signing = keys();
+                if (before != null && !before.getEstablishment().equals(signing.establishment)) {
+                    next.setEpoch(0);
+                }
+                var n = next.setEstablishment(EstablishedBy.newBuilder()
+                                                           .setSequenceNumber(signing.establishment.sequenceNumber())
+                                                           .setDigest(signing.establishment.digest().toDigeste()))
+                            .build();
+                var signature = wrapped.sign(n.toByteString());
+                if (signing.equals(keys())) { // else they were rotated meanwhile
+                    return new NoteWrapper(
+                    SignedNote.newBuilder().setNote(n).setSignature(signature.toSig()).build(), digestAlgo);
+                }
+            }
+        }
+
+        /** The keys that this node signs with. Its own log has to be known like those of the others */
+        private Keys keys() {
+            var known = keys;
+            var last = wrapped.getIdentifier().getLastEstablishmentEvent();
+            if (known == null || !known.event.equals(last)) {
+                known = new Keys(last, Establishment.of(wrapped.getEvent(), digestAlgo));
+                verifiers.learn(getIdentifier(), wrapped.kerl());
+                keys = known;
+            }
+            return known;
         }
 
         KeyState_ noteState() {
@@ -2314,20 +2419,12 @@ public class View {
 
         @Override
         void reset() {
-            final var current = note;
             super.reset();
-            var n = Note.newBuilder()
-                        .setEpoch(0)
-                        .setCurrentView(currentView().toDigeste())
-                        .setEndpoint(current.getEndpoint())
-                        .setIdentifier(current.getIdentifier().toIdent())
-                        .setMask(ByteString.copyFrom(nextMask().toByteArray()))
-                        .build();
-            SignedNote signedNote = SignedNote.newBuilder()
-                                              .setNote(n)
-                                              .setSignature(wrapped.sign(n.toByteString()).toSig())
-                                              .build();
-            note = new NoteWrapper(signedNote, digestAlgo);
+            note = sign(noteOf(0).setCurrentView(currentView().toDigeste()));
+        }
+
+        /** @param event - its coordinates, to see without a read that the keys are the same still */
+        private record Keys(EventCoordinates event, Establishment establishment) {
         }
     }
 
@@ -2569,6 +2666,16 @@ public class View {
             log.info("View.Service.join() returned from viewManagement.join() from: {} on: {}", from, node.getId());
         }
 
+        /** The log of an identifier proves itself, so any member can pass it on */
+        @Override
+        public KERL_ keyEvents(KeyEventsAfter request, Digest from) {
+            if (context.getMember(from) == null) {
+                throw new StatusRuntimeException(Status.PERMISSION_DENIED.withDescription("Not a member"));
+            }
+            var after = request.hasAfter() ? Digest.from(request.getAfter()) : null;
+            return verifiers.eventsAfter(Identifier.from(request.getIdentifier()), after, MAX_KEY_EVENTS);
+        }
+
         public void ping(Ping ping, Digest from) {
             final var ring = ping.getRing();
             if (!context.validRing(ring)) {
@@ -2614,7 +2721,7 @@ public class View {
 
                 Participant member = context.getActiveMember(from);
                 if (member == null || member.getNote() == null) {
-                    add(new NoteWrapper(request.getNote(), digestAlgo));
+                    add(new NoteWrapper(request.getNote(), digestAlgo), from);
                     member = context.getActiveMember(from);
                     if (member == null) {
                         log.debug("Not active member: {} on: {}", from, node.getId());
@@ -2703,7 +2810,7 @@ public class View {
                 final var update = request.getUpdate();
                 if (!update.equals(Update.getDefaultInstance())) {
                     processUpdates(update.getNotesList(), update.getAccusationsList(), update.getObservationsList(),
-                                   update.getJoinsList());
+                                   update.getJoinsList(), from);
                 }
             });
         }

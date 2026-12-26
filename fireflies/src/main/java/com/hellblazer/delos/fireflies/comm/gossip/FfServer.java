@@ -15,6 +15,7 @@ import com.hellblazer.delos.fireflies.View.Service;
 import com.hellblazer.delos.fireflies.proto.FirefliesGrpc.FirefliesImplBase;
 import com.hellblazer.delos.fireflies.proto.*;
 import com.hellblazer.delos.protocols.ClientIdentity;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 
@@ -83,6 +84,30 @@ public class FfServer extends FirefliesImplBase {
                 metrics.recordOutboundBandwidth(serializedSize);
                 metrics.recordGossipReplySize(serializedSize);
                 metrics.recordInboundGossipDuration(System.nanoTime() - start);
+            }
+        });
+    }
+
+    @Override
+    public void keyEvents(KeyEventsAfter request, StreamObserver<KERL_> responseObserver) {
+        Digest from = identity.getFrom();
+        if (from == null) {
+            responseObserver.onError(new IllegalStateException("Member has been removed"));
+            return;
+        }
+        router.evaluate(responseObserver, s -> {
+            KERL_ events;
+            try {
+                events = s.keyEvents(request, from);
+            } catch (StatusRuntimeException e) {
+                responseObserver.onError(e);
+                return;
+            }
+            responseObserver.onNext(events);
+            responseObserver.onCompleted();
+            if (metrics != null) {
+                metrics.recordInboundBandwidth(request.getSerializedSize());
+                metrics.recordOutboundBandwidth(events.getSerializedSize());
             }
         });
     }

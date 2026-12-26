@@ -1,0 +1,276 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.fireflies;
+
+import com.google.protobuf.ByteString;
+import com.hellblazer.delos.archipelago.LocalServer;
+import com.hellblazer.delos.archipelago.ServerConnectionCache;
+import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.Signer;
+import com.hellblazer.delos.fireflies.View.Participant;
+import com.hellblazer.delos.fireflies.View.Seed;
+import com.hellblazer.delos.fireflies.proto.EstablishedBy;
+import com.hellblazer.delos.fireflies.proto.KeyEventsAfter;
+import com.hellblazer.delos.fireflies.proto.Note;
+import com.hellblazer.delos.fireflies.proto.SignedNote;
+import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
+import com.hellblazer.delos.stereotomy.Establishment;
+import com.hellblazer.delos.stereotomy.EventValidation;
+import com.hellblazer.delos.stereotomy.KnownKeys;
+import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.utils.Utils;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Members whose keys are replaced while the view runs. Each has its own copy of the key logs, and starts with the
+ * inceptions of all
+ *
+ * @author hal.hildebrand
+ */
+public class RotatedMemberTest {
+    private static final int CARDINALITY = 5;
+
+    private final List<Runnable>                   closing = new ArrayList<>();
+    private final List<KnownKeys>                  known   = new ArrayList<>();
+    private final List<ControlledIdentifierMember> members = new ArrayList<>();
+    private final List<View>                       views   = new ArrayList<>();
+    private       ExecutorService                  executor;
+
+    @AfterEach
+    public void after() {
+        views.forEach(View::stop);
+        closing.forEach(Runnable::run);
+        executor.shutdown();
+    }
+
+    @BeforeEach
+    public void before() throws Exception {
+        executor = Executors.newVirtualThreadPerTaskExecutor();
+        var prefix = UUID.randomUUID().toString();
+        var gatewayPrefix = UUID.randomUUID().toString();
+        for (int i = 0; i < CARDINALITY; i++) {
+            var entropy = SecureRandom.getInstance("SHA1PRNG");
+            entropy.setSeed(new byte[] { 6, 1, (byte) i });
+            members.add(new ControlledIdentifierMember(
+            new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier()));
+        }
+        for (var member : members) {
+            var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
+            var gateway = new LocalServer(gatewayPrefix, member).router(ServerConnectionCache.newBuilder(), executor);
+            comms.start();
+            gateway.start();
+            closing.add(() -> {
+                comms.close(Duration.ofSeconds(0));
+                gateway.close(Duration.ofSeconds(0));
+            });
+            var keys = new KnownKeys(new MemKERL(DigestAlgorithm.DEFAULT));
+            members.forEach(m -> keys.learn(m.getIdentifier().getIdentifier(), m.kerl()));
+            known.add(keys);
+            DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
+                                                                .setBias(3)
+                                                                .setpByz(0.1)
+                                                                .setCardinality(CARDINALITY)
+                                                                .build();
+            views.add(new View(context, member, "0", EventValidation.NONE, keys, comms, Parameters.newBuilder().build(),
+                               gateway, DigestAlgorithm.DEFAULT, null));
+        }
+    }
+
+    /** Nobody but the member has the rotation when it makes its note */
+    @Test
+    public void allTakeTheNoteWithTheNewKeys() throws Exception {
+        start();
+        var view = views.getFirst().getCurrentViewId();
+        var rotated = members.getLast();
+        var thief = rotated.getIdentifier().getSigner();
+        var old = views.getLast().getNode().getNote();
+
+        rotated.getIdentifier().rotate();
+        var node = views.getLast().getNode();
+        node.nextNote();
+        assertEquals(1, node.getNote().getEstablishment().sequenceNumber());
+        assertEquals(0, node.getNote().getEpoch());
+        var others = views.subList(0, CARDINALITY - 1);
+        assertTrue(Utils.waitForCondition(30_000, () -> others.stream()
+                                                             .map(v -> noteOf(v, rotated))
+                                                             .allMatch(n -> n.getEstablishment().sequenceNumber()
+                                                             == 1)), "the new note is not everywhere");
+        for (var keys : known) {
+            assertEquals(node.getNote().getEstablishment(),
+                         keys.establishment(rotated.getIdentifier().getIdentifier()).orElseThrow());
+        }
+
+        var stolen = note(old, thief, Long.MAX_VALUE - 1, "elsewhere", old.getEstablishment());
+        var renamed = note(old, thief, Long.MAX_VALUE - 1, "elsewhere", node.getNote().getEstablishment());
+        for (var v : others) {
+            assertFalse(v.addToView(stolen));
+            assertFalse(v.addToView(renamed));
+        }
+        assertFalse(views.getLast().addToView(stolen));
+        assertEquals("0", node.getNote().getEndpoint());
+        views.forEach(v -> assertEquals(CARDINALITY, v.getContext().activeCount()));
+        views.forEach(v -> assertEquals(view, v.getCurrentViewId()));
+    }
+
+    /** With the current key a thief can choose the epoch, but not once it is replaced */
+    @Test
+    public void newKeysComeBeforeAnyEpoch() throws Exception {
+        var view = lone(views.getFirst());
+        var member = members.getLast();
+        var node = views.getLast().getNode();
+        var first = node.getNote();
+        var stolen = note(first, member.getIdentifier().getSigner(), Long.MAX_VALUE - 1, "elsewhere",
+                          first.getEstablishment());
+        view.getContext().activate(view.new Participant(first));
+        assertTrue(view.addToView(stolen));
+        assertEquals("elsewhere", noteOf(view, member).getEndpoint());
+
+        member.getIdentifier().rotate();
+        node.nextNote();
+        assertFalse(view.addToView(node.getNote()), "the rotation is not known here");
+        known.getFirst().learn(member.getIdentifier().getIdentifier(), member.kerl());
+        assertTrue(view.addToView(node.getNote()));
+        assertEquals("0", noteOf(view, member).getEndpoint());
+        assertFalse(view.addToView(stolen));
+        assertEquals("0", noteOf(view, member).getEndpoint());
+    }
+
+    @Test
+    public void nothingFollowsTheHighestEpoch() {
+        var view = views.getFirst();
+        var member = members.getLast();
+        var first = views.getLast().getNode().getNote();
+        view.getContext().activate(view.new Participant(first));
+        assertFalse(view.addToView(
+        note(first, member.getIdentifier().getSigner(), Long.MAX_VALUE, "0", first.getEstablishment())));
+        assertFalse(views.getLast().addToView(
+        note(first, member.getIdentifier().getSigner(), Long.MAX_VALUE, "0", first.getEstablishment())));
+    }
+
+    @Test
+    public void onlyMembersAreGivenKeyEvents() {
+        var service = views.getFirst().new Service();
+        var asker = members.getLast();
+        var asked = members.get(1);
+        var all = KeyEventsAfter.newBuilder().setIdentifier(asked.getIdentifier().getIdentifier().toIdent()).build();
+        var refused = assertThrows(StatusRuntimeException.class, () -> service.keyEvents(all, asker.getId()));
+        assertEquals(Status.Code.PERMISSION_DENIED, refused.getStatus().getCode());
+
+        views.getFirst().getContext().activate(views.getFirst().new Participant(views.getLast().getNode().getNote()));
+        assertEquals(asked.kerl(), service.keyEvents(all, asker.getId()));
+        var known = Establishment.of(asked.getEvent(), DigestAlgorithm.DEFAULT).digest();
+        assertEquals(0, service.keyEvents(all.toBuilder().setAfter(known.toDigeste()).build(), asker.getId())
+                               .getEventsCount());
+    }
+
+    /** From before a restart, or made by a thief */
+    @Test
+    public void aMemberTakesOnlyTheEpochOfANoteAboutItself() {
+        var view = views.getLast();
+        var node = view.getNode();
+        var own = members.getLast().getIdentifier().getSigner();
+        var other = members.getFirst().getIdentifier().getSigner();
+        var first = node.getNote();
+
+        assertFalse(view.addToView(note(first, other, 7, "elsewhere", first.getEstablishment())));
+        assertEquals(first, node.getNote());
+        assertFalse(view.addToView(note(first, own, 7, "elsewhere",
+                                        new Establishment(1, first.getEstablishment().digest()))));
+        assertEquals(first, node.getNote());
+
+        assertTrue(view.addToView(note(first, own, 7, "elsewhere", first.getEstablishment())));
+        assertEquals(8, node.getNote().getEpoch());
+        assertEquals("0", node.getNote().getEndpoint());
+        assertFalse(view.addToView(note(first, own, 7, "elsewhere", first.getEstablishment())));
+        assertEquals(8, node.getNote().getEpoch());
+    }
+
+    /** Two observers have different notes of one joiner */
+    @Test
+    public void theLatestNoteOfAJoinerIsKept() throws Exception {
+        var one = lone(views.getFirst());
+        var joiner = members.getLast();
+        var note = views.getLast().getNode();
+        note.nextNote(one.currentView());
+        var before = note.getNote();
+        note.nextNote(one.currentView());
+        var after = note.getNote();
+        assertTrue(after.follows(before));
+
+        assertTrue(one.addJoin(before.getWrapped()));
+        var filter = one.viewManagement.getJoinsBff(1, 0.000001);
+        assertTrue(filter.contains(before.getHash()));
+        assertFalse(filter.contains(after.getHash()), "nobody would send the later one");
+        assertTrue(one.addJoin(after.getWrapped()));
+        assertFalse(one.addJoin(before.getWrapped()));
+        assertFalse(one.addJoin(after.getWrapped()));
+        assertTrue(one.viewManagement.getJoinsBff(1, 0.000001).contains(after.getHash()));
+        assertEquals(List.of(after.getWrapped()),
+                     one.viewManagement.processJoins(filter, 0.000001).getUpdatesList());
+        assertEquals(Set.of(joiner.getId()), one.viewManagement.joins());
+    }
+
+    private View lone(View view) throws Exception {
+        var started = new CountDownLatch(1);
+        view.start(started::countDown, Duration.ofMillis(50), List.of());
+        assertTrue(started.await(30, TimeUnit.SECONDS));
+        return view;
+    }
+
+    private NoteWrapper note(NoteWrapper like, Signer signer, long epoch, String endpoint, Establishment keys) {
+        var note = Note.newBuilder(like.getWrapped().getNote())
+                       .setEpoch(epoch)
+                       .setEndpoint(endpoint)
+                       .setEstablishment(EstablishedBy.newBuilder()
+                                                      .setSequenceNumber(keys.sequenceNumber())
+                                                      .setDigest(keys.digest().toDigeste()))
+                       .build();
+        ByteString signed = note.toByteString();
+        return new NoteWrapper(
+        SignedNote.newBuilder().setNote(note).setSignature(signer.sign(signed).toSig()).build(),
+        DigestAlgorithm.DEFAULT);
+    }
+
+    private NoteWrapper noteOf(View view, ControlledIdentifierMember member) {
+        return view.getContext().getMember(member.getId()).getNote();
+    }
+
+    private void start() throws Exception {
+        var gossip = Duration.ofMillis(5);
+        lone(views.getFirst());
+        var seeds = List.of(new Seed(members.getFirst().getIdentifier().getIdentifier(), "0"));
+        var joined = new CountDownLatch(CARDINALITY - 1);
+        views.subList(1, CARDINALITY).forEach(view -> view.start(joined::countDown, gossip, seeds));
+        assertTrue(joined.await(60, TimeUnit.SECONDS), "did not form");
+        assertTrue(Utils.waitForCondition(30_000, () -> views.stream()
+                                                            .allMatch(v -> v.getContext().activeCount() == CARDINALITY
+                                                            && v.getCurrentViewId()
+                                                                .equals(views.getFirst().getCurrentViewId()))),
+                   "the views differ");
+    }
+}
