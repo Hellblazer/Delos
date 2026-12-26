@@ -72,7 +72,8 @@ public class LeydenJar {
     private final Duration                                                                     tombstoneRetention;
     private final Object                                                                       mvMapLock = new Object();
     private final AtomicBoolean                                                                started   = new AtomicBoolean();
-    private final NavigableMap<Digest, List<ConsensusState>>                                   pending   = new ConcurrentSkipListMap<>();
+    /** For each key, the digest of the binding that each other holder of the key last offered */
+    private final Map<Digest, Map<Digest, Digest>>                                             pending   = new HashMap<>();
     private final Borders                                                                      borders;
     private final Reconciled                                                                   recon;
     private final TemporalAmount                                                               operationTimeout;
@@ -304,9 +305,7 @@ public class LeydenJar {
      * Forget what was counted towards replicating bindings of the key. The caller holds the mvMapLock
      */
     private void forgetPending(Digest hash) {
-        pending.values()
-               .forEach(states -> states.removeIf(cs -> algorithm.digest(cs.binding.getKey()).equals(hash)));
-        pending.values().removeIf(List::isEmpty);
+        pending.remove(hash);
     }
 
     /**
@@ -395,7 +394,8 @@ public class LeydenJar {
     private <B> boolean read(CompletableFuture<B> result, HashMultiset<B> gathered, AtomicInteger tally,
                              Optional<B> futureSailor, Digest hash, Supplier<Boolean> isTimedOut, Member m, String op) {
         if (futureSailor.isEmpty()) {
-            log.debug("{}: {} empty from: {}  on: {}", op, hash, m.getId(), member.getId());
+            log.debug("{}: {} empty from: {}  on: {}", op, hash, m == null ? null : m.getId(),
+                      member.getId());
             return !isTimedOut.get();
         }
         var content = futureSailor.get();
@@ -539,8 +539,10 @@ public class LeydenJar {
     }
 
     /**
-     * Count the member as holding the binding, and take it once so many do that one of them is honest. A binding that was
-     * bound is held by that many, and one that was removed by fewer. The caller holds the mvMapLock
+     * Count the member as holding the binding, and as no longer holding another one of the key. A holder that has none
+     * takes the binding once so many hold it that one of them is honest: one that was bound is held by that many, and
+     * one that was removed by fewer. In place of another binding it takes only what a majority holds, as that many may
+     * still have the one before. The caller holds the mvMapLock
      */
     private void replicate(Digest hash, Bound bound, Digest from) {
         var lapses = tombstones.get(hash);
@@ -549,20 +551,19 @@ public class LeydenJar {
         }
         var existing = digests.get(hash);
         var digest = algorithm.digest(bound.toByteString());
-        if (existing != null && existing.equals(digest)) {
+        if (digest.equals(existing)) {
+            var offered = pending.get(hash);
+            if (offered != null) {
+                offered.remove(from);
+            }
             return;
         }
-        var states = pending.computeIfAbsent(digest, k -> new CopyOnWriteArrayList<>());
-        for (var cs : states) {
-            if (cs.test(bound, from)) {
-                if (cs.count() > context.toleranceLevel()) {
-                    add(hash, bound, digest);
-                    pending.remove(digest);
-                }
-                return;
-            }
+        var offered = pending.computeIfAbsent(hash, _ -> new HashMap<>());
+        offered.put(from, digest);
+        var required = existing == null ? context.toleranceLevel() + 1 : context.majority();
+        if (offered.values().stream().filter(digest::equals).count() >= required) {
+            add(hash, bound, digest);
         }
-        states.add(new ConsensusState(bound, from));
     }
 
     public interface OpValidator {
@@ -571,40 +572,6 @@ public class LeydenJar {
         boolean validateGet(byte[] key);
 
         boolean validateUnbind(byte[] key);
-    }
-
-    private static class ConsensusState {
-        private final Bound        binding;
-        private final List<Digest> members = new ArrayList<>();
-
-        ConsensusState(Bound binding, Digest from) {
-            this.binding = binding;
-            members.add(from);
-        }
-
-        int count() {
-            return members.size();
-        }
-
-        /**
-         * Test the binding against the receiver's.  If the from id is not already in the members set, add it
-         *
-         * @param binding - the replicated Bound
-         * @param from    - the Digest id of the originating member
-         * @return true if the binding equals the receiver's binding, false if not
-         */
-        boolean test(Bound binding, Digest from) {
-            if (!this.binding.equals(binding)) {
-                return false;
-            }
-            for (var m : members) {
-                if (m.equals(from)) {
-                    return true;
-                }
-            }
-            members.add(from);
-            return true;
-        }
     }
 
     private class Reconciled implements ReconciliationService {

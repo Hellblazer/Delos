@@ -42,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -294,6 +295,46 @@ public class LeydenJarTest {
             assertEquals(newer.getBound(),
                          ((Map<?, ?>) field(jar, "bottled")).get(DigestAlgorithm.DEFAULT.digest(key.getKey())));
         }
+    }
+
+    /** What a holder offered before does not count for what it holds now */
+    @Test
+    public void aHolderCountsOnceForAKey() throws Exception {
+        var key = key("again");
+        var first = binding(key, "first").getBound();
+        var second = binding(key, "second").getBound();
+        var holders = holders(key);
+        var jar = dhts.get(holders.getFirst());
+        for (int i = 1; i <= context.toleranceLevel(); i++) {
+            replicate(jar, first, holders.get(i));
+            replicate(jar, second, holders.get(i));
+        }
+        replicate(jar, first, holders.get(context.toleranceLevel() + 1));
+        assertFalse(holds(holders.getFirst(), key));
+        for (int i = 0; i < 50; i++) {
+            replicate(jar, binding(key, "v" + i).getBound(), holders.get(1));
+        }
+        assertEquals(context.toleranceLevel() + 1, ((Map<?, Map<?, ?>>) field(jar, "pending")).get(
+        DigestAlgorithm.DEFAULT.digest(key.getKey())).size());
+    }
+
+    /** The holders that a newer binding did not reach do not bring the one before back */
+    @Test
+    public void onlyAMajorityReplacesABinding() throws Exception {
+        var key = key("replaced");
+        var earlier = binding(key, "earlier").getBound();
+        var holders = holders(key);
+        var jar = dhts.get(holders.getFirst());
+        assertTrue(context.majority() > context.toleranceLevel() + 1);
+        ((BinderService) field(jar, "borders")).bind(binding(key, "newer"), holders.getFirst().getId());
+        Supplier<Object> held = () -> ((Bound) ((Map<?, ?>) field(jar, "bottled")).get(
+        DigestAlgorithm.DEFAULT.digest(key.getKey()))).getValue().toStringUtf8();
+        for (int i = 1; i < context.majority(); i++) {
+            replicate(jar, earlier, holders.get(i));
+        }
+        assertEquals("newer", held.get());
+        replicate(jar, earlier, holders.get(context.majority()));
+        assertEquals("earlier", held.get());
     }
 
     /**
