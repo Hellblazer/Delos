@@ -595,7 +595,8 @@ public class GenesisExchangeTest {
         Thread.sleep(300);
         for (int i = 0; i < 2; i++) {
             var joins = nodes.get(i).ask().getJoinsList().stream().filter(j -> j.getJoin().equals(forged.build())).toList();
-            assertTrue(joins.stream().allMatch(j -> j.getCountersignaturesCount() == 2), "countersigned a forgery");
+            assertEquals(1, joins.size(), "the genesis is made, so the join was fixed");
+            assertEquals(2, joins.getFirst().getCountersignaturesCount(), "countersigned the join");
         }
     }
 

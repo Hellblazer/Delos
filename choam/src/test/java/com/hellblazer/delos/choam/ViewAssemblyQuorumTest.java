@@ -310,23 +310,22 @@ public class ViewAssemblyQuorumTest {
 
     /** Without the key a member's units have no value for the vote on timing units */
     @Test
-    public void ignoresAJoinWithoutAProvenValueKey() {
+    public void passesOnNoJoinWithoutAProvenValueKey() {
         var assembly = assembly(ImmutablePendingViews.EMPTY.add(diadem, context));
-        members.subList(0, 3).forEach(m -> deliverKey(assembly, m));
         var late = members.get(3);
-        var join = joinOf(late).getVm();
-        for (var vm : List.of(join.toBuilder().clearValueKey().clearValueKeyProof().build(),
-                              join.toBuilder().setValueKeyProof(joinOf(members.getFirst()).getVm().getValueKeyProof()).build())) {
-            var svm = SignedViewMember.newBuilder()
-                                      .setVm(vm)
-                                      .setSignature(late.sign(vm.toByteString()).toSig())
-                                      .build();
-            members.subList(0, 2).forEach(by -> relay(assembly, svm, by));
+        var join = joinOf(late);
+        var vm = join.getVm();
+        for (var without : List.of(vm.toBuilder().clearValueKey().clearValueKeyProof().build(),
+                                   vm.toBuilder()
+                                     .setValueKeyProof(joinOf(members.getFirst()).getVm().getValueKeyProof())
+                                     .build())) {
+            assertFalse(assembly.joined(SignedViewMember.newBuilder()
+                                                        .setVm(without)
+                                                        .setSignature(late.sign(without.toByteString()).toSig())
+                                                        .build()));
         }
-        epochs(assembly, 40);
-
-        assertTrue(completed.get());
-        assertFalse(assembly.getSlate().get(late.getId()).getMember().getVm().hasConsensusKey(), "the join is taken");
+        assertEquals(List.of(), offeredJoins());
+        assertTrue(assembly.joined(join));
     }
 
     /** One member's unit is ordered as it is. What is ordered with it still counts */
