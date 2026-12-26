@@ -65,14 +65,15 @@ An operator then has to stop all the members that remain, and only then start a 
 
 ## What it does not cover
 
-- An observer that times its false votes well can keep a view change from ending, attempt after attempt. No two views are installed, but there may be none. There is no rule to break such a tie.
+- An observer that times its false votes well can keep a view change from ending, attempt after attempt. If only Q observers count and it is one of them, it need not time them. No two views are installed, but there may be none. There is no rule to break such a tie.
 - An older copy of the vote file, put back, lets an observer vote twice. So does running one member on two hosts. On one host the file is locked.
 - Whoever has stolen listed keys counts as that observer until the next view.
-- The 1000 rounds of rule 13 begin with each view change that finds an observer with another run than listed, whether that change lists it or not. So a restart during a view change, or the second one in a short time, can take that long to be listed.
+- The 1000 rounds of rule 13 begin with each view change that finds an observer with another run than listed, whether that change lists it or not. So a restart during a view change, or the second one in a short time, can take that long to be listed. The observer counts as lost until then, and if too many are lost in that time the view stays for good.
+- If an observer has started again and only some voters know it, no run may have enough names. One faulty voter can then have a run listed that does not exist, and the observer waits as above.
 - A member that replaces its keys twice at once can be listed with the first of the two, which it never held here. It does not count until the next view, and nothing starts that for this reason.
 - A member that comes back to a group which it has left for another one does not vote there any more, as long as it keeps that store.
 - With `VoteStore.NONE` every restart is another run. Members that are to vote again at once after a restart need a `VoteFile`.
-- A member that is more than one view behind is not given what it has missed. The others accuse it, and it joins again.
+- A member that is more than one view behind is not given what it has missed, and nobody accuses it. It stays where it is until it is started again, and counts as lost. Nothing reports it.
 - A founder that loses its store while it is alone starts another group.
 - Several faulty observers together can make the others keep many of their messages if a view takes many attempts.
 
