@@ -52,6 +52,8 @@ import java.util.concurrent.*;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -191,6 +193,60 @@ public class FoundingClusterTest {
         assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> back.checkpoint() > 0), this::states);
         assertTrue(back.lacksEarlyBlocks());
         assertOneChain(nodes.values());
+    }
+
+    /** It has lost its files, and with them the key for its seat in this view. The others execute what it submits */
+    @Test
+    public void aFounderWithAnEmptyStoreSubmits() throws Exception {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        var view = nodes.get(0).choam.blockChainState().getView().hash;
+        nodes.get(3).stop();
+        var back = new Node(3, FOUNDERS, directory.resolve("empty"));
+        back.start();
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> back.choam.active()), this::states);
+
+        var message = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("from the one without a seat")).build();
+        back.choam.getSession().submit(message, Duration.ofSeconds(60)).get(90, TimeUnit.SECONDS);
+        assertNull(producer(back));
+        assertEquals(view, back.choam.blockChainState().getView().hash, "it is of a later view");
+        for (var n : nodes.values()) {
+            assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> contents(n).contains(message.toByteString())),
+                       this::states);
+            assertEquals(1, contents(n).stream().filter(message.toByteString()::equals).count());
+        }
+    }
+
+    /** The two that are left give them the chain, as its blocks are certified. They are too few to go on with it */
+    @Test
+    public void twoFoundersWithEmptyStoresGetTheChainAndNoMore() throws Exception {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        nodes.get(2).stop();
+        nodes.get(3).stop();
+        var left = List.of(nodes.get(0), nodes.get(1));
+        var back = List.of(new Node(2, FOUNDERS, directory.resolve("empty-2")),
+                           new Node(3, FOUNDERS, directory.resolve("empty-3")));
+        back.forEach(Node::start);
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> nodes.values()
+                                                                   .stream()
+                                                                   .map(n -> n.choam.currentHeight())
+                                                                   .distinct()
+                                                                   .count() == 1), this::states);
+        assertEquals(1, nodes.values().stream().map(Node::genesis).distinct().count());
+
+        var height = left.getFirst().choam.currentHeight();
+        var message = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("too few")).build();
+        for (var n : nodes.values()) {
+            assertThrows(ExecutionException.class,
+                         () -> n.choam.getSession().submit(message, Duration.ofSeconds(3)).get(60, TimeUnit.SECONDS));
+        }
+        nodes.values().forEach(n -> assertEquals(height, n.choam.currentHeight(), states()));
+        back.forEach(n -> assertNull(producer(n)));
     }
 
     /** It has no genesis when the others make the first blocks. Then another one is gone, and its seat is needed */

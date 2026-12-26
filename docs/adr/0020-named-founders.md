@@ -57,7 +57,7 @@ Any other member goes by the same rule. It is not one of the founders, so a quor
 - The identities of the founders have to exist before the group starts.
 - All founders have to be there until each join is fixed. After that f of them may be lost, if the others take part in the first view from its start. A founder that comes later may have to wait for the next view before it counts. One that joins from a later checkpoint has no seat in this view, as any member that joins. One that goes on from the genesis has its seat, but the consensus keeps only the last epochs, and without the earlier ones it cannot make the same blocks as the others. If one is lost for good before that, the group does not start. One faulty founder is enough to stop it as well: it gives no join, or another to each of the others, so that none is fixed. Start again with another founding. There is no data yet.
 - Founders whose builds make different blocks of the same data do not start if there is no quorum for either block. After correcting the build, found again with another nonce.
-- A founder that loses its records counts as faulty.
+- A founder that loses its records counts as faulty. With an empty store it gets the genesis and the blocks after it from the others. Any one of them can hand these over, since each block is checked against the committee of its view. It has lost its consensus key too, so it has no seat until the next view. It is active all the same: the committee decides what it submits. If more than f have lost their stores, those that are left still hand over the chain. The group makes no more blocks, as the seats without a key are too many, and another founding is needed.
 - A founder with an empty store asks for as long as it runs. It does not give up as a newcomer does after `maxSyncAttempts`, so `onFailure` does not complete for it.
 
 ## Checked by
@@ -67,7 +67,7 @@ A TLA+ model of steps 1 to 4 was checked with TLC: four and five founders with o
 Tests, in `choam/src/test/java/com/hellblazer/delos/choam/`:
 
 - `GenesisExchangeTest`: founders that do not see each other, leave, stop at each point where they keep something and start again, have other settings or no file, make another block, or show two joins or one to each; joins that are forged, altered or too large; forged blocks; what a founder does by how far the others are.
-- `FoundingClusterTest`: whole groups in which each member has another view, with newcomers enough for all seats; founders that restart after one has the genesis; one that comes back without its files after the group has dropped early blocks.
+- `FoundingClusterTest`: whole groups in which each member has another view, with newcomers enough for all seats; founders that restart after one has the genesis; one that comes back without its files, before and after the group has dropped early blocks, and submits; two of four that do.
 - `JoinFromCheckpointTest`, `support/ChainReportsTest`, `support/CombinerFSMResynchronizationTest` and `support/GenesisFormationTest`: how other members take the genesis.
 
 ## Alternatives considered
