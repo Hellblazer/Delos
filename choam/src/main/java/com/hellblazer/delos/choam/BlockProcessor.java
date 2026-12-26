@@ -112,9 +112,11 @@ public interface BlockProcessor {
      * Say how to tell that no block is due. An empty queue is then a stall only while the check says otherwise, and a
      * queue that holds a block always is one, since that block waits for the one below it.
      *
-     * @param idle true while an empty queue is what this node should expect
+     * @param idle   true while an empty queue is what this node should expect
+     * @param asLong called, by the consumer of blocks, when this node has been idle for as long as makes a stall, and
+     *               again after each such time
      */
-    void setIdleCheck(BooleanSupplier idle);
+    void setIdleCheck(BooleanSupplier idle, Runnable asLong);
 
     /**
      * Say where to find blocks this node already has. They are taken before those of the queue.

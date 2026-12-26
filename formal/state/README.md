@@ -15,7 +15,23 @@ Five blocks of two transactions, and four stops or kills. The other configuratio
 
 Java at `0149f59e`: Start is `StoredChain.restore` with `StateFiles` and `SqlStateMachine.replaceUnclean`, Stop is `SqlStateMachine.close`. The blocks before the last checkpoint but one are dropped, as `BlockDispatcher` does with `MVBlockStore.gcFrom`.
 
-Assumed: a block that is stored stays stored, a checkpoint restores the whole state, and a transaction gives every member the same result. A loss of power is not in the model, nor is a member that joins from a checkpoint of others.
+Assumed: a block that is stored stays stored, a checkpoint restores the whole state, and a transaction gives every member the same result. A loss of power is in the next model. Not in either is a member that joins from a checkpoint of others.
+
+# And if it loses power?
+
+[StatePower.tla](StatePower.tla) is the same member with a loss of power, which can also take blocks from the store that were not synced.
+
+**Result.** The state is still that of a member that never stopped (SameState). The member starts after every stop (Starts) if the block store is synced as it stops, before the database is marked as closed. Without that the database can be ahead of the blocks, and the member refuses to start.
+
+| Configuration | Changed | Result |
+|---|---|---|
+| PowerSynced | | SameState and Starts hold, with three stops, kills or losses |
+| PowerNoSync | the store is not synced at the stop | SameState holds |
+| PowerNoSyncStarts | the same | Starts is violated |
+
+Java at `63722c27`: Stop is `CHOAM.stop`, which syncs the store, and then `SqlStateMachine.close`. The rest is as above.
+
+Assumed: what is synced is not lost, and a checkpoint is as lasting as its block.
 
 # How often is a write applied that is submitted again?
 

@@ -112,13 +112,15 @@ public class BlockProcessorStallTest {
     public void reportsNoStallWhileNoBlockIsDue() throws Exception {
         var due = new AtomicBoolean();
         var checks = new AtomicInteger();
+        var asLong = new AtomicInteger();
         processor.setIdleCheck(() -> {
             checks.incrementAndGet();
             return !due.get();
-        });
+        }, asLong::incrementAndGet);
         processor.start();
         assertTrue(Utils.waitForCondition(60_000, 5, () -> checks.get() > 25));
         assertFalse(stalled.isDone());
+        assertEquals(2, asLong.get(), "once for each ten checks");
 
         due.set(true);
 
@@ -128,7 +130,7 @@ public class BlockProcessorStallTest {
     /** A block that waits for the one below it shows that there is one */
     @Test
     public void reportsGapThoughNoBlockIsDue() throws Exception {
-        processor.setIdleCheck(() -> true);
+        processor.setIdleCheck(() -> true, () -> { });
         state.addPending(block(3));
 
         processor.start();

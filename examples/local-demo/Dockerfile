@@ -15,20 +15,22 @@
 # =============================================================================
 # Runtime Stage
 # =============================================================================
-FROM eclipse-temurin:25-jre-alpine
+# Not Alpine: the native BLS library needs glibc
+FROM eclipse-temurin:25-jre
 
 LABEL maintainer="hal.hildebrand@gmail.com"
 LABEL description="Delos distributed system node"
 LABEL version="0.2.3-SNAPSHOT"
 
 # Install required tools
-RUN apk add --no-cache \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     jq \
-    dumb-init
+    dumb-init \
+    && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user for security
-RUN addgroup -S delos && adduser -S delos -G delos
+RUN groupadd --system delos && useradd --system --gid delos --create-home delos
 
 # Create directories
 RUN mkdir -p /app /data/checkpoints && \

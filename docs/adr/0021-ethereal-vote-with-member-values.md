@@ -83,6 +83,7 @@ A coin from a shared key does not have this limit.
 - A `.consensus` directory from before this change has keys without a value key, and a member stops at start on one. Remove it together with the block store.
 - The vote needs more levels where units have only a quorum of parents, and as many as before where they have all: 3. In graphs with as few parents as allowed, the mean went from 3.5 to 4.4 levels with 4 members and from 3.8 to 5.0 with 13.
 - The Extender logs an error if all candidates of a level have lost, which the argument above rules out.
+- Every member loads the native BLS library when it starts, which needs glibc and libstdc++. An image based on Alpine, with musl, does not start. A node packed into a single jar needs `Multi-Release: true` in its manifest, as the logging that the library uses does not work without it.
 
 ## Alternatives
 

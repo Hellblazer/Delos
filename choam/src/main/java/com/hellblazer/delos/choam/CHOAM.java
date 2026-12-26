@@ -147,7 +147,7 @@ public class CHOAM implements ConsensusEngine {
         this.blockProcessor = new BlockProcessorImpl(blockChainState.getPendingQueue(), controlState.getStartedRef(), params, blockChainState.getHeadRef(), this::consume);
         // Register for stall detection events
         blockProcessor.setStallListener(this::handleStallDetected);
-        blockProcessor.setIdleCheck(this::noBlockIsDue);
+        blockProcessor.setIdleCheck(this::noBlockIsDue, this::idleAsLongAsAStall);
         blockProcessor.setReplay(this::nextHeld);
 
         this.consensusRecords = new ConsensusRecords(params.mvBuilder().getFileName());
@@ -284,6 +284,11 @@ public class CHOAM implements ConsensusEngine {
      * has a later block would have gossiped it. A faulty member would not, and members that are cut off together have no
      * later block to gossip, so it takes contact with more members than can be faulty.
      * <p>
+     * It can be behind all the same. A block is gossiped for a limited number of rounds, and a node that was out of
+     * contact for these has missed it. When that is the block of a new view, those that have it go on to the next
+     * committee, and those left can be too few to make it. So an idle node is not reported as stalled, and asks the
+     * other members now and then whether there is a later block, see {@link MissedBlocks#askWhileIdle()}.
+     * <p>
      * Any member of the context counts, and not only those on the committee. Every member passes blocks on, and the
      * neighbors that a node gossips with are picked without regard to the committee.
      * <p>
@@ -293,6 +298,10 @@ public class CHOAM implements ConsensusEngine {
     private boolean noBlockIsDue() {
         return blockChainState.getHead().height() != null && session.submitted() == 0 && combine.isHealthy()
         && combine.recentContacts().size() > params.context().toleranceLevel();
+    }
+
+    private void idleAsLongAsAStall() {
+        missedBlocks.askWhileIdle();
     }
 
     /**
