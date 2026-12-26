@@ -24,10 +24,10 @@ import java.util.function.BiPredicate;
 
 /**
  * Which of two signatures by the same witness or validator a log keeps. Anybody can bring one, so for an event that is
- * in the log, a signature gives way only to one that verifies, and only if it does not verify itself. Of two that are
- * equally good, all logs keep the same one, whatever order they came in: the one with more signatures in it, as anybody
- * can leave out some of those beyond the threshold. Signatures may also come before their event. They cannot be verified
- * then, and the last one is kept until the event is there.
+ * in the log, a signature gives way only to one that verifies. Of two that verify, all logs keep the same one, whatever
+ * order they came in: the one with more signatures in it, as anybody can leave out some of those beyond the threshold.
+ * Signatures may also come before their event. They cannot be verified then, and the last one is kept until the event is
+ * there.
  * <p>
  * They are kept without their sequence number. Nothing signs it, and the event and the signer's coordinates say which
  * keys they are by.
@@ -104,8 +104,8 @@ public final class ReceivedSignatures {
 
     private static boolean replaces(BiPredicate<KeyEvent, JohnHancock> verifies, KeyEvent event, JohnHancock stored,
                                     JohnHancock offered) {
-        var good = verifies(verifies, event, offered);
-        return good == verifies(verifies, event, stored) ? ORDER.compare(offered, stored) > 0 : good;
+        return verifies(verifies, event, offered) && (ORDER.compare(offered, stored) > 0 || !verifies(verifies, event,
+                                                                                                      stored));
     }
 
     private static JohnHancock unnumbered(JohnHancock signature) {

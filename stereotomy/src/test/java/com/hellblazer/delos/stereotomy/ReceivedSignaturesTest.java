@@ -138,6 +138,7 @@ public class ReceivedSignaturesTest {
     @ValueSource(strings = { "memory", "database" })
     public void ofTwoGoodOnesAllKeepTheSame(String kind) throws Exception {
         var keys = List.of(SignatureAlgorithm.DEFAULT.generateKeyPair(entropy),
+                           SignatureAlgorithm.DEFAULT.generateKeyPair(entropy),
                            SignatureAlgorithm.DEFAULT.generateKeyPair(entropy));
         var specification = IdentifierSpecification.newBuilder();
         specification.setKeys(keys.stream().map(KeyPair::getPublic).toList())
@@ -152,8 +153,10 @@ public class ReceivedSignaturesTest {
 
         var whole = new SignerImpl(keys.stream().map(KeyPair::getPrivate).toList(), ULong.MIN).sign(
         event.getSignedBytes());
-        var first = new JohnHancock(whole.getAlgorithm(), new byte[][] { whole.getBytes()[0], {} }, ULong.valueOf(7));
-        var second = new JohnHancock(whole.getAlgorithm(), new byte[][] { {}, whole.getBytes()[1] }, ULong.MIN);
+        var first = new JohnHancock(whole.getAlgorithm(), new byte[][] { whole.getBytes()[0], {}, {} },
+                                    ULong.valueOf(7));
+        var second = new JohnHancock(whole.getAlgorithm(), new byte[][] { {}, whole.getBytes()[1],
+                                                                                 whole.getBytes()[2] }, ULong.MIN);
         var numbered = new JohnHancock(whole.getAlgorithm(), whole.getBytes(), ULong.valueOf(9));
 
         var one = kerl(kind);
@@ -164,6 +167,7 @@ public class ReceivedSignaturesTest {
         }
         List.of(first, second).forEach(s -> one.appendValidations(event.getCoordinates(), Map.of(by, s)));
         List.of(second, first).forEach(s -> other.appendValidations(event.getCoordinates(), Map.of(by, s)));
+        assertEquals(Map.of(by, second), one.getValidations(event.getCoordinates()), "not the one with more signatures");
         assertEquals(new ProtoKERLAdapter(one).getValidations(coords), new ProtoKERLAdapter(other).getValidations(coords));
 
         List.of(whole, first).forEach(s -> one.appendValidations(event.getCoordinates(), Map.of(by, s)));
