@@ -2107,6 +2107,9 @@ public class View {
                 pause(duration); // or one that is alone would do nothing but rounds
             }
             awaitHalf(underWay.values());
+        } catch (RuntimeException | Error e) {
+            pause(duration); // or rounds that fail at once would follow each other without end
+            throw e;
         } finally {
             // Tick MUST run on every gossip iteration to advance round timers, and the next one follows whatever happens
             try {

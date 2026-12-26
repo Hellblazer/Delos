@@ -60,6 +60,7 @@ import org.slf4j.LoggerFactory;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,9 +68,12 @@ import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -403,13 +407,7 @@ public class KerlSpaceReconcileTest {
         var replica = node();
         var events = log(3);
         source.hold(events);
-        var validator = validator();
-        var large = new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[700], ULong.MIN);
-        var validations = new LinkedHashMap<EventCoordinates, JohnHancock>();
-        for (int i = 0; i < 6_000; i++) {
-            validations.put(new EventCoordinates(validator.getIdentifier(), ULong.valueOf(i), validator.getDigest(),
-                                                 validator.getIlk()), large);
-        }
+        var validations = invented(6_000);
         source.kerl.appendValidations(events.get(1).getCoordinates(), validations);
         var whole = new ProtoKERLAdapter(source.kerl).getValidations(events.get(1).getCoordinates().toEventCoords());
         assertTrue(whole.getSerializedSize() > MESSAGE, "of only %s bytes".formatted(whole.getSerializedSize()));
@@ -430,21 +428,68 @@ public class KerlSpaceReconcileTest {
         var event = log(1).getFirst();
         source.hold(List.of(event));
         replica.hold(List.of(event));
-        var invented = validator();
-        var large = new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[700], ULong.MIN);
-        var validations = new LinkedHashMap<EventCoordinates, JohnHancock>();
-        for (int i = 0; i < 6_000; i++) {
-            validations.put(new EventCoordinates(invented.getIdentifier(), ULong.valueOf(i), invented.getDigest(),
-                                                 invented.getIlk()), large);
-        }
+        var validations = invented(6_000);
         var good = validator();
         var signature = signature();
         validations.put(good, signature);
         source.kerl.appendValidations(event.getCoordinates(), validations);
 
+        var holdings = replica.populate(1, START, 0.001);
+        var one = source.answer(holdings).getEvents(0).getValidations().getValidationsList();
+        var other = source.answer(holdings).getEvents(0).getValidations().getValidationsList();
+        assertTrue(one.size() < validations.size());
+        assertNotEquals(new HashSet<>(one), new HashSet<>(other), "which ones come is left to chance");
+
+        // each message brings others
+        assertTrue(converge(source, replica) <= 5);
+        assertEquals(signature, replica.kerl.getValidations(event.getCoordinates()).get(good));
+    }
+
+    /** An attachment that takes most of a message does not keep the validations out, nor is it sent for ever */
+    @Test
+    public void validationsArriveBesideALargeAttachment() throws Exception {
+        var source = node();
+        var replica = node();
+        var events = log(3);
+        source.hold(events);
+        replica.hold(events.subList(0, 1));
+        var event = events.getFirst();
+        var large = new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[700], ULong.MIN);
+        source.endorse((EstablishmentEvent) event,
+                       IntStream.range(0, 4_000).boxed().collect(Collectors.toMap(i -> i, _ -> large)));
+        source.kerl.appendValidations(event.getCoordinates(), invented(3_000));
+
         converge(source, replica);
 
-        assertEquals(signature, replica.kerl.getValidations(event.getCoordinates()).get(good));
+        assertSame(source, replica, events);
+        assertTrue(silent(source, replica));
+    }
+
+    /** The answers that a log is gathered from are few, so what others add to its events must not fill them */
+    @Test
+    public void aLogOfEventsWithManyValidationsIsGatheredAtOnce() throws Exception {
+        var source = node();
+        var replica = node();
+        var events = log(12);
+        source.hold(events);
+        events.forEach(e -> source.kerl.appendValidations(e.getCoordinates(), invented(5_500)));
+
+        var identifier = events.getFirst().getIdentifier();
+        var whole = KerlSpace.whole(ALGORITHM.digest(identifier.toIdent().toByteString()), 0.001);
+        replica.take(source.answer(whole).getEventsList());
+
+        replica.holds(events);
+    }
+
+    private Map<EventCoordinates, JohnHancock> invented(int count) {
+        var validator = validator();
+        var large = new JohnHancock(SignatureAlgorithm.DEFAULT, new byte[700], ULong.MIN);
+        var validations = new LinkedHashMap<EventCoordinates, JohnHancock>();
+        for (int i = 0; i < count; i++) {
+            validations.put(new EventCoordinates(validator.getIdentifier(), ULong.valueOf(i), validator.getDigest(),
+                                                 validator.getIlk()), large);
+        }
+        return validations;
     }
 
     /** An answer is made with one connection, as the others of a pool may be busy with other answers */
@@ -798,8 +843,11 @@ public class KerlSpaceReconcileTest {
         }
 
         private void endorse(EstablishmentEvent event, JohnHancock signature) {
-            kerl.append(List.of(
-            ProtobufEventFactory.INSTANCE.attachment(event, new AttachmentImpl(Map.of(0, signature)))));
+            endorse(event, Map.of(0, signature));
+        }
+
+        private void endorse(EstablishmentEvent event, Map<Integer, JohnHancock> signatures) {
+            kerl.append(List.of(ProtobufEventFactory.INSTANCE.attachment(event, new AttachmentImpl(signatures))));
         }
 
         private void hold(List<KeyEvent> events) {
