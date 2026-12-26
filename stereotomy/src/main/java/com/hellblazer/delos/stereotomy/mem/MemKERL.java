@@ -132,20 +132,20 @@ public class MemKERL implements KERL.AppendKERL {
     @Override
     public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
         var states = new ArrayList<KeyState>();
-        for (var i = 0; i < events.size(); ) {
-            var lock = lockFor(events.get(i).getIdentifier());
+        while (states.size() < events.size()) {
+            var run = KeyEventProcessor.run(events.subList(states.size(), events.size()));
+            var lock = lockFor(run.getFirst().getIdentifier());
             lock.lock();
             try {
-                var recovered = processor.recovery(events.subList(i, events.size()));
+                var recovered = processor.recovery(run);
                 if (recovered.isEmpty()) {
-                    states.add(append(events.get(i++)));
+                    run.forEach(event -> states.add(append(event)));
                 }
                 for (var r : recovered) {
                     if (!r.state().getDigest().equals(locationToHash.get(coordinateOrdering(r.event().getCoordinates())))) {
                         append(r.event(), r.state());
                     }
                     states.add(r.state());
-                    i++;
                 }
             } finally {
                 lock.unlock();

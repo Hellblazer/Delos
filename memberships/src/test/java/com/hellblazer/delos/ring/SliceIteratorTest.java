@@ -118,18 +118,22 @@ public class SliceIteratorTest {
             router.start();
             var asked = new ConcurrentHashMap<Member, AtomicInteger>();
             var majority = new CountDownLatch(1);
+            var all = new CountDownLatch(3);
             var failed = new AtomicBoolean();
             var completed = new CountDownLatch(1);
             new SliceIterator<TestItService>("at once", self, members, comms, scheduler, 2).atOnce()
                                                                                            .iterate(majority::countDown,
                                                                                                     link -> {
                 asked.computeIfAbsent(link.getMember(), _ -> new AtomicInteger()).incrementAndGet();
-                if (link.getMember().equals(silent)) {
-                    try {
+                all.countDown();
+                try {
+                    // whatever the order, one after another does not get past this
+                    all.await(30, TimeUnit.SECONDS);
+                    if (link.getMember().equals(silent)) {
                         speak.await();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
                     }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
                 return Boolean.TRUE;
             }, (_, tally, _, _) -> {

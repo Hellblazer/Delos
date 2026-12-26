@@ -14,6 +14,10 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
+import com.hellblazer.delos.stereotomy.KeyCoordinates;
+import com.hellblazer.delos.stereotomy.KeyState;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachmentAndValidations_;
@@ -61,6 +65,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -126,6 +131,50 @@ public class KerlSpaceReconcileTest {
         var good = log(3);
         node.take(good.stream().map(this::item).toList());
         node.holds(good);
+    }
+
+    /** Events with false interactions to replace, and rotations that are not valid: the interactions are checked once */
+    @Test
+    public void rotationsThatAreNotValidAreTriedOnce() throws Exception {
+        var keys = new MemKeyStore();
+        var source = new MemKERL(ALGORITHM);
+        var owner = new StereotomyImpl(keys, source, entropy).newIdentifier();
+        var inception = source.getKeyEvent(owner.getCoordinates());
+        var key = keys.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.seal(InteractionSpecification.newBuilder());
+        owner.rotate();
+        var own = source.kerl(owner.getIdentifier()).stream().map(e -> e.event()).toList();
+        var node = node();
+        node.hold(List.of(inception, ProtobufEventFactory.INSTANCE.interaction(
+        InteractionSpecification.newBuilder()
+                                .setPriorEventDigest(inception.hash(ALGORITHM))
+                                .setLastEvent(inception.getCoordinates())
+                                .setIdentifier(owner.getIdentifier())
+                                .addAllSeals(List.of(EventSeal.construct(owner.getIdentifier(), ALGORITHM.digest("x"), 0)))
+                                .setSigner(new Signer.SignerImpl(key.getPrivate(), ULong.MIN))
+                                .build())));
+        var batches = new AtomicInteger();
+        var counted = new CachingKERL(f -> f.apply(node.kerl)) {
+            @Override
+            public List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments) {
+                batches.incrementAndGet();
+                return super.append(events, attachments);
+            }
+        };
+
+        var rotation = own.getLast().toKeyEvent_().getRotation().toBuilder();
+        rotation.getCommonBuilder()
+                .getAuthenticationBuilder()
+                .setSignatures(0, ByteString.copyFrom(new byte[64]));
+        var items = new ArrayList<>(own.subList(1, 3).stream().map(this::item).toList());
+        items.addAll(Collections.nCopies(50, item(ProtobufEventFactory.toKeyEvent(rotation.build()))));
+        node.space.update(items, counted);
+        assertEquals(1, batches.get());
+        assertEquals(1, node.kerl.getKeyState(owner.getIdentifier()).getSequenceNumber().intValue());
+
+        node.space.update(own.stream().map(this::item).toList(), counted);
+        assertEquals(source.getKeyState(owner.getIdentifier()), node.kerl.getKeyState(owner.getIdentifier()));
     }
 
     /** An item that cannot be read is dropped, and the rest of the message is taken */

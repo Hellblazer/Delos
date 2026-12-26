@@ -218,7 +218,7 @@ Related CVE: CVE-2018-11797 (H2 arbitrary code execution via UDFs)
 
 1. **Prohibition Enforcement**
    - `CREATE ALIAS`, `CREATE TRIGGER`, `CREATE AGGREGATE`, `CREATE LINKED TABLE`, table engines, scripts and migrations
-     are refused after the genesis
+     are refused after the genesis. So are `LINK_SCHEMA`, whose driver can run code, and statements that use files
    - A group that needs them after it has `Mutator.senderRules(true)` in its genesis data, and trusts all its senders
      with the process of every member
    - All founders have the same genesis data, so they agree on the code in it

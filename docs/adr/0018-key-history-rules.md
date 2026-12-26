@@ -31,7 +31,21 @@ The rest of the encoded event can be changed by anyone who passes it on without 
 5. A rotation may follow an earlier event if only interactions come after that event. It then supersedes those interactions. This is recovery: the pre-committed next key outranks the key that signed them.
 6. An event whose previous event is not in the log is reported as missing it. Anything else conflicts with the log and is refused with `InvalidKeyEventException`.
 
-An interaction supersedes nothing, and a rotation never supersedes a rotation.
+On its own an interaction supersedes nothing, and a rotation never supersedes a rotation.
+
+### A rotation brings the interactions it follows
+
+A replica can hold false interactions, signed with the current key by somebody else, where the controller has made its own. Rule 6 refuses the controller's, and then the rotation after them lacks its previous event. The replica would never get the rotation that retires the key.
+
+So events that are appended together are first looked at together (`KeyEventProcessor.recovery`). They take the place of all that the log has after its last establishment event if
+
+- the first is an interaction that follows that establishment event,
+- one of the interactions conflicts with the log, and
+- they are interactions, each following the one before, and then a rotation.
+
+Each is checked like any new event, and nothing changes unless all are good. Without the rotation the interactions are refused as before. The rotation is what decides, as only the controller has the pre-committed next key. It does not show who signed the interactions before it, only that the controller went on from them.
+
+Reconciliation puts such a chain together from what arrives and what is stored. If a part is missing, the member asks the same peer for the whole log, up to 8 answers of 2 MB. A longer log is not repaired this way.
 
 ### What is checked on every new event
 

@@ -92,13 +92,12 @@ public class SenderSqlTest {
                              "drop alias delos_internal.publish", "comment on table delos_internal.current is 'x'",
                              "create trigger delos_internal.t before insert on delos_internal.current for each row call 'x.Y'",
                              "alter user \"\" admin false", "alter user \"\" rename to z", "alter user \"\" set password 'x'",
-                             "drop user \"\"", "set allow_literals 0", "set allow_literals 1", "set cluster 'a,b'" })
+                             "drop user \"\"", "set allow_literals 0", "set allow_literals 1", "set cluster 'a,b'", "set exclusive 1", "set exclusive 2" })
     public void theStateIsNotEnded(String sql) throws Exception {
         found();
         for (var form : List.of(sql, "execute immediate '" + sql.replace("'", "''") + "'",
                                 "call run('" + sql.replace("'", "''") + "')")) {
-            var call = Txn.newBuilder().setCall(new Mutator(null, state.getSession()).call(form)).build();
-            for (var txn : List.of(batch(form), call)) {
+            for (var txn : List.of(batch(form), call(form))) {
                 refused(txn);
             }
         }
@@ -131,6 +130,60 @@ public class SenderSqlTest {
         found();
         refused(batch(sql));
         refused(batch("execute immediate '" + sql.replace("'", "''") + "'"));
+        goesOn();
+    }
+
+    /** Reading the object runs the code of its class, and its size does not limit how long that takes */
+    @Test
+    public void noJavaObjectIsRead() throws Exception {
+        found(batch("create table o(id int primary key, v java_object)"));
+        var bytes = new java.io.ByteArrayOutputStream();
+        try (var out = new java.io.ObjectOutputStream(bytes)) {
+            out.writeObject(new ArrayList<>(List.of("a")));
+        }
+        var object = java.util.HexFormat.of().formatHex(bytes.toByteArray());
+        refused(call("call cast(x'" + object + "' as java_object)"));
+        refused(call("select * from (values cast(x'" + object + "' as java_object))"));
+        // the bytes can be stored and read
+        execute(batch("insert into o values (1, x'" + object + "')"));
+        refused(call("select v from o"));
+        execute(call("select cast(v as varbinary) from o"));
+        goesOn();
+    }
+
+    /** The members execute everything in one session. A query is refused in a batch as it is */
+    @ParameterizedTest
+    @ValueSource(strings = { "call abort_session(session_id())", "call cancel_session(session_id())",
+                             "select abort_session(session_id()) from (values 1)" })
+    public void theSessionIsNotEnded(String sql) throws Exception {
+        found();
+        refused(call(sql));
+        refused(call("call run('" + sql + "')"));
+        refused(batch("call run('" + sql + "')"));
+        refused(batch("insert into t values (casewhen(abort_session(session_id()), 7, 8))"));
+        goesOn();
+    }
+
+    /** The driver of the connection that LINK_SCHEMA makes runs what is in its URL, and members do not have the same files */
+    @ParameterizedTest
+    @ValueSource(strings = { "call link_schema('n', 'org.h2.Driver', 'jdbc:h2:mem:x;INIT=create alias n for ''x.Y''', '', '', 'PUBLIC')",
+                             "select * from link_schema('n', '', 'jdbc:h2:mem:x', '', '', 'PUBLIC')",
+                             "call file_write('x', '%s')", "call file_read('%s')", "call csvwrite('%s', 'select 1')",
+                             "select * from csvread('%s')", "create table n as select * from csvread('%s')",
+                             "set trace_level_file 3", "set trace_level_system_out 3", "set trace_max_file_size 1",
+                             "backup to '%s'", "script to '%s'", "runscript from '%s'" })
+    public void nothingOutsideAfterTheGenesis(String form) throws Exception {
+        found();
+        var there = Files.writeString(directory.toPath().resolve("there"), "select 1;");
+        var absent = directory.toPath().resolve("absent");
+        for (var file : List.of(there, absent)) {
+            var sql = form.formatted(file);
+            refused(call(sql));
+            refused(call("call run('" + sql.replace("'", "''") + "')"));
+            refused(batch("call run('" + sql.replace("'", "''") + "')"));
+        }
+        assertEquals("select 1;", Files.readString(there));
+        assertFalse(Files.exists(absent));
         goesOn();
     }
 
@@ -199,6 +252,10 @@ public class SenderSqlTest {
             assertTrue(statement.executeQuery("select height from delos_internal.current").next());
         }
         goesOn();
+    }
+
+    private Txn call(String sql) {
+        return Txn.newBuilder().setCall(new Mutator(null, state.getSession()).call(sql)).build();
     }
 
     private static Txn batch(String... sql) {
