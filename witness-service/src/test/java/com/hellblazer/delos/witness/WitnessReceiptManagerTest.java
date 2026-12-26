@@ -22,6 +22,9 @@ import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.witness.aggregation.SignatureFormat;
 import com.hellblazer.delos.witness.migration.MigrationPhase;
+import com.hellblazer.delos.witness.validation.ByzantineWitnessDetector;
+import com.hellblazer.delos.witness.validation.RuntimeByzantineValidator;
+import com.hellblazer.delos.witness.validation.ValidationStatus;
 import org.joou.ULong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -31,11 +34,15 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * TDD tests for WitnessReceiptManager - M-of-N threshold receipt collection.
@@ -839,12 +846,12 @@ class WitnessReceiptManagerTest {
         assertThat(manager.getInFlightCount()).isZero();
         assertThat(manager.getBLSInFlightCount()).isZero();
         assertThat(manager.getBLSAggregate(event)).isEmpty();
-        assertThat(manager.getAggregateReceipt(event)).isEmpty();
+        assertThat(manager.getAggregateReceipt(event)).as("the stored receipt").isPresent();
     }
 
     @Test
-    @DisplayName("completeCollection: Does NOT clean up BLS aggregator (old behavior)")
-    void testCompleteCollectionLeavesBlsData() {
+    @DisplayName("completeCollection: cleans up the BLS aggregator as well")
+    void testCompleteCollectionCleansUpBlsData() {
         // Given: Manager with completed BLS collection
         var k = 5;
         var threshold = 4;
@@ -870,16 +877,54 @@ class WitnessReceiptManagerTest {
         assertThat(manager.getInFlightCount()).isEqualTo(1);
         assertThat(manager.getBLSInFlightCount()).isEqualTo(1);
 
-        // When: Use old completeCollection() (not completeBLSCollection)
         manager.completeCollection(event);
 
-        // Then: CollectionState removed but BLS data remains
         assertThat(manager.getInFlightCount()).isZero();
-        assertThat(manager.getBLSInFlightCount()).isEqualTo(1);  // Still there!
-        assertThat(manager.getBLSAggregate(event)).isPresent();  // Still accessible
+        assertThat(manager.getBLSInFlightCount()).as("signatures that come later would never count").isZero();
+        assertThat(manager.getAggregateReceipt(event)).as("the stored receipt").isPresent();
+    }
 
-        // Cleanup for next test
-        manager.completeBLSCollection(event);
+    @Test
+    @DisplayName("The validator keeps nothing of an event whose signatures are gone")
+    void theValidatorForgetsWithTheSignatures() {
+        var manager = new WitnessReceiptManager(WitnessParameters.newBuilder()
+                                                                 .k(5)
+                                                                 .threshold(4)
+                                                                 .epoch(0)
+                                                                 .drainPeriod(Duration.ofMillis(500))
+                                                                 .signatureFormat(SignatureFormat.BLS_12_381)
+                                                                 .migrationPhase(MigrationPhase.DUAL)
+                                                                 .build());
+        var context = mock(WitnessContext.class);
+        when(context.isCommitteeMember(any(), any())).thenReturn(true);
+        var validator = new RuntimeByzantineValidator(context, mock(ByzantineWitnessDetector.class));
+        manager.setByzantineValidator(validator);
+
+        List<Consumer<EventCoordinates>> ends = List.of(manager::completeCollection, manager::completeBLSCollection,
+                                                        manager::dropCollection,
+                                                        event -> manager.dropUnfinished(Duration.ZERO));
+        for (int i = 0; i < ends.size(); i++) {
+            var event = createEventCoordinates("forgotten", 200L + i);
+            var status = manager.validateAndAddBLSSignature(event, createTestMember(0), 0,
+                                                            createBLSKeyPair(1).sign(createEventMessage(event)));
+            assertThat(status).isEqualTo(ValidationStatus.ACCEPTED);
+            assertThat(validator.getStats().activeEvents()).isEqualTo(1);
+
+            ends.get(i).accept(event);
+            assertThat(validator.getStats().activeEvents()).as("way %s", i).isZero();
+        }
+
+        // one that comes after the receipt is stored leaves nothing either
+        var event = createEventCoordinates("stored", 300L);
+        for (int i = 0; i < 4; i++) {
+            manager.validateAndAddBLSSignature(event, createTestMember(i), i,
+                                               createBLSKeyPair(i).sign(createEventMessage(event)));
+        }
+        manager.completeCollection(event);
+        assertThat(manager.validateAndAddBLSSignature(event, createTestMember(4), 4,
+                                                      createBLSKeyPair(4).sign(createEventMessage(event))))
+        .isEqualTo(ValidationStatus.REJECTED_QUORUM_MET);
+        assertThat(validator.getStats().activeEvents()).isZero();
     }
 
     // Helper methods

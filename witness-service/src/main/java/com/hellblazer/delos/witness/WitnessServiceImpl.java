@@ -599,7 +599,11 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             log.debug("PollFuture: collectionId={}", collectionId);
 
             var polled = pollingStates.get(collectionId);
-            var receipt = polled == null ? null : findReceipt(polled.event());
+            // Who polls late is known by the event in the future alone
+            var event = polled != null ? polled.event()
+                                       : request.hasEventCoordinates() ? EventCoordinates.from(request.getEventCoordinates())
+                                                                       : null;
+            var receipt = event == null ? null : findReceipt(event);
             if (receipt != null) {
                 responseObserver.onNext(ReceiptResponse.newBuilder()
                     .setReceipt(receipt)
@@ -1377,14 +1381,16 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
     }
 
     /**
-     * Forget the collections that have not reached their threshold in the time given, and those who polled for them
+     * Forget the collections that have not reached their threshold in the time given, and those who polled for them. A
+     * finished collection can be polled by its id alone for as long, and after that with the event of its future
      */
     public void cleanupExpired(Duration unfinished) {
         try {
             witnessCHOAM.cleanupExpired(unfinished);
+            var oldest = System.currentTimeMillis() - unfinished.toMillis();
             pollingStates.values()
                          .removeIf(polled -> witnessCHOAM.getSequence(polled.collectionId()) == null
-                         && findReceipt(polled.event()) == null);
+                         && (polled.createdAt() <= oldest || findReceipt(polled.event()) == null));
         } catch (RuntimeException e) {
             // the schedule that calls this would end with it
             log.error("Error cleaning up expired collections", e);

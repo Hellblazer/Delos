@@ -174,13 +174,12 @@ public record RecursiveAggregateReceipt(
     }
 
     /**
-     * Get root signature hash for verification (first epoch's base aggregate).
+     * Get the hash of the root of the first epoch's base aggregate, which a {@link HistoricalProofPath} leads to.
      *
-     * @return Digest of root signature
+     * @return {@link com.hellblazer.delos.witness.aggregation.TreeNode#hash()} of the root
      */
     public Digest getRootSignatureHash() {
-        var sigBytes = baseAggregate.getRootSignature().toBytes();
-        return com.hellblazer.delos.cryptography.DigestAlgorithm.DEFAULT.digest(sigBytes, sigBytes.length);
+        return baseAggregate.root().hash();
     }
 
     /**

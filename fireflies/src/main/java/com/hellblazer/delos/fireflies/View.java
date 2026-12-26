@@ -2091,8 +2091,8 @@ public class View {
         if (!started.get()) {
             return;
         }
-        node.followKeys();
         try {
+            node.followKeys();
             var successors = context.successors(getNodeId(), context::isActive, getNode());
             // Filter out successors with null members to prevent gossip topology breaks
             var validSuccessors = new ArrayList<>(successors.stream()
@@ -2113,6 +2113,9 @@ public class View {
                 pause(duration); // or one that is alone would do nothing but rounds
             }
             awaitHalf(underWay.values());
+        } catch (RuntimeException | Error e) {
+            pause(duration); // or rounds that fail at once would follow each other without end
+            throw e;
         } finally {
             // Tick MUST run on every gossip iteration to advance round timers, and the next one follows whatever happens
             try {

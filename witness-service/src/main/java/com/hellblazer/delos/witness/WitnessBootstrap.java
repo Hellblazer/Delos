@@ -9,11 +9,15 @@ package com.hellblazer.delos.witness;
 
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.context.Context;
+import com.hellblazer.delos.cryptography.bls.BLSProvider;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.witness.aggregation.storage.config.WitnessReceiptConfiguration;
 import com.hellblazer.delos.witness.aggregation.storage.factory.ReceiptStoreFactory;
 import com.hellblazer.delos.witness.detection.*;
+import com.hellblazer.delos.witness.migration.MigrationPhase;
+import com.hellblazer.delos.witness.aggregation.SignatureFormat;
+import com.hellblazer.delos.witness.validation.AggregateValidator;
 import com.hellblazer.delos.witness.validation.BLSKeyRotationLookup;
 import com.hellblazer.delos.witness.validation.FirefliesShunningIntegration;
 import com.hellblazer.delos.witness.validation.WitnessSignatureValidator;
@@ -60,6 +64,7 @@ public class WitnessBootstrap implements AutoCloseable {
     private final WitnessServiceConfig config;
     private Server grpcServer;
     private WitnessServiceImpl witnessService;
+    private WitnessReceiptManager receiptManager;
     private WitnessCHOAM witnessCHOAM;
     private WitnessFirefliesIntegration firefliesIntegration;
     private ScheduledExecutorService scheduler;
@@ -68,6 +73,7 @@ public class WitnessBootstrap implements AutoCloseable {
     // Phase 3.4.5: Receipt storage configuration
     private WitnessReceiptConfiguration receiptConfig;
     private DataSource dataSource;
+    private MigrationPhase migrationPhase = MigrationPhase.INIT;
 
     // Phase 1C-3-A: Key rotation and Byzantine detection
     private KeyRotationOrchestrator keyRotationOrchestrator;
@@ -120,7 +126,9 @@ public class WitnessBootstrap implements AutoCloseable {
     /**
      * Configure JDBC data source for persistent storage (Phase 3.4.5).
      * <p>
-     * Required if receiptConfig uses StoreType.JDBC.
+     * Required if receiptConfig uses StoreType.JDBC. The tables have to be there: they are in
+     * {@code db/changelog/db.changelog-receipts.yaml}. Without a database the witness keeps its newest receipts in memory,
+     * and none over a restart.
      * Must be called before start() to take effect.
      *
      * @param dataSource JDBC data source for receipt storage
@@ -129,6 +137,44 @@ public class WitnessBootstrap implements AutoCloseable {
     public WitnessBootstrap withDataSource(DataSource dataSource) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource cannot be null");
         return this;
+    }
+
+    /**
+     * Which signatures the witness takes. As it is, {@link MigrationPhase#INIT}, it takes Ed25519 signatures, and those have
+     * no aggregate receipt: nothing goes into the store, and a restart loses them. The others take BLS signatures, whose
+     * receipts are stored. Must be called before start() to take effect.
+     *
+     * @return This bootstrap instance for fluent configuration
+     */
+    public WitnessBootstrap withMigrationPhase(MigrationPhase phase) {
+        this.migrationPhase = Objects.requireNonNull(phase, "phase cannot be null");
+        return this;
+    }
+
+    private WitnessParameters parameters() {
+        return WitnessParameters.newBuilder()
+                                .k(config.committeeSize())
+                                .threshold(config.threshold())
+                                .epoch(0)
+                                .drainPeriod(config.drainPeriod())
+                                .signatureFormat(migrationPhase == MigrationPhase.INIT ? SignatureFormat.ED25519
+                                                                                       : SignatureFormat.BLS_12_381)
+                                .migrationPhase(migrationPhase)
+                                .build();
+    }
+
+    private WitnessReceiptManager receiptManager() {
+        if (migrationPhase == MigrationPhase.INIT) {
+            log.warn("Receipts are not stored: the witness takes Ed25519 signatures only. A restart loses them");
+        } else if (receiptConfig.storeType() != WitnessReceiptConfiguration.StoreType.JDBC) {
+            log.warn("The newest receipts are kept in memory, and a restart loses them{}",
+                     dataSource == null ? "" : ". There is a database, but the configuration does not have the store JDBC");
+        }
+        var aggregateStore = ReceiptStoreFactory.createAggregateReceiptStore(receiptConfig, dataSource, null);
+        var recursiveStore = ReceiptStoreFactory.createRecursiveReceiptStore(receiptConfig, dataSource, null);
+        log.info("Receipt storage configured: type={}, compression={}, cache={}", receiptConfig.storeType(),
+                 receiptConfig.compressionConfig().codec(), receiptConfig.cacheEnabled() ? "enabled" : "disabled");
+        return new WitnessReceiptManager(parameters(), null, null, null, null, aggregateStore, recursiveStore);
     }
 
     /**
@@ -151,39 +197,7 @@ public class WitnessBootstrap implements AutoCloseable {
      * @throws IOException If gRPC server fails to start
      */
     public void start(Context<?> firefliesContext) throws IOException {
-        // Create receipt stores using factory
-        var aggregateStore = ReceiptStoreFactory.createAggregateReceiptStore(
-            receiptConfig,
-            dataSource,
-            null  // metrics will be passed to WitnessReceiptManager
-        );
-
-        var recursiveStore = ReceiptStoreFactory.createRecursiveReceiptStore(
-            receiptConfig,
-            dataSource,
-            null  // metrics will be passed to WitnessReceiptManager
-        );
-
-        // Create WitnessReceiptManager with configured stores
-        var witnessReceiptManager = new WitnessReceiptManager(
-            WitnessParameters.newBuilder()
-                .k(config.committeeSize())
-                .threshold(config.threshold())
-                .epoch(0)
-                .drainPeriod(config.drainPeriod())
-                .build(),
-            null,  // SignatureBuffer (will be enhanced in future phases)
-            null,  // isViewChangeActive (will be enhanced in future phases)
-            null,  // DegradedThresholdCalculator (will be enhanced in future phases)
-            null,  // BLSMetrics (will be created in metricsBootstrap)
-            aggregateStore,
-            recursiveStore
-        );
-
-        log.info("Receipt storage configured: type={}, compression={}, cache={}",
-                 receiptConfig.storeType(),
-                 receiptConfig.compressionConfig().codec(),
-                 receiptConfig.cacheEnabled() ? "enabled" : "disabled");
+        var witnessReceiptManager = receiptManager();
 
         // Delegate to original start() method
         start(firefliesContext, witnessReceiptManager);
@@ -192,44 +206,16 @@ public class WitnessBootstrap implements AutoCloseable {
     /**
      * Start witness service with CHOAM integration and recovery (Phase 1A-3-D).
      * <p>
-     * This is the recommended method for production use. It provides:
-     * - Real CHOAM instance for Byzantine fault-tolerant persistence
-     * - Automatic recovery from checkpoint on startup
-     * - Block replay for missed transactions
+     * The service takes the height of the view from the blocks of the CHOAM. Receipts are not written to it: none can be
+     * recovered from its blocks or checkpoints. What a restart keeps is what is in the receipt store, see
+     * {@link #withDataSource(DataSource)}
      *
      * @param firefliesContext Fireflies consensus context (for committee selection)
      * @param choam CHOAM instance for persistence and recovery
      * @throws IOException If gRPC server fails to start
      */
     public void start(Context<?> firefliesContext, CHOAM choam) throws IOException {
-        // Create receipt stores using factory
-        var aggregateStore = ReceiptStoreFactory.createAggregateReceiptStore(
-            receiptConfig,
-            dataSource,
-            null  // metrics will be passed to WitnessReceiptManager
-        );
-
-        var recursiveStore = ReceiptStoreFactory.createRecursiveReceiptStore(
-            receiptConfig,
-            dataSource,
-            null  // metrics will be passed to WitnessReceiptManager
-        );
-
-        // Create WitnessReceiptManager with configured stores
-        var witnessReceiptManager = new WitnessReceiptManager(
-            WitnessParameters.newBuilder()
-                .k(config.committeeSize())
-                .threshold(config.threshold())
-                .epoch(0)
-                .drainPeriod(config.drainPeriod())
-                .build(),
-            null,  // SignatureBuffer (will be enhanced in future phases)
-            null,  // isViewChangeActive (will be enhanced in future phases)
-            null,  // DegradedThresholdCalculator (will be enhanced in future phases)
-            null,  // BLSMetrics (will be created in metricsBootstrap)
-            aggregateStore,
-            recursiveStore
-        );
+        var witnessReceiptManager = receiptManager();
 
         log.info("Starting witness service with CHOAM integration");
 
@@ -242,7 +228,9 @@ public class WitnessBootstrap implements AutoCloseable {
      * <p>
      * Use this method when you need full control over WitnessReceiptManager
      * creation. For most cases, prefer {@link #start(Context)} which creates
-     * the manager automatically with configured storage.
+     * the manager automatically with configured storage. The receipt configuration and the data source given here are not
+     * used then: the manager has its own stores. Its parameters have to be those of this service, the migration phase
+     * included.
      *
      * @param firefliesContext Fireflies consensus context (for committee selection)
      * @param witnessReceiptManager Receipt manager (Phase 1A-1 component)
@@ -268,6 +256,8 @@ public class WitnessBootstrap implements AutoCloseable {
     private void start(Context<?> firefliesContext,
                       WitnessReceiptManager witnessReceiptManager,
                       CHOAM choam) throws IOException {
+        receiptManager = witnessReceiptManager;
+
         // Initialize metrics bootstrap (Phase 1C Byzantine detection metrics)
         metricsBootstrap = new WitnessMetricsBootstrap();
         metricsBootstrap.startReporters();
@@ -283,34 +273,19 @@ public class WitnessBootstrap implements AutoCloseable {
         // Initialize witness context for committee selection
         var witnessContext = new WitnessContext(
             firefliesContext,
-            WitnessParameters.newBuilder()
-                .k(config.committeeSize())
-                .threshold(config.threshold())
-                .epoch(0)
-                .drainPeriod(config.drainPeriod())
-                .build(),
+            parameters(),
             config.digestAlgorithm()
         );
 
         // Initialize state machine for receipt tracking
         var stateMachine = new WitnessStateMachine(
             witnessReceiptManager,
-            WitnessParameters.newBuilder()
-                .k(config.committeeSize())
-                .threshold(config.threshold())
-                .epoch(0)
-                .drainPeriod(config.drainPeriod())
-                .build(),
+            parameters(),
             config.digestAlgorithm()
         );
 
         // Initialize CHOAM for persistence (Phase 1A-3-D: Real CHOAM integration)
-        var witnessParams = WitnessParameters.newBuilder()
-            .k(config.committeeSize())
-            .threshold(config.threshold())
-            .epoch(0)
-            .drainPeriod(config.drainPeriod())
-            .build();
+        var witnessParams = parameters();
 
         witnessCHOAM = new WitnessCHOAM(
             choam,  // Real CHOAM instance (or null for backward compatibility)
@@ -323,16 +298,16 @@ public class WitnessBootstrap implements AutoCloseable {
         if (choam != null) {
             performRecovery(choam, witnessCHOAM);
         } else {
-            log.warn("CHOAM not provided - running without persistence/recovery");
+            log.info("No CHOAM: views come from Fireflies only");
         }
 
         // Create migration components for Ed25519 to BLS transition
         var migrationStateTracker = new com.hellblazer.delos.witness.migration.MigrationStateTracker(
-            com.hellblazer.delos.witness.migration.MigrationPhase.INIT,
+            migrationPhase,
             0L
         );
         var compatibilityLayer = new com.hellblazer.delos.witness.migration.ReceiptCompatibilityLayer(
-            migrationStateTracker
+            migrationStateTracker, new AggregateValidator(BLSProvider.getDefault()), witnessContext, parameters()
         );
 
         // Initialize Phase 1C-3-A: Key rotation and Byzantine detection
@@ -343,12 +318,7 @@ public class WitnessBootstrap implements AutoCloseable {
             witnessCHOAM,
             witnessContext,
             witnessReceiptManager,
-            WitnessParameters.newBuilder()
-                .k(config.committeeSize())
-                .threshold(config.threshold())
-                .epoch(0)
-                .drainPeriod(config.drainPeriod())
-                .build(),
+            parameters(),
             config.digestAlgorithm(),
             migrationStateTracker,
             compatibilityLayer
@@ -727,6 +697,14 @@ public class WitnessBootstrap implements AutoCloseable {
      */
     public WitnessFirefliesIntegration getFirefliesIntegration() {
         return firefliesIntegration;
+    }
+
+    /**
+     * Where the program around the service brings the signatures of the witnesses, once it has verified them. Available
+     * after start().
+     */
+    public WitnessReceiptManager getReceiptManager() {
+        return receiptManager;
     }
 
     /**

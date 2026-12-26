@@ -8,6 +8,7 @@
 package com.hellblazer.delos.witness;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.bls.BLSAggregate;
 import com.hellblazer.delos.cryptography.bls.BLSSignature;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
@@ -18,6 +19,7 @@ import com.hellblazer.delos.witness.aggregation.SignatureFormat;
 import com.hellblazer.delos.witness.aggregation.SignatureAccumulator;
 import com.hellblazer.delos.witness.aggregation.storage.AggregateReceiptStore;
 import com.hellblazer.delos.witness.aggregation.storage.RecursiveReceiptStore;
+import com.hellblazer.delos.witness.aggregation.storage.StorageException;
 import com.hellblazer.delos.witness.aggregation.storage.memory.InMemoryAggregateReceiptStore;
 import com.hellblazer.delos.witness.aggregation.storage.memory.InMemoryRecursiveReceiptStore;
 import com.hellblazer.delos.witness.metrics.BLSMetrics;
@@ -39,6 +41,8 @@ import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+
+import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
 
 /**
  * Witness receipt manager for M-of-N threshold receipt collection.
@@ -242,6 +246,8 @@ public class WitnessReceiptManager {
      * Add witness Ed25519 signature to receipt collection for event.
      * <p>
      * Signatures are deduplicated by member - each member can contribute one signature.
+     * They stay in memory: there is no aggregate receipt of them to store. An event takes none any more once its BLS
+     * signatures are dropped and its receipt is in the store.
      * </p>
      *
      * @param event  Event coordinates being witnessed
@@ -261,6 +267,9 @@ public class WitnessReceiptManager {
 
         lock.writeLock().lock();
         try {
+            if (blsAggregator != null && isStored(event)) {
+                return;
+            }
             var key = new CollectionKey(event, SignatureFormat.ED25519);
             var state = collections.computeIfAbsent(key, k ->
                 new CollectionState(SignatureFormat.ED25519, parameters.threshold())
@@ -276,7 +285,8 @@ public class WitnessReceiptManager {
     /**
      * Add BLS signature for an event.
      * <p>
-     * Used during DUAL and BLS_ONLY phases for signature aggregation.
+     * Used during DUAL and BLS_ONLY phases for signature aggregation. The caller has verified the signature: a receipt is
+     * made and stored of what is given here.
      * </p>
      *
      * @param event Event coordinates being witnessed
@@ -312,6 +322,12 @@ public class WitnessReceiptManager {
 
         lock.writeLock().lock();
         try {
+            if (isStored(event)) {
+                if (metrics != null) {
+                    metrics.incrementRejectedLate();
+                }
+                return;
+            }
             // Get or create collection state for this event
             var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
             var state = collections.computeIfAbsent(key, k ->
@@ -416,7 +432,7 @@ public class WitnessReceiptManager {
             lock.writeLock().unlock();
         }
         if (thresholdMet) {
-            announce(event);
+            finish(event);
         }
     }
 
@@ -486,6 +502,13 @@ public class WitnessReceiptManager {
 
         lock.writeLock().lock();
         try {
+            if (isStored(event)) {
+                forgetValidation(event);
+                if (metrics != null) {
+                    metrics.incrementRejectedLate();
+                }
+                return ValidationStatus.REJECTED_QUORUM_MET;
+            }
             // Get or create collection state for this event
             var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
             var state = collections.computeIfAbsent(key, k ->
@@ -586,7 +609,7 @@ public class WitnessReceiptManager {
         } finally {
             lock.writeLock().unlock();
             if (thresholdMet) {
-                announce(event);
+                finish(event);
             }
         }
     }
@@ -597,10 +620,103 @@ public class WitnessReceiptManager {
      * @param startNanos Start time in nanoseconds
      */
     /**
-     * Have the listener called with each aggregate receipt when its signatures reach the threshold
+     * Have the listener called with each aggregate receipt when its signatures reach the threshold. The receipt is in the
+     * store by then, unless the store failed. A listener may see the receipt of an event again: when the store had lost or
+     * dropped it, and enough signatures came once more
      */
     public void addReceiptListener(Consumer<AggregateWitnessReceipt> listener) {
         receiptListeners.add(Objects.requireNonNull(listener, "listener required"));
+    }
+
+    /** Store the receipt, then tell of it. Called without the lock */
+    private void finish(EventCoordinates event) {
+        store(event);
+        announce(event);
+    }
+
+    /** The key of the event's receipt: two events for the same place in a log have a receipt each */
+    static String keyOf(EventCoordinates event) {
+        return qb64(DigestAlgorithm.DEFAULT.digest(event.toEventCoords().toByteString()));
+    }
+
+    /** Put the finished receipt of the event into the store. One that the store does not take stays in memory */
+    private void store(EventCoordinates event) {
+        var state = collections.get(new CollectionKey(event, SignatureFormat.BLS_12_381));
+        if (state == null || state.storedAt != null) {
+            return;
+        }
+        collectedReceipt(event).ifPresent(receipt -> {
+            try {
+                aggregateReceiptStore.store(keyOf(event), receipt);
+                state.storedAt = Instant.now();
+            } catch (StorageException e) {
+                log.warn("Cannot store the receipt of event: {}, it stays in memory", event, e);
+            }
+        });
+    }
+
+    /**
+     * End the collection for the event. The thread that brought the last signature stores the receipt after it has given up
+     * the lock, so it may come later: a finished receipt is stored here first, with the lock, and the collection stays if
+     * the store does not take it. The next cleanup tries again
+     */
+    private void endCollection(EventCoordinates event) {
+        lock.writeLock().lock();
+        try {
+            if (blsAggregator != null) {
+                store(event);
+                var state = collections.get(new CollectionKey(event, SignatureFormat.BLS_12_381));
+                if (state != null && state.isThresholdAchieved() && state.storedAt == null) {
+                    return;
+                }
+            }
+            dropCollection(event);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    private Optional<AggregateWitnessReceipt> storedReceipt(EventCoordinates event) {
+        try {
+            return aggregateReceiptStore.retrieve(keyOf(event));
+        } catch (StorageException e) {
+            log.warn("Cannot read the stored receipt of event: {}", event, e);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Whether nothing is collected for the event because it has its receipt. It takes no more signatures then. Asked with
+     * the lock where a collection is started, or one that ends at that moment would be followed by another. If the store
+     * cannot be read, the signatures are collected again, and the store keeps the receipt it has
+     */
+    public boolean isStored(EventCoordinates event) {
+        return !collections.containsKey(new CollectionKey(event, SignatureFormat.BLS_12_381))
+               && storedReceipt(event).isPresent();
+    }
+
+    /** Whether the signatures of the event have reached the threshold, now or before */
+    public boolean isWitnessed(EventCoordinates event) {
+        return getCollectionState(event).isThresholdAchieved() || storedReceipt(event).isPresent();
+    }
+
+    /**
+     * The events whose receipts have been in the store for the time given, so that their signatures can go. Tries again to
+     * store those that the store did not take. Collections of Ed25519 signatures are not among them: they have no
+     * aggregate receipt to store
+     */
+    public List<EventCoordinates> finished(Duration age) {
+        var finished = collections.entrySet()
+                                  .stream()
+                                  .filter(e -> e.getKey().format() == SignatureFormat.BLS_12_381)
+                                  .filter(e -> e.getValue().isThresholdAchieved())
+                                  .toList();
+        finished.forEach(e -> store(e.getKey().event()));
+        var latest = Instant.now().minus(age);
+        return finished.stream().filter(e -> {
+            var stored = e.getValue().storedAt;
+            return stored != null && !stored.isAfter(latest);
+        }).map(e -> e.getKey().event()).toList();
     }
 
     /**
@@ -679,6 +795,7 @@ public class WitnessReceiptManager {
      * Get aggregate witness receipt for an event if threshold met.
      * <p>
      * Combines BLS aggregate signature with metadata for network transmission.
+     * It is made of the signatures in memory, or read from the store if they are gone.
      * Returns empty if threshold not met, event unknown, or BLS not supported.
      *
      * @param event Event coordinates
@@ -693,6 +810,10 @@ public class WitnessReceiptManager {
             return Optional.empty();
         }
 
+        return collectedReceipt(event).or(() -> storedReceipt(event));
+    }
+
+    private Optional<AggregateWitnessReceipt> collectedReceipt(EventCoordinates event) {
         // Get BLS aggregate
         var aggregateOpt = blsAggregator.getAggregate(event);
         if (aggregateOpt.isEmpty()) {
@@ -722,7 +843,7 @@ public class WitnessReceiptManager {
                 aggregateOpt.get(),
                 snapshot.signerIndices(),
                 SignatureFormat.BLS_12_381,
-                System.currentTimeMillis(),
+                state.finishedAt,
                 (int) parameters.epoch()
             ));
         } finally {
@@ -751,17 +872,13 @@ public class WitnessReceiptManager {
     }
 
     /**
-     * Mark collection as complete (remove from in-flight tracking).
+     * Mark collection as complete (remove from in-flight tracking). One that has its signatures, and whose receipt the
+     * store does not take, stays until the store does
      *
      * @param event Event coordinates
      */
     public void completeCollection(EventCoordinates event) {
-        lock.writeLock().lock();
-        try {
-            removeCollections(event);
-        } finally {
-            lock.writeLock().unlock();
-        }
+        endCollection(event);
     }
 
     /**
@@ -780,8 +897,26 @@ public class WitnessReceiptManager {
     }
 
     /**
-     * Forget the collections that have not reached their threshold in the time given. Finished receipts are kept, as they
-     * are stored nowhere else.
+     * Forget the signatures collected for the event, unless they have reached the threshold
+     *
+     * @return false if they have
+     */
+    public boolean dropUnwitnessed(EventCoordinates event) {
+        lock.writeLock().lock();
+        try {
+            if (getCollectionState(event).isThresholdAchieved()) {
+                return false;
+            }
+            dropCollection(event);
+            return true;
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Forget the collections that have not reached their threshold in the time given. For the others see
+     * {@link #finished(Duration)}
      *
      * @return the number of collections forgotten
      */
@@ -799,6 +934,7 @@ public class WitnessReceiptManager {
                 collections.remove(key);
                 if (key.format() == SignatureFormat.BLS_12_381 && blsAggregator != null) {
                     blsAggregator.removeAccumulation(key.event());
+                    forgetValidation(key.event());
                 }
             }
             return unfinished.size();
@@ -808,11 +944,7 @@ public class WitnessReceiptManager {
     }
 
     /**
-     * Complete BLS collection with proper resource cleanup.
-     * <p>
-     * Removes both CollectionState and BLSReceiptAggregator entries.
-     * Use this instead of completeCollection() for BLS collections to ensure
-     * immediate cleanup instead of waiting for time-based expiration.
+     * The same as {@link #completeCollection(EventCoordinates)}, and tells the other members of the receipt.
      * <p>
      * Phase 1A: If gossip broadcaster is configured, broadcasts aggregate receipt
      * to Fireflies overlay for anti-entropy and distributed queries.
@@ -822,7 +954,9 @@ public class WitnessReceiptManager {
     public void completeBLSCollection(EventCoordinates event) {
         Objects.requireNonNull(event, "event required");
 
-        // Phase 1A: Broadcast receipt before cleanup (if broadcaster configured)
+        endCollection(event);
+
+        // Phase 1A: Broadcast the receipt, from memory or the store (if broadcaster configured)
         if (gossipBroadcaster != null) {
             try {
                 var aggregateOpt = getAggregateReceipt(event);
@@ -836,18 +970,6 @@ public class WitnessReceiptManager {
             }
         }
 
-        // Remove CollectionState (same as completeCollection)
-        lock.writeLock().lock();
-        try {
-            removeCollections(event);
-        } finally {
-            lock.writeLock().unlock();
-        }
-
-        // Remove BLS aggregator resources if aggregator exists
-        if (blsAggregator != null) {
-            blsAggregator.removeAccumulation(event);
-        }
     }
 
     /**
@@ -961,6 +1083,12 @@ public class WitnessReceiptManager {
 
                 // Retrieve committeeIndex from map
                 var bufferKey = new BufferKey(event, member);
+                if (isStored(event)) {
+                    log.debug("Skipping buffered signature from member {}: event {} has its receipt", member, event);
+                    committeeIndexMap.remove(bufferKey);
+                    skippedCount++;
+                    continue;
+                }
                 var committeeIndex = committeeIndexMap.get(bufferKey);
 
                 if (committeeIndex == null) {
@@ -1037,7 +1165,7 @@ public class WitnessReceiptManager {
 
         // Clear buffered signatures for drained epoch
         signatureBuffer.clearEpoch(previousEpoch);
-        completed.forEach(this::announce);
+        completed.forEach(this::finish);
 
         log.info("Drain complete: {} replayed, {} skipped", replayedCount, skippedCount);
     }
@@ -1049,6 +1177,15 @@ public class WitnessReceiptManager {
     private void removeCollections(EventCoordinates event) {
         for (var format : SignatureFormat.values()) {
             collections.remove(new CollectionKey(event, format));
+        }
+        forgetValidation(event);
+    }
+
+    /** What the validator knows of the signers of an event is of no use without the signatures */
+    private void forgetValidation(EventCoordinates event) {
+        var validator = byzantineValidator;
+        if (validator != null) {
+            validator.clearEventState(event);
         }
     }
 
@@ -1063,6 +1200,8 @@ public class WitnessReceiptManager {
         private final Instant createdAt = Instant.now();
         private volatile SignatureAccumulator.Snapshot blsSnapshot;
         private volatile boolean thresholdAchieved = false;
+        private volatile long finishedAt;
+        private volatile Instant storedAt;
 
         /**
          * Create collection state for given format.
@@ -1097,6 +1236,7 @@ public class WitnessReceiptManager {
          */
         public void markThresholdMet(SignatureAccumulator.Snapshot snapshot) {
             this.blsSnapshot = Objects.requireNonNull(snapshot, "snapshot required");
+            this.finishedAt = System.currentTimeMillis();
             this.thresholdAchieved = true;
         }
 

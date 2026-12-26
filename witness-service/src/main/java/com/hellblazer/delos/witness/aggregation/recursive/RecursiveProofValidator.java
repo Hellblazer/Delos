@@ -801,19 +801,20 @@ public class RecursiveProofValidator {
         return ValidationResult.valid();
     }
 
-    /** Each node of the path is a child of the one before, and the first has the signature the path names as its root */
+    /** Each node of the path is a child of the one before, and the first is the one the path names as its root */
     private static ValidationResult verifyPathLinks(HistoricalProofPath path) {
         var expected = List.of(path.rootSignatureHash());
         for (var node : path.pathNodes()) {
-            var signature = switch (node) {
+            var hash = switch (node) {
                 case ProofPathNode.EpochBoundary _ -> null;
-                case ProofPathNode.CommitteeNode committee -> committee.signature();
-                case ProofPathNode.IntermediateAggregation intermediate -> intermediate.aggregatedSignature();
+                case ProofPathNode.CommitteeNode committee -> TreeNode.hash(committee.signature(), List.of());
+                case ProofPathNode.IntermediateAggregation intermediate -> TreeNode.hash(
+                intermediate.aggregatedSignature(), intermediate.childHashes());
             };
-            if (signature == null) {
+            if (hash == null) {
                 continue;
             }
-            if (!expected.contains(DigestAlgorithm.DEFAULT.digest(signature.toBytes()))) {
+            if (!expected.contains(hash)) {
                 return ValidationResult.invalid("A node of the path is not a child of the one before");
             }
             if (node instanceof ProofPathNode.IntermediateAggregation intermediate) {

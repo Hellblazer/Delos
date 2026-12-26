@@ -13,6 +13,10 @@ on:
       - '.github/workflows/simulation-short.yml'
   workflow_dispatch:  # Manual trigger only for PRs/develop
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   short-simulation:
     name: 1h Simulation (10 nodes)

@@ -37,6 +37,7 @@ import com.hellblazer.delos.stereotomy.services.grpc.proto.KERLServiceGrpc;
 import com.hellblazer.delos.thoth.Thoth;
 import com.hellblazer.delos.utils.Hex;
 import io.grpc.ManagedChannel;
+import io.grpc.StatusRuntimeException;
 import io.grpc.netty.NettyChannelBuilder;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelOption;
@@ -200,20 +201,30 @@ public class DemesneImpl implements Demesne {
         Digest kerlContext = context.getId();
         final var serverAddress = UnixDomainSocketAddress.of(address.toPath());
         log.info("Kerl context: {} address: {}", kerlContext, serverAddress);
+        return kerlOver(() -> NettyChannelBuilder.forAddress(serverAddress)
+                                                 .withOption(ChannelOption.TCP_NODELAY, true)
+                                                 .executor(executor)
+                                                 .intercept(clientInterceptor(kerlContext))
+                                                 .eventLoopGroup(eventLoopGroup)
+                                                 .channelFactory(channelFactory)
+                                                 .keepAliveTime(1, TimeUnit.SECONDS)
+                                                 .usePlaintext()
+                                                 .build());
+    }
+
+    /**
+     * The log of the process, over a channel for each call. A call that fails throws, as {@link Unanswered}: the log of
+     * the process may well have what was asked for
+     */
+    static CachingKERL kerlOver(Supplier<ManagedChannel> channels) {
         return new CachingKERL(f -> {
             ManagedChannel channel = null;
             try {
-                channel = NettyChannelBuilder.forAddress(serverAddress)
-                                             .withOption(ChannelOption.TCP_NODELAY, true)
-                                             .executor(executor)
-                                             .intercept(clientInterceptor(kerlContext))
-                                             .eventLoopGroup(eventLoopGroup)
-                                             .channelFactory(channelFactory)
-                                             .keepAliveTime(1, TimeUnit.SECONDS)
-                                             .usePlaintext()
-                                             .build();
+                channel = channels.get();
                 var stub = KERLServiceGrpc.newBlockingStub(channel);
                 return f.apply(new KERLAdapter(new CommonKERLClient(stub, null), DigestAlgorithm.DEFAULT));
+            } catch (StatusRuntimeException e) {
+                throw new LogsUnavailableException("The log of the process did not answer: " + e.getStatus(), e);
             } finally {
                 if (channel != null) {
                     channel.shutdown();

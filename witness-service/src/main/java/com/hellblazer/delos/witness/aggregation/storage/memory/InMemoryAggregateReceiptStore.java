@@ -12,7 +12,9 @@ import com.hellblazer.delos.witness.receipt.AggregateWitnessReceipt;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
@@ -52,8 +54,7 @@ import java.util.stream.Collectors;
  * <p>
  * <b>Memory Management</b>:
  * <ul>
- *   <li>No automatic eviction (use external pruning if needed)</li>
- *   <li>Memory grows unbounded with receipt count</li>
+ *   <li>Keeps the newest receipts, {@value #DEFAULT_MAX_RECEIPTS} unless given: the oldest go first</li>
  *   <li>Shutdown clears all data immediately</li>
  * </ul>
  *
@@ -63,9 +64,24 @@ import java.util.stream.Collectors;
  */
 public class InMemoryAggregateReceiptStore implements AggregateReceiptStore {
 
+    public static final int DEFAULT_MAX_RECEIPTS = 10_000;
+
     private final ConcurrentHashMap<String, AggregateWitnessReceipt> storage = new ConcurrentHashMap<>();
+    private final Queue<String> order = new ConcurrentLinkedQueue<>();
+    private final int maxReceipts;
     private final ReadWriteLock lock = new ReentrantReadWriteLock();
     private volatile boolean shutdown = false;
+
+    public InMemoryAggregateReceiptStore() {
+        this(DEFAULT_MAX_RECEIPTS);
+    }
+
+    public InMemoryAggregateReceiptStore(int maxReceipts) {
+        if (maxReceipts < 1) {
+            throw new IllegalArgumentException("maxReceipts must be positive: " + maxReceipts);
+        }
+        this.maxReceipts = maxReceipts;
+    }
 
     /**
      * Store receipt idempotently.
@@ -90,7 +106,17 @@ public class InMemoryAggregateReceiptStore implements AggregateReceiptStore {
         checkNotShutdown();
 
         // Atomic idempotent insert - first value wins
-        storage.putIfAbsent(key, receipt);
+        if (storage.putIfAbsent(key, receipt) != null) {
+            return;
+        }
+        order.add(key);
+        while (storage.size() > maxReceipts) {
+            var oldest = order.poll();
+            if (oldest == null) {
+                return;
+            }
+            storage.remove(oldest);
+        }
     }
 
     /**
@@ -132,7 +158,11 @@ public class InMemoryAggregateReceiptStore implements AggregateReceiptStore {
         }
         checkNotShutdown();
 
-        return storage.remove(key) != null;
+        if (storage.remove(key) == null) {
+            return false;
+        }
+        order.remove(key);
+        return true;
     }
 
     /**
@@ -189,6 +219,7 @@ public class InMemoryAggregateReceiptStore implements AggregateReceiptStore {
         lock.writeLock().lock();
         try {
             storage.clear();
+            order.clear();
             shutdown = true;
         } finally {
             lock.writeLock().unlock();

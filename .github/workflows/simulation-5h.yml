@@ -1,23 +1,27 @@
-name: 24h Soak Test
+name: 5h Soak Test
 
-# Runs on-demand for extended soak testing
-# Duration: ~25 hours (24h simulation + setup/teardown)
-# Cluster: 50 nodes (mid-scale test)
-# Purpose: Detect issues that only appear in multi-day runs
+# Runs on demand
+# Duration: ~5h15m (5h simulation + setup/teardown). GitHub ends a job on its own runners after 6 hours
+# Cluster: 10 nodes. A node takes up to 1280 MB, and the runner has 16 GB
+# Longer runs: examples/local-demo/simulate.sh, on a machine of your own
 
 on:
   workflow_dispatch:  # Manual trigger only
     inputs:
       node_count:
-        description: 'Number of nodes (default: 50)'
+        description: 'Number of nodes (default: 10)'
         required: false
-        default: '50'
+        default: '10'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  soak-test-24h:
-    name: 24h Soak Test (${{ github.event.inputs.node_count || 50 }} nodes)
+  soak-test-5h:
+    name: 5h Soak Test (${{ github.event.inputs.node_count || 10 }} nodes)
     runs-on: ubuntu-latest
-    timeout-minutes: 1560  # 26 hours (24h + 2h buffer)
+    timeout-minutes: 350  # below the 6 hours of GitHub, so that the logs are still collected
 
     steps:
       - name: Checkout code
@@ -54,8 +58,10 @@ jobs:
 
       - name: Calculate node scaling
         id: scaling
+        env:
+          NODE_COUNT: ${{ github.event.inputs.node_count || 10 }}
         run: |
-          NODE_COUNT=${{ github.event.inputs.node_count || 50 }}
+          [[ $NODE_COUNT =~ ^[1-9][0-9]*$ ]] || { echo "Not a number of nodes: $NODE_COUNT"; exit 1; }
           MEMBER_COUNT=$((NODE_COUNT - 4))
           echo "node_count=${NODE_COUNT}" >> $GITHUB_OUTPUT
           echo "member_count=${MEMBER_COUNT}" >> $GITHUB_OUTPUT
@@ -81,11 +87,11 @@ jobs:
           curl -f http://localhost:9091/-/healthy || (docker compose -f compose-simulation.yaml logs prometheus && exit 1)
           echo "Cluster health check passed"
 
-      - name: Run 24-hour simulation
+      - name: Run 5-hour simulation
         run: |
           ./mvnw exec:java -pl examples/local-demo -amd -Psimulation \
             -Dexec.mainClass=com.hellblazer.delos.demo.simulation.SimulationOrchestrator \
-            -Dsimulation.duration.hours=24 \
+            -Dsimulation.duration.hours=5 \
             -Dsimulation.nodeCount=${{ steps.scaling.outputs.node_count }} \
             -Dsimulation.enableHeapDumps=true \
             -Dsimulation.prometheusUrl=http://localhost:9091 \
@@ -105,9 +111,9 @@ jobs:
         if: always()
         working-directory: examples/local-demo
         run: |
-          echo "## 24h Soak Test Summary" > simulation-results/summary.md
+          echo "## 5h Soak Test Summary" > simulation-results/summary.md
           echo "" >> simulation-results/summary.md
-          echo "**Duration:** 24 hours" >> simulation-results/summary.md
+          echo "**Duration:** 5 hours" >> simulation-results/summary.md
           echo "**Nodes:** ${{ steps.scaling.outputs.node_count }}" >> simulation-results/summary.md
           echo "" >> simulation-results/summary.md
           echo "### Artifacts" >> simulation-results/summary.md
@@ -129,7 +135,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: simulation-reports-24h-${{ github.run_number }}
+          name: simulation-reports-5h-${{ github.run_number }}
           path: examples/local-demo/simulation-results/reports/
           retention-days: 90
 
@@ -137,7 +143,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: simulation-metrics-24h-${{ github.run_number }}
+          name: simulation-metrics-5h-${{ github.run_number }}
           path: examples/local-demo/simulation-results/metrics/
           retention-days: 90
 
@@ -145,7 +151,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: simulation-heapdumps-24h-${{ github.run_number }}
+          name: simulation-heapdumps-5h-${{ github.run_number }}
           path: examples/local-demo/simulation-data/heapdumps/
           retention-days: 30
 
@@ -153,7 +159,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: simulation-logs-24h-${{ github.run_number }}
+          name: simulation-logs-5h-${{ github.run_number }}
           path: examples/local-demo/simulation-results/logs/
           retention-days: 30
 
@@ -172,8 +178,8 @@ jobs:
             github.rest.issues.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              title: '24h Soak Test Failed',
-              body: `The 24h soak test failed on run #${{ github.run_number }}.
+              title: '5h Soak Test Failed',
+              body: `The 5h soak test failed on run #${{ github.run_number }}.
 
               **Configuration:**
               - Nodes: ${{ steps.scaling.outputs.node_count }}
@@ -182,10 +188,10 @@ jobs:
               [View workflow run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
 
               **Artifacts:**
-              - Reports: simulation-reports-24h-${{ github.run_number }}
-              - Metrics: simulation-metrics-24h-${{ github.run_number }}
-              - Logs: simulation-logs-24h-${{ github.run_number }}
+              - Reports: simulation-reports-5h-${{ github.run_number }}
+              - Metrics: simulation-metrics-5h-${{ github.run_number }}
+              - Logs: simulation-logs-5h-${{ github.run_number }}
 
               Please investigate.`,
-              labels: ['bug', 'simulation', '24h-soak-test']
+              labels: ['bug', 'simulation', '5h-soak-test']
             });

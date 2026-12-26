@@ -120,6 +120,8 @@ public class AbstractDhtTest {
                                                         controlled -> controlled));
         context = DynamicContext.newBuilder().setpByz(PBYZ).setCardinality(getCardinality()).build();
         ConcurrentSkipListMap<Digest, Member> serverMembers = new ConcurrentSkipListMap<>();
+        // a DHT knows the members that are there when it is made
+        identities.keySet().forEach(context::activate);
         identities.keySet().forEach(member -> instantiate(member, context, serverMembers));
 
         System.out.println();
@@ -135,9 +137,7 @@ public class AbstractDhtTest {
 
     protected void instantiate(SigningMember member, DynamicContext<Member> context,
                                ConcurrentSkipListMap<Digest, Member> serverMembers) {
-        context.activate(member);
         final var url = String.format("jdbc:h2:mem:%s-%s;DB_CLOSE_ON_EXIT=FALSE", member.getId(), prefix);
-        context.activate(member);
         JdbcConnectionPool connectionPool = JdbcConnectionPool.create(url, "", "");
         connectionPool.setMaxConnections(10);
         var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(2));

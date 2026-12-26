@@ -263,8 +263,9 @@ public class ByzantineDetectionIntegrationTest extends AbstractDhtTest {
         // score from a single layer is capped. Three signals yield ~0.475 composite.
         assertThat(profile.get().getAggregatedScore()).isGreaterThan(0.3); // Multiple failures from single layer
 
-        // Verify coordinator triggered response
-        assertThat(responseHandler.getWarningCount()).isGreaterThanOrEqualTo(1);
+        // The coordinator looks at the scores in a task of its own, after the poll that made the profile
+        assertTrue(Utils.waitForCondition(5_000, 100, () -> responseHandler.getWarningCount() >= 1),
+                   "Coordinator should warn");
     }
 
     /**

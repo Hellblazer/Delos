@@ -165,6 +165,35 @@ public class KerlForkTest {
         assertEquals(3, lagging.kerl(identifier).size());
     }
 
+    /** The cache answers as the log does, also about the events that a rotation has taken the place of */
+    @ParameterizedTest
+    @CsvSource({ "memory,true", "database,true", "memory,false", "database,false" })
+    public void theCacheFollowsARotation(String kind, boolean single) throws Exception {
+        var scenario = new Scenario("memory");
+        var rotation = scenario.kerl.getKeyEvent(scenario.owner.getCoordinates());
+        var removed = List.of(scenario.oldInteraction, scenario.laterOldInteraction);
+
+        var store = kerl(kind);
+        var cached = new CachingKERL(f -> f.apply(store));
+        cached.append(scenario.inception);
+        for (var event : removed) {
+            cached.append(event);
+            assertEquals(event, cached.getKeyEvent(event.getCoordinates()));
+            assertNotNull(cached.getKeyState(event.getCoordinates()));
+        }
+
+        if (single) {
+            cached.append(rotation);
+        } else {
+            cached.append(List.of(rotation), List.of());
+        }
+        for (var event : removed) {
+            var coordinates = event.getCoordinates();
+            assertEquals(store.getKeyEvent(coordinates), cached.getKeyEvent(coordinates));
+            assertEquals(store.getKeyState(coordinates), cached.getKeyState(coordinates));
+        }
+    }
+
     /**
      * Whoever passes an event on can change what its signature does not cover. The owner's chain goes on whichever copy
      * a log was given, and a copy without the owner's signature is refused.

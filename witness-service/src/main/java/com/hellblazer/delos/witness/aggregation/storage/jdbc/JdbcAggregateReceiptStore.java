@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * - Persistent storage in H2 database
  * - Transparent compression/decompression
  * - LRU cache for hot receipts (Caffeine)
- * - Idempotent store operations (INSERT IGNORE)
+ * - Idempotent store operations (the first receipt of a key stays)
  * - Atomic CRUD operations
  * - Epoch-based queries with indexing
  * <p>
@@ -57,6 +57,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @since Phase 3.4.4
  */
 public class JdbcAggregateReceiptStore implements AggregateReceiptStore {
+    /** What H2 and PostgreSQL say if the key is there. INSERT IGNORE is of MySQL alone */
+    private static final String UNIQUE_VIOLATION = "23505";
 
     private final DataSource dataSource;
     private final AggregateWitnessReceiptCompressor compressor;
@@ -101,10 +103,10 @@ public class JdbcAggregateReceiptStore implements AggregateReceiptStore {
             // Compress receipt
             var compressed = compressor.toCompressedBytes(receipt, compressionConfig);
 
-            // Store in database (idempotent INSERT IGNORE)
+            // Store in database (the first one stays)
             try (var conn = dataSource.getConnection();
                  var stmt = conn.prepareStatement(
-                     "INSERT IGNORE INTO aggregate_receipts (receipt_key, receipt_data, epoch, compressed, compression_codec) " +
+                     "INSERT INTO aggregate_receipts (receipt_key, receipt_data, epoch, compressed, compression_codec) " +
                      "VALUES (?, ?, ?, ?, ?)")) {
 
                 stmt.setString(1, key);
@@ -121,6 +123,9 @@ public class JdbcAggregateReceiptStore implements AggregateReceiptStore {
                 }
 
             } catch (SQLException e) {
+                if (UNIQUE_VIOLATION.equals(e.getSQLState())) {
+                    return; // there is one already
+                }
                 throw new StorageException("Failed to store receipt: " + key, e);
             }
 

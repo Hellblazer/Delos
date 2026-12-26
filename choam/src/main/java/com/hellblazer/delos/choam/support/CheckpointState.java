@@ -16,6 +16,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.HexBloom;
 import com.hellblazer.delos.utils.Utils;
 import org.h2.mvstore.MVMap;
+import org.h2.mvstore.MVStoreException;
 import org.slf4j.LoggerFactory;
 
 import java.io.*;
@@ -79,13 +80,20 @@ public class CheckpointState {
         state.clear();
     }
 
-    /** No more than fit in one reply, and at least one if any is asked for */
+    /**
+     * No more than fit in one reply, and at least one if any is asked for. The checkpoint can be removed meanwhile, as there
+     * is a later one: then it is those read so far
+     */
     public List<Slice> fetchSegments(BloomFilter<Integer> bff, int maxSegments) {
         List<Slice> slices = new ArrayList<>();
         int size = 0;
         for (int i = 0; i < checkpoint.getCount(); i++) {
             if (!bff.contains(i)) {
-                var slice = Slice.newBuilder().setIndex(i).setBlock(ByteString.copyFrom(state.get(i))).build();
+                var segment = segment(i);
+                if (segment == null) {
+                    break;
+                }
+                var slice = Slice.newBuilder().setIndex(i).setBlock(ByteString.copyFrom(segment)).build();
                 size += slice.getSerializedSize();
                 if (size > BlockStore.MAX_REPLY_BYTES && !slices.isEmpty()) {
                     break;
@@ -97,6 +105,16 @@ public class CheckpointState {
             }
         }
         return slices;
+    }
+
+    private byte[] segment(int index) {
+        try {
+            return state.get(index);
+        } catch (MVStoreException e) { // a page of a map that was removed, if the store is sound
+            LoggerFactory.getLogger(CheckpointState.class)
+                         .info("Cannot read segment: {} of: {}", index, checkpoint.getCount(), e);
+            return null;
+        }
     }
 
     public boolean validate(HexBloom diadem, Digest initial) {

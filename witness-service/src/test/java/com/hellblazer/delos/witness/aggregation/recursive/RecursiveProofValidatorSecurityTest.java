@@ -349,18 +349,42 @@ class RecursiveProofValidatorSecurityTest {
         var leaf = receipts.leaf(1, message, 3, 2);
         var committee = new ProofPathNode.CommitteeNode(0, leaf.aggregatedSignature(), leaf.signerBitmap(), 1);
         var rootSignature = receipts.leaf(2, message, 3, 1).aggregatedSignature();
-        var root = new ProofPathNode.IntermediateAggregation(List.of(hash(leaf.aggregatedSignature())), rootSignature, 0,
-                                                             0);
-        assertThat(verify(receipts, message, hash(rootSignature), root, committee).isValid()).isTrue();
-        assertThat(verify(receipts, "another".getBytes(), hash(rootSignature), root, committee).isValid()).isFalse();
+        var root = new ProofPathNode.IntermediateAggregation(List.of(leaf.hash()), rootSignature, 0, 0);
+        var known = TreeNode.hash(rootSignature, List.of(leaf.hash()));
+        assertThat(verify(receipts, message, known, root, committee).isValid()).isTrue();
+        assertThat(verify(receipts, "another".getBytes(), known, root, committee).isValid()).isFalse();
         assertThat(verify(receipts, message, BASE_ROOT, root, committee).isValid()).as("another root").isFalse();
         var unrelated = new ProofPathNode.IntermediateAggregation(List.of(BASE_ROOT), rootSignature, 0, 0);
-        assertThat(verify(receipts, message, hash(rootSignature), unrelated, committee).isValid()).isFalse();
-        assertThat(verify(receipts, message, hash(rootSignature), root).isValid()).as("no committee").isFalse();
+        assertThat(verify(receipts, message, TreeNode.hash(rootSignature, List.of(BASE_ROOT)), unrelated,
+                          committee).isValid()).isFalse();
+        assertThat(verify(receipts, message, known, root).isValid()).as("no committee").isFalse();
     }
 
-    private static Digest hash(BLSSignature signature) {
-        return DigestAlgorithm.DEFAULT.digest(signature.toBytes());
+    @Test
+    @DisplayName("a path cannot put a committee below a root that it is not below")
+    void aPathToACommitteeThatIsNotInTheTree() {
+        var receipts = new Receipts();
+        var one = receipts.leaf(0, RecursiveProofValidator.epochMessage(event, 0, BASE_ROOT), 3, 2);
+        var two = receipts.leaf(1, RecursiveProofValidator.epochMessage(event, 1, BASE_ROOT), 4, 2);
+        var sum = BLSOperations.aggregateSignatures(List.of(one.aggregatedSignature(), two.aggregatedSignature()))
+                               .aggregatedSignature();
+        var tree = new TreeNode.IntermediateNode(List.of(one, two), sum, 7, 1, 0, Optional.empty());
+
+        var genuine = new ProofPathNode.IntermediateAggregation(List.of(one.hash(), two.hash()), sum, 0, 0);
+        assertThat(verify(receipts, RecursiveProofValidator.epochMessage(event, 1, BASE_ROOT), tree.hash(), genuine,
+                          node(two)).isValid()).isTrue();
+
+        var message = "signed, but not in this tree".getBytes();
+        var other = receipts.leaf(1, message, 3, 2);
+        var claimed = new ProofPathNode.IntermediateAggregation(List.of(one.hash(), other.hash()), sum, 0, 0);
+        assertThat(verify(receipts, message, tree.hash(), claimed, node(other)).isValid()).isFalse();
+        assertThat(verify(receipts, message, DigestAlgorithm.DEFAULT.digest(sum.toBytes()), claimed,
+                          node(other)).isValid()).as("the signature alone as the root").isFalse();
+    }
+
+    private static ProofPathNode.CommitteeNode node(TreeNode.LeafNode leaf) {
+        return new ProofPathNode.CommitteeNode(leaf.index(), leaf.aggregatedSignature(), leaf.signerBitmap(),
+                                               leaf.committeeEpoch());
     }
 
     private ValidationResult verify(Receipts receipts, byte[] message, Digest root, ProofPathNode... nodes) {

@@ -22,11 +22,12 @@ import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
- * WitnessCHOAM: CHOAM-based persistent state machine for witness receipt collections.
+ * WitnessCHOAM: the collections of witness receipts, and the views they are in.
+ *
+ * Collections are kept in memory, by each member for itself. None are written to the CHOAM log yet, and a restart loses
+ * those under way. The finished receipts are in the store of the {@link WitnessReceiptManager}.
  *
  * Manages receipt collection lifecycle with:
- * - Persistence to CHOAM log for Byzantine fault tolerance
- * - Recovery from persistent storage (checkpoint + replayed transactions)
  * - View change coordination with drain periods
  * - In-flight collection tracking across cluster
  *
@@ -82,13 +83,8 @@ public class WitnessCHOAM {
     }
 
     /**
-     * Initiate receipt collection with CHOAM persistence.
-     * <p>
-     * Records collection in CHOAM log for:
-     * - Replication across Byzantine committee
-     * - Recovery from failures
-     * - Distributed consensus on collection state
-     * </p>
+     * Initiate receipt collection, in the memory of this member. For an event that has its collection the id is that of
+     * the first
      */
     public String initiateCollection(EventCoordinates eventCoordinates, long epoch) {
         // State machine manages local state
@@ -103,12 +99,17 @@ public class WitnessCHOAM {
                 viewHeight,
                 WitnessStateMachine.ReceiptCollectionState.INITIATING
             );
-            sequences.put(collectionId, seq);
+            sequences.putIfAbsent(collectionId, seq);
         } finally {
             viewLock.readLock().unlock();
         }
+        // Nothing more happens to a collection that is complete, before or by now, and so nothing would remove this
+        var state = stateMachine.getState(eventCoordinates);
+        if (state == null || state.state() == WitnessStateMachine.ReceiptCollectionState.COMPLETE) {
+            sequences.remove(collectionId);
+        }
 
-        log.debug("Initiated receipt collection with CHOAM persistence: collection_id={}, event={}",
+        log.debug("Initiated receipt collection: collection_id={}, event={}",
             collectionId, eventCoordinates);
         return collectionId;
     }
@@ -192,10 +193,12 @@ public class WitnessCHOAM {
 
     /**
      * Mark collection as failed (timeout or error).
-     * Persists failure reason for recovery and accountability.
+     * One that is complete, or has its signatures, does not fail.
      */
     public void failCollection(EventCoordinates eventCoordinates, String reason) {
-        stateMachine.failCollection(eventCoordinates, reason);
+        if (!stateMachine.failCollection(eventCoordinates, reason)) {
+            return;
+        }
 
         var state = stateMachine.getState(eventCoordinates);
         if (state != null) {
@@ -368,19 +371,35 @@ public class WitnessCHOAM {
         }
     }
 
+    /** Take the collection of a witnessed event through the states that are left, if it is under way */
+    private void complete(EventCoordinates event) {
+        stateMachine.markCollecting(event);
+        stateMachine.markThresholdMet(event);
+        completeCollection(event);
+    }
+
     /**
      * Cleanup expired collections (timeout or too old).
      * Called periodically to manage memory and ensure progress.
      */
     public void cleanupExpired(Duration unfinished) {
-        // Collections that did not get their signatures in this time end here, or they would be kept for good
         var receipts = stateMachine.getReceiptManager();
+        // The signatures of a receipt that is stored are not needed, a while after the last of them may come
+        for (var event : receipts.finished(parameters.drainPeriod())) {
+            complete(event);
+            receipts.dropCollection(event);
+        }
+        // Collections that did not get their signatures in this time end here, or they would be kept for good
         var oldest = Instant.now().minus(unfinished);
         for (var state : stateMachine.getInFlightStates().values()) {
-            if (!state.createdAt().isAfter(oldest)
-                && !receipts.getCollectionState(state.eventCoordinates()).isThresholdAchieved()) {
-                failCollection(state.eventCoordinates(), "timeout");
+            if (state.createdAt().isAfter(oldest)) {
+                continue;
             }
+            if (receipts.isStored(state.eventCoordinates())) {
+                complete(state.eventCoordinates()); // it had its receipt before, and nothing is collected
+            } else if (!receipts.getCollectionState(state.eventCoordinates()).isThresholdAchieved()) {
+                failCollection(state.eventCoordinates(), "timeout");
+            } // else its receipt is not stored yet
         }
         receipts.dropUnfinished(unfinished);
 

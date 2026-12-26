@@ -207,6 +207,21 @@ public class NotarizationMajorityTest {
         assertThrows(StatusRuntimeException.class, () -> endorsement.validate(late, timeout));
     }
 
+    /** An attestation is made for the nonce, so not before it, and not later than now */
+    @Test
+    public void aMemberDoesNotVouchForAnAttestationOfAnotherTime() {
+        var signer = client.getIdentifier().getSigner();
+        var timeout = Duration.ofSeconds(10);
+        var now = Instant.now();
+        var nonce = nonce(client, members, now);
+        for (var made : List.of(now.minusSeconds(60), now.plusSeconds(60))) {
+            var asked = GorgoneionHarness.credentials(nonce, client.kerl(), signer, made);
+            assertThrows(StatusRuntimeException.class, () -> endorsement.validate(asked, timeout), "made: " + made);
+        }
+        var asked = GorgoneionHarness.credentials(nonce, client.kerl(), signer, now);
+        assertTrue(endorsement.validate(asked, timeout).hasSignature());
+    }
+
     private SignedNonce nonce(ControlledIdentifierMember applicant, List<ControlledIdentifierMember> endorsers) {
         return nonce(applicant, endorsers, Instant.now());
     }

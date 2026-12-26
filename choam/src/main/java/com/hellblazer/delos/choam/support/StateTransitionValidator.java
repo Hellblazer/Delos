@@ -15,8 +15,11 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLongArray;
 
 /**
  * Validation engine for CHOAM state machine transitions.
@@ -58,10 +61,17 @@ import java.util.concurrent.TimeUnit;
 public class StateTransitionValidator {
 
     private final StateTransitionMatrix matrix;
+    private static final int RECENT = 1024;
+
     private final MeterRegistry metrics;
 
     // Metrics
     private final DistributionSummary latencySummary;
+    /**
+     * The latest measurements, for the percentiles. A histogram of the summary costs as much as the validation itself
+     */
+    private final AtomicLongArray recent   = new AtomicLongArray(RECENT);
+    private final AtomicLong      measured = new AtomicLong();
     private final Timer preconditionTimer;
     private final Timer postconditionTimer;
     private final Timer invariantTimer;
@@ -146,7 +156,7 @@ public class StateTransitionValidator {
 
             // Record metrics
             var latency = System.nanoTime() - start;
-            latencySummary.record(latency);
+            measured(latency);
 
             if (!result.valid()) {
                 totalViolations.increment();
@@ -193,7 +203,7 @@ public class StateTransitionValidator {
 
                 totalViolations.increment();
                 preconditionViolations.increment();
-                latencySummary.record(System.nanoTime() - start);
+                measured(System.nanoTime() - start);
                 return result;
             }
 
@@ -213,7 +223,7 @@ public class StateTransitionValidator {
 
             // Record metrics
             var latency = System.nanoTime() - start;
-            latencySummary.record(latency);
+            measured(latency);
 
             if (!result.valid()) {
                 totalViolations.increment();
@@ -262,7 +272,7 @@ public class StateTransitionValidator {
 
                 totalViolations.increment();
                 postconditionViolations.increment();
-                latencySummary.record(System.nanoTime() - start);
+                measured(System.nanoTime() - start);
                 return result;
             }
 
@@ -283,7 +293,7 @@ public class StateTransitionValidator {
 
             // Record metrics
             var latency = System.nanoTime() - start;
-            latencySummary.record(latency);
+            measured(latency);
 
             if (!result.valid()) {
                 totalViolations.increment();
@@ -383,11 +393,14 @@ public class StateTransitionValidator {
      * @return Metrics snapshot
      */
     public ValidationMetricsSnapshot getMetricsSnapshot() {
-        // Micrometer DistributionSummary doesn't have built-in percentile calculation in simple registry
-        // Use max value as proxy for p95/p99 until percentiles are configured
-        var snapshot = latencySummary.takeSnapshot();
-        var p95 = snapshot.count() > 0 ? snapshot.max() : 0.0;
-        var p99 = snapshot.count() > 0 ? snapshot.max() : 0.0;
+        var count = (int) Math.min(measured.get(), RECENT);
+        var sorted = new long[count];
+        for (int i = 0; i < count; i++) {
+            sorted[i] = recent.get(i);
+        }
+        Arrays.sort(sorted);
+        var p95 = percentile(sorted, 0.95);
+        var p99 = percentile(sorted, 0.99);
 
         return new ValidationMetricsSnapshot(
             p95,
@@ -400,6 +413,15 @@ public class StateTransitionValidator {
             (long) postconditionViolations.count(),
             (long) invariantViolations.count()
         );
+    }
+
+    private static double percentile(long[] sorted, double percentile) {
+        return sorted.length == 0 ? 0.0 : sorted[(int) Math.ceil(percentile * sorted.length) - 1];
+    }
+
+    void measured(long nanos) {
+        latencySummary.record(nanos);
+        recent.set((int) (measured.getAndIncrement() % RECENT), nanos);
     }
 
     /**
