@@ -19,6 +19,7 @@ import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
@@ -124,15 +125,21 @@ public class CredentialValidator {
      * @return true if the timestamp is within acceptable bounds
      */
     public boolean isTimestampValid(Instant instant) {
+        return isTimestampValid(instant, parameters.maxDuration());
+    }
+
+    /**
+     * As {@link #isTimestampValid(Instant)}, with another limit than {@code maxDuration} for how old it can be
+     */
+    public boolean isTimestampValid(Instant instant, Duration maxAge) {
         var now = parameters.clock().instant();
         var tolerance = parameters.clockSkewTolerance();
-        var maxAge = parameters.maxDuration();
 
         // Check not too far in future (beyond tolerance)
         if (now.plus(tolerance).isBefore(instant)) {
             return false;
         }
-        // Check not too old (beyond maxDuration)
+        // Check not too old
         return !instant.plus(maxAge).isBefore(now);
     }
 

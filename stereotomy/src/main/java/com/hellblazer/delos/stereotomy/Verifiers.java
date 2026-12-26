@@ -96,6 +96,11 @@ public interface Verifiers {
         return Optional.empty();
     }
 
+    /** @see KnownKeys#isMadeWithKnownKeys(Identifier, JohnHancock) */
+    default boolean isMadeWithKnownKeys(Identifier identifier, JohnHancock signature) {
+        return true;
+    }
+
     /** @see KnownKeys#eventsAfter(Identifier, Digest, int) */
     default KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
         return KERL_.getDefaultInstance();
@@ -190,6 +195,11 @@ public interface Verifiers {
         @Override
         public Optional<EstablishmentSeal> establishment(Identifier identifier) {
             return delegate().establishment(identifier);
+        }
+
+        @Override
+        public boolean isMadeWithKnownKeys(Identifier identifier, JohnHancock signature) {
+            return delegate().isMadeWithKnownKeys(identifier, signature);
         }
 
         @Override

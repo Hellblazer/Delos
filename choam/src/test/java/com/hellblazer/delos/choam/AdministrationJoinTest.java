@@ -13,6 +13,7 @@ import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
 import com.hellblazer.delos.choam.comm.Concierge;
 import com.hellblazer.delos.choam.comm.Terminal;
 import com.hellblazer.delos.choam.proto.Assemble;
+import com.hellblazer.delos.choam.proto.SignedViewMember;
 import com.hellblazer.delos.choam.proto.View;
 import com.hellblazer.delos.choam.proto.ViewMember;
 import com.hellblazer.delos.choam.support.ControlStateHolder;
@@ -21,6 +22,7 @@ import com.hellblazer.delos.choam.support.ViewStateHolder;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
@@ -56,6 +58,7 @@ public class AdministrationJoinTest {
     private final ViewStateHolder views = new ViewStateHolder(null);
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final Map<Member, List<SettableFuture<Empty>>> asked = new ConcurrentHashMap<>();
+    private final List<SignedViewMember> joins = new CopyOnWriteArrayList<>();
 
     @AfterEach
     public void after() {
@@ -116,6 +119,42 @@ public class AdministrationJoinTest {
         }
     }
 
+    /** The others verify with its present keys, the key for the view stays the same */
+    @Test
+    public void joinsWithItsNewKeysAfterARotation() throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 6, 6, 7 });
+        var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(ALGO), entropy);
+        var members = IntStream.range(0, 4)
+                               .mapToObj(_ -> (SigningMember) new ControlledIdentifierMember(stereotomy.newIdentifier()))
+                               .toList();
+        var joiner = members.getFirst();
+        var control = new ControlStateHolder();
+        var administration = administration(members, control);
+        administration.assemble(Assemble.newBuilder()
+                                        .setView(View.newBuilder()
+                                                     .setDiadem(ALGO.getOrigin().toDigeste())
+                                                     .setMajority(3)
+                                                     .addAllCommittee(
+                                                     members.stream().map(m -> m.getId().toDigeste()).toList()))
+                                        .build());
+        try {
+            await(members, 1);
+            assertTrue(joins.stream().allMatch(j -> isSigned(j, joiner)));
+            // a majority has it, and has to be asked again nevertheless
+            asked.values().forEach(of -> of.forEach(f -> f.set(Empty.getDefaultInstance())));
+            var before = joins.getFirst();
+            ((ControlledIdentifierMember) joiner).getIdentifier().rotate();
+            assertFalse(isSigned(before, joiner));
+            assertTrue(Utils.waitForCondition(20_000, () -> joins.stream()
+                                                                .filter(j -> isSigned(j, joiner))
+                                                                .count() >= members.size()));
+            assertEquals(before.getVm().getConsensusKey(), joins.getLast().getVm().getConsensusKey());
+        } finally {
+            control.endJoin();
+        }
+    }
+
     private static List<SigningMember> members() throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
@@ -133,6 +172,14 @@ public class AdministrationJoinTest {
                                     .setMajority(9)
                                     .addAllCommittee(members.stream().map(m -> m.getId().toDigeste()).toList()))
                        .build();
+    }
+
+    private static boolean isSigned(SignedViewMember join, Member member) {
+        var vm = join.getVm();
+        // the present keys only, the member itself still takes what it signed before
+        var by = new Verifier.DefaultVerifier(((ControlledIdentifierMember) member).getIdentifier().getKeys());
+        return by.verify(JohnHancock.from(join.getSignature()), vm.toByteString()) && by.verify(
+        JohnHancock.from(vm.getSignature()), vm.getConsensusKey().toByteString());
     }
 
     private void await(List<SigningMember> members, int times) {
@@ -161,7 +208,8 @@ public class AdministrationJoinTest {
             var to = connect.getArgument(0, Member.class);
             var client = mock(Terminal.class);
             when(client.getMember()).thenReturn(to);
-            when(client.join(any())).thenAnswer(_ -> {
+            when(client.join(any())).thenAnswer(join -> {
+                joins.add(join.getArgument(0));
                 var reply = SettableFuture.<Empty>create();
                 asked.get(to).add(reply);
                 return reply;

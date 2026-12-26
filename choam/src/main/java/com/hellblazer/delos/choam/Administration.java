@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static com.hellblazer.delos.choam.support.BlockBuilders.hashOf;
 import static io.grpc.Status.INVALID_ARGUMENT;
@@ -190,23 +191,39 @@ abstract class Administration implements Committee {
         log.trace("Joining view: {} diadem: {} on: {}", choam.viewStateHolder().getNextViewId(),
                   Digest.from(view.getDiadem()), choam.params().member().getId());
         var next = (NextView) choam.viewStateHolder().getNext();
-        var inView = ViewMember.newBuilder(next.member())
-                               .setDiadem(view.getDiadem())
-                               .setView(choam.viewStateHolder().getNextViewId().toDigeste())
-                               .build();
-        // The same every time, as the committee counts who has passed on the same
-        var svm = SignedViewMember.newBuilder()
-                                  .setVm(inView)
-                                  .setSignature(choam.params().member().sign(inView.toByteString()).toSig())
-                                  .build();
-        joinAfter(JOIN_DELAY, view, svm, new Joining(new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger()),
-                  JOIN_DELAY);
+        var id = choam.viewStateHolder().getNextViewId().toDigeste();
+        // The same every time, as the committee counts who has passed on the same, unless this member changes its keys
+        Supplier<SignedViewMember> signed = () -> {
+            var inView = ViewMember.newBuilder(next.signedBy(choam.params().member()))
+                                   .setDiadem(view.getDiadem())
+                                   .setView(id)
+                                   .build();
+            return SignedViewMember.newBuilder()
+                                   .setVm(inView)
+                                   .setSignature(choam.params().member().sign(inView.toByteString()).toSig())
+                                   .build();
+        };
+        joinAfter(JOIN_DELAY, view, signed, signed.get(), joining(), JOIN_DELAY);
     }
 
-    private void join(View view, SignedViewMember svm, Joining joining, Duration delay) {
-        if (hasEnded(svm)) {
+    private Joining joining() {
+        return new Joining(new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger());
+    }
+
+    private void join(View view, Supplier<SignedViewMember> signed, SignedViewMember last, Joining current,
+                      Duration delay) {
+        if (hasEnded(last)) {
             return;
         }
+        var now = last;
+        try {
+            now = signed.get();
+        } catch (RuntimeException e) {
+            log.warn("Cannot sign the join of view: {} again on: {}", viewId, choam.params().member().getId(), e);
+        }
+        final var svm = now;
+        // nobody has the one signed with other keys
+        final var joining = svm.equals(last) ? current : joining();
         try {
             join(view, joining.servers, joining.joined, svm);
         } catch (RuntimeException e) {
@@ -220,22 +237,24 @@ abstract class Administration implements Committee {
         if (joining.joined.get() >= Committee.quorumOf(seats)) {
             log.trace("Joined: {} diadem: {} with: {} on: {}", viewId, Digest.from(view.getDiadem()), joining.joined,
                       choam.params().member().getId());
-            then = new Joining(new ConcurrentSkipListSet<>(validators.keySet()), new AtomicInteger());
+            then = joining();
             pause = REJOIN_DELAY;
         } else {
             then = joining;
             pause = delay;
         }
         var doubled = delay.multipliedBy(2);
-        joinAfter(pause, view, svm, then, doubled.compareTo(MAX_JOIN_DELAY) > 0 ? MAX_JOIN_DELAY : doubled);
+        joinAfter(pause, view, signed, svm, then, doubled.compareTo(MAX_JOIN_DELAY) > 0 ? MAX_JOIN_DELAY : doubled);
     }
 
     /** On a thread of its own, as this waits for the members */
-    private void joinAfter(Duration pause, View view, SignedViewMember svm, Joining joining, Duration delay) {
+    private void joinAfter(Duration pause, View view, Supplier<SignedViewMember> signed, SignedViewMember last,
+                           Joining joining, Duration delay) {
         var scheduler = choam.getScheduler();
         try {
-            scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(() -> join(view, svm, joining, delay), log)),
-                               pause.toMillis(), TimeUnit.MILLISECONDS);
+            scheduler.schedule(
+            () -> Threads.start(scheduler, Utils.wrapped(() -> join(view, signed, last, joining, delay), log)),
+            pause.toMillis(), TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException e) {
             log.trace("Stopped, not joining: {} on: {}", viewId, choam.params().member().getId());
         }
