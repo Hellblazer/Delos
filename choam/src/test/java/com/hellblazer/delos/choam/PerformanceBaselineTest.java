@@ -164,10 +164,11 @@ public class PerformanceBaselineTest {
         // Execute transactions
         var startTime = Instant.now();
         var latch = new CountDownLatch(TRANSACTION_COUNT);
-        List<CompletableFuture<?>> futures = new ArrayList<>(TRANSACTION_COUNT);
+        List<CompletableFuture<?>> futures = Collections.synchronizedList(new ArrayList<>(TRANSACTION_COUNT));
 
         // Submit transactions from concurrent clients
-        var executor = Executors.newFixedThreadPool(CONCURRENT_CLIENTS, Thread.ofVirtual().factory());
+        // Submitting is work without a pause. Virtual clients would keep the carriers from the service until all is submitted
+        var executor = Executors.newFixedThreadPool(CONCURRENT_CLIENTS, Thread.ofPlatform().daemon().factory());
         IntStream.range(0, TRANSACTION_COUNT).forEach(i -> {
             executor.submit(() -> {
                 try {
