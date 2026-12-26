@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Pending views are ordered by their announcement: a view carries no sequence of its own. {@code last()} and
@@ -72,6 +73,37 @@ public class ImmutablePendingViewsOrderTest {
         assertEquals(a, views.last().diadem());
         assertEquals(List.of(b, a), proposed(views));
         assertEquals(a, views.advance().last().diadem());
+    }
+
+    /** As while no next committee can be formed, however long that takes */
+    @Test
+    public void onlyTheNewestAreKept() {
+        var views = ImmutablePendingViews.EMPTY;
+        var announced = new ArrayList<Digest>();
+        for (int i = 0; i < 3 * ImmutablePendingViews.MAX_VIEWS; i++) {
+            announced.add(diadem("one of many " + i));
+            views = views.add(announced.getLast(), context);
+        }
+        var newest = announced.subList(announced.size() - ImmutablePendingViews.MAX_VIEWS, announced.size());
+        assertEquals(newest, proposed(views));
+
+        // one that is there already takes no other's place
+        views = views.add(newest.getFirst(), context);
+        assertEquals(ImmutablePendingViews.MAX_VIEWS, views.size());
+        assertEquals(newest.getFirst(), views.last().diadem());
+    }
+
+    /** Many members can go, one after the other, and those that are left need one with enough of them */
+    @Test
+    public void whatHasNoCommitteeGoesFirst() {
+        var gone = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.1, List.of(), 2);
+        var views = ImmutablePendingViews.EMPTY.add(diadem("fit"), context);
+        for (int i = 0; i < 2 * ImmutablePendingViews.MAX_VIEWS; i++) {
+            views = views.add(diadem("without members " + i), gone);
+        }
+        assertEquals(ImmutablePendingViews.MAX_VIEWS, views.size());
+        assertNotNull(views.get(diadem("fit")));
+        assertEquals(diadem("without members " + (2 * ImmutablePendingViews.MAX_VIEWS - 1)), views.last().diadem());
     }
 
     private ImmutablePendingViews all() {

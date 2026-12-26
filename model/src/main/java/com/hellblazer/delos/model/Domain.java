@@ -49,6 +49,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.JDBCType;
+import java.time.Duration;
 import java.util.*;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
@@ -62,7 +63,8 @@ import static java.nio.file.Path.of;
  */
 abstract public class Domain {
 
-    private static final Logger log = LoggerFactory.getLogger(Domain.class);
+    private static final Logger   log           = LoggerFactory.getLogger(Domain.class);
+    private static final Duration STOP_PATIENCE = Duration.ofSeconds(30);
 
     /**
      * DataSource wrapper for SqlStateMachine that ensures connection reuse.
@@ -142,7 +144,8 @@ abstract public class Domain {
             throw new IllegalArgumentException("Must be a directory: " + checkpointBaseDir);
         }
         var checkpointDir = new File(dir, qb64(member.getIdentifier().getDigest()));
-        sqlStateMachine = new SqlStateMachine(member.getId(), dbURL, new Properties(), checkpointDir);
+        sqlStateMachine = new SqlStateMachine(member.getId(), runtimeClone.getContext().getId(), dbURL,
+                                              new Properties(), checkpointDir);
 
         paramsClone.getProducer().ethereal().setSigner(member);
         this.params = paramsClone.build(runtimeClone.setCheckpointer(sqlStateMachine.getCheckpointer())
@@ -248,12 +251,15 @@ abstract public class Domain {
     }
 
     /**
-     * Stop the domain and close its database. Stopping is final. A database that is not closed is taken, when it is opened
+     * Stop the domain, wait until none of its threads is at work, and close its block store and its database. Stopping is
+     * final. A database that is not closed is taken, when it is opened
      * again, to be that of a member that was killed, and its chain is executed again.
      */
     public void stop() {
         try {
-            choam.stop();
+            choam.close(STOP_PATIENCE);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } finally {
             sqlStateMachine.close();
         }

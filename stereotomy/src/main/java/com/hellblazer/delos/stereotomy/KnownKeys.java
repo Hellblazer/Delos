@@ -396,6 +396,22 @@ public class KnownKeys implements Verifiers {
         return Optional.ofNullable(last.computeIfAbsent(identifier, this::read));
     }
 
+    /**
+     * A signature carries the number of the last event its maker had. If that comes after the events stored here, there
+     * can be a rotation among the ones that are missing, and if it comes before the last rotation the keys were others.
+     *
+     * @return true if the number lies between the event that established the keys known here and the last one stored
+     */
+    @Override
+    public boolean isMadeWithKnownKeys(Identifier identifier, JohnHancock signature) {
+        return answered(() -> {
+            var state = storeOf(identifier).getKeyState(identifier);
+            var at = signature.getSequenceNumber();
+            return state != null && at.compareTo(state.getLastEstablishmentEvent().getSequenceNumber()) >= 0
+            && at.compareTo(state.getSequenceNumber()) <= 0;
+        }, false);
+    }
+
     private EstablishmentSeal read(Identifier identifier) {
         var kerl = storeOf(identifier);
         var state = kerl.getKeyState(identifier);

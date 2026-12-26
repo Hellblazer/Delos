@@ -22,6 +22,7 @@ import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -100,6 +101,8 @@ public class ViewManagement {
      * in the next view change. This ensures all nodes have consistent join generation tracking.
      */
     final            List<Digest>                                  previousBallotJoining = new CopyOnWriteArrayList<>();
+    /** Those that joined in a view that this member has installed, and for which it has no note since */
+    private volatile Map<Digest, Admitted>                         admitted     = Map.of();
     final            AtomicLong                                    cachedDiademVersion = new AtomicLong(-1L);
     /**
      * Tracks the round when the last join was added to the joins map.
@@ -439,6 +442,18 @@ public class ViewManagement {
     }
 
     /**
+     * A joiner has a note for the view it is in only once it has heard of that view, and it may die before. Until then the
+     * note that it joined with says where to reach it, and is what an accusation of it is about.
+     *
+     * @return whether the member has joined with this note, and has not been heard since
+     */
+    boolean isOfJoin(NoteWrapper note) {
+        var as = admitted.get(note.getId());
+        return as != null && as.from.equals(note.currentView()) && note.getMask().cardinality() == as.majority
+        && note.getMask().length() <= as.rings;
+    }
+
+    /**
      * Atomically install the new view and capture result for post-lock completion.
      * This method must be called inside the write lock and performs all consensus-critical operations.
      * The returned InstallResult can then be passed to {@link #completeInstall(InstallResult)}
@@ -487,6 +502,15 @@ public class ViewManagement {
                                    .map(p -> p.note.getWrapped())
                                    .collect(Collectors.toSet());
 
+        var unheard = new HashMap<Digest, Admitted>();
+        admitted.forEach((id, as) -> {
+            var member = context.getMember(id);
+            if (member != null && (member.getNote() == null || isOfJoin(member.getNote()))) {
+                unheard.put(id, as);
+            }
+        });
+        ballot.joining().forEach(id -> unheard.put(id, new Admitted(previousView, context.getRingCount(), context.majority())));
+        admitted = Map.copyOf(unheard);
         context.rebalance(context.size() + ballot.joining.size());
         var joining = new ArrayList<SelfAddressingIdentifier>();
         var pending = new ArrayList<PendingJoin>();
@@ -860,8 +884,11 @@ public class ViewManagement {
                 view.stop();
                 return;
             }
-            Thread.ofVirtual().start(Utils.wrapped(() -> {
+            Threads.start(scheduler, Utils.wrapped(() -> {
                 view.viewChange(() -> {
+                    if (!view.started.get()) {
+                        return;
+                    }
                     final var hex = bound.view();
                     var oldView = currentView.get();
 
@@ -897,6 +924,9 @@ public class ViewManagement {
                         //                        populate(new ArrayList<>(context.activeMembers()));
                     }
                 });
+                if (!view.started.get()) {
+                    return;
+                }
                 view.keep(Stream.concat(bound.successors().stream(), bound.initialSeedSet().stream())
                                 .map(NoteWrapper::getIdentifier)
                                 .collect(Collectors.toSet()));
@@ -1371,5 +1401,12 @@ public class ViewManagement {
         public String toString() {
             return String.format("{v: %s, h: %s, j: %s, l: %s}", view, hash, joining.size(), leaving.size());
         }
+    }
+
+    /**
+     * @param from  - the view that the member has asked to join
+     * @param rings - of that view, and the majority, which the mask of its note is made for
+     */
+    private record Admitted(Digest from, int rings, int majority) {
     }
 }

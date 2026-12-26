@@ -64,6 +64,16 @@ public class SenderSqlTest {
         return 1;
     }
 
+    /** A procedure of the genesis, that reads what the rows are made of */
+    public static int columns(Connection connection, String sql) throws SQLException {
+        try (var statement = connection.createStatement(); var rows = statement.executeQuery(sql)) {
+            if (connection.isReadOnly() || statement.getQueryTimeout() != 0 || connection.getCatalog() == null) {
+                return -1;
+            }
+            return rows.getMetaData().getColumnCount();
+        }
+    }
+
     @BeforeEach
     public void before() {
         state = open("a");
@@ -130,6 +140,136 @@ public class SenderSqlTest {
         found();
         refused(batch(sql));
         refused(batch("execute immediate '" + sql.replace("'", "''") + "'"));
+        goesOn();
+    }
+
+    /**
+     * The members number the rows of a table whose primary key is not an integer, or came later than its rows. One that
+     * restores a checkpoint numbers those that are left from 1 again
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "insert into s select _rowid_ from n", "delete from n where _rowid_ = 2",
+                             "update n set id = 7 where n._rowid_ = 2", "insert into s select id from n order by _rowid_",
+                             "insert into n(_rowid_, id) values (9, 9)", "insert into n(_rowid_, id) select id, id from s",
+                             "merge into n using s on n._rowid_ = s.id when matched then delete",
+                             "create view v as select _rowid_ r from n", "create table c as select _rowid_ r from n",
+                             "insert into s select _rowid_ from late" })
+    public void noRowIdsThatARestoredMemberDoesNotHave(String sql) throws Exception {
+        found(batch("create table n(id int)", "create table s(id int)", "insert into n values (1), (2), (3)",
+                    "insert into s values (2)", "create table late(id int not null)", "insert into late values (3), (1)",
+                    "alter table late add primary key(id)"));
+        refused(batch(sql));
+        refused(batch("execute immediate '" + sql + "'"));
+        goesOn();
+    }
+
+    /** The name of the database, its settings and sessions, and how often it changed are of one member */
+    @ParameterizedTest
+    @ValueSource(strings = { "insert into n select table_catalog from information_schema.tables",
+                             "insert into n select t.last_modification from information_schema.tables t",
+                             "insert into n select catalog_name from information_schema.information_schema_catalog_name",
+                             "insert into n select 1 where exists (select * from information_schema.schemata)",
+                             "insert into n values ((select count(*) from information_schema.sessions))",
+                             "insert into n select setting_value from information_schema.settings",
+                             "insert into n select count(*) from information_schema.locks",
+                             "insert into n select count(*) from information_schema.collations",
+                             "insert into n select storage_type from information_schema.tables",
+                             "insert into n values (current_catalog)", "insert into n values (database())",
+                             "insert into n values (database_path())", "insert into n values (memory_free())",
+                             "insert into n values (memory_used())", "insert into n values (session_id())",
+                             "insert into n values (transaction_id())", "insert into n values (lock_timeout())",
+                             "insert into n values (disk_space_used(''T''))",
+                             "insert into n values (db_object_id(''TABLE'', ''PUBLIC'', ''T''))",
+                             "insert into n values (db_object_sql(''TABLE'', ''PUBLIC'', ''T''))",
+                             "update t set id = 1 where transaction_id() is null" })
+    public void nothingThatIsOfOneMember(String sql) throws Exception {
+        found(batch("create table n(id varchar)"));
+        execute(batch("insert into t values (3)"));
+        refused(batch(sql.replace("''", "'")));
+        refused(batch("execute immediate '" + sql + "'"));
+        execute(batch("delete from t"));
+        execute(batch("insert into n select table_name from information_schema.tables where table_name = 'T'"));
+        assertEquals(1, count("n"));
+        goesOn();
+    }
+
+    /** The members that executed the genesis have what it prepared, and one that starts later has not */
+    @ParameterizedTest
+    @ValueSource(strings = { "insert into n select table_catalog from information_schema.tables",
+                             "insert into n select t.last_modification from information_schema.tables t",
+                             "insert into n select catalog_name from information_schema.information_schema_catalog_name",
+                             "insert into n select 1 where exists (select * from information_schema.schemata)",
+                             "insert into n values ((select count(*) from information_schema.sessions))",
+                             "insert into n select setting_value from information_schema.settings",
+                             "insert into n select count(*) from information_schema.locks",
+                             "insert into n select count(*) from information_schema.collations",
+                             "insert into n select storage_type from information_schema.tables",
+                             "insert into n values (current_catalog)", "insert into n values (database())",
+                             "insert into n values (database_path())", "insert into n values (memory_free())",
+                             "insert into n values (memory_used())", "insert into n values (session_id())",
+                             "insert into n values (transaction_id())", "insert into n values (lock_timeout())",
+                             "insert into n values (disk_space_used(''T''))",
+                             "insert into n values (db_object_id(''TABLE'', ''PUBLIC'', ''T''))",
+                             "insert into n values (db_object_sql(''TABLE'', ''PUBLIC'', ''T''))",
+                             "update t set id = 1 where transaction_id() is null" })
+    public void whatTheGenesisHasReadIsRefusedAfterIt(String sql) throws Exception {
+        var same = batch(sql.replace("''", "'"));
+        found(batch("create table n(id varchar)"), batch("insert into t values (3)"), same);
+        refused(same);
+        execute(batch("delete from t"));
+        goesOn();
+    }
+
+    /** The driver asks for the name of the database when rows are read, and keeps it for as long as the connection is open */
+    @Test
+    public void aMemberThatStartsAgainAnswersRows() throws Exception {
+        found(batch("create alias columns for '" + CLASS + ".columns'"));
+        execute(call("select id from t"));
+        var at = ULong.valueOf(height.get());
+        var checkpoint = Files.readAllBytes(state.getCheckpointer().apply(at).toPath());
+        for (var name : List.of("a", "b")) {
+            state.close();
+            state = open(name);
+            if (name.equals("b")) {
+                height.set(at.intValue());
+                state.getBootstrapper().accept(CheckpointRestoreTest.block(at.longValue()),
+                                               CheckpointRestoreTest.checkpoint(checkpoint));
+            }
+            execute(call("select id from t"));
+            execute(call("call columns('select id, id as two from t')"));
+            execute(batch("insert into t values (columns('select id, id as two from t'))"));
+            assertEquals(1, count("t where id = 2"));
+        }
+    }
+
+    /** These come with a mode, which a transaction can set for itself */
+    @Test
+    public void nothingThatIsOfOneMemberInAnotherMode() throws Exception {
+        found(batch("create table n(id varchar)"));
+        for (var sql : List.of("insert into n values (current_database())",
+                               "insert into n values (pg_postmaster_start_time())",
+                               "insert into n values (pg_relation_size('T'))",
+                               "insert into n values ('T'::regclass)", "insert into n select 'T'::regclass from t",
+                               "insert into n values (pg_get_indexdef(1))", "insert into n values (pg_get_userbyid(1))")) {
+            refused(batch("set mode PostgreSQL", sql));
+        }
+        refused(batch("set mode MySQL", "insert into n values (from_unixtime(0))"));
+        // it is this one that is refused, not the mode
+        execute(batch("set mode PostgreSQL", "insert into n values (array_to_string(array[1, 2], ','))"));
+        goesOn();
+    }
+
+    /** They are the keys, and a statement that names none uses them where it likes */
+    @Test
+    public void rowIdsThatAreTheKeyAreAllowed() throws Exception {
+        found(batch("create table n(id int)", "create table s(id int)", "insert into n values (1), (2), (2)"));
+        execute(batch("insert into t(_rowid_, id) values (10, 10)", "insert into s select _rowid_ from t",
+                      "update n set id = 3 where id = 2", "delete from n where id = 1",
+                      "merge into n using s on n.id = s.id when not matched then insert values (4)",
+                      "merge into n(id) key(id) values (5)", "alter table n add column m int default 1",
+                      "delete from t where _rowid_ = 10"));
+        assertEquals(1, count("s"));
+        assertEquals(4, count("n"));
         goesOn();
     }
 

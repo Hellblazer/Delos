@@ -203,7 +203,8 @@ public class ProcessDomain extends Domain {
             try {
                 var view = views.get();
                 var current = member.getEvent().hash(params.digestAlgorithm());
-                if (!current.equals(published) || view != publishedIn) { // the replicas may be others in another view
+                // Before the first view there are no replicas, and in another one they may be others
+                if (view > 0 && (!current.equals(published) || view != publishedIn)) {
                     if (!dht.append(member.kerl()).isEmpty()) {
                         published = current;
                         publishedIn = view;

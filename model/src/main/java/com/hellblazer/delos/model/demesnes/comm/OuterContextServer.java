@@ -46,7 +46,6 @@ public class OuterContextServer extends OuterContextImplBase {
             if (metrics != null) {
                 metrics.recordInboundSignDuration(System.nanoTime() - start);
             }
-            responseObserver.onCompleted();
         }
     }
 

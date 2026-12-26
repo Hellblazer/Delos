@@ -20,6 +20,7 @@ import com.hellblazer.delos.choam.proto.Reconfigure;
 import com.hellblazer.delos.choam.support.Bootstrapper.SynchronizedState;
 import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
+import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -233,7 +234,7 @@ public class ChainCertifier {
                                                                                                          .getId())));
             return;
         }
-        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(this::fetch, log)),
+        scheduler.schedule(() -> Threads.start(scheduler, Utils.wrapped(this::fetch, log)),
                            params.gossipDuration().toNanos(), TimeUnit.NANOSECONDS);
     }
 

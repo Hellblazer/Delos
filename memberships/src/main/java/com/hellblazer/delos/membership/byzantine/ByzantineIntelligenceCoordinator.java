@@ -68,7 +68,9 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
 
     // Layer providers and their scheduled pollers
     private final List<ByzantineStateProvider> providers;
-    private final Map<String, ScheduledFuture<?>> layerPollers;
+    private final List<ScheduledFuture<?>> layerPollers;
+    // What each provider reported last. Several can be of one layer, such as the DHTs of members in one process
+    private final Map<ByzantineStateProvider, Map<Identifier, LayerAnomalyState>> reported = new HashMap<>();
     private final ScheduledExecutorService scheduler;
 
     // Member risk profiles (thread-safe)
@@ -113,7 +115,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         this.clock = Objects.requireNonNull(clock, "clock cannot be null");
 
         this.providers = new CopyOnWriteArrayList<>();
-        this.layerPollers = new ConcurrentHashMap<>();
+        this.layerPollers = new CopyOnWriteArrayList<>();
         // Thread pool scales with expected provider count, minimum 4
         this.scheduler = Executors.newScheduledThreadPool(
             MIN_THREAD_POOL_SIZE, Thread.ofVirtual().name("byzantine-intel-", 0).factory());
@@ -144,18 +146,24 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
     /**
      * Register a layer provider.
      * <p>
-     * Must be called before {@link #start()}.
+     * One that is registered after {@link #start()} is polled from then on. Registering one again does nothing.
      * </p>
      *
      * @param provider Provider to register
-     * @throws IllegalStateException if already started
+     * @throws IllegalStateException if closed
      */
-    public void registerProvider(ByzantineStateProvider provider) {
-        if (started.get()) {
-            throw new IllegalStateException("Cannot register providers after start");
-        }
+    public synchronized void registerProvider(ByzantineStateProvider provider) {
         Objects.requireNonNull(provider, "provider cannot be null");
+        if (closed.get()) {
+            throw new IllegalStateException("Coordinator has been closed");
+        }
+        if (providers.contains(provider)) {
+            return;
+        }
         providers.add(provider);
+        if (started.get()) {
+            scheduleLayerPoller(provider);
+        }
         log.info("Registered Byzantine state provider: {}", provider.getLayerName());
     }
 
@@ -166,7 +174,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
      * and schedules periodic response evaluation.
      * </p>
      */
-    public void start() {
+    public synchronized void start() {
         if (!started.compareAndSet(false, true)) {
             log.warn("Coordinator already started");
             return;
@@ -203,7 +211,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
      * </p>
      */
     @Override
-    public void close() {
+    public synchronized void close() {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
@@ -211,7 +219,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         log.info("Closing Byzantine Intelligence Coordinator");
 
         // Cancel all pollers
-        for (var future : layerPollers.values()) {
+        for (var future : layerPollers) {
             future.cancel(false);
         }
         layerPollers.clear();
@@ -294,6 +302,9 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         for (var provider : providers) {
             provider.reset();
         }
+        synchronized (reported) {
+            reported.clear();
+        }
     }
 
     // ==================== Internal Methods ====================
@@ -309,7 +320,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
             TimeUnit.MILLISECONDS
         );
 
-        layerPollers.put(layerName, future);
+        layerPollers.add(future);
         log.debug("Scheduled poller for {} at {}ms interval", layerName, interval.toMillis());
     }
 
@@ -327,15 +338,18 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         var startTime = System.nanoTime();
         try {
             var layerStates = provider.getMemberAnomalyStates();
-            for (var entry : layerStates.entrySet()) {
-                var memberId = entry.getKey();
-                var state = entry.getValue();
-
-                var profile = memberProfiles.computeIfAbsent(
+            synchronized (reported) {
+                reported.put(provider, Map.copyOf(layerStates));
+                var worst = worstOf(provider.getLayerName());
+                worst.forEach((memberId, state) -> memberProfiles.computeIfAbsent(
                     memberId,
                     id -> new MemberRiskProfile(id, config)
-                );
-                profile.updateLayerState(state);
+                ).updateLayerState(state));
+                memberProfiles.forEach((memberId, profile) -> {
+                    if (!worst.containsKey(memberId)) {
+                        profile.removeLayerState(provider.getLayerName());
+                    }
+                });
             }
 
             log.trace("Polled {} layer: {} members with anomalies",
@@ -347,6 +361,18 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         } finally {
             metrics.recordLayerPollDuration(System.nanoTime() - startTime);
         }
+    }
+
+    /** For each member the highest score that a provider of the layer reports */
+    private Map<Identifier, LayerAnomalyState> worstOf(String layerName) {
+        var worst = new HashMap<Identifier, LayerAnomalyState>();
+        reported.forEach((provider, states) -> {
+            if (provider.getLayerName().equals(layerName)) {
+                states.forEach((memberId, state) -> worst.merge(memberId, state, (a, b) ->
+                    b.anomalyScore() > a.anomalyScore() ? b : a));
+            }
+        });
+        return worst;
     }
 
     /**
@@ -421,6 +447,12 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
                 metrics.incrementCooldownSkips();
                 return;
             }
+        }
+
+        // Only a signal that calls for a response is remembered. One below the thresholds would hide it when it grows
+        if (!profile.isWarning() && !profile.isCritical()) {
+            pendingResponses.remove(memberId);
+            return;
         }
 
         // Phase 5: Check signal deduplication
@@ -572,7 +604,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
     /**
      * Create a fingerprint for signal deduplication.
      * <p>
-     * Combines member ID with sorted signal sources to create a unique
+     * Combines member ID with the severity and the sorted signal sources to create a unique
      * identifier for this signal combination.
      * </p>
      */
@@ -580,7 +612,7 @@ public class ByzantineIntelligenceCoordinator implements AutoCloseable {
         var sources = profile.getActiveSignalSources().stream()
                               .sorted()
                               .toList();
-        return memberId.toString() + ":" + sources.toString();
+        return memberId.toString() + ":" + (profile.isCritical() ? "critical" : "warning") + ":" + sources;
     }
 
     /**

@@ -115,9 +115,9 @@ public class DirectOracle extends AbstractOracle {
 
     @Override
     public boolean check(Assertion assertion, ULong valid) throws SQLException {
-        // Cannot query the future
-        if (valid.compareTo(clock.get()) > 0) {
-            return false;
+        var now = clock.get();
+        if (valid.compareTo(now) > 0) {
+            throw new FutureCheckRefusedException(valid, now);
         }
         // Use temporal check at the specified timestamp
         return checkAt(assertion, valid.longValue());
@@ -649,10 +649,9 @@ public class DirectOracle extends AbstractOracle {
             return java.util.Collections.emptyList();
         }
 
-        // Cannot query the future
         var now = clock.get();
         if (valid.compareTo(now) > 0) {
-            return java.util.Collections.nCopies(assertions.size(), false);
+            throw new FutureCheckRefusedException(valid, now);
         }
 
         var results = new java.util.ArrayList<Boolean>(assertions.size());

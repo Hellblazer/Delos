@@ -32,6 +32,11 @@ import java.util.Objects;
  * @author hal.hildebrand
  */
 public record Founding(List<Digest> founders, Digest settings, Digest nonce) {
+    /**
+     * Of the transactions of a genesis block that do not depend on the joins. The block has the joins and their events
+     * too, which can take 3 MB, and has to fit in one message of the transport, which takes 4
+     */
+    static final int MAX_GENESIS_DATA = 768 * 1024;
 
     public Founding {
         founders = founders.stream().sorted().distinct().toList();
@@ -58,8 +63,15 @@ public record Founding(List<Digest> founders, Digest settings, Digest nonce) {
      *
      * @param checkpointBlockDelta see {@link Parameters#checkpointBlockDelta()}
      * @param genesisData          the transactions of the genesis block, but for those that depend on the joins
+     * @throws IllegalArgumentException if the transactions are too large for a genesis block. What is left can be
+     *                                  submitted once the group is founded
      */
     public static Digest settings(DigestAlgorithm algorithm, int checkpointBlockDelta, List<Transaction> genesisData) {
+        var size = genesisData.stream().mapToLong(Transaction::getSerializedSize).sum();
+        if (size > MAX_GENESIS_DATA) {
+            throw new IllegalArgumentException(
+            "The genesis data has: %s bytes, and a genesis block takes no more than: %s".formatted(size, MAX_GENESIS_DATA));
+        }
         return algorithm.digest(Genesis.newBuilder()
                                        .setInitialView(Reconfigure.newBuilder().setCheckpointTarget(checkpointBlockDelta))
                                        .addAllInitialize(genesisData)

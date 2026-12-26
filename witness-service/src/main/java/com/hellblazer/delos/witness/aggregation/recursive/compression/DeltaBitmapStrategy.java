@@ -125,7 +125,7 @@ public class DeltaBitmapStrategy implements CompressionStrategy {
                 if (link instanceof EpochLink.Changed changed) {
                     var currentBitmap = changed.committeeContributionBitmap();
 
-                    if (previousBitmap == null) {
+                    if (previousBitmap == null || previousBitmap.length != currentBitmap.length) {
                         // First changed epoch - store full bitmap
                         baos.write(FULL_BITMAP_MARKER);
                         writeChangedEpoch(baos, changed, currentBitmap);

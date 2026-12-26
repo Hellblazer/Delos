@@ -7,6 +7,8 @@
  */
 package com.hellblazer.delos.state;
 
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import deterministic.org.h2.engine.User;
 import deterministic.org.h2.jdbc.JdbcConnection;
 import deterministic.org.h2.util.MathUtils;
@@ -23,6 +25,7 @@ import java.util.Properties;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -58,8 +61,28 @@ public class LoginTest {
     @Test
     public void theUserIsTheSameOnAllMembers() throws Exception {
         var one = user(open(url(), "secret"));
-        assertTrue(one.contains("SALT"), one);
+        assertTrue(one.contains("SALT") && !one.contains("SALT ''"), one);
         assertEquals(one, user(open(url(), "secret")));
+    }
+
+    /** The one in the properties was dropped, and the database had none */
+    @Test
+    public void theDatabaseHasThePasswordItIsGiven() throws Exception {
+        var url = url();
+        open(url, "secret");
+        MathUtils.SECURE_RANDOM.set(new SecureRandom());
+        assertThrows(SQLException.class, () -> new JdbcConnection(url, new Properties(), "", "", false).close());
+        MathUtils.SECURE_RANDOM.set(new SecureRandom());
+        new JdbcConnection(url, new Properties(), "", "secret", false).close();
+    }
+
+    /** Else whoever has the checkpoint of one group can prepare for the passwords of all */
+    @Test
+    public void anotherGroupHasAnotherSalt() throws Exception {
+        var one = DigestAlgorithm.DEFAULT.digest("one");
+        var user = user(open(one, url(), "secret"));
+        assertEquals(user, user(open(one, url(), "secret")));
+        assertNotEquals(user, user(open(DigestAlgorithm.DEFAULT.digest("another"), url(), "secret")));
     }
 
     private static String user(SqlStateMachine machine) {
@@ -73,9 +96,13 @@ public class LoginTest {
     }
 
     private SqlStateMachine open(String url, String password) {
+        return open(DigestAlgorithm.DEFAULT.getOrigin(), url, password);
+    }
+
+    private SqlStateMachine open(Digest group, String url, String password) {
         var info = new Properties();
         info.setProperty("PASSWORD", password);
-        var machine = new SqlStateMachine(url, info, directory.toFile());
+        var machine = new SqlStateMachine(DigestAlgorithm.DEFAULT.getLast(), group, url, info, directory.toFile());
         opened.add(machine);
         return machine;
     }

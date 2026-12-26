@@ -70,7 +70,7 @@ public sealed interface AccumulationResult
     }
 
     /**
-     * Member has already contributed a signature.
+     * Member has already contributed a signature, or there is one for its seat in the committee.
      * Duplicate signatures are ignored (idempotent).
      *
      * @param member The member who already signed

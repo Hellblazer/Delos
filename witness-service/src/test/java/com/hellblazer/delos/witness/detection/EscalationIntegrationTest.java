@@ -536,4 +536,58 @@ class EscalationIntegrationTest {
         // Verify all completed without blocking
         verify(metrics, times(5)).recordRotationInitiated(any());
     }
+
+    private DetectedAnomaly anomaly(SelfAddressingIdentifier member, double score, AnomalyType type) {
+        return new DetectedAnomaly(member, "test-detector", score, "test", type, Instant.now(), List.of("test"));
+    }
+
+    /** A member with a high score was left where it was, and one with a lower score was quarantined */
+    @Test
+    void aStrongerResponseExcludesAMemberThatWasOnlyWarned() {
+        var member = (SelfAddressingIdentifier) TestFixtures.createTestMemberId("warned");
+        responseOrchestrator.handleWarningAnomaly(member, 0.75);
+        assertThat(responseOrchestrator.getMemberState(member)).isEqualTo(ResponseState.WARNED);
+
+        responseOrchestrator.handleCriticalAnomaly(member, 0.95);
+
+        assertThat(responseOrchestrator.getMemberState(member)).isEqualTo(ResponseState.SHUNNED);
+    }
+
+    @Test
+    void aMemberIsExcludedWhileItsKeysRotateAndIsBackAfter() throws Exception {
+        var member = (SelfAddressingIdentifier) TestFixtures.createTestMemberId("rotating");
+        var rotation = new CompletableFuture<KeyRotationEscalation.KeyRotationResult>();
+        var response = new DefaultResponseOrchestrator(7, detectorConfig, gracefulConfig, new EscalationCoordinator(
+        new KeyRotationEscalation((id, reason) -> rotation), viewChangeEscalation), metrics);
+        try {
+            var threshold = response.getAdaptedThreshold(null);
+            response.handleCriticalAnomaly(member, 0.86);
+            assertThat(response.getMemberState(member)).isEqualTo(ResponseState.KEY_ROTATING);
+
+            // Another report does not end the rotation that is under way
+            response.handleCriticalAnomaly(member, 0.86);
+            response.handleCriticalAnomaly(member, 0.95);
+            assertThat(response.getMemberState(member)).isEqualTo(ResponseState.KEY_ROTATING);
+
+            rotation.complete(new KeyRotationEscalation.KeyRotationResult(member, true, "done"));
+            assertThat(response.getMemberState(member)).isEqualTo(ResponseState.NORMAL);
+            assertThat(response.getAdaptedThreshold(null)).isEqualTo(threshold);
+        } finally {
+            response.shutdown();
+        }
+    }
+
+    @Test
+    void aMemberThatEquivocatesIsShunnedFromAnyState() {
+        var warned = (SelfAddressingIdentifier) TestFixtures.createTestMemberId("warned before");
+        var quarantined = (SelfAddressingIdentifier) TestFixtures.createTestMemberId("quarantined before");
+        responseOrchestrator.handleWarningAnomaly(warned, 0.75);
+        responseOrchestrator.quarantineMember(quarantined);
+
+        for (var member : List.of(warned, quarantined)) {
+            responseOrchestrator.onAnomalyDetected(anomaly(member, 0.95, AnomalyType.EQUIVOCATION));
+            assertThat(responseOrchestrator.getMemberState(member)).isEqualTo(ResponseState.SHUNNED);
+            responseOrchestrator.onAnomalyDetected(anomaly(member, 0.95, AnomalyType.EQUIVOCATION));
+        }
+    }
 }

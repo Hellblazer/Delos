@@ -130,6 +130,23 @@ public class ViewAssemblyReselectionTest {
         assertEquals(first, one.getSlate().keySet());
     }
 
+    /** No member keeps as many views as that, so whoever proposes them only makes the others hold them */
+    @Test
+    public void aProposalOfTooManyViewsDoesNotCount() {
+        var one = new Assembly(committee.getFirst());
+        var views = one.proposal();
+        var many = views.toBuilder();
+        while (many.getViewsCount() <= ImmutablePendingViews.MAX_VIEWS) {
+            many.addViews(views.getViews(0));
+        }
+        everyMemberProposes(many.build(), one);
+        epochs(4, one);
+        assertTrue(one.chosen.isEmpty());
+
+        elect(one);
+        assertEquals(1, one.chosen.size());
+    }
+
     /** Anyone can send a proposal of the first vote again. It would have the same committee chosen */
     @Test
     public void aProposalOfAnEarlierVoteDoesNotCount() {

@@ -88,7 +88,10 @@ class GorgoneionHarness implements AutoCloseable {
     }
 
     static Credentials credentials(SignedNonce nonce, KERL_ kerl, Signer signer) {
-        var now = Instant.now();
+        return credentials(nonce, kerl, signer, Instant.now());
+    }
+
+    static Credentials credentials(SignedNonce nonce, KERL_ kerl, Signer signer, Instant now) {
         var attestation = Attestation.newBuilder()
                                      .setAttestation(Any.getDefaultInstance())
                                      .setTimestamp(Timestamp.newBuilder()
