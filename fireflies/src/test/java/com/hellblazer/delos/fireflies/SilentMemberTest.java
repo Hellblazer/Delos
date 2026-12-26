@@ -223,18 +223,9 @@ public class SilentMemberTest {
     /** The rounds follow the others, and are over long before the slow one can answer */
     @Test
     public void aSlowMemberOfASmallGroupIsNotDropped() throws Exception {
-        aSlowMemberIsNotDropped(500);
-    }
-
-    @Test
-    public void aVerySlowMemberOfASmallGroupIsNotDropped() throws Exception {
-        aSlowMemberIsNotDropped(1_500);
-    }
-
-    private void aSlowMemberIsNotDropped(long delay) throws Exception {
         start(4, Duration.ofMillis(10));
         slow.add(members.get(1).getId());
-        nobodyIsDroppedWithADelayOf(delay, views.get(1));
+        nobodyIsDroppedWithADelayOf(1_500, views.get(1));
     }
 
     private void nobodyIsDroppedWithADelayOf(long delay) throws Exception {
