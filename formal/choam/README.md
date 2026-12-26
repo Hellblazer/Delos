@@ -104,3 +104,56 @@ Two crashes in the first two, one in the others.
 Java at `0149f59e`: Look, Make and Choose are `Producer.firstCheckpoint` with `CheckpointBlockBuilder.createCheckpoint`, Sign is `ConsensusNotes.maySign`, and Send is the sync of the log before a unit leaves. No block is taken during Make because `Combine` is in CHECKPOINTING.
 
 Assumed: a member keeps the blocks it has taken, correct members have the same state after the same block, and making a checkpoint does not fail.
+
+# Do the founders agree on one join of each founder?
+
+The founders of [ADR-0020](../../docs/adr/0020-named-founders.md) countersign each other's joins, and a join that a quorum has countersigned is fixed. In [FixedJoins.tla](FixedJoins.tla) one founder of four is faulty. It has two joins, countersigns both, and tells each founder what it likes. The correct founders ask each other over and over.
+
+**Result.** No two correct founders fix different joins of one founder (OneFixed), and each countersigns one (OneEach). A join that is fixed for one correct founder gets fixed for all (FixedForAll), and so does one that has a quorum of countersignatures spread over the correct founders (EnoughHeld).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| FixHolds | | all four hold |
+| FixAnyCounts | a founder counts for every join it has countersigned, not only for the first one seen | all four hold |
+| FixFirstOnly | a quorum that comes with a join does not count by itself | FixedForAll is violated |
+| FixSmallQuorum | two countersignatures are enough, not three | OneFixed is violated |
+
+Java at `63722c27`: Take is `GenesisExchange.take`, and Answer is the answer of another founder to `FoundingQuery`. FixAnyCounts shows that agreement does not need the rule of the first join. The Java has it to bound the joins it holds.
+
+Assumed: signatures cannot be forged, and correct founders reach each other in the end.
+
+# May a founder that comes late go on from the genesis?
+
+A member that starts from the genesis needs the block after it, and the others drop early blocks as they go on. In [LateFounder.tla](LateFounder.tla) two of three correct founders and a faulty one have made the genesis. The third comes later, asks how far the others are, and starts from the genesis or joins as a new member does.
+
+**Result.** When it starts from the genesis, another correct founder has not dropped a block yet (NotAlone). If a founder can lag far behind the group, that one may itself lack the next block, and then both are left behind (LateBehind). ADR-0020 gives this case and what to do. If the group moves together, the late one can always go on (CanGoOn).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| LateFresh | | NotAlone holds |
+| LateTogether | a quorum has each block before the next one is made | NotAlone and CanGoOn hold |
+| LateBehind | | CanGoOn is violated |
+| LateOld, LateOldNoneFaulty | answers count however old they are, also with four correct founders | NotAlone is violated |
+| LateReachSeat | | shows a founder that starts from the genesis after the first checkpoint |
+
+Java at `63722c27`: Start is `GenesisExchange.onset`, as `CHOAM` uses it, and Says is the checkpoint in `FoundingAnswer`.
+
+Assumed: no block is made between an answer and its use (Fresh). The Java takes answers of the last 5 seconds or 10 gossip rounds, so there this is a matter of time.
+
+# Does a member keep the key of its next seat over a crash?
+
+A member makes a new consensus key for each view, and the block that ends a view names the key it is known by in the next. In [SeatKeys.tla](SeatKeys.tla) one member goes through three changes of view and can lose power between any two steps. Keys are on disk as soon as they are made. The block store is synced on its own.
+
+**Result.** With the store synced before a new key is made, the member has its seat whenever the committee names a key that it offered (AlwaysSeated), and no key starts two logs (OneLog).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| SeatSyncFirst | | both hold, with three crashes |
+| SeatNoSync | the store is not synced first, one crash | AlwaysSeated is violated |
+| SeatNoSyncOneLog | the same, three crashes | OneLog holds |
+| SeatKeepGiven | not synced first, but the keys offered in this view are kept on entering it | AlwaysSeated is violated |
+| SeatNoCrash | not synced first, and no crash | both hold |
+
+Java at `63722c27`: Rotate is `CHOAM.rotateViewKeys` with its `store.sync()`, Take and Enter are `ConsensusRecords` as the member is seated, and Restart is `StoredChain.restore`.
+
+Assumed: what is synced is not lost, and the committee names only keys that were offered to it.

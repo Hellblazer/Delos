@@ -180,3 +180,49 @@ keys/WitnessChange  ChangeBothPartly  holds
 keys/WitnessChange  ChangeOldOnly     holds
 keys/WitnessChange  ChangeReachFirst  NeverFirst
 keys/WitnessChange  ChangeReachThief  NeverSecond
+# The founders of ADR-0020: one join of each founder, and a founder that comes late
+choam/FixedJoins  FixHolds          holds
+choam/FixedJoins  FixAnyCounts      holds
+choam/FixedJoins  FixFirstOnly      FixedForAll
+choam/FixedJoins  FixSmallQuorum    OneFixed
+choam/LateFounder  LateFresh          holds
+choam/LateFounder  LateTogether       holds
+choam/LateFounder  LateBehind         CanGoOn
+choam/LateFounder  LateOld            NotAlone
+choam/LateFounder  LateOldNoneFaulty  NotAlone
+choam/LateFounder  LateReachSeat      NeverSeated
+# The key of the next seat, and a loss of power
+choam/SeatKeys  SeatSyncFirst     holds
+choam/SeatKeys  SeatNoSync        AlwaysSeated
+choam/SeatKeys  SeatNoSyncOneLog  holds
+choam/SeatKeys  SeatKeepGiven     AlwaysSeated
+choam/SeatKeys  SeatNoCrash       holds
+state/StatePower  PowerSynced        holds
+state/StatePower  PowerNoSync        holds
+state/StatePower  PowerNoSyncStarts  Starts
+# Fireflies: joiners of a ballot
+fireflies/ViewJoins  InsAll        holds
+fireflies/ViewJoins  InsAllWrong   holds
+fireflies/ViewJoins  InsAllFollow  holds
+fireflies/ViewJoins  InsHeldWrong  OneView
+fireflies/ViewJoins  InsRefuse     OneView
+fireflies/ViewJoins  InsWait       holds
+fireflies/ViewJoins  InsWaitStuck  AllFollow
+fireflies/ViewJoins  InsWaitWrong  AllFollow
+fireflies/ViewJoins  InsReach      NeverInstalled
+# Thoth: members bring each other up to date
+thoth/Reconcile  RecTwo              holds
+thoth/Reconcile  RecTwoPages         holds
+thoth/Reconcile  RecThree            holds
+thoth/Reconcile  RecForked           holds
+thoth/Reconcile  RecForkedNoReached  GetsAll
+thoth/Reconcile  RecSameSeed         GetsAll
+thoth/Reconcile  RecOnePosition      GetsAll
+thoth/Reconcile  RecReachCut         NeverCut
+# The end of an epoch, with a vote that takes any number of levels
+ethereal/EpochEnd  EndHolds       holds
+ethereal/EpochEnd  EndLater       holds
+ethereal/EpochEnd  EndNoExtra     AllGoOn
+ethereal/EpochEnd  EndFromLast    AllGoOn
+ethereal/EpochEnd  EndNotPassed   AllGoOn
+ethereal/EpochEnd  EndReachAhead  NeverAhead
