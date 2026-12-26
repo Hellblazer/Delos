@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
@@ -60,6 +61,8 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
     static final  Metadata.Key<String> UNPROVEN = Metadata.Key.of("delos-unproven", Metadata.ASCII_STRING_MARSHALLER);
     static final  int                  MAX_FROM_ONE_ADDRESS = 8;
     static final  int                  MAX_AT_ONCE          = 32;
+    /** Requests for the log of this member that one connection may have open */
+    static final  int                  MAX_ON_A_CONNECTION  = 8;
     private static final Logger        log      = LoggerFactory.getLogger(Introductions.class);
     private static final int           EVENTS   = 100;
     private static final Duration      ANSWER   = Duration.ofSeconds(5);
@@ -95,6 +98,11 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
 
     static boolean isIntroduction(MethodDescriptor<?, ?> method) {
         return IntroductionGrpc.SERVICE_NAME.equals(method.getServiceName());
+    }
+
+    /** Anyone can call this, and no limit for callers counts it. So a call that asks for nothing does not stay open */
+    ServerServiceDefinition service() {
+        return ServerInterceptors.intercept(this, new Bounds());
     }
 
     /** Those that are under way end at their next question */
@@ -475,6 +483,98 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
         @Override
         public void onCompleted() {
             onError(null);
+        }
+    }
+
+    /** For the calls of events: how many a connection has open, and how long one may take to say what it asks */
+    private static class Bounds implements ServerInterceptor {
+        private final Map<SocketAddress, Integer> open = new ConcurrentHashMap<>();
+
+        @Override
+        public <Q, A> ServerCall.Listener<Q> interceptCall(ServerCall<Q, A> call, Metadata headers,
+                                                           ServerCallHandler<Q, A> next) {
+            var connection = call.getAttributes().get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR);
+            if (connection == null || !call.getMethodDescriptor()
+                                           .getFullMethodName()
+                                           .equals(IntroductionGrpc.getEventsMethod().getFullMethodName())) {
+                return next.startCall(call, headers);
+            }
+            if (open.merge(connection, 1, Integer::sum) > MAX_ON_A_CONNECTION) {
+                ended(connection);
+                call.close(Status.RESOURCE_EXHAUSTED, new Metadata());
+                return new ServerCall.Listener<>() {
+                };
+            }
+            var asking = new Asking<>(call, next.startCall(call, headers), () -> ended(connection));
+            Thread.startVirtualThread(asking::await);
+            return asking;
+        }
+
+        private void ended(SocketAddress connection) {
+            open.computeIfPresent(connection, (_, n) -> n == 1 ? null : n - 1);
+        }
+    }
+
+    /** The call is closed by its handler, or by the thread that waits for the question. Never by both */
+    private static class Asking<Q> extends ForwardingServerCallListener.SimpleForwardingServerCallListener<Q> {
+        private final CountDownLatch   asked = new CountDownLatch(1);
+        private final ServerCall<Q, ?> call;
+        private final Runnable         ended;
+        private       boolean          over; // guarded by this
+
+        private Asking(ServerCall<Q, ?> call, ServerCall.Listener<Q> handler, Runnable ended) {
+            super(handler);
+            this.call = call;
+            this.ended = ended;
+        }
+
+        private void await() {
+            try {
+                if (asked.await(ANSWER.toNanos(), TimeUnit.NANOSECONDS)) {
+                    return;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            synchronized (this) {
+                if (asked.getCount() > 0) {
+                    over = true;
+                    try {
+                        call.close(Status.DEADLINE_EXCEEDED.withDescription("No question"), new Metadata());
+                    } catch (IllegalStateException e) {
+                        log.trace("Closed already", e);
+                    }
+                }
+            }
+        }
+
+        @Override
+        public synchronized void onMessage(Q message) {
+            if (!over) {
+                super.onMessage(message);
+            }
+        }
+
+        @Override
+        public synchronized void onHalfClose() {
+            if (!over) {
+                asked.countDown();
+                super.onHalfClose();
+            }
+        }
+
+        @Override
+        public void onCancel() {
+            asked.countDown();
+            ended.run();
+            super.onCancel();
+        }
+
+        @Override
+        public void onComplete() {
+            asked.countDown();
+            ended.run();
+            super.onComplete();
         }
     }
 }

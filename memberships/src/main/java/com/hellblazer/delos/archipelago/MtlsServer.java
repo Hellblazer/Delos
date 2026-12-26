@@ -257,7 +257,7 @@ public class MtlsServer implements RouterSupplier {
         });
         serverBuilder.intercept(currentKeys()); // the last one is asked first
         if (introductions != null) {
-            serverBuilder.addService(introductions);
+            serverBuilder.addService(introductions.service());
         }
         return new RouterImpl(from, serverBuilder, cacheBuilder.setFactory(factory()), identity, c -> {
         }, validator) {

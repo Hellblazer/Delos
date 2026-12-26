@@ -57,6 +57,8 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.Queue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import com.netflix.concurrency.limits.Limit;
 import com.netflix.concurrency.limits.limit.FixedLimit;
@@ -126,6 +128,37 @@ public class IntroductionTest {
         a.rotate(MANY);
         b.rotate(MANY);
         start();
+        var channel = unchecked();
+        var ends = new LinkedBlockingQueue<Status.Code>();
+        hold(channel, 3, ends);
+        // on the same connection, so the server has the others by then
+        IntroductionGrpc.newBlockingStub(channel).events(EventsAfter.getDefaultInstance());
+        a.callUntilServed(b); // it asks for the log of the server first
+        assertFalse(ends.contains(Status.Code.RESOURCE_EXHAUSTED));
+    }
+
+    /** Anyone can open them, and no limit for callers counts them */
+    @Test
+    public void callsThatAskForNothingDoNotStayOpen() throws Exception {
+        start();
+        var channel = unchecked();
+        var ends = new LinkedBlockingQueue<Status.Code>();
+        hold(channel, 20, ends);
+        for (int i = Introductions.MAX_ON_A_CONNECTION; i < 20; i++) {
+            assertEquals(Status.Code.RESOURCE_EXHAUSTED, ends.poll(3, TimeUnit.SECONDS));
+        }
+        for (int i = 0; i < Introductions.MAX_ON_A_CONNECTION; i++) {
+            assertEquals(Status.Code.DEADLINE_EXCEEDED, ends.poll(20, TimeUnit.SECONDS));
+        }
+        for (int i = 0; i < 2 * Introductions.MAX_ON_A_CONNECTION; i++) { // they have given up their places
+            assertEquals(1, IntroductionGrpc.newBlockingStub(channel)
+                                            .events(EventsAfter.getDefaultInstance())
+                                            .getEventsCount());
+        }
+    }
+
+    /** A connection of one that takes any server */
+    private ManagedChannel unchecked() {
         var certificate = a.certificate.get();
         var channel = NettyChannelBuilder.forAddress(EndpointProvider.reify(endpoints.get(b.member.getId())))
                                          .sslContext(MtlsServer.forClient(ClientAuth.REQUIRE, "node",
@@ -134,24 +167,23 @@ public class IntroductionTest {
                                                                           CertificateValidator.NONE))
                                          .build();
         channels.add(channel);
-        // the headers of a call that streams are sent at once, and the request never
+        return channel;
+    }
+
+    /** The headers of a call that streams are sent at once, and the request never */
+    private static void hold(ManagedChannel channel, int calls, Queue<Status.Code> ends) {
         var method = IntroductionGrpc.getEventsMethod()
                                      .toBuilder()
                                      .setType(MethodDescriptor.MethodType.CLIENT_STREAMING)
                                      .build();
-        var refused = new AtomicInteger();
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < calls; i++) {
             channel.newCall(method, CallOptions.DEFAULT).start(new ClientCall.Listener<>() {
                 @Override
                 public void onClose(Status status, Metadata trailers) {
-                    refused.incrementAndGet();
+                    ends.add(status.getCode());
                 }
             }, new Metadata());
         }
-        // on the same connection, so the server has the others by then
-        IntroductionGrpc.newBlockingStub(channel).events(EventsAfter.getDefaultInstance());
-        a.callUntilServed(b); // it asks for the log of the server first
-        assertEquals(0, refused.get());
     }
 
     @Test
