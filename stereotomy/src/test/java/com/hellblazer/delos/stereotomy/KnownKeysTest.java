@@ -183,6 +183,26 @@ public class KnownKeysTest {
         assertEquals(Standing.REPLACED, known.standing(owner.identifier(), thief.establishment()));
     }
 
+    /** Whoever has a key that was revealed may come first, before the replicas have the log of the owner */
+    @Test
+    public void aStrangerIsComparedAgainWhenAnotherLogComes() throws Exception {
+        var id = owner.identifier();
+        var thief = new Controller(OWNER);
+        owner.id.rotate();
+        thief.rotateToOtherKeys();
+        var refused = new AtomicReference<KERL_>();
+        known = new KnownKeys(copy, (_, log) -> log.equals(refused.get()) ? Verdict.REFUSE : Verdict.TAKE);
+        assertEquals(Verdict.TAKE, known.meet(id, thief.log(), saidBy(thief)));
+        assertEquals(Verdict.REFUSE, known.meet(id, owner.log(), saidBy(owner)), "nobody can tell which is right");
+        assertEquals(Standing.CURRENT, known.standing(id, thief.establishment()));
+
+        refused.set(thief.log());
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log(), saidBy(owner)));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+        assertEquals(Verdict.REFUSE, known.meet(id, thief.log(), saidBy(thief)));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+    }
+
     @Test
     public void strangersDoNotTakeAllMemory() throws Exception {
         known = new KnownKeys(copy, (_, _) -> Verdict.TAKE, 4 * owner.log().getSerializedSize() + 40);

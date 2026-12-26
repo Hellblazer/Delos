@@ -165,13 +165,22 @@ public class KnownKeys implements Verifiers {
             return FirstSight.Verdict.REFUSE;
         }
         var identifier = stranger.identifier;
-        var log = stranger.log.build();
-        var verdict = firstSight.compare(identifier, log);
+        var events = stranger.log.build();
+        var verdict = firstSight.compare(identifier, events);
         if (verdict != FirstSight.Verdict.TAKE) {
             return verdict;
         }
+        var held = stranger(identifier);
+        if (held != null && !stranger.goesOnFrom(held) && !held.goesOnFrom(stranger)) {
+            // Both were taken when nobody had another log. That may not be so any more for the one that came first
+            if (firstSight.compare(identifier, held.log.build()) != FirstSight.Verdict.REFUSE) {
+                return FirstSight.Verdict.REFUSE;
+            }
+            log.info("Dropped the log of: {}, others have a conflicting one now", identifier);
+            drop(held);
+        }
         if (put(stranger)) {
-            learn(identifier, log); // it was met by another way meanwhile
+            learn(identifier, events); // it was met by another way meanwhile
         }
         return FirstSight.Verdict.TAKE;
     }
@@ -240,7 +249,11 @@ public class KnownKeys implements Verifiers {
     private void keep(Stranger stranger) {
         // The copy may be on disk, and all that verify wait for the lock
         append(stranger.log.getEventsList().stream().map(e -> ProtobufEventFactory.from(e).event()).toList(), kerl);
-        synchronized (strangers) { // unless it has learned more meanwhile
+        drop(stranger); // unless it has learned more meanwhile
+    }
+
+    private void drop(Stranger stranger) {
+        synchronized (strangers) {
             if (strangers.remove(stranger.identifier, stranger)) {
                 strangerBytes -= stranger.size;
             }

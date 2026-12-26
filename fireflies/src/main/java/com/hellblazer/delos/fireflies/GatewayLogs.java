@@ -72,7 +72,7 @@ class GatewayLogs {
     void add(Digest diadem, Gateway gateway, Collection<NoteWrapper> successors) {
         var from = new HashSet<Identifier>();
         for (var kerl : gateway.getKeysList()) {
-            read.computeIfAbsent(kerl, this::read).ifPresent(l -> {
+            read.computeIfAbsent(kerl, k -> read(k, algorithm)).ifPresent(l -> {
                 if (from.add(l.identifier)) { // else one gateway would count twice
                     offered.computeIfAbsent(l.identifier, _ -> new ArrayList<>()).add(l);
                 }
@@ -133,7 +133,7 @@ class GatewayLogs {
     }
 
     /** @return the log, if it is that of one identifier, ends with its keys and every event in it is valid */
-    private Optional<Log> read(KERL_ events) {
+    static Optional<Log> read(KERL_ events, DigestAlgorithm algorithm) {
         var kerl = new MemKERL(algorithm);
         var establishments = new ArrayList<Digest>();
         Identifier identifier = null;
@@ -168,11 +168,15 @@ class GatewayLogs {
     }
 
     /** @param establishments - the hashes of the establishment events. The others do not change the keys */
-    private record Log(Identifier identifier, List<Digest> establishments, KERL_ events) {
+    record Log(Identifier identifier, List<Digest> establishments, KERL_ events) {
         /** @return true if the other log has the same keys, or goes on from this one */
-        private boolean precedes(Log other) {
+        boolean precedes(Log other) {
             return establishments.size() <= other.establishments.size() && establishments.equals(
             other.establishments.subList(0, establishments.size()));
+        }
+
+        Log withoutEvents() {
+            return new Log(identifier, establishments, KERL_.getDefaultInstance());
         }
     }
 

@@ -145,6 +145,7 @@ public class View {
     /** How often in a row the end of the view change waited for votes that may decide it. Under the view change lock */
     private          int                                         undecided = 0;
     private final    Set<Digest>                                 shunned             = new ConcurrentSkipListSet<>();
+    private final    MemberLogs                                  memberLogs;
     // Written by gossip, scheduler and join threads, under the view change read lock, the write lock or neither
     final            Map<String, RoundScheduler.Timer>           timers              = new ConcurrentHashMap<>();
     private final    ReadWriteLock                               viewChange;
@@ -194,6 +195,7 @@ public class View {
         this.context = context;
         this.roundTimers = roundTimers;
         this.verifiers = verifiers; // the node makes its first note with it
+        this.memberLogs = new MemberLogs(digestAlgo);
         this.node = new Node(member, endpoint);
         viewManagement = new ViewManagement(this, context, params, metrics, node, digestAlgo, scheduler);
         announcedViewId = viewManagement.currentView();
@@ -1525,8 +1527,13 @@ public class View {
             case CURRENT, UNCHECKED -> false;
             case UNKNOWN -> {
                 aside(from, note.getId(), MAX_STRANGERS, link -> {
-                    if (verifiers.meet(identifier, after -> link.keyEvents(keyEventsAfter(identifier, after)),
-                                       theirs -> verify(note, theirs)) == FirstSight.Verdict.TAKE) {
+                    var log = KERL_.newBuilder();
+                    var verdict = verifiers.meet(identifier, after -> {
+                        var events = link.keyEvents(keyEventsAfter(identifier, after));
+                        log.addAllEvents(events.getEventsList());
+                        return events;
+                    }, theirs -> verify(note, theirs));
+                    if (verdict == FirstSight.Verdict.TAKE || adopt(note, from, log.build())) {
                         stable(() -> {
                             if (viewManagement.contains(note.getId())) {
                                 keep(List.of(identifier));
@@ -1547,6 +1554,26 @@ public class View {
                 yield true;
             }
         };
+    }
+
+    /**
+     * The view has installed the member, but its log could not be compared here, or was refused
+     *
+     * @param from - the member that sent the log. Only the successors of this node count, as few enough of them are
+     *             faulty
+     * @return whether the keys are known now
+     */
+    private boolean adopt(NoteWrapper note, Digest from, KERL_ log) {
+        var identifier = note.getIdentifier();
+        if (!viewManagement.contains(note.getId()) || context.bftSubset(node.getId())
+                                                             .stream()
+                                                             .noneMatch(m -> m.getId().equals(from))
+        || !memberLogs.agreed(currentView(), identifier, from, log, context.toleranceLevel())) {
+            return false;
+        }
+        View.log.info("Taken as the view did, the keys of: {} on: {}", note.getId(), node.getId());
+        verifiers.adopt(identifier, log);
+        return true;
     }
 
     GatewayLogs gatewayLogs(int majority) {

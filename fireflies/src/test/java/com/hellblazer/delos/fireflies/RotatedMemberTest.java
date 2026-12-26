@@ -66,6 +66,9 @@ public class RotatedMemberTest {
     /** What each member finds when it compares the log of a stranger with those of others */
     private volatile FirstSight strangers = (_, _) -> Verdict.REFUSE;
 
+    /** The place of a member that never gets enough answers to compare */
+    private volatile int cannotCompare = -1;
+
     private final List<Runnable>                   closing = new ArrayList<>();
     private final List<MemKERL>                    copies  = new ArrayList<>();
     private final List<KnownKeys>                  known   = new ArrayList<>();
@@ -102,7 +105,9 @@ public class RotatedMemberTest {
             });
             var copy = new MemKERL(DigestAlgorithm.DEFAULT);
             copies.add(copy);
-            var keys = new KnownKeys(copy, (id, log) -> strangers.compare(id, log));
+            var index = copies.size() - 1;
+            var keys = new KnownKeys(copy, (id, log) -> index == cannotCompare ? Verdict.RETRY
+                                                                               : strangers.compare(id, log));
             known.add(keys);
             DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
                                                                 .setBias(3)
@@ -140,6 +145,31 @@ public class RotatedMemberTest {
         members.getLast().getIdentifier().rotate();
         form();
         assertTrue(known.stream().allMatch(k -> knows(k, members.getLast())));
+    }
+
+    /** The others take one that joins later. No gateway sends its log to those that are members already */
+    @Test
+    public void whoCannotCompareGoesByItsSuccessors() throws Exception {
+        strangers = (_, _) -> Verdict.TAKE;
+        var gossip = Duration.ofMillis(5);
+        lone(views.getFirst());
+        var seeds = List.of(new Seed(members.getFirst().getIdentifier().getIdentifier(), "0"));
+        var joined = new CountDownLatch(CARDINALITY - 2);
+        views.subList(1, CARDINALITY - 1).forEach(v -> v.start(joined::countDown, gossip, seeds));
+        assertTrue(joined.await(60, TimeUnit.SECONDS), "did not form");
+        assertTrue(Utils.waitForCondition(30_000, () -> views.subList(0, CARDINALITY - 1)
+                                                             .stream()
+                                                             .allMatch(v -> v.getContext().activeCount()
+                                                             == CARDINALITY - 1)), "not all are there");
+        cannotCompare = 1;
+        var last = new CountDownLatch(1);
+        views.getLast().start(last::countDown, gossip, seeds);
+        assertTrue(last.await(60, TimeUnit.SECONDS), "did not join");
+        assertTrue(Utils.waitForCondition(30_000, () -> knows(known.get(1), members.getLast())),
+                   "it does not know the keys of the one that joined");
+        assertTrue(Utils.waitForCondition(30_000, () -> views.stream()
+                                                             .allMatch(v -> v.getContext().activeCount()
+                                                             == CARDINALITY)), "one was voted out");
     }
 
     /** The first answers do not tell enough */
