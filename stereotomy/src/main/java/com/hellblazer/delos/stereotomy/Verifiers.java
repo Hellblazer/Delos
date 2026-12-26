@@ -94,6 +94,15 @@ public interface Verifiers {
         return KERL_.getDefaultInstance();
     }
 
+    /** @see KnownKeys#meet(Identifier, KERL_) */
+    default FirstSight.Verdict meet(Identifier identifier, KERL_ log) {
+        return FirstSight.Verdict.TAKE;
+    }
+
+    /** @see KnownKeys#keep(Collection) */
+    default void keep(Collection<? extends Identifier> identifiers) {
+    }
+
     /** @see KnownKeys#learn(Identifier, KERL_) */
     default boolean learn(Identifier identifier, KERL_ events) {
         return false;
@@ -148,6 +157,16 @@ public interface Verifiers {
         @Override
         public KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
             return delegate().eventsAfter(identifier, after, limit);
+        }
+
+        @Override
+        public FirstSight.Verdict meet(Identifier identifier, KERL_ log) {
+            return delegate().meet(identifier, log);
+        }
+
+        @Override
+        public void keep(Collection<? extends Identifier> identifiers) {
+            delegate().keep(identifiers);
         }
 
         @Override

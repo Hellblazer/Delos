@@ -10,6 +10,7 @@ package com.hellblazer.delos.stereotomy;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.stereotomy.FirstSight.Verdict;
 import com.hellblazer.delos.stereotomy.Verifiers.Standing;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
@@ -24,6 +25,7 @@ import java.security.SecureRandom;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -112,6 +114,82 @@ public class KnownKeysTest {
                        .build();
         assertTrue(known.learn(owner.identifier(), log));
         assertEquals(Optional.of(owner.establishment()), known.establishment(owner.identifier()));
+    }
+
+    @Test
+    public void aStrangerIsKeptOnlyOnceAViewInstallsIt() throws Exception {
+        var id = owner.identifier();
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log()));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+        assertTrue(known.verifierFor(id).orElseThrow().verify(owner.sign(), STATEMENT));
+        assertEquals(1, known.eventsAfter(id, null, ALL).getEventsCount());
+        assertNull(copy.getKeyState(id));
+
+        // it may rotate before that
+        owner.id.rotate();
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log()));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+
+        known.keep(List.of(id, new Controller(OWNER + 1).identifier()));
+        assertEquals(1, copy.getKeyState(id).getLastEstablishmentEvent().getSequenceNumber().longValue());
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+
+        owner.id.rotate();
+        assertTrue(learn(owner));
+        assertEquals(2, copy.getKeyState(id).getLastEstablishmentEvent().getSequenceNumber().longValue());
+    }
+
+    @Test
+    public void aStrangerIsComparedWithWhatOthersHave() throws Exception {
+        var id = owner.identifier();
+        var verdict = new AtomicReference<>(Verdict.RETRY);
+        var compared = new AtomicInteger();
+        known = new KnownKeys(copy, (_, _) -> {
+            compared.incrementAndGet();
+            return verdict.get();
+        });
+        assertEquals(Verdict.RETRY, known.meet(id, owner.log()));
+        assertEquals(Standing.UNKNOWN, known.standing(id, owner.establishment()));
+        verdict.set(Verdict.REFUSE);
+        assertEquals(Verdict.REFUSE, known.meet(id, owner.log()));
+        assertEquals(Standing.UNKNOWN, known.standing(id, owner.establishment()));
+
+        verdict.set(Verdict.TAKE);
+        assertEquals(Verdict.REFUSE, known.meet(new Controller(OWNER + 1).identifier(), owner.log()));
+        assertEquals(Verdict.REFUSE, known.meet(id, KERL_.getDefaultInstance()));
+        assertEquals(2, compared.get(), "what is not valid in itself needs no comparison");
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log()));
+        assertEquals(Verdict.TAKE, known.meet(id, owner.log()));
+        assertEquals(3, compared.get(), "only the first sight is compared");
+    }
+
+    /** With the replaced key of one that is known here */
+    @Test
+    public void whatIsKnownIsNotMetAgain() throws Exception {
+        var thief = new Controller(OWNER);
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
+        owner.id.rotate();
+        learn(owner);
+        thief.rotateToOtherKeys();
+        known.meet(owner.identifier(), thief.log());
+        assertEquals(Standing.CURRENT, known.standing(owner.identifier(), owner.establishment()));
+        assertEquals(Standing.REPLACED, known.standing(owner.identifier(), thief.establishment()));
+    }
+
+    @Test
+    public void strangersDoNotTakeAllMemory() throws Exception {
+        known = new KnownKeys(copy, (_, _) -> Verdict.TAKE, 2 * owner.log().getSerializedSize() + 10);
+        var second = new Controller(OWNER + 1);
+        var third = new Controller(OWNER + 2);
+        for (var c : List.of(owner, second, third)) {
+            assertEquals(Verdict.TAKE, known.meet(c.identifier(), c.log()));
+            assertEquals(Standing.CURRENT, known.standing(c.identifier(), c.establishment()));
+        }
+        assertEquals(Standing.UNKNOWN, known.standing(owner.identifier(), owner.establishment()));
+        assertEquals(Standing.CURRENT, known.standing(second.identifier(), second.establishment()));
+        assertEquals(Verdict.TAKE, known.meet(owner.identifier(), owner.log()));
+        assertEquals(Standing.CURRENT, known.standing(owner.identifier(), owner.establishment()));
     }
 
     @Test

@@ -17,14 +17,18 @@ import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.security.PublicKey;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -42,16 +46,107 @@ import java.util.function.Function;
 public class KnownKeys implements Verifiers {
     private static final Logger log = LoggerFactory.getLogger(KnownKeys.class);
 
+    /** Of all logs of strangers together, in bytes */
+    private static final int MAX_STRANGERS = 16 * 1024 * 1024;
+
     private final KERL.AppendKERL                                 kerl;
+    private final FirstSight                                      firstSight;
     /** The last establishment events, as they are read for each note in each round of gossip */
     private final ConcurrentMap<Identifier, EstablishmentSeal> last = new ConcurrentHashMap<>();
 
+    /** Those that no view has installed. In memory, so that made up identifiers leave nothing. The oldest come first */
+    private final Map<Identifier, Stranger>                       strangers = new LinkedHashMap<>();
+    private final int                                             maxStrangers;
+    private       long                                            strangerBytes; // guarded by strangers
+
     /**
+     * @param kerl       - see {@link #KnownKeys(KERL.AppendKERL)}
+     * @param firstSight - asked before the log of an unknown identifier is taken
+     */
+    public KnownKeys(KERL.AppendKERL kerl, FirstSight firstSight) {
+        this(kerl, firstSight, MAX_STRANGERS);
+    }
+
+    KnownKeys(KERL.AppendKERL kerl, FirstSight firstSight, int maxStrangers) {
+        this.kerl = kerl;
+        this.firstSight = firstSight;
+        this.maxStrangers = maxStrangers;
+    }
+
+    /**
+     * Takes nobody at first sight. The logs have to be given with {@link #learn(Identifier, KERL_)}
+     *
      * @param kerl - the copy of this node. Nothing else is asked, so it answers at once. New events have to come through
      *             {@link #learn(Identifier, KERL_)}
      */
     public KnownKeys(KERL.AppendKERL kerl) {
-        this.kerl = kerl;
+        this(kerl, (_, _) -> FirstSight.Verdict.REFUSE);
+    }
+
+    /**
+     * Take the log of one that asks for something. One that is known here has to go on from what is known. That of a
+     * stranger is compared with what others have of it, and is kept aside until a view installs it, see
+     * {@link #keep(Collection)}.
+     *
+     * @param log - the events after the last establishment event known here, or all
+     */
+    @Override
+    public FirstSight.Verdict meet(Identifier identifier, KERL_ log) {
+        if (establishment(identifier).isPresent()) {
+            learn(identifier, log);
+            return FirstSight.Verdict.TAKE;
+        }
+        if (log.getSerializedSize() > maxStrangers) {
+            return FirstSight.Verdict.REFUSE;
+        }
+        var stranger = new Stranger(new MemKERL(kerl.getDigestAlgorithm()), log.getSerializedSize());
+        learn(identifier, log, stranger.kerl);
+        if (stranger.kerl.getKeyState(identifier) == null) {
+            return FirstSight.Verdict.REFUSE;
+        }
+        var verdict = firstSight.compare(identifier, log);
+        if (verdict != FirstSight.Verdict.TAKE) {
+            return verdict;
+        }
+        var gone = new ArrayList<Identifier>();
+        synchronized (strangers) {
+            if (kerl.getKeyState(identifier) == null && strangers.putIfAbsent(identifier, stranger) == null) {
+                strangerBytes += stranger.size;
+                for (var i = strangers.entrySet().iterator(); strangerBytes > maxStrangers; ) {
+                    var oldest = i.next();
+                    i.remove();
+                    strangerBytes -= oldest.getValue().size;
+                    gone.add(oldest.getKey());
+                }
+            }
+        }
+        gone.forEach(last::remove); // not with the lock, as the reads for this map take it
+        learn(identifier, log); // if it was met by another way meanwhile
+        return FirstSight.Verdict.TAKE;
+    }
+
+    /** Take those that were met into the copy of this node: from now on the first of two events binds */
+    @Override
+    public void keep(Collection<? extends Identifier> identifiers) {
+        for (var identifier : identifiers) {
+            synchronized (strangers) {
+                var stranger = strangers.get(identifier);
+                if (stranger == null) {
+                    continue;
+                }
+                stranger.kerl.kerl(identifier).forEach(e -> kerl.append(e.event()));
+                strangers.remove(identifier);
+                strangerBytes -= stranger.size;
+            }
+        }
+    }
+
+    /** The store that has the log of the identifier */
+    private KERL.AppendKERL storeOf(Identifier identifier) {
+        synchronized (strangers) {
+            var stranger = strangers.get(identifier);
+            return stranger == null ? kerl : stranger.kerl;
+        }
     }
 
     /**
@@ -62,10 +157,11 @@ public class KnownKeys implements Verifiers {
      */
     @Override
     public KERL_ eventsAfter(Identifier identifier, Digest after, int limit) {
+        var kerl = storeOf(identifier);
         var events = new ArrayList<EventWithAttachments>();
         var state = kerl.getKeyState(identifier);
         for (var at = state == null ? null : kerl.getKeyEvent(state.getLastEstablishmentEvent());
-             at != null && !at.hash(kerl.getDigestAlgorithm()).equals(after); at = previous(at)) {
+             at != null && !at.hash(kerl.getDigestAlgorithm()).equals(after); at = previous(kerl, at)) {
             events.add(new EventWithAttachments(at, kerl.getAttachment(at.getCoordinates())));
         }
         Collections.reverse(events);
@@ -81,6 +177,7 @@ public class KnownKeys implements Verifiers {
     }
 
     private EstablishmentSeal read(Identifier identifier) {
+        var kerl = storeOf(identifier);
         var state = kerl.getKeyState(identifier);
         return state == null ? null : EstablishmentSeal.of(kerl.getKeyEvent(state.getLastEstablishmentEvent()),
                                                            kerl.getDigestAlgorithm());
@@ -95,6 +192,11 @@ public class KnownKeys implements Verifiers {
     @Override
     public boolean learn(Identifier identifier, KERL_ events) {
         var before = establishment(identifier);
+        learn(identifier, events, storeOf(identifier));
+        return !before.equals(Optional.ofNullable(last.compute(identifier, (i, _) -> read(i))));
+    }
+
+    private static void learn(Identifier identifier, KERL_ events, KERL.AppendKERL kerl) {
         for (var e : events.getEventsList()) {
             try {
                 var event = ProtobufEventFactory.from(e).event();
@@ -107,7 +209,6 @@ public class KnownKeys implements Verifiers {
                 log.info("Refused an event of: {} : {}", identifier, refused.toString());
             }
         }
-        return !before.equals(Optional.ofNullable(last.compute(identifier, (i, _) -> read(i))));
     }
 
     /**
@@ -130,7 +231,7 @@ public class KnownKeys implements Verifiers {
             }
             var end = ProtobufEventFactory.from(answer.getEvents(answer.getEventsCount() - 1)).event();
             var digest = end.hash(kerl.getDigestAlgorithm());
-            var held = kerl.getKeyEvent(end.getCoordinates());
+            var held = storeOf(identifier).getKeyEvent(end.getCoordinates());
             if (held == null || !held.hash(kerl.getDigestAlgorithm()).equals(digest)
             || end.getSequenceNumber().longValue() <= reached) {
                 return false; // made up or sent before, and there could be more of it without an end
@@ -146,8 +247,7 @@ public class KnownKeys implements Verifiers {
         if (current.isEmpty()) {
             return Standing.UNKNOWN;
         }
-        if (Long.compareUnsigned(named.sequenceNumber(),
-                                                          current.get().sequenceNumber()) > 0) {
+        if (Long.compareUnsigned(named.sequenceNumber(), current.get().sequenceNumber()) > 0) {
             return Standing.LATER;
         }
         // establishment events are never superseded, so another one at that place is never taken here
@@ -161,11 +261,15 @@ public class KnownKeys implements Verifiers {
 
     @Override
     public Optional<Verifier> verifierFor(Identifier identifier) {
-        return kerl.getKeyState(identifier) == null ? Optional.empty() : Optional.of(new Current(identifier));
+        return storeOf(identifier).getKeyState(identifier) == null ? Optional.empty() : Optional.of(new Current(identifier));
     }
 
-    private KeyEvent previous(KeyEvent event) {
+    private static KeyEvent previous(KERL kerl, KeyEvent event) {
         return event.getSequenceNumber().longValue() == 0 ? null : kerl.getKeyEvent(event.getPrevious());
+    }
+
+    /** @param size - of the log that was presented */
+    private record Stranger(MemKERL kerl, int size) {
     }
 
     /** Reads the state for each signature, so whoever keeps it does not go on with replaced keys */
@@ -178,12 +282,12 @@ public class KnownKeys implements Verifiers {
 
         @Override
         public List<PublicKey> getKeys() {
-            return kerl.getKeyState(identifier).getKeys();
+            return storeOf(identifier).getKeyState(identifier).getKeys();
         }
 
         @Override
         public boolean verify(JohnHancock signature, InputStream message) {
-            var state = kerl.getKeyState(identifier);
+            var state = storeOf(identifier).getKeyState(identifier);
             return new DefaultVerifier(state.getKeys()).verify(state.getSigningThreshold(), signature, message);
         }
 
