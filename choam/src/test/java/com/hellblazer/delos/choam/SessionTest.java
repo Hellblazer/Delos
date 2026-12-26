@@ -40,6 +40,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -253,13 +254,11 @@ public class SessionTest {
     }
 
     /**
-     * What retries mean today: any failure of an attempt, including a view change or a timeout after the committee has
-     * accepted the transaction, submits the content again as a new transaction with a new nonce and a new hash. Both
-     * can commit, and both can be dropped, so this is neither at-least-once nor at-most-once. CHOAM cannot tell the pair
-     * from two intended submissions.
+     * A member that takes up a view without the blocks before it cannot tell whether the transaction was executed. So the
+     * submission is cancelled, and a retry submits the content as another transaction. Both may be executed.
      */
     @Test
-    public void aRetryAfterAViewChangeIsASecondTransaction() throws Exception {
+    public void aRetryAfterAGapIsASecondTransaction() throws Exception {
         var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
         var session = acceptingSession(accepted);
 
@@ -271,7 +270,6 @@ public class SessionTest {
         var first = accepted.get(0);
         var second = accepted.get(1);
         assertEquals(first.transaction().getContent(), second.transaction().getContent());
-        assertNotEquals(first.transaction().getNonce(), second.transaction().getNonce());
         assertNotEquals(first.hash(), second.hash());
         assertFalse(result.isDone());
         assertNull(session.complete(first.hash()), "the session no longer knows the first attempt");
@@ -280,27 +278,114 @@ public class SessionTest {
     @Test
     public void aRetryAfterATimeoutIsASecondTransaction() throws Exception {
         var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
-        var timeouts = new LinkedBlockingQueue<Callable<?>>();
-        var session = acceptingSession(accepted, new ScheduledThreadPoolExecutor(1) {
-            @Override
-            public <V> ScheduledFuture<V> schedule(Callable<V> timeout, long delay, TimeUnit unit) {
-                timeouts.add(timeout);
-                return super.schedule(() -> null, delay, unit);
-            }
-        });
+        var clock = new Clockless();
+        var session = acceptingSession(accepted, clock);
 
         var result = session.submit(message("once"), 1, Duration.ofMinutes(1));
-        // the test fires the timeouts, one per attempt, and no clock does
-        for (int attempt = 0; attempt < 2; attempt++) {
-            var timeout = timeouts.poll(60, TimeUnit.SECONDS);
-            assertNotNull(timeout, "no timeout for attempt: " + attempt);
-            timeout.call();
-        }
+        clock.fire(Duration.ofMinutes(1));
+        clock.fire(Duration.ofMinutes(1));
         var failure = assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
 
         assertInstanceOf(TimeoutException.class, failure.getCause());
         assertEquals(2, accepted.size());
         assertNotEquals(accepted.get(0).hash(), accepted.get(1).hash());
+    }
+
+    /** A member that took a transaction may have stopped since, or not get it ordered */
+    @Test
+    public void aTransactionWithoutAResultIsOfferedAgain() throws Exception {
+        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
+        var clock = new Clockless();
+        var session = acceptingSession(accepted, clock);
+
+        var result = session.submit(message("once"), Duration.ofMinutes(1));
+        clock.fire(Session.OFFER_AGAIN);
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> accepted.size() == 2));
+        clock.fire(Session.OFFER_AGAIN.multipliedBy(2));
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> accepted.size() == 3));
+
+        assertEquals(1, accepted.stream().map(SubmittedTransaction::transaction).distinct().count());
+        assertEquals(1, session.submitted());
+
+        // the block with it is here, and what it comes to follows
+        assertSame(result, session.complete(accepted.getFirst().hash()).onCompletion());
+        clock.fire(Session.OFFER_AGAIN.multipliedBy(4));
+        session.enter(viewAt(101));
+        session.carryOver();
+        result.complete(null);
+        assertEquals(3, accepted.size(), "offered while it is executed");
+    }
+
+    /** The committee of another view does not take the transaction, so the content can be submitted again */
+    @Test
+    public void whatAViewDidNotExecuteIsSubmittedInTheNext() throws Exception {
+        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
+        var session = acceptingSession(accepted);
+
+        var result = session.submit(message("once"), Duration.ofMinutes(1));
+        session.enter(viewAt(101));
+        session.carryOver();
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> accepted.size() == 2));
+
+        var first = accepted.get(0).transaction();
+        var second = accepted.get(1).transaction();
+        assertEquals(viewAt(100).hash.toDigeste(), first.getView());
+        assertEquals(viewAt(101).hash.toDigeste(), second.getView());
+        assertEquals(first.getContent(), second.getContent());
+        assertNotEquals(first.getNonce(), second.getNonce());
+        assertNull(session.complete(accepted.get(0).hash()));
+        assertEquals(1, session.submitted());
+        assertSame(result, session.complete(accepted.get(1).hash()).onCompletion());
+        assertFalse(result.isDone());
+    }
+
+    @Test
+    public void aStoppedSessionSubmitsNothingMore() throws Exception {
+        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
+        var session = acceptingSession(accepted);
+
+        var result = session.submit(message("once"), 5, Duration.ofMinutes(1));
+        session.cancelAll();
+
+        assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
+        assertTrue(session.submit(message("another"), Duration.ofMinutes(1)).isCancelled());
+        assertEquals(1, accepted.size());
+        assertEquals(0, session.submitted());
+    }
+
+    /** The nonces of a member that starts again in a view are not to be those from before */
+    @Test
+    public void sessionsBeginWithDifferentNonces() throws Exception {
+        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
+        for (int i = 0; i < 3; i++) {
+            acceptingSession(accepted).submit(message("once"), Duration.ofMinutes(1));
+        }
+        assertTrue(accepted.stream().map(SubmittedTransaction::hash).distinct().count() > 1);
+    }
+
+    /** Runs what is scheduled when the test says so, and not before */
+    private static class Clockless extends ScheduledThreadPoolExecutor {
+        private final Map<Duration, BlockingQueue<Callable<?>>> scheduled = new ConcurrentHashMap<>();
+
+        private Clockless() {
+            super(1);
+        }
+
+        @Override
+        public <V> ScheduledFuture<V> schedule(Callable<V> action, long delay, TimeUnit unit) {
+            queue(Duration.of(delay, unit.toChronoUnit())).add(action);
+            return super.schedule(() -> null, delay, unit);
+        }
+
+        private void fire(Duration delay) throws Exception {
+            var action = queue(delay).poll(60, TimeUnit.SECONDS);
+            assertNotNull(action, "nothing is scheduled after: " + delay);
+            action.call();
+        }
+
+        private BlockingQueue<Callable<?>> queue(Duration delay) {
+            return scheduled.computeIfAbsent(delay, _ -> new LinkedBlockingQueue<>());
+        }
     }
 
     /** The member that a transaction is submitted to again may never answer, and the view has to change nevertheless */
@@ -326,23 +411,6 @@ public class SessionTest {
         session.setView(viewAt(101)); // returns, though no one answers
         retried.await();
         answer.countDown();
-    }
-
-    /**
-     * With no retries one submission is one transaction. A failed result does not say that the transaction will not
-     * commit: the committee has it, and the session has forgotten it.
-     */
-    @Test
-    public void withoutRetriesASubmissionIsOneTransaction() throws Exception {
-        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
-        var session = acceptingSession(accepted);
-
-        var result = session.submit(message("once"), 0, Duration.ofMinutes(1));
-        session.setView(viewAt(101));
-
-        assertThrows(CancellationException.class, () -> result.get(60, TimeUnit.SECONDS));
-        assertEquals(1, accepted.size());
-        assertNull(session.complete(accepted.getFirst().hash()));
     }
 
     /** a session whose committee accepts every transaction and never completes one */

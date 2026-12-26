@@ -105,7 +105,8 @@ public class ConsensusNotesTest {
     }
 
     private Transaction transactionOf(SigningMember from) {
-        return Session.transactionOf(from.getId(), 1, DigestAlgorithm.DEFAULT.digest("content").toDigeste(), from);
+        return Session.transactionOf(from.getId(), 1, DigestAlgorithm.DEFAULT.getOrigin(),
+                                     DigestAlgorithm.DEFAULT.digest("content").toDigeste(), from);
     }
 
     private FileConsensusLog log() {

@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * A view change cancels an in-flight keyed write that may be committed all the same. The session resubmits it, and every
+ * A view that is taken up without the blocks before it cancels an in-flight keyed write that may be committed all the same. The session resubmits it, and every
  * replica applies the write once.
  * <p>
  * The committee decides whether the cancelled attempt is committed, and whether it or the resubmission is ordered first.
@@ -62,7 +62,7 @@ public class IdempotentRetryClusterTest extends AbstractLifecycleTest {
         var executor = executors.get(submitter);
 
         mutator.execute(Mutator.idempotencyConfig(0), TIMEOUT).get(30, TimeUnit.SECONDS);
-        // Without a key, so a view change can have it executed twice
+        // Without a key, so a retry can have it executed twice
         mutator.execute(mutator.batch("create table if not exists probe(id int primary key, v int)",
                                       "merge into probe values (1, 0)"), TIMEOUT).get(30, TimeUnit.SECONDS);
 
@@ -89,6 +89,8 @@ public class IdempotentRetryClusterTest extends AbstractLifecycleTest {
                                                                                                            .setHeight(
                                                                                                            height)))
                                                                                                 .build()));
+                // the committee takes what is of the view it is in
+                session.enter(choam.blockChainState().getView());
             } finally {
                 release.countDown();
             }

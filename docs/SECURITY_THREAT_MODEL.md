@@ -186,7 +186,7 @@ cert.verify(publicKey);
 
 **Threat**: Message tampering, replay attacks, credential reuse
 
-The replay cache below covers Gorgoneion attestation only. For CHOAM transactions, whose nonce nothing checks, see
+The replay cache below covers Gorgoneion attestation only. For CHOAM transactions see
 Section 2.5.
 
 **Defense - Replay Cache**:
@@ -299,10 +299,11 @@ with that member's valid signature. It withholds its Ethereal prevote from a uni
 a transaction without a valid signature of its source, so with fewer than n/3 Byzantine members no such transaction
 reaches a block. The genesis transactions are not signed by a member and are not checked.
 
-**Not covered - transaction replay**: a member cannot replay the transaction of another member. The source itself can, and
-so can a Byzantine committee member through its own units: nothing rejects a committed transaction that enters consensus
-again, and every member executes it again. The transaction nonce makes the signatures of a member's submissions differ; no
-member checks it. The `knownLimit` tests of `TransactionVerificationTest` record this.
+**Transaction replay**: a transaction names the view it is submitted in, under the signature of its source. The committee
+of a view leaves out of its blocks what is of another view, and what is in one of its blocks already. All correct members
+decide this from the same consensus output, so neither the source nor a Byzantine committee member can have a transaction
+executed twice, or in another chain. `TransactionVerificationTest` shows this, and
+[ADR-0022](adr/0022-a-transaction-executes-once.md) has the reasons.
 
 **Threat**: State divergence, non-deterministic execution, transaction ordering violations
 
@@ -714,7 +715,7 @@ Conditions: Partition 1: 4 nodes (2 Byzantine, 2 correct) | Partition 2: 3 nodes
 | **No Malleability** | ED25519 | ✓ | Unique signature per message |
 | **Signature Aggregation** | BLS-12-381 | ✓ | Pairing-friendly curve property |
 | **Forward Secrecy** | X25519 ephemeral | ✓ | Ephemeral ECDH per session |
-| **Replay Prevention** | (TLS nonce tracking) | ✓ | Nonce validation + timestamp TTL; not CHOAM transactions |
+| **Replay Prevention** | (TLS nonce tracking) | ✓ | Nonce validation + timestamp TTL; CHOAM transactions: see Section 2.5 |
 
 ### A.4 Hash Functions
 

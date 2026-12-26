@@ -1357,7 +1357,7 @@ public class CHOAM implements ConsensusEngine {
         } finally {
             viewStateLock.unlock();
         }
-        session.enter(blockChainState.getView());
+        session.setView(blockChainState.getView());
     }
 
     /**
@@ -1682,9 +1682,7 @@ public class CHOAM implements ConsensusEngine {
     /**
      * Submit a transaction from a client. The transaction must have the submitter as its source, and its signature.
      * <p>
-     * A member can therefore not replay the transaction of another member. The source itself can, and so can a Byzantine
-     * committee member through its own units: a committed transaction that is submitted again is executed again, on every
-     * member.
+     * The committee takes the transactions of its view only, and puts each into a block once at most.
      *
      * @return the SubmitResult describing the outcome
      */

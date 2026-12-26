@@ -11,6 +11,7 @@ import com.netflix.concurrency.limits.Limiter;
 import com.netflix.concurrency.limits.internal.EmptyMetricRegistry;
 import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.choam.proto.TransactionOrBuilder;
 import com.hellblazer.delos.choam.support.ExponentialBackoffPolicy;
 import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
@@ -19,6 +20,7 @@ import com.hellblazer.delos.choam.support.TransactionFailed;
 import com.hellblazer.delos.choam.support.BatchVerificationHelper;
 import com.hellblazer.delos.cryptography.*;
 import com.hellblazer.delos.cryptography.bls.BLSProvider;
+import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,33 +28,41 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * Submits the transactions of a member.
  * <p>
- * CHOAM does not reject a replayed transaction. A member cannot replay the transaction of another member, but the source
- * itself can, and so can a Byzantine committee member through its own units. A committed transaction that is submitted
- * again is executed again, on every member. The nonce makes the transactions of a member differ; no member checks it.
+ * A transaction is of the view it is submitted in, and names it. The committee of the view puts it into a block once at
+ * most, however often it is offered, and that of any other view not at all. So the session offers a transaction again, to
+ * another member, for as long as it has no result: a member that took it may have stopped, or fallen out of consensus,
+ * and would not say so. A transaction that was not executed when its view ends never is. The session then submits its
+ * content in the new view.
  *
  * @author hal.hildebrand
  */
 public class Session {
+
+    /** How long to wait for the result of a transaction that a member took, before another is given it. Doubles each time */
+    static final Duration OFFER_AGAIN = Duration.ofSeconds(3);
 
     private final static Logger log = LoggerFactory.getLogger(Session.class);
 
     private final Limiter<Void>                                limiter;
     private final Parameters                                   params;
     private final Function<SubmittedTransaction, SubmitResult> service;
-    private final Map<Digest, SubmittedTransaction>            submitted = new ConcurrentHashMap<>();
-    private final AtomicReference<HashedCertifiedBlock>        view      = new AtomicReference<>();
+    private final Map<Digest, Submission<?>>                   submitted = new ConcurrentHashMap<>();
+    private final AtomicReference<Entered>                     entered   = new AtomicReference<>();
     private final ScheduledExecutorService                     scheduler;
     private final NonceTracker                                 nonceTracker;
+    // The nonces of a member that starts again in a view are to be others than before, whatever the tracker has kept
+    private final int                                          firstNonce = Entropy.nextSecureInt();
+    private volatile boolean                                   closed;
 
     public Session(Parameters params, Function<SubmittedTransaction, SubmitResult> service,
                    ScheduledExecutorService scheduler) {
@@ -74,29 +84,28 @@ public class Session {
                  params.member().getId(), FeatureFlags.NONCE_PERSISTENCE.isEnabled());
     }
 
-    public static Transaction transactionOf(Digest source, int nonce, Message message, Signer signer) {
-        ByteBuffer buff = ByteBuffer.allocate(4);
-        buff.putInt(nonce);
-        buff.flip();
-        final var digeste = source.toDigeste();
-        var sig = signer.sign(digeste.toByteString().asReadOnlyByteBuffer(), buff,
-                              message.toByteString().asReadOnlyByteBuffer());
-        return Transaction.newBuilder()
-                          .setSource(digeste)
-                          .setNonce(nonce)
-                          .setContent(message.toByteString())
-                          .setSignature(sig.toSig())
-                          .build();
+    /**
+     * @param view - the hash of the block that began the view the transaction is for
+     */
+    public static Transaction transactionOf(Digest source, int nonce, Digest view, Message message, Signer signer) {
+        var transaction = Transaction.newBuilder()
+                                     .setSource(source.toDigeste())
+                                     .setNonce(nonce)
+                                     .setView(view.toDigeste())
+                                     .setContent(message.toByteString());
+        return transaction.setSignature(signer.sign(signedBy(transaction)).toSig()).build();
     }
 
     public static boolean verify(Transaction transaction, Verifier verifier) {
-        ByteBuffer buff = ByteBuffer.allocate(4);
-        buff.putInt(transaction.getNonce());
-        buff.flip();
-        return verifier.verify(JohnHancock.of(transaction.getSignature()),
-                               transaction.getSource().toByteString().asReadOnlyByteBuffer(),
-                               buff,
-                               transaction.getContent().asReadOnlyByteBuffer());
+        return verifier.verify(JohnHancock.of(transaction.getSignature()), signedBy(transaction));
+    }
+
+    /** What the source signs. It has the length of the view, as the content after that can be anything */
+    private static ByteBuffer[] signedBy(TransactionOrBuilder transaction) {
+        var view = transaction.getView().toByteString();
+        var numbers = ByteBuffer.allocate(8).putInt(transaction.getNonce()).putInt(view.size()).flip();
+        return new ByteBuffer[] { transaction.getSource().toByteString().asReadOnlyByteBuffer(), numbers,
+                                  view.asReadOnlyByteBuffer(), transaction.getContent().asReadOnlyByteBuffer() };
     }
 
     /**
@@ -204,17 +213,10 @@ public class Session {
     }
 
     private static byte[] buildTransactionMessage(Transaction transaction) {
-        ByteBuffer nonceBuf = ByteBuffer.allocate(4);
-        nonceBuf.putInt(transaction.getNonce());
-        var source = transaction.getSource().toByteString().toByteArray();
-        var nonce = nonceBuf.array();
-        var content = transaction.getContent().toByteArray();
-
-        var message = new byte[source.length + nonce.length + content.length];
-        System.arraycopy(source, 0, message, 0, source.length);
-        System.arraycopy(nonce, 0, message, source.length, nonce.length);
-        System.arraycopy(content, 0, message, source.length + nonce.length, content.length);
-        return message;
+        var parts = signedBy(transaction);
+        var message = ByteBuffer.allocate(Stream.of(parts).mapToInt(ByteBuffer::remaining).sum());
+        Stream.of(parts).forEach(message::put);
+        return message.array();
     }
 
     private record TransactionEntry(int index, Transaction transaction, Verifier verifier) {}
@@ -240,212 +242,63 @@ public class Session {
         return cf;
     }
 
-    /**
-     * Cancel all pending transactions
-     */
+    /** Cancel what is submitted. Nothing more is: whoever waited for a result may submit again when it is cancelled */
     public void cancelAll() {
-        submitted.values().forEach(stx -> stx.onCompletion().cancel(true));
-    }
-
-    /** Take up a view, and cancel what was submitted in an earlier one */
-    public void setView(HashedCertifiedBlock v) {
-        enter(v);
-        cancelEarlier();
-    }
-
-    /** Take up a view: what is submitted from now on is of it */
-    public void enter(HashedCertifiedBlock v) {
-        view.set(v);
+        closed = true;
+        submitted.values().forEach(submission -> submission.result.cancel(true));
     }
 
     /**
-     * Cancel what was submitted before the present view. What waits for a transaction may submit it again, so the committee
-     * of the view has to be in place.
+     * Take up a view without having executed all that came before it. What was submitted in an earlier one is cancelled, as
+     * this member cannot tell whether that was executed.
      */
-    public void cancelEarlier() {
-        var currentHeight = view.get().height();
-        for (var it = submitted.entrySet().iterator(); it.hasNext(); ) {
-            var e = it.next();
-            if (e.getValue().view().compareTo(currentHeight) < 0) {
-                it.remove();
-                // what the sender does then is not for the thread that changes the view
-                Thread.ofVirtual().start(() -> e.getValue().onCompletion().cancel(true));
-            }
-        }
+    public void setView(HashedCertifiedBlock v) {
+        entered.updateAndGet(e -> new Entered(v, e == null ? 0 : e.gaps + 1));
+        // what the sender does then is not for the thread that changes the view
+        earlier().forEach(submission -> Thread.ofVirtual().start(() -> submission.result.cancel(true)));
+    }
+
+    /** Take up the next view, all of the one before having been executed. What is submitted from now on is of it */
+    public void enter(HashedCertifiedBlock v) {
+        entered.updateAndGet(e -> new Entered(v, e == null ? 0 : e.gaps));
     }
 
     /**
-     * Submit a transaction.
+     * Submit in the present view what was submitted before and not executed. This goes to the committee of the view, which has
+     * to be in place.
+     */
+    public void carryOver() {
+        earlier().forEach(submission -> Thread.ofVirtual().start(Utils.wrapped(submission::offerNow, log)));
+    }
+
+    private List<Submission<?>> earlier() {
+        var height = entered.get().view.height();
+        return submitted.values().stream().filter(s -> s.signed.view().compareTo(height) < 0).toList();
+    }
+
+    /**
+     * Submit a transaction. It is executed once at most.
      *
      * @param transaction - the Message to submit as a transaction
-     * @param timeout     - non-null timeout of the transaction
+     * @param timeout     - of the submission, null for that of the parameters. A submission that ends with it may be executed
+     *                    nevertheless
      * @return onCompletion - the future result of the submitted transaction
      * @throws InvalidTransaction - if the submitted transaction is invalid in any way
      */
     public <T> CompletableFuture<T> submit(Message transaction, Duration timeout) throws InvalidTransaction {
-        final var txnView = view.get();
-        if (txnView == null) {
+        var in = entered.get();
+        if (in == null) {
             throw new InvalidTransaction("No view available");
         }
-        final int n = nonceTracker.getAndIncrement(params.member().getId());
-
-        final var txn = transactionOf(params.member().getId(), n, transaction, params.member());
-        if (!txn.hasSource() || !txn.hasSignature()) {
-            throw new InvalidTransaction();
-        }
-
-        // Verify transaction signature
-        if (!verify(txn, params.member())) {
-            throw new InvalidTransaction("Transaction signature validation failed");
-        }
-
-        var hash = CHOAM.hashOf(txn, params.digestAlgorithm());
-        final long startNanos = params.metrics() != null ? System.nanoTime() : 0;
-
-        var result = new CompletableFuture<T>();
-        if (timeout == null) {
-            timeout = params.submitTimeout();
-        }
-
-        var stxn = new SubmittedTransaction(txnView.height(), hash, txn, result, startNanos);
-        submitted.put(stxn.hash(), stxn);
-        // however it ends: a submission may fail, or be cancelled, before a member has taken it
-        result.whenComplete((r, t) -> {
-            submitted.remove(hash, stxn);
-            if (params.metrics() != null && t instanceof CancellationException) {
-                params.metrics().transactionCancelled();
-            }
-        });
-
-        var backoff = params.submitPolicy().build();
-        var target = Instant.now().plus(timeout);
-        final var timeoutValue = timeout;
-
-        // Use async retry mechanism to avoid blocking virtual threads
-        submitWithRetry(stxn, 0, backoff, target, result, hash, startNanos, timeoutValue);
-        return result;
-    }
-
-    private <T> void submitWithRetry(SubmittedTransaction stxn, int retryCount,
-                                     ExponentialBackoffPolicy backoff,
-                                     Instant target, CompletableFuture<T> result, Digest hash,
-                                     long startNanos, Duration timeout) {
-        if (result.isDone() || Instant.now().isAfter(target)) {
-            if (!result.isDone()) {
-                if (params.metrics() != null) {
-                    params.metrics().transactionSubmitRetriesExhausted();
-                }
-                result.completeExceptionally(new TransactionFailed("Submission retries exhausted"));
-            }
-            return;
-        }
-
-        if (retryCount > 0) {
-            if (params.metrics() != null) {
-                params.metrics().transactionSubmitRetry();
-            }
-        }
-
-        log.trace("Submitting: {} retry: {} on: {}", stxn.hash(), retryCount, params.member().getId());
-        var submit = submit(stxn);
-
-        switch (submit.result.getResult()) {
-        case PUBLISHED -> {
-            submit.limiter.get().onSuccess();
-            log.trace("Transaction submitted: {} on: {}", stxn.hash(), params.member().getId());
-            if (params.metrics() != null) {
-                params.metrics().transactionSubmittedSuccess();
-            }
-            var futureTimeout = scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(() -> {
-                if (result.isDone()) {
-                    return;
-                }
-                log.debug("Timeout of txn: {} on: {}", hash, params.member().getId());
-                final var to = new TimeoutException("Transaction timeout");
-                result.completeExceptionally(to);
-                if (params.metrics() != null) {
-                    params.metrics().transactionComplete(to);
-                }
-            }, log)), timeout.toMillis(), TimeUnit.MILLISECONDS);
-            result.whenComplete((r, t) -> {
-                futureTimeout.cancel(true);
-                complete(hash, startNanos, t);
-            });
-        }
-        case RATE_LIMITED -> {
-            if (params.metrics() != null) {
-                params.metrics().transactionSubmitRateLimited();
-            }
-            scheduleRetry(stxn, retryCount + 1, backoff, target, result, hash, startNanos, timeout);
-        }
-        case BUFFER_FULL -> {
-            if (params.metrics() != null) {
-                params.metrics().transactionSubmittedBufferFull();
-            }
-            submit.limiter.get().onDropped();
-            scheduleRetry(stxn, retryCount + 1, backoff, target, result, hash, startNanos, timeout);
-        }
-        case INACTIVE, NO_COMMITTEE -> {
-            if (params.metrics() != null) {
-                params.metrics().transactionSubmittedInvalidCommittee();
-            }
-            submit.limiter.get().onDropped();
-            scheduleRetry(stxn, retryCount + 1, backoff, target, result, hash, startNanos, timeout);
-        }
-        case UNAVAILABLE -> {
-            if (params.metrics() != null) {
-                params.metrics().transactionSubmittedUnavailable();
-            }
-            submit.limiter.get().onIgnore();
-            scheduleRetry(stxn, retryCount + 1, backoff, target, result, hash, startNanos, timeout);
-        }
-        case INVALID_SUBMIT, ERROR_SUBMITTING -> {
-            if (params.metrics() != null) {
-                params.metrics().transactionSubmissionError();
-            }
-            result.completeExceptionally(new TransactionFailed("Invalid submission: " + submit.result.getErrorMsg()));
-            submit.limiter.get().onIgnore();
-        }
-        case UNRECOGNIZED, INVALID_RESULT -> {
-            if (params.metrics() != null) {
-                params.metrics().transactionSubmittedInvalidResult();
-            }
-            var ex = new TransactionFailed("Unrecognized or invalid result: " + submit.result.getErrorMsg());
-            result.completeExceptionally(ex);
-            submit.limiter.get().onIgnore();
-        }
-        default -> {
-            if (params.metrics() != null) {
-                params.metrics().transactionSubmittedInvalidResult();
-            }
-            var ex = new TransactionFailed("Illegal result: " + submit.result.getErrorMsg());
-            result.completeExceptionally(ex);
-            submit.limiter.get().onIgnore();
-        }
-        }
-    }
-
-    private <T> void scheduleRetry(SubmittedTransaction stxn, int retryCount,
-                                   ExponentialBackoffPolicy backoff,
-                                   Instant target, CompletableFuture<T> result, Digest hash,
-                                   long startNanos, Duration timeout) {
-        final var delay = backoff.nextBackoff();
-        log.debug("Failed submitting: {} retry: {} delay: {}ms on: {}", stxn.hash(),
-                  retryCount, delay.toMillis(), params.member().getId());
-        // the limiter may block, and others depend on the thread of the scheduler
-        scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(
-        () -> submitWithRetry(stxn, retryCount, backoff, target, result, hash, startNanos, timeout), log)),
-                           delay.toMillis(), TimeUnit.MILLISECONDS);
+        var submission = new Submission<T>(transaction, in);
+        submission.start(timeout == null ? params.submitTimeout() : timeout);
+        return submission.result;
     }
 
     /**
-     * Submit a transaction, and submit it again if the attempt fails for any reason: a view change, a timeout, or a
-     * failure of the execution. Each attempt is a new transaction with its own nonce and hash, and a failed attempt may
-     * still commit, so with retries > 0 the content can be executed more than once.
-     * <p>
-     * With retries == 0 one transaction is submitted. It may never execute, and a cancelled or timed out result leaves
-     * the outcome unknown. It executes no more than once provided that every member that can submit is honest and that
-     * the whole committee runs one version: nothing rejects a resubmitted copy of a transaction.
+     * Submit a transaction, and submit its content again if that fails for any reason: a timeout, or a failure of the
+     * execution. Each attempt is a transaction of its own, and one that failed may still be executed, so with retries > 0
+     * the content can be executed more than once.
      *
      * @param transaction - the Message to submit as a transaction
      * @param retries     - how many times to submit again after a failed attempt
@@ -468,23 +321,17 @@ public class Session {
         return submitted.size();
     }
 
+    /** The transaction is about to be executed. From now on it is not offered again */
     SubmittedTransaction complete(Digest hash) {
-        final SubmittedTransaction stxn = submitted.remove(hash);
-        if (stxn != null) {
-            log.trace("Completed: {} on: {}", hash, params.member().getId());
+        var submission = submitted.remove(hash);
+        if (submission == null) {
+            return null;
         }
-        return stxn;
+        log.trace("Completed: {} on: {}", hash, params.member().getId());
+        return submission.signed;
     }
 
-    private void complete(Digest hash, final long startNanos, Throwable t) {
-        if (params.metrics() != null && startNanos > 0) {
-            params.metrics().recordTransactionLatencyDuration(System.nanoTime() - startNanos);
-            log.trace("Transaction lifecycle complete: {} error: {} on: {}", hash, t, params.member().getId());
-            params.metrics().transactionComplete(t);
-        }
-    }
-
-    private Submission submit(SubmittedTransaction stx) {
+    private Offer offer(SubmittedTransaction stx) {
         var listener = limiter.acquire(null);
         if (listener.isEmpty()) {
             log.debug("Transaction submission: {} rejected on: {}", stx.hash(), params.member().getId());
@@ -492,13 +339,237 @@ public class Session {
                 params.metrics().transactionSubmittedFail();
             }
             // the transaction stays open: the caller schedules another try
-            return new Submission(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(),
-                                  listener);
+            return new Offer(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(), listener);
         }
         log.debug("Submitting txn: {} on: {}", stx.hash(), params.member().getId());
-        return new Submission(service.apply(stx), listener);
+        return new Offer(service.apply(stx), listener);
     }
 
-    private record Submission(SubmitResult result, Optional<Limiter.Listener> limiter) {
+    private record Offer(SubmitResult result, Optional<Limiter.Listener> limiter) {
+    }
+
+    /**
+     * @param gaps - how often this member took up a view without having executed all before it
+     */
+    private record Entered(HashedCertifiedBlock view, int gaps) {
+    }
+
+    /** What the sender waits for: one transaction at a time, of the view the session is in */
+    private final class Submission<T> {
+        private final    ExponentialBackoffPolicy backoff    = params.submitPolicy().build();
+        private final    Message                  content;
+        private final    CompletableFuture<T>     result     = new CompletableFuture<>();
+        private final    long                     startNanos = params.metrics() != null ? System.nanoTime() : 0;
+        private volatile SubmittedTransaction     signed;
+        private volatile boolean                  taken; // by a member, at some time
+        // guarded by this
+        private          Duration                 again      = OFFER_AGAIN;
+        private          Entered                  in;
+        private          ScheduledFuture<?>       next;
+        private          int                      turn; // of the last offer begun. What an earlier one comes to is of no interest
+
+        private Submission(Message content, Entered in) throws InvalidTransaction {
+            this.content = content;
+            this.in = in;
+            this.signed = sign();
+        }
+
+        private SubmittedTransaction sign() throws InvalidTransaction {
+            var id = params.member().getId();
+            var transaction = transactionOf(id, firstNonce + nonceTracker.getAndIncrement(id), in.view.hash, content,
+                                            params.member());
+            if (!verify(transaction, params.member())) {
+                throw new InvalidTransaction("Transaction signature validation failed");
+            }
+            return new SubmittedTransaction(in.view.height(), CHOAM.hashOf(transaction, params.digestAlgorithm()),
+                                            transaction, result, startNanos);
+        }
+
+        private void start(Duration timeout) {
+            submitted.put(signed.hash(), this);
+            // however it ends: a submission may fail, or be cancelled, before a member has taken it
+            result.whenComplete((_, t) -> ended(t));
+            var deadline = schedule(this::timedOut, timeout);
+            result.whenComplete((_, _) -> {
+                if (deadline != null) {
+                    deadline.cancel(true);
+                }
+            });
+            offerNow();
+        }
+
+        private void ended(Throwable t) {
+            synchronized (this) {
+                submitted.remove(signed.hash(), this);
+                if (next != null) {
+                    next.cancel(true);
+                }
+            }
+            if (params.metrics() == null) {
+                return;
+            }
+            if (t instanceof CancellationException) {
+                params.metrics().transactionCancelled();
+            }
+            if (taken || t == null) {
+                params.metrics().recordTransactionLatencyDuration(System.nanoTime() - startNanos);
+                params.metrics().transactionComplete(t);
+            }
+        }
+
+        private void timedOut() {
+            if (taken) {
+                log.debug("Timeout of txn: {} on: {}", signed.hash(), params.member().getId());
+                result.completeExceptionally(new TimeoutException("Transaction timeout"));
+            } else {
+                if (params.metrics() != null) {
+                    params.metrics().transactionSubmitRetriesExhausted();
+                }
+                result.completeExceptionally(new TransactionFailed("Submission retries exhausted"));
+            }
+        }
+
+        /** Offer the transaction to a member, whatever else is scheduled or under way */
+        private void offerNow() {
+            final int mine;
+            final SubmittedTransaction transaction;
+            try {
+                synchronized (this) {
+                    if (!isOpen()) {
+                        return;
+                    }
+                    mine = ++turn;
+                    transaction = signed;
+                    if (next != null) {
+                        next.cancel(false);
+                    }
+                }
+            } catch (InvalidTransaction | CancellationException e) {
+                result.completeExceptionally(e); // not under the lock: this runs what the sender does then
+                return;
+            }
+            if (mine > 1 && params.metrics() != null) {
+                params.metrics().transactionSubmitRetry();
+            }
+            log.trace("Submitting: {} on: {}", transaction.hash(), params.member().getId());
+            var pause = answered(offer(transaction));
+            synchronized (this) {
+                if (pause != null && mine == turn && !result.isDone()) {
+                    next = schedule(this::offerNow, pause);
+                }
+            }
+        }
+
+        /**
+         * Whether the transaction is still to be offered. If the view it is of has ended, there is another in its place.
+         *
+         * @throws CancellationException if this member has stopped, or cannot tell whether the transaction was executed
+         */
+        private boolean isOpen() throws InvalidTransaction {
+            var now = entered.get();
+            if (closed || now.gaps != in.gaps) {
+                throw new CancellationException();
+            }
+            if (result.isDone()) {
+                return false;
+            }
+            if (now.view.hash.equals(in.view.hash)) {
+                return submitted.get(signed.hash()) == this; // else it is being executed
+            }
+            if (!submitted.remove(signed.hash(), this)) {
+                return false;
+            }
+            in = now;
+            again = OFFER_AGAIN;
+            signed = sign();
+            submitted.put(signed.hash(), this);
+            if (closed) {
+                throw new CancellationException(); // it may not have been seen when all were cancelled
+            }
+            if (result.isDone()) {
+                submitted.remove(signed.hash(), this);
+                return false;
+            }
+            return true;
+        }
+
+        /** @return how long to wait before it is offered again, null if it is not to be */
+        private Duration answered(Offer offer) {
+            var metrics = params.metrics();
+            switch (offer.result.getResult()) {
+            case PUBLISHED -> {
+                offer.limiter.get().onSuccess();
+                taken = true;
+                if (metrics != null) {
+                    metrics.transactionSubmittedSuccess();
+                }
+                synchronized (this) {
+                    var pause = again;
+                    again = again.multipliedBy(2);
+                    return pause;
+                }
+            }
+            case RATE_LIMITED -> {
+                if (metrics != null) {
+                    metrics.transactionSubmitRateLimited();
+                }
+                // by this session, or by the member
+                offer.limiter.ifPresent(Limiter.Listener::onDropped);
+            }
+            case BUFFER_FULL -> {
+                if (metrics != null) {
+                    metrics.transactionSubmittedBufferFull();
+                }
+                offer.limiter.get().onDropped();
+            }
+            case INACTIVE, NO_COMMITTEE -> {
+                if (metrics != null) {
+                    metrics.transactionSubmittedInvalidCommittee();
+                }
+                offer.limiter.get().onDropped();
+            }
+            case UNAVAILABLE -> {
+                if (metrics != null) {
+                    metrics.transactionSubmittedUnavailable();
+                }
+                offer.limiter.get().onIgnore();
+            }
+            case INVALID_SUBMIT, ERROR_SUBMITTING -> {
+                if (metrics != null) {
+                    metrics.transactionSubmissionError();
+                }
+                offer.limiter.get().onIgnore();
+                result.completeExceptionally(
+                new TransactionFailed("Invalid submission: " + offer.result.getErrorMsg()));
+                return null;
+            }
+            default -> {
+                if (metrics != null) {
+                    metrics.transactionSubmittedInvalidResult();
+                }
+                offer.limiter.get().onIgnore();
+                result.completeExceptionally(
+                new TransactionFailed("Unrecognized or invalid result: " + offer.result.getErrorMsg()));
+                return null;
+            }
+            }
+            synchronized (this) {
+                var pause = backoff.nextBackoff();
+                log.debug("Not taken: {} because: {} {} trying again in: {} ms on: {}", signed.hash(),
+                          offer.result.getResult(), offer.result.getErrorMsg(), pause.toMillis(),
+                          params.member().getId());
+                return pause;
+            }
+        }
+
+        /** On a thread of its own: the limiter may block, and others depend on the thread of the scheduler */
+        private ScheduledFuture<?> schedule(Runnable action, Duration delay) {
+            try {
+                return scheduler.schedule(() -> Thread.ofVirtual().start(Utils.wrapped(action, log)), delay.toMillis(),
+                                          TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException e) {
+                return null; // this member is stopping, and then cancels all
+            }
+        }
     }
 }

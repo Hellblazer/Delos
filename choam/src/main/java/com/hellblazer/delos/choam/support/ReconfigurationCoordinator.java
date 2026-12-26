@@ -266,9 +266,8 @@ public class ReconfigurationCoordinator {
             this.callbacks.entered(hash);
         });
 
-        // Callback 4: Cancel the transactions of the view before. Their senders may submit them again, and that is to go to
-        // the new committee
-        callbackList.add(session::cancelEarlier);
+        // Callback 4: Submit again what was submitted in the view before and not executed. That is to go to the new committee
+        callbackList.add(session::carryOver);
 
         // Callback 5: Log completion
         callbackList.add(() -> {

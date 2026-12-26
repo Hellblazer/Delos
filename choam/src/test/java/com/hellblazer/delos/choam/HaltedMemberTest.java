@@ -184,7 +184,7 @@ public class HaltedMemberTest {
         var choam = choams.get(member);
         var associate = committee(choam);
         var content = Transaction.newBuilder().setContent(ByteString.copyFromUtf8("hello")).build();
-        var transaction = Session.transactionOf(member, 0, content, members.getFirst());
+        var transaction = Session.transactionOf(member, 0, viewOf(choam), content, members.getFirst());
         assertEquals(SubmitResult.Result.PUBLISHED, choam.submit(transaction, member).getResult());
 
         var ethereal = read(read(read(associate, "producer"), "consensusOracle"), "ethereal");
@@ -201,8 +201,13 @@ public class HaltedMemberTest {
         }), "the view did not change");
 
         assertEquals(OptionalInt.empty(), choam.halted());
-        assertTrue(Utils.waitForCondition(30_000, 50, () -> choam.submit(transaction, member).getResult()
+        assertTrue(Utils.waitForCondition(30_000, 50, () -> choam.submit(
+        Session.transactionOf(member, 1, viewOf(choam), content, members.getFirst()), member).getResult()
         == SubmitResult.Result.PUBLISHED), "the member still refuses in the new view");
+    }
+
+    private static Digest viewOf(CHOAM choam) {
+        return choam.blockChainState().getView().hash;
     }
 
     private static Committee committee(CHOAM choam) {

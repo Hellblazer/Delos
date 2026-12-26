@@ -155,8 +155,8 @@ abstract class Administration implements Committee {
                       hashOf(transaction, choam.params().digestAlgorithm()), e.getStatus(), target.getId(), viewId,
                       choam.params().member().getId());
             return SubmitResult.newBuilder()
-                               .setResult(SubmitResult.Result.ERROR_SUBMITTING)
-                               .setErrorMsg("%s, the transaction may have been accepted".formatted(e.getStatus()))
+                               .setResult(SubmitResult.Result.UNAVAILABLE) // the member may have taken it all the same
+                               .setErrorMsg(e.getStatus().toString())
                                .build();
         } catch (Throwable e) {
             servers.avoid(target);

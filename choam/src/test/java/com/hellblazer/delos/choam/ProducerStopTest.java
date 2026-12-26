@@ -154,7 +154,9 @@ public class ProducerStopTest {
             var produced = new HashedBlock[1];
             serialize.submit(() -> {
                 var unknown = Digeste.newBuilder().setType(99);
-                var transaction = Transaction.newBuilder().setContent(ByteString.copyFromUtf8("one"));
+                var transaction = Transaction.newBuilder()
+                                             .setView(last.hash.toDigeste())
+                                             .setContent(ByteString.copyFromUtf8("one"));
                 make.invoke(producer, List.of(UnitData.newBuilder()
                                                       .addValidations(Validate.newBuilder().setHash(unknown))
                                                       .addTransactions(transaction)
@@ -170,7 +172,7 @@ public class ProducerStopTest {
                                                                  .setSignature(Sig.newBuilder().setCode(99)));
                 make.invoke(producer, List.of(UnitData.newBuilder()
                                                       .addValidations(malformed)
-                                                      .addTransactions(transaction)
+                                                      .addTransactions(transaction.setNonce(1))
                                                       .build()
                                                       .toByteString()), false);
                 produced[0] = previous.get();

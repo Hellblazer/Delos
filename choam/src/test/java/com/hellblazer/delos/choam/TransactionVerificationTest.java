@@ -89,7 +89,12 @@ public class TransactionVerificationTest {
                                                                .setContext(context)
                                                                .setCommunications(router)
                                                                .setRestorer(RuntimeParameters.NOOP_RESTORER)
-                                                               .setProcessor((_, hash, _, _) -> transactions.add(hash))
+                                                               .setProcessor((_, hash, _, result) -> {
+                                                                   transactions.add(hash);
+                                                                   if (result != null) {
+                                                                       result.complete(null);
+                                                                   }
+                                                               })
                                                                .build())));
         }
     }
@@ -102,7 +107,7 @@ public class TransactionVerificationTest {
 
         // Member 0 is Byzantine: it gives its own producer transactions CHOAM.submit would refuse.
         var forged = transaction(1, 0, members.get(0));
-        var stranger = Session.transactionOf(DigestAlgorithm.DEFAULT.digest("stranger"), 0, message(0),
+        var stranger = Session.transactionOf(DigestAlgorithm.DEFAULT.digest("stranger"), 0, view(), message(0),
                                              members.get(0));
         var produced = new AtomicInteger();
         var nonce = new AtomicInteger();
@@ -172,7 +177,7 @@ public class TransactionVerificationTest {
         entropy.setSeed(new byte[] { 7, 7, 7 });
         var visitor = new ControlledIdentifierMember(
         new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy).newIdentifier());
-        var transaction = Session.transactionOf(visitor.getId(), 0, message(0), visitor);
+        var transaction = Session.transactionOf(visitor.getId(), 0, view(), message(0), visitor);
         var choam = choams.get(0);
         var views = choam.viewStateHolder();
         var without = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getLast(), 0.2, new ArrayList<>(members), 3);
@@ -190,41 +195,113 @@ public class TransactionVerificationTest {
         assertFalse(choam.isValid(transaction));
     }
 
-    /**
-     * Records a limit, not a requirement: CHOAM keeps no record of what it executed. A change that rejects replays has to
-     * change this test.
-     */
+    /** Its source may not know whether the member that took it still gets it ordered, and offers it to another */
     @Test
-    public void knownLimitACommittedTransactionExecutesAgainWhenItsSourceResubmitsIt() {
+    public void aTransactionThatEveryMemberIsGivenIsExecutedOnce() {
+        start();
+        var transaction = transaction(1, 0, members.get(1));
+        for (var choam : choams) {
+            assertTrue(Utils.waitForCondition(60_000, 50, () -> choam.submit(transaction, members.get(1).getId())
+                                                                     .getResult() == Result.PUBLISHED));
+        }
+        assertExecutedOnce(transaction, () -> {
+        });
+    }
+
+    /** It says that it has taken a transaction, and no unit of it is ordered any more */
+    @Test
+    public void aMemberThatFellOutOfConsensusDoesNotKeepTheTransactionsItTook() throws Exception {
+        start();
+        var oracle = Producer.class.getDeclaredField("consensusOracle");
+        oracle.setAccessible(true);
+        ((com.hellblazer.delos.choam.consensus.ConsensusOracle) oracle.get(producer(0))).stop();
+        assertEquals(Result.PUBLISHED, submit(transaction(1, 0, members.get(1)), 1));
+
+        var session = choams.get(1).getSession();
+        var results = new ArrayList<java.util.concurrent.CompletableFuture<?>>();
+        for (int i = 0; i < 2 * CARDINALITY; i++) {
+            results.add(session.submit(message(i), Duration.ofMinutes(1)));
+        }
+        for (var result : results) {
+            result.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        assertEquals(2 * CARDINALITY, executed.get(1).size());
+        assertEquals(2 * CARDINALITY, executed.get(1).stream().distinct().count());
+    }
+
+    @Test
+    public void aCommittedTransactionIsNotExecutedAgainWhenItsSourceResubmitsIt() {
         var transaction = commit();
 
         assertEquals(Result.INVALID_SUBMIT, submit(transaction, 2), "another member submits it");
-        assertExecutedAgain(transaction, () -> submit(transaction, 1));
+        assertExecutedOnce(transaction, () -> assertEquals(Result.PUBLISHED, submit(transaction, 1)));
     }
 
-    /**
-     * Records a limit, not a requirement, as above: the transaction is valid, so the other members vouch for the unit.
-     */
     @Test
-    public void knownLimitACommittedTransactionExecutesAgainWhenACommitteeMemberPutsItInAUnit() {
+    public void aCommittedTransactionIsNotExecutedAgainWhenACommitteeMemberPutsItInItsUnits() {
         var transaction = commit();
 
-        assertExecutedAgain(transaction, () -> produce(0, transaction));
+        assertExecutedOnce(transaction, () -> putInAUnit(0, transaction));
     }
 
-    // offers, as a client would when a producer refuses or drops it, until every member has executed it a second time
-    private void assertExecutedAgain(Transaction transaction, Runnable offer) {
-        assertTrue(Utils.waitForCondition(60_000, 50, () -> {
-            offer.run();
-            return executed.stream().allMatch(e -> e.stream().filter(hashOf(transaction)::equals).count() > 1);
-        }), "not executed again by all: " + executed);
+    @Test
+    public void aTransactionOfAnotherViewIsNotExecuted() {
+        start();
+        var transaction = Session.transactionOf(members.get(1).getId(), 0, DigestAlgorithm.DEFAULT.digest("before"),
+                                                message(0), members.get(1));
+        assertEquals(Result.UNAVAILABLE, submit(transaction, 1), "the source is to try again when views agree");
+
+        afterTwoRounds(() -> putInAUnit(0, transaction));
+        executed.forEach(e -> assertFalse(e.contains(hashOf(transaction)), "executed in another view than its own"));
+    }
+
+    private void assertExecutedOnce(Transaction transaction, Runnable offer) {
+        assertTrue(Utils.waitForCondition(60_000, 50, () -> executed.stream()
+                                                                    .allMatch(e -> e.contains(hashOf(transaction)))));
+        afterTwoRounds(offer);
+        for (var transactions : executed) {
+            assertEquals(1, transactions.stream().filter(hashOf(transaction)::equals).count());
+        }
+    }
+
+    // What is offered in the first round comes before what the members execute of the second
+    private void afterTwoRounds(Runnable offer) {
+        for (int round = 1; round <= 2; round++) {
+            var other = transaction(0, 1000 + round, members.get(0));
+            assertTrue(Utils.waitForCondition(60_000, 50, () -> {
+                offer.run();
+                putInAUnit(0, other);
+                return executed.stream().allMatch(e -> e.contains(hashOf(other)));
+            }), "round: " + round + " not executed by all: " + executed);
+        }
+    }
+
+    // as a member that does not check would
+    private void putInAUnit(int member, Transaction transaction) {
+        try {
+            var source = Producer.class.getDeclaredField("ds");
+            source.setAccessible(true);
+            ((com.hellblazer.delos.choam.support.TxDataSource) source.get(producer(member))).offer(transaction);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Producer producer(int member) throws ReflectiveOperationException {
+        var producer = Associate.class.getDeclaredField("producer");
+        producer.setAccessible(true);
+        return (Producer) producer.get(choams.get(member).committeeState().getCommittee());
+    }
+
+    private void start() {
+        routers.forEach(Router::start);
+        choams.forEach(CHOAM::start);
+        assertTrue(Utils.waitForCondition(60_000, 50, () -> choams.stream().allMatch(CHOAM::active)));
     }
 
     // a transaction of member 1, submitted until PUBLISHED and executed once by every member
     private Transaction commit() {
-        routers.forEach(Router::start);
-        choams.forEach(CHOAM::start);
-        assertTrue(Utils.waitForCondition(60_000, 50, () -> choams.stream().allMatch(CHOAM::active)));
+        start();
         var transaction = transaction(1, 0, members.get(1));
         assertTrue(Utils.waitForCondition(60_000, 50, () -> submit(transaction, 1) == Result.PUBLISHED));
         assertTrue(Utils.waitForCondition(60_000, 50, () -> executed.stream()
@@ -250,6 +327,12 @@ public class TransactionVerificationTest {
     }
 
     private Transaction transaction(int source, int nonce, Signer signer) {
-        return Session.transactionOf(members.get(source).getId(), nonce, message(nonce), signer);
+        return Session.transactionOf(members.get(source).getId(), nonce, view(), message(nonce), signer);
+    }
+
+    /** All are in one view, as these tests end long before it does */
+    private Digest view() {
+        var view = choams.get(0).blockChainState().getView();
+        return view.height() == null ? DigestAlgorithm.DEFAULT.getOrigin() : view.hash;
     }
 }
