@@ -59,7 +59,8 @@ public class TestContext implements AutoCloseable {
 
         // Create dynamic context
         var builder = DynamicContext.<Member>newBuilder();
-        builder.setCardinality(cardinality);
+        // with as many rings as members, any f of 3f + 1 members can be faulty, whoever asks
+        builder.setCardinality(cardinality).setBias(3).setpByz(0.3);
         this.context = builder.build();
 
         // Create and activate members
