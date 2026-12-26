@@ -31,6 +31,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -764,6 +765,49 @@ public class WitnessReceiptManager {
     }
 
     /**
+     * Forget the signatures collected for the event, so that a new collection counts them again
+     */
+    public void dropCollection(EventCoordinates event) {
+        lock.writeLock().lock();
+        try {
+            removeCollections(event);
+            if (blsAggregator != null) {
+                blsAggregator.removeAccumulation(event);
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Forget the collections that have not reached their threshold in the time given. Finished receipts are kept, as they
+     * are stored nowhere else.
+     *
+     * @return the number of collections forgotten
+     */
+    public int dropUnfinished(Duration age) {
+        var oldest = Instant.now().minus(age);
+        lock.writeLock().lock();
+        try {
+            var unfinished = collections.entrySet()
+                                        .stream()
+                                        .filter(e -> !e.getValue().isThresholdAchieved())
+                                        .filter(e -> !e.getValue().createdAt.isAfter(oldest))
+                                        .map(Map.Entry::getKey)
+                                        .toList();
+            for (var key : unfinished) {
+                collections.remove(key);
+                if (key.format() == SignatureFormat.BLS_12_381 && blsAggregator != null) {
+                    blsAggregator.removeAccumulation(key.event());
+                }
+            }
+            return unfinished.size();
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
      * Complete BLS collection with proper resource cleanup.
      * <p>
      * Removes both CollectionState and BLSReceiptAggregator entries.
@@ -1016,6 +1060,7 @@ public class WitnessReceiptManager {
         private final SignatureFormat format;
         private final int threshold;
         private final Set<Identifier> signers = ConcurrentHashMap.newKeySet();
+        private final Instant createdAt = Instant.now();
         private volatile SignatureAccumulator.Snapshot blsSnapshot;
         private volatile boolean thresholdAchieved = false;
 

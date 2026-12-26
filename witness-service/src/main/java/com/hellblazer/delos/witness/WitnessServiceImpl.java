@@ -28,6 +28,7 @@ import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
@@ -1171,8 +1172,10 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
             log.debug("SubscribeViewChanges: from_epoch={}", fromEpoch);
 
             // Register subscriber — kept open for future view change notifications.
-            // Caller must handle cleanup (shutdown() or gRPC cancellation detection).
             String subscriptionId = UUID.randomUUID().toString();
+            if (responseObserver instanceof ServerCallStreamObserver<ViewChange> call) {
+                call.setOnCancelHandler(() -> viewChangeSubscriptions.remove(subscriptionId));
+            }
             viewChangeSubscriptions.put(subscriptionId, responseObserver);
 
             log.info("SubscribeViewChanges: registered subscriber id={}, total={}",
@@ -1371,6 +1374,21 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
      */
     public ReceiptCompatibilityLayer getCompatibilityLayer() {
         return compatibilityLayer;
+    }
+
+    /**
+     * Forget the collections that have not reached their threshold in the time given, and those who polled for them
+     */
+    public void cleanupExpired(Duration unfinished) {
+        try {
+            witnessCHOAM.cleanupExpired(unfinished);
+            pollingStates.values()
+                         .removeIf(polled -> witnessCHOAM.getSequence(polled.collectionId()) == null
+                         && findReceipt(polled.event()) == null);
+        } catch (RuntimeException e) {
+            // the schedule that calls this would end with it
+            log.error("Error cleaning up expired collections", e);
+        }
     }
 
     /**

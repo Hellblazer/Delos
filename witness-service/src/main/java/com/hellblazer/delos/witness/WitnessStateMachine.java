@@ -242,7 +242,7 @@ public class WitnessStateMachine {
                 }
 
                 // Clean up in receipt manager
-                receiptManager.completeCollection(eventCoordinates);
+                receiptManager.dropCollection(eventCoordinates);
                 log.warn("Failed collection: event={}, reason={}", key, reason);
             }
         } finally {

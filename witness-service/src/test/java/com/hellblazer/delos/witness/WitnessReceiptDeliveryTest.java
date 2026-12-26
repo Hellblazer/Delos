@@ -124,6 +124,47 @@ class WitnessReceiptDeliveryTest {
         assertTrue(all.completed);
     }
 
+    /** An event that never gets its signatures was kept for good, and so was who asked for it */
+    @Test
+    void anEventThatDoesNotGetItsSignaturesIsForgotten() {
+        var unfinished = event("unfinished");
+        var finished = event("finished");
+        var asked = sign(unfinished);
+        var answered = sign(finished);
+        witness(unfinished, 0, THRESHOLD - 1);
+        witness(finished, 0, THRESHOLD);
+
+        service.cleanupExpired(Duration.ofMinutes(10));
+        assertEquals(ValidationStatus.PENDING, poll(asked).getStatus());
+
+        service.cleanupExpired(Duration.ZERO);
+
+        assertEquals(1, receiptManager.getInFlightCount());
+        assertEquals(1, receiptManager.getBLSInFlightCount(), "the signatures are still kept");
+        assertEquals(ValidationStatus.INVALID, poll(asked).getStatus());
+        assertEquals(ValidationStatus.THRESHOLD_MET, poll(answered).getStatus());
+
+        // and can be witnessed when it is asked for again
+        var again = sign(unfinished);
+        witness(unfinished, 0, THRESHOLD);
+        assertEquals(ValidationStatus.THRESHOLD_MET, poll(again).getStatus());
+        assertEquals(THRESHOLD, receiptManager.getCollectionState(unfinished).signatureCount());
+    }
+
+    @Test
+    void aSubscriberToViewChangesThatLeavesIsForgotten() {
+        @SuppressWarnings("unchecked")
+        ServerCallStreamObserver<ViewChange> call = mock(ServerCallStreamObserver.class);
+        service.subscribeViewChanges(ViewChangeSubscription.getDefaultInstance(), call);
+        var left = ArgumentCaptor.forClass(Runnable.class);
+        verify(call).setOnCancelHandler(left.capture());
+
+        left.getValue().run();
+        service.propagateViewChange(ViewChange.newBuilder().setNewEpoch(1).build());
+
+        verify(call, never()).onNext(any());
+    }
+
     /** Asking for a receipt is not news to those who have it */
     @Test
     void subscribersAreNotSentAReceiptAgainWhenSomeoneAsksForIt() {

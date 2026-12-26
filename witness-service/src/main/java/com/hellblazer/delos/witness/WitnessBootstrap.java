@@ -76,6 +76,8 @@ public class WitnessBootstrap implements AutoCloseable {
     private ViewChangeEscalation viewChangeEscalation;
     private EscalationCoordinator escalationCoordinator;
     private DefaultResponseOrchestrator responseOrchestrator;
+    /** As long as the aggregator keeps the signatures of a receipt */
+    private static final Duration UNFINISHED_KEPT = Duration.ofMinutes(10);
     private BLSKeyRotationLookup keyRotationLookup;
     private WitnessSignatureValidator signatureValidator;
 
@@ -372,7 +374,7 @@ public class WitnessBootstrap implements AutoCloseable {
 
         // Schedule periodic cleanup
         scheduler.scheduleAtFixedRate(
-            witnessCHOAM::cleanupExpired,
+            () -> witnessService.cleanupExpired(UNFINISHED_KEPT),
             30, 30,  // Start after 30s, repeat every 30s
             TimeUnit.SECONDS
         );
