@@ -87,7 +87,7 @@ public class WitnessReceiptManager {
     private volatile com.hellblazer.delos.witness.gossip.ReceiptGossipBroadcaster gossipBroadcaster;
 
     // Map: EventCoordinates -> CollectionState
-    private final Map<String, CollectionState> collections = new ConcurrentHashMap<>();
+    private final Map<CollectionKey, CollectionState> collections = new ConcurrentHashMap<>();
     private final List<Consumer<AggregateWitnessReceipt>> receiptListeners = new CopyOnWriteArrayList<>();
 
     // Map: BufferKey -> committeeIndex (for buffered BLS signatures)
@@ -260,7 +260,7 @@ public class WitnessReceiptManager {
 
         lock.writeLock().lock();
         try {
-            var key = eventKey(event);
+            var key = new CollectionKey(event, SignatureFormat.ED25519);
             var state = collections.computeIfAbsent(key, k ->
                 new CollectionState(SignatureFormat.ED25519, parameters.threshold())
             );
@@ -312,7 +312,7 @@ public class WitnessReceiptManager {
         lock.writeLock().lock();
         try {
             // Get or create collection state for this event
-            var key = eventKey(event);
+            var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
             var state = collections.computeIfAbsent(key, k ->
                 new CollectionState(SignatureFormat.BLS_12_381, parameters.threshold())
             );
@@ -486,7 +486,7 @@ public class WitnessReceiptManager {
         lock.writeLock().lock();
         try {
             // Get or create collection state for this event
-            var key = eventKey(event);
+            var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
             var state = collections.computeIfAbsent(key, k ->
                 new CollectionState(SignatureFormat.BLS_12_381, parameters.threshold())
             );
@@ -701,7 +701,7 @@ public class WitnessReceiptManager {
         // Get collection state for snapshot
         lock.readLock().lock();
         try {
-            var key = eventKey(event);
+            var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
             var state = collections.get(key);
             if (state == null) {
                 return Optional.empty();
@@ -730,7 +730,7 @@ public class WitnessReceiptManager {
     }
 
     /**
-     * Get current collection state for event.
+     * Get current collection state for event: the one that is furthest, if there are signatures of both formats.
      *
      * @param event Event coordinates
      * @return Collection state (signature count, threshold achievement)
@@ -738,10 +738,12 @@ public class WitnessReceiptManager {
     public CollectionState getCollectionState(EventCoordinates event) {
         lock.readLock().lock();
         try {
-            var key = eventKey(event);
-            return collections.getOrDefault(key,
-                new CollectionState(signatureFormat, parameters.threshold())
-            );
+            return Arrays.stream(SignatureFormat.values())
+                         .map(format -> collections.get(new CollectionKey(event, format)))
+                         .filter(Objects::nonNull)
+                         .max(Comparator.comparing(CollectionState::isThresholdAchieved)
+                                        .thenComparing(CollectionState::signatureCount))
+                         .orElseGet(() -> new CollectionState(signatureFormat, parameters.threshold()));
         } finally {
             lock.readLock().unlock();
         }
@@ -755,8 +757,7 @@ public class WitnessReceiptManager {
     public void completeCollection(EventCoordinates event) {
         lock.writeLock().lock();
         try {
-            var key = eventKey(event);
-            collections.remove(key);
+            removeCollections(event);
         } finally {
             lock.writeLock().unlock();
         }
@@ -794,8 +795,7 @@ public class WitnessReceiptManager {
         // Remove CollectionState (same as completeCollection)
         lock.writeLock().lock();
         try {
-            var key = eventKey(event);
-            collections.remove(key);
+            removeCollections(event);
         } finally {
             lock.writeLock().unlock();
         }
@@ -815,7 +815,7 @@ public class WitnessReceiptManager {
     public int getInFlightCount() {
         lock.readLock().lock();
         try {
-            return collections.size();
+            return (int) collections.keySet().stream().map(CollectionKey::event).distinct().count();
         } finally {
             lock.readLock().unlock();
         }
@@ -953,14 +953,14 @@ public class WitnessReceiptManager {
                     switch (result) {
                         case AccumulationResult.Accumulated acc -> {
                             replayedCount++;
-                            var state = collections.computeIfAbsent(eventKey(event), k ->
+                            var state = collections.computeIfAbsent(new CollectionKey(event, SignatureFormat.BLS_12_381), k ->
                                 new CollectionState(SignatureFormat.BLS_12_381, parameters.threshold())
                             );
                             state.recordSignature(member);
                         }
                         case AccumulationResult.ThresholdMet tm -> {
                             replayedCount++;
-                            var state = collections.computeIfAbsent(eventKey(event), k ->
+                            var state = collections.computeIfAbsent(new CollectionKey(event, SignatureFormat.BLS_12_381), k ->
                                 new CollectionState(SignatureFormat.BLS_12_381, parameters.threshold())
                             );
                             state.recordSignature(member);
@@ -998,11 +998,14 @@ public class WitnessReceiptManager {
         log.info("Drain complete: {} replayed, {} skipped", replayedCount, skippedCount);
     }
 
-    /**
-     * Generate unique key for event (for collection tracking).
-     */
-    private String eventKey(EventCoordinates event) {
-        return event.getDigest().toString() + ":" + event.getSequenceNumber();
+    /** Signatures of different formats do not add up to one receipt, so each format has a collection of its own */
+    private record CollectionKey(EventCoordinates event, SignatureFormat format) {
+    }
+
+    private void removeCollections(EventCoordinates event) {
+        for (var format : SignatureFormat.values()) {
+            collections.remove(new CollectionKey(event, format));
+        }
     }
 
     /**

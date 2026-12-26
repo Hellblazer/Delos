@@ -138,6 +138,7 @@ public final class SignatureAccumulator {
 
     // Thread-safe state
     private final ConcurrentHashMap<Identifier, SignatureEntry> signatures = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, Identifier> seats = new ConcurrentHashMap<>();
     private final AtomicBoolean thresholdReached = new AtomicBoolean(false);
     private final AtomicReference<Instant> thresholdReachedAt = new AtomicReference<>();
     private final AtomicReference<Snapshot> thresholdSnapshot = new AtomicReference<>();
@@ -260,9 +261,21 @@ public final class SignatureAccumulator {
         }
 
         // STEP 4: Check for duplicates
+        // Two signatures for one seat are one bit of the bitmap, and the aggregate would not verify
+        if (signatures.containsKey(member)) {
+            return new AccumulationResult.AlreadyPresent(member);
+        }
+        var seated = seats.putIfAbsent(committeeIndex, member);
+        if (seated != null && !seated.equals(member)) {
+            return new AccumulationResult.AlreadyPresent(member);
+        }
+
         var entry = new SignatureEntry(member, committeeIndex, signature, Instant.now());
         var existing = signatures.putIfAbsent(member, entry);
         if (existing != null) {
+            if (existing.committeeIndex() != committeeIndex) {
+                seats.remove(committeeIndex, member);
+            }
             return new AccumulationResult.AlreadyPresent(member);
         }
 

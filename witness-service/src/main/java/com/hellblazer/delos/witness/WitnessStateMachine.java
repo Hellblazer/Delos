@@ -9,6 +9,7 @@ package com.hellblazer.delos.witness;
 
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.QualifiedBase64;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,6 +20,8 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+
+import static com.hellblazer.delos.stereotomy.identifier.QualifiedBase64Identifier.qb64;
 
 /**
  * WitnessStateMachine: State machine for receipt collection lifecycle.
@@ -91,6 +94,11 @@ public class WitnessStateMachine {
         lock.writeLock().lock();
         try {
             var key = eventKey(eventCoordinates);
+            var existing = states.get(key);
+            if (existing != null && existing.state != ReceiptCollectionState.FAILED
+                && existing.state != ReceiptCollectionState.TIMEOUT) {
+                return existing.collectionId;
+            }
             var collectionId = generateCollectionId(eventCoordinates);
 
             var state = new ReceiptState(
@@ -359,7 +367,9 @@ public class WitnessStateMachine {
      * Generate unique event key for tracking.
      */
     private String eventKey(EventCoordinates eventCoordinates) {
-        return eventCoordinates.getDigest().toString() + ":" + eventCoordinates.getSequenceNumber();
+        // In full: the string of a digest is for logs, and has its first 48 bits
+        return "%s:%s:%s:%s".formatted(qb64(eventCoordinates.getIdentifier()), eventCoordinates.getSequenceNumber(),
+                                       QualifiedBase64.qb64(eventCoordinates.getDigest()), eventCoordinates.getIlk());
     }
 
     /**

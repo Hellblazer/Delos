@@ -366,7 +366,7 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
      * Helper method to return aggregate receipt in response.
      * <p>
      * Converts AggregateWitnessReceipt to proto format and builds ReceiptResponse.
-     * Also notifies aggregate receipt subscribers.
+     * The subscribers were told when the threshold was met.
      *
      * @param aggregateReceipt The aggregate receipt to return
      * @param responseObserver Observer for response
@@ -374,9 +374,6 @@ public class WitnessServiceImpl extends WitnessServiceGrpc.WitnessServiceImplBas
     private void returnAggregateReceipt(AggregateWitnessReceipt aggregateReceipt,
                                        StreamObserver<ReceiptResponse> responseObserver) {
         var protoReceipt = aggregateReceipt.toProto();
-
-        // Notify subscribers that aggregate receipt is ready
-        notifyAggregateSubscribers(aggregateReceipt);
 
         var response = ReceiptResponse.newBuilder()
             .setReceipt(protoReceipt)
