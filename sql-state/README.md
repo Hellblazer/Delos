@@ -191,6 +191,13 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - dropping a primary key while a unique or foreign key constraint of the same table uses its index. Drop that constraint
   first, and add it again after
 
+**Refused as too much**, in the genesis too, so that a statement cannot use up the stack of a member or keep it planning:
+
+- a statement nested more than 200 levels, where a query in a query counts for 3
+- a statement of more than 1000 levels with its chains (`a + b + c` is 2, `UNION` counts for 3) and the views it reads
+- views and derived tables that are planned more than 2000 times. One in the query of another is planned twice each time
+  that the other is, so 10 levels of one table in each pass
+
 **Refused after the genesis**, unless the group allows it, as this is Java code that runs in the process of every member,
 or reaches what is outside of the database and not the same on all members:
 

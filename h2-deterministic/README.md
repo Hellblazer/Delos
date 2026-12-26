@@ -40,6 +40,8 @@ count of plans, and a statement keeps the cost it has found for a view, so all m
 asked for come in another order once a result goes to disk. A database in memory never does that, so all members of a
 group have theirs in memory, or all have it in a file. `MAX_MEMORY_ROWS` and `h2.maxMemoryRows` change the limit: use the
 same for all members.
+`Parser` and `TableView` are copies that count, with `com.hellblazer.delos.h2.Nesting`, how deep a statement and the views
+it reads are nested, and how often their queries are planned.
 See [What a Sender May Do](../sql-state/README.md#what-a-sender-may-do).
 
 ## Related Modules

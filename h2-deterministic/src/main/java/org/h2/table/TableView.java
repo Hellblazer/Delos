@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.h2.api.ErrorCode;
+import org.h2.command.Parser;
 import org.h2.command.Prepared;
 import org.h2.command.ddl.CreateTableData;
 import org.h2.command.query.AllColumnsForPlan;
@@ -41,6 +42,10 @@ public final class TableView extends QueryExpressionTable {
     private ResultInterface recursiveResult;
     private boolean isRecursiveQueryDetected;
     private boolean isTableExpression;
+    /** Delos: how high the tree of the query is, with the views that it reads */
+    private int height;
+    /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
+    private int plans;
 
     public TableView(Schema schema, int id, String name, String querySQL,
             ArrayList<Parameter> params, Column[] columnTemplates, SessionLocal session,
@@ -92,7 +97,12 @@ public final class TableView extends QueryExpressionTable {
         Prepared p;
         session.setParsingCreateView(true);
         try {
-            p = session.prepare(sql, false, literalsChecked);
+            Parser parser = new Parser(session);
+            parser.setRightsChecked(false);
+            parser.setLiteralsChecked(literalsChecked);
+            p = parser.prepare(sql);
+            height = parser.getHeight();
+            plans = parser.getPlans();
         } finally {
             session.setParsingCreateView(false);
         }
@@ -198,6 +208,16 @@ public final class TableView extends QueryExpressionTable {
         } catch (DbException e) {
             return false;
         }
+    }
+
+    /** Delos: how high the tree of the query is, with the views that it reads */
+    public int getHeight() {
+        return height;
+    }
+
+    /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
+    public int getPlans() {
+        return plans;
     }
 
     /**
