@@ -212,9 +212,9 @@ The **Committee** component manages the current view's membership and BFT proper
 A **Session** provides the client API for submitting transactions to CHOAM:
 - `submit(Message, Duration)`: Sign and submit a transaction
 - `submit(Message, int retries, Duration)`: The same, submitting a new transaction on failure
-- A refused submission is sent again until the timeout; an accepted one is not, and can be lost
-- Pending submissions are cancelled at a view change; they are not moved to the new committee
-- No exactly-once or submission-order guarantee, see
+- A transaction is offered to one committee member after another until its result is there or the timeout is over
+- What a view did not execute is submitted in the next
+- A transaction is applied once or not at all; no submission order is promised, see
   [What a submitted transaction is promised](../../docs/API_REFERENCE.md#what-a-submitted-transaction-is-promised)
 
 Sessions are obtained via `choam.getSession()`.

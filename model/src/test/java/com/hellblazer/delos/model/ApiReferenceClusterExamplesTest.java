@@ -123,8 +123,8 @@ public class ApiReferenceClusterExamplesTest {
         // When choam.active() is true the application is ready: write with a Mutator, read with state.newConnection()
         // end:initialize-cluster
 
-        // Not part of the example. With these timings a view ends every few seconds and takes what is pending with it,
-        // which the writes below, submitted without retries, would meet at random. Keep views long for this test
+        // Not part of the example. With these timings a view ends every few seconds, and what is pending then takes
+        // longer. Keep views long for this test
         choamParams.getProducer().ethereal().setNumberOfEpochs(1_000);
 
         return new Node(state, choam, view);
@@ -282,7 +282,7 @@ public class ApiReferenceClusterExamplesTest {
             var insert = Mutator.batch("insert into users values (20, 'Dan')");
             mutator.execute(insert, 0, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
         } catch (CancellationException e) {                   // first: it is an IllegalStateException
-            log.warn("Cancelled: a later view, or cancelAll()", e);
+            log.warn("Cancelled: this member stopped, or skipped blocks", e);
         } catch (InvalidTransaction | IllegalStateException e) {
             log.warn("Not submitted", e);                       // e.g. CHOAM has no view yet
         } catch (ExecutionException e) {

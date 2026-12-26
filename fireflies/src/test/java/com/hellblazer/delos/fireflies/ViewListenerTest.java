@@ -170,7 +170,8 @@ public class ViewListenerTest {
             var view = views.getLast();
             var stopped = new AtomicBoolean();
             view.register("test", viewChange -> {
-                if (stopped.get()) {
+                // One for the view announced before the stop may have been under way, and stop does not wait for it
+                if (stopped.get() && !viewChange.diadem().equals(view.getCurrentViewId())) {
                     late.incrementAndGet();
                 }
             });

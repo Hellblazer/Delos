@@ -222,6 +222,26 @@ public class KnownKeysTest {
         assertFalse(known.compareAgain(id));
     }
 
+    /** The answer is about the log that was compared, and not about the one that took its place meanwhile */
+    @Test
+    public void whatIsLearnedDuringAComparisonIsComparedToo() throws Exception {
+        var id = owner.identifier();
+        var first = owner.log();
+        var refused = new AtomicBoolean();
+        known = new KnownKeys(copy, (_, log) -> {
+            if (!refused.get() || !log.equals(first)) {
+                return Verdict.TAKE;
+            }
+            known.learn(id, owner.log());
+            return Verdict.REFUSE;
+        });
+        assertEquals(Verdict.TAKE, known.meet(id, first, saidBy(owner)));
+        owner.id.rotate();
+        refused.set(true);
+        assertFalse(known.compareAgain(id));
+        assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
+    }
+
     @Test
     public void whatOthersAgreeOnTakesThePlaceOfAStranger() throws Exception {
         var id = owner.identifier();
@@ -230,7 +250,8 @@ public class KnownKeysTest {
         thief.rotateToOtherKeys();
         known = new KnownKeys(copy, (_, _) -> Verdict.TAKE);
         assertEquals(Verdict.TAKE, known.meet(id, thief.log(), saidBy(thief)));
-        known.adopt(id, owner.log());
+        assertFalse(known.adopt(id, KERL_.getDefaultInstance()));
+        assertTrue(known.adopt(id, owner.log()));
         assertEquals(Standing.CURRENT, known.standing(id, owner.establishment()));
     }
 

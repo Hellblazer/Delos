@@ -36,6 +36,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 import static org.mockito.Mockito.mock;
@@ -62,6 +63,14 @@ class GorgoneionHarness implements AutoCloseable {
      * @param view how the Gorgoneion under test sees the KERL
      */
     GorgoneionHarness(int size, int seed, UnaryOperator<KERL> view) throws Exception {
+        this(size, seed, view, _ -> true);
+    }
+
+    /**
+     * @param verifier of the attestations of applicants
+     */
+    GorgoneionHarness(int size, int seed, UnaryOperator<KERL> view, Predicate<SignedAttestation> verifier)
+    throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 4, 2, (byte) seed });
         stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
@@ -74,7 +83,7 @@ class GorgoneionHarness implements AutoCloseable {
             context.activate(member);
         }
         parameters = Parameters.newBuilder().setKerl(view.apply(kerl)).build();
-        gorgoneion = new Gorgoneion(t -> true, (c, v) -> Any.getDefaultInstance(), parameters, members.getFirst(),
+        gorgoneion = new Gorgoneion(verifier, (c, v) -> Any.getDefaultInstance(), parameters, members.getFirst(),
                                     context, observer, router(members.getFirst()), null);
     }
 

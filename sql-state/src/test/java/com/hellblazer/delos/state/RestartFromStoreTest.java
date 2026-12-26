@@ -177,7 +177,7 @@ public class RestartFromStoreTest {
                                     new File(logs, directory.getName() + "-" + name + ".log"), members);
     }
 
-    // A view change cancels the transactions that wait at that time. These can be sent again, whether they ran or not
+    // A member that skips blocks cancels the transactions that wait. These can be sent again, whether they ran or not
     private void execute(CommitteeProcess committee, String idempotent) throws InterruptedException {
         var answer = committee.ask("execute " + idempotent);
         for (int i = 0; i < 5 && answer.contains("CancellationException"); i++) {

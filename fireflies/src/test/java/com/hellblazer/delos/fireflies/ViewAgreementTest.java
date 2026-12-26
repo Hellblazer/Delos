@@ -46,6 +46,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -581,6 +582,36 @@ public class ViewAgreementTest {
             rebutted++;
         }
         assertTrue(rebutted > 10);
+    }
+
+    /** So that as many faulty watchers as there can be are shut out after one answer to each */
+    @Test
+    public void theRingsOfEarlierAccusersStayDisabled() {
+        var views = formed(20, 0.25);
+        var accused = views.getFirst();
+        var tolerance = accused.getContext().toleranceLevel();
+        assertTrue(tolerance > 1, "only one ring can be disabled");
+        for (int i = 0; i < 20; i++) {
+            var faulty = IntStream.range(0, accused.getContext().getRingCount()).boxed().collect(Collectors.toList());
+            Collections.shuffle(faulty);
+            var answers = 0;
+            while (true) {
+                var ring = faulty.subList(0, tolerance).stream().filter(r -> !accused.getNode().isDisabled(r)).findAny();
+                if (ring.isEmpty()) {
+                    break;
+                }
+                accuse(views, accused, ring.get());
+                assertTrue(++answers <= tolerance, "accused again on one of: " + faulty.subList(0, tolerance));
+            }
+            assertTrue(View.isValidMask(accused.getNode().getNote().getMask(), accused.getContext()));
+        }
+    }
+
+    private void accuse(List<View> views, View accused, int ring) {
+        var id = accused.getContext().predecessor(ring, accused.getNode(), _ -> true).getId();
+        var accuser = views.stream().filter(v -> v.getNode().getId().equals(id)).findFirst().orElseThrow();
+        accuser.addToView(accused.getNode().getNote());
+        accused.add(accuser.getNode().accuse(accuser.getContext().getMember(accused.getNode().getId()), ring));
     }
 
     /** A member whose time was over in the moment it rebut has all of its time for the next accusation */
@@ -1231,10 +1262,19 @@ public class ViewAgreementTest {
         var late = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
         var joiner = member();
         var join = joinOf(joiner, views.getFirst()).getNote();
+        var before = late.currentView();
         views.stream().filter(v -> v != late).forEach(v -> assertTrue(v.addJoin(join)));
         views.stream().filter(v -> v != late).forEach(this::vote);
         deliver(observers, views);
         views.forEach(View::finalizeViewChange);
+        assertNull(late.getContext().getMember(joiner.getId()).getNote());
+
+        // one for the view before could have a later epoch than those that follow
+        late.new Service().rumors(SayWhat.newBuilder()
+                                   .setView(late.currentView().toDigeste())
+                                   .setNote(note(joiner, before, late))
+                                   .setRing(0)
+                                   .build(), joiner.getId());
         assertNull(late.getContext().getMember(joiner.getId()).getNote());
 
         late.new Service().rumors(SayWhat.newBuilder()

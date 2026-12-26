@@ -8,6 +8,7 @@
 package com.hellblazer.delos.membership.byzantine;
 
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -55,6 +57,10 @@ class ByzantineIntelligenceCoordinatorTest {
         }
     }
 
+    private static void await(BooleanSupplier condition) {
+        assertThat(Utils.waitForCondition(10_000, condition::getAsBoolean)).isTrue();
+    }
+
     @Test
     void shouldNotStartWithoutProviders() {
         coordinator = new ByzantineIntelligenceCoordinator(config, responseHandler, metrics, fixedClock);
@@ -82,10 +88,7 @@ class ByzantineIntelligenceCoordinatorTest {
         coordinator.registerProvider(provider);
         coordinator.start();
 
-        // Wait for at least one poll cycle
-        Thread.sleep(100);
-
-        assertThat(coordinator.getTrackedMemberCount()).isGreaterThanOrEqualTo(1);
+        await(() -> coordinator.getTrackedMemberCount() >= 1);
         var profile = coordinator.getMemberProfile(Identifier.NONE);
         assertThat(profile).isPresent();
     }
@@ -99,10 +102,7 @@ class ByzantineIntelligenceCoordinatorTest {
         coordinator.registerProvider(provider);
         coordinator.start();
 
-        // Wait for poll and evaluation
-        Thread.sleep(150);
-
-        assertThat(responseHandler.criticalCalls.get()).isGreaterThanOrEqualTo(1);
+        await(() -> responseHandler.criticalCalls.get() >= 1);
     }
 
     @Test
@@ -114,15 +114,12 @@ class ByzantineIntelligenceCoordinatorTest {
         coordinator.registerProvider(provider);
         coordinator.start();
 
-        // Wait for poll and evaluation
-        Thread.sleep(150);
-
-        assertThat(responseHandler.warningCalls.get()).isGreaterThanOrEqualTo(1);
+        await(() -> responseHandler.warningCalls.get() >= 1);
     }
 
     @Test
     void shouldTrackPendingResponses() throws Exception {
-        var slowHandler = new SlowResponseHandler(Duration.ofMillis(200));
+        var slowHandler = new SlowResponseHandler(Duration.ofSeconds(5));
         var provider = new TestProvider("FIREFLIES");
         provider.addMemberState(Identifier.NONE, 0.9);
 
@@ -130,11 +127,7 @@ class ByzantineIntelligenceCoordinatorTest {
         coordinator.registerProvider(provider);
         coordinator.start();
 
-        // Wait for poll to trigger response
-        Thread.sleep(100);
-
-        // Response should be pending
-        assertThat(coordinator.getPendingResponseCount()).isGreaterThanOrEqualTo(0);
+        await(() -> coordinator.getPendingResponseCount() == 1);
     }
 
     @Test
@@ -147,19 +140,13 @@ class ByzantineIntelligenceCoordinatorTest {
         coordinator.registerProvider(provider);
         coordinator.start();
 
-        // Wait for first response
-        Thread.sleep(150);
-        var firstCriticalCount = responseHandler.criticalCalls.get();
-        assertThat(firstCriticalCount).isGreaterThanOrEqualTo(1);
+        await(() -> responseHandler.criticalCalls.get() >= 1);
 
         // Advance clock but stay within cooldown
         mutableClock.advance(Duration.ofMillis(50));
         Thread.sleep(100);
 
-        // Should not have triggered additional response due to cooldown
-        // (the count should not increase significantly)
-        var secondCriticalCount = responseHandler.criticalCalls.get();
-        assertThat(secondCriticalCount - firstCriticalCount).isLessThanOrEqualTo(1);
+        assertThat(responseHandler.criticalCalls.get()).isEqualTo(1);
     }
 
     @Test
@@ -171,12 +158,7 @@ class ByzantineIntelligenceCoordinatorTest {
         coordinator.registerProvider(provider);
         coordinator.start();
 
-        // Poll until the coordinator has tracked at least one member (poll interval is 50ms)
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (coordinator.getTrackedMemberCount() < 1 && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
-        assertThat(coordinator.getTrackedMemberCount()).isGreaterThanOrEqualTo(1);
+        await(() -> coordinator.getTrackedMemberCount() >= 1);
 
         // Close coordinator to stop polling before checking reset state
         // Otherwise there's a race: reset() clears state, but next poll repopulates it
@@ -215,12 +197,10 @@ class ByzantineIntelligenceCoordinatorTest {
         coordinator.registerProvider(thothProvider);
         coordinator.start();
 
-        Thread.sleep(150);
-
-        var profile = coordinator.getMemberProfile(Identifier.NONE);
-        assertThat(profile).isPresent();
         // Both layers contribute to the profile
-        assertThat(profile.get().getAllLayerStates()).hasSize(2);
+        await(() -> coordinator.getMemberProfile(Identifier.NONE)
+                               .filter(p -> p.getAllLayerStates().size() == 2)
+                               .isPresent());
     }
 
     @Test
@@ -234,11 +214,9 @@ class ByzantineIntelligenceCoordinatorTest {
         coordinator.registerProvider(goodProvider);
         coordinator.start();
 
-        Thread.sleep(150);
-
         // Coordinator should continue despite faulty provider
+        await(() -> coordinator.getTrackedMemberCount() >= 1);
         assertThat(coordinator.isRunning()).isTrue();
-        assertThat(coordinator.getTrackedMemberCount()).isGreaterThanOrEqualTo(1);
     }
 
     @Test

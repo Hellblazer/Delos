@@ -28,6 +28,7 @@ import com.hellblazer.delos.state.proto.Migration;
 import com.hellblazer.delos.state.proto.Txn;
 import com.hellblazer.delos.stereotomy.ControlledIdentifier;
 import com.hellblazer.delos.stereotomy.KERL.EventWithAttachments;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.Attachment;
 import com.hellblazer.delos.stereotomy.event.proto.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
@@ -327,10 +328,19 @@ abstract public class Domain {
         return b.build();
     }
 
-    // The transactions that instantiate the KERL of this Join, or null if there is an event in it that cannot be read.
-    // Every founder has the same Join and so leaves out the same.
+    // The transactions that instantiate the KERL of this Join, or null if there is an event in it that cannot be read, or
+    // one of another identifier than the founder's. Every founder has the same Join and so leaves out the same.
     static List<Txn> manifest(Digest founder, KERL_ kerl, Mutator mutator, DigestAlgorithm digestAlgorithm) {
         try {
+            for (var ke : kerl.getEventsList()) {
+                var event = eventOf(ke);
+                if (event != null && !(event.getIdentifier() instanceof SelfAddressingIdentifier identifier
+                && identifier.getDigest().equals(founder))) {
+                    log.warn("The KERL of founder: {} has an event of: {}, the genesis is without it", founder,
+                             event.getIdentifier());
+                    return null;
+                }
+            }
             return kerl.getEventsList().stream().map(ke -> appendTransaction(ke, mutator, digestAlgorithm)).toList();
         } catch (RuntimeException | AssertionError e) {
             log.warn("The KERL of founder: {} cannot be read, the genesis is without it", founder, e);
@@ -338,14 +348,18 @@ abstract public class Domain {
         }
     }
 
-    // The transaction that puts one event of a joining member's KERL, and its attachments, into the replicated KERL
-    static Txn appendTransaction(KeyEventWithAttachments ke, Mutator mutator, DigestAlgorithm digestAlgorithm) {
-        var event = switch (ke.getEventCase()) {
+    private static KeyEvent eventOf(KeyEventWithAttachments ke) {
+        return switch (ke.getEventCase()) {
             case EVENT_NOT_SET -> null;
             case INCEPTION -> ProtobufEventFactory.toKeyEvent(ke.getInception());
             case INTERACTION -> ProtobufEventFactory.toKeyEvent(ke.getInteraction());
             case ROTATION -> ProtobufEventFactory.toKeyEvent(ke.getRotation());
         };
+    }
+
+    // The transaction that puts one event of a joining member's KERL, and its attachments, into the replicated KERL
+    static Txn appendTransaction(KeyEventWithAttachments ke, Mutator mutator, DigestAlgorithm digestAlgorithm) {
+        var event = eventOf(ke);
         var batch = mutator.batch();
         batch.execute(
         mutator.call("{ ? = call stereotomy.append(?, ?, ?) }", Collections.singletonList(JDBCType.BINARY),

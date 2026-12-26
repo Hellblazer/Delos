@@ -7,6 +7,7 @@
 package com.hellblazer.delos.gorgoneion;
 
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
 import com.google.protobuf.Timestamp;
 import com.hellblazer.delos.archipelago.Router;
@@ -33,6 +34,7 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
+import com.hellblazer.delos.stereotomy.event.proto.EventCoords;
 import com.hellblazer.delos.stereotomy.event.proto.Ident;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.Validation_;
@@ -612,18 +614,22 @@ public class Gorgoneion implements Closeable {
 
         var successors = context.size() == 1 ? Collections.singletonList(member)
                                              : context.bftSubset(digestOf(ident, parameters.digestAlgorithm()));
-        final var majority = context.size() == 1 ? 1 : context.majority();
+        final var majority = context.quorum();
         final var redirecting = new SliceIterator<>("Nonce Endorsement", member, successors, endorsementComm,
                                                     scheduler);
 
-        // Use collectAsync for cleaner async quorum collection
+        // An endorsement that does not verify would take the place of one that does, and the nonce would be refused
+        final var signed = nonce.toByteString();
+        final var endorsers = ConcurrentHashMap.<Digest>newKeySet();
         var endorsementsFuture = redirecting.collectAsync(
             link -> {
                 log.info("Request signing nonce for: {} contacting: {} on: {}", identifier, link.getMember().getId(),
                          member.getId());
-                return link.endorse(nonce, parameters.registrationTimeout());
+                var endorsement = link.endorse(nonce, parameters.registrationTimeout());
+                return endorsedBy(link.getMember(), endorsement, signed) && endorsers.add(link.getMember().getId())
+                       ? endorsement : null;
             },
-            sig -> sig != null,
+            Objects::nonNull,
             majority,
             parameters.frequency(),
             parameters.registrationTimeout()
@@ -676,7 +682,7 @@ public class Gorgoneion implements Closeable {
                                        .build();
 
         var successors = context.bftSubset(digestOf(identifier.toIdent(), parameters.digestAlgorithm()));
-        final var majority = context.size() == 1 ? 1 : context.majority();
+        final var majority = context.quorum();
         SliceIterator<Endorsement> redirecting = new SliceIterator<>("Enrollment", member, successors, endorsementComm,
                                                                      scheduler);
 
@@ -721,36 +727,32 @@ public class Gorgoneion implements Closeable {
 
         var successors = context.bftSubset(digestOf(identifier.toIdent(), parameters.digestAlgorithm()));
         if (context.size() == 1) {
-            var validations = Validations.newBuilder().addValidations(validate(request)).build();
-            Any provisioning = null;
-            try {
-                provisioning = provisioner.apply(request, validations);
-                if (provisioning == null) {
-                    log.warn("Provisioner returned null for credentials with {} validations", validations.getValidationsCount());
-                    provisioning = Any.getDefaultInstance();
-                }
-            } catch (Exception e) {
-                log.error("Provisioner failed to generate provisioning data: {}", e.getMessage(), e);
-                provisioning = Any.getDefaultInstance();
+            final var validation = verificationOf(request);
+            if (validation == null) {
+                return CompletableFuture.failedFuture(
+                new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid credentials")));
             }
-            var establishment = Establishment.newBuilder()
-                                             .setValidations(validations)
-                                             .setProvisioning(provisioning)
-                                             .build();
-            return CompletableFuture.completedFuture(establishment);
+            var validations = Validations.newBuilder().setCoordinates(coordinates(kerl)).addValidations(validation).build();
+            enroll(Notarization.newBuilder().setKerl(kerl).setValidations(validations).build());
+            return CompletableFuture.completedFuture(establish(request, validations));
         }
-        final var majority = context.size() == 1 ? 1 : context.majority();
+        final var majority = context.quorum();
         final var redirecting = new SliceIterator<>("Credential verification", member, successors, endorsementComm,
                                                     scheduler);
 
-        // Use collectAsync for cleaner async quorum collection
+        // The members that enroll the applicant count only the validations that verify, so the others are left out here
+        final var event = (EstablishmentEvent) ProtobufEventFactory.from(kerl.getEvents(kerl.getEventsCount() - 1))
+                                                                   .event();
+        final var validators = ConcurrentHashMap.<Digest>newKeySet();
         return redirecting.collectAsync(
             link -> {
                 log.debug("Validating credentials for: {} contacting: {} on: {}", identifier, link.getMember().getId(),
                           member.getId());
-                return link.validate(request, parameters.registrationTimeout());
+                var validation = link.validate(request, parameters.registrationTimeout());
+                return validatedBy(link.getMember(), validation, event) && validators.add(link.getMember().getId())
+                       ? validation : null;
             },
-            v -> v != null,
+            Objects::nonNull,
             majority,
             parameters.frequency(),
             parameters.registrationTimeout()
@@ -758,15 +760,69 @@ public class Gorgoneion implements Closeable {
             log.debug("Validated credentials for: {} verifications: {} on: {}", identifier, verifications.size(),
                       member.getId());
             return Validations.newBuilder()
-                              .setCoordinates(
-                                  ProtobufEventFactory.from(kerl.getEvents(kerl.getEventsCount() - 1))
-                                                      .event()
-                                                      .getCoordinates()
-                                                      .toEventCoords())
+                              .setCoordinates(coordinates(kerl))
                               .addAllValidations(verifications)
                               .build();
         }).thenCompose(v -> notarize(request, v))
           .thenApply(v -> establish(request, v));
+    }
+
+    private static EventCoords coordinates(KERL_ kerl) {
+        return ProtobufEventFactory.from(kerl.getEvents(kerl.getEventsCount() - 1))
+                                   .event()
+                                   .getCoordinates()
+                                   .toEventCoords();
+    }
+
+    private boolean endorsedBy(Member endorser, MemberSignature endorsement, ByteString signed) {
+        if (endorsement != null && endorser.getId().equals(Digest.from(endorsement.getId()))
+        && credentialValidator.verifySignature(endorser.getId(), JohnHancock.from(endorsement.getSignature()),
+                                               signed)) {
+            return true;
+        }
+        log.warn("Invalid nonce endorsement from: {} on: {}", endorser.getId(), member.getId());
+        return false;
+    }
+
+    private boolean validatedBy(Member validator, Validation_ validation, EstablishmentEvent event) {
+        if (validation == null) {
+            return false; // refused by its verifier
+        }
+        if (validator.getId().equals(validatorOf(validation, event))) {
+            return true;
+        }
+        log.warn("Invalid validation of: {} from: {} on: {}", event.getIdentifier(), validator.getId(), member.getId());
+        return false;
+    }
+
+    /**
+     * @return the member that made the validation, or null if none did
+     */
+    private Digest validatorOf(Validation_ validation, EstablishmentEvent event) {
+        var validator = EventCoordinates.from(validation.getValidator());
+        if (!(validator.getIdentifier() instanceof SelfAddressingIdentifier id) || !context.isMember(id.getDigest())) {
+            log.warn("Invalid validation of: {}, validator: {} is not a member on: {}", event.getIdentifier(),
+                     validator.getIdentifier(), member.getId());
+            return null;
+        }
+        // Nothing signs the coordinates, so the sender of a notarization chooses them. The signature has to be by the
+        // validator's current keys, and the coordinates have to name those keys
+        var current = parameters.kerl().getKeyState(id);
+        var stated = parameters.kerl().getKeyState(validator);
+        if (current == null || current.getKeys().isEmpty() || stated == null || !stated.getLastEstablishmentEvent()
+                                                                                       .equals(
+                                                                                       current.getLastEstablishmentEvent())) {
+            log.warn("Invalid validation of: {}, validator: {} keys are not current on: {}", event.getIdentifier(),
+                     validator, member.getId());
+            return null;
+        }
+        if (!new DefaultVerifier(current.getKeys()).verify(JohnHancock.from(validation.getSignature()),
+                                                           event.getSignedBytes())) {
+            log.warn("Invalid validation of: {}, signature of: {} is invalid on: {}", event.getIdentifier(), validator,
+                     member.getId());
+            return null;
+        }
+        return id.getDigest();
     }
 
     private Establishment register(Credentials request) {
@@ -1220,33 +1276,12 @@ public class Gorgoneion implements Closeable {
                 // 2. Notarization just preserves who signed the nonce and validates their signatures
                 // 3. The enrollment phase will separately collect signatures from enrollment BFT members
                 // 4. What matters is: are these validators members with valid signatures? Do we have majority?
-                var validators = new HashSet<Identifier>();
+                var validators = new HashSet<Digest>();
                 for (var validation : request.getValidations().getValidationsList()) {
                     try {
-                        var validator = EventCoordinates.from(validation.getValidator());
-                        if (!(validator.getIdentifier() instanceof SelfAddressingIdentifier id) || !context.isMember(
-                        id.getDigest())) {
-                            log.warn("Invalid notarization, validator: {} is not a member, for: {} from: {} on: {}",
-                                     validator.getIdentifier(), identifier, from, member.getId());
-                            continue;
-                        }
-                        // Nothing signs the coordinates, so the sender of the notarization chooses them. The signature
-                        // has to be by the validator's current keys, and the coordinates have to name those keys
-                        var current = parameters.kerl().getKeyState(id);
-                        var stated = parameters.kerl().getKeyState(validator);
-                        if (current == null || current.getKeys().isEmpty() || stated == null
-                        || !stated.getLastEstablishmentEvent()
-                                                                       .equals(current.getLastEstablishmentEvent())) {
-                            log.warn("Invalid notarization, validator: {} keys are not current, for: {} from: {} on: {}",
-                                     validator, identifier, from, member.getId());
-                            continue;
-                        }
-                        if (new DefaultVerifier(current.getKeys()).verify(
-                        JohnHancock.from(validation.getSignature()), establishment.getSignedBytes())) {
-                            validators.add(validator.getIdentifier());
-                        } else {
-                            log.warn("Invalid notarization, invalid validation signature for: {} from: {} on: {}", identifier, from,
-                                     member.getId());
+                        var validator = validatorOf(validation, establishment);
+                        if (validator != null) {
+                            validators.add(validator);
                         }
                     } catch (Exception e) {
                         log.warn("Error verifying notarization signature for: {} from: {} on: {}", identifier, from,

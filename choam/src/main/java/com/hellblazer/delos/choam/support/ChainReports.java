@@ -35,8 +35,7 @@ public class ChainReports {
     private static final Logger log = LoggerFactory.getLogger(ChainReports.class);
 
     private final Set<Digest>              answered = new HashSet<>();
-    private final long                     asked    = System.nanoTime();
-    private final Set<Digest>              atStart  = new HashSet<>(); // those with the genesis and no more than the first checkpoint
+    private final Map<Digest, Long>        atStart  = new HashMap<>(); // when those with no more than the first checkpoint were asked
     private final Parameters               params;
     private final Set<Digest>              past     = new HashSet<>(); // those with a checkpoint after the genesis
     private final Set<Digest>              pastFirst = new HashSet<>(); // those with a later checkpoint than the first
@@ -47,8 +46,11 @@ public class ChainReports {
         this.params = params;
     }
 
-    /** @param answer to a request for the latest checkpoint */
-    public synchronized void add(Digest from, Initial answer) {
+    /**
+     * @param answer to a request for the latest checkpoint
+     * @param asked  when it was sent, by {@link System#nanoTime()}
+     */
+    public synchronized void add(Digest from, Initial answer, long asked) {
         answered.add(from);
         if (!answer.hasGenesis()) {
             return;
@@ -70,7 +72,7 @@ public class ChainReports {
                 pastFirst.add(from);
                 atStart.remove(from);
             } else {
-                atStart.add(from);
+                atStart.put(from, asked);
             }
             if (genesis != null) {
                 return;
@@ -109,7 +111,7 @@ public class ChainReports {
      * others may be newcomers, and say nothing of how far the group is.
      */
     public synchronized boolean isAtStart() {
-        if (genesis == null || !GenesisExchange.isRecent(params, asked)) {
+        if (genesis == null) {
             return false;
         }
         var founders = genesis.block.getGenesis()
@@ -118,8 +120,18 @@ public class ChainReports {
                                     .stream()
                                     .map(j -> Digest.from(j.getMember().getVm().getId()))
                                     .collect(Collectors.toSet());
-        return founders.stream().filter(atStart::contains).count() >= Committee.quorumOf(founders.size())
+        return founders.stream().filter(this::isNowAtStart).count() >= Committee.quorumOf(founders.size())
         && founders.stream().filter(pastFirst::contains).count() <= Committee.toleranceOf(founders.size());
+    }
+
+    private boolean isNowAtStart(Digest founder) {
+        var asked = atStart.get(founder);
+        return asked != null && GenesisExchange.isRecent(params, asked);
+    }
+
+    /** Whether there is a chain whose early blocks can be gone, whatever the members not yet asked say */
+    public synchronized boolean isSettled() {
+        return genesis != null && isPastFirstCheckpoint();
     }
 
     /** Whether the group has made another checkpoint after the first, which is the block that follows the genesis */

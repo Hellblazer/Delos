@@ -29,9 +29,13 @@ import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -49,9 +53,12 @@ import static com.hellblazer.delos.ethereal.memberships.comm.GossiperClient.getC
  * @author hal.hildebrand
  */
 public class ChRbcGossip {
-    private static final Logger log = LoggerFactory.getLogger(ChRbcGossip.class);
+    private static final Logger   log      = LoggerFactory.getLogger(ChRbcGossip.class);
+    /** How long the others wait for a member. What it answers later still counts */
+    private static final Duration PATIENCE = Duration.ofMillis(250);
 
     private final    CommonCommunications<Gossiper, GossiperService> comm;
+    private final    Set<Digest>                                     busy     = ConcurrentHashMap.newKeySet(); // those whose turn has not ended
     private final    Digest                                          id;
     private final    SigningMember                                   member;
     private final    EtherealMetrics                                 metrics;
@@ -223,10 +230,7 @@ public class ChRbcGossip {
             return;
         }
         long start = System.nanoTime();
-        ring.iterate((link) -> gossipRound(link), (result, _, link, _) -> {
-            handle(result, link);
-            return true;
-        }, () -> {
+        ring.iterate((link) -> takeTurn(link.getMember()), (_, _, _, _) -> true, () -> {
             if (metrics != null) {
                 metrics.recordGossipRoundDuration(System.nanoTime() - start);
             }
@@ -244,7 +248,40 @@ public class ChRbcGossip {
         }, frequency);
     }
 
-    // Test seam: the only way this class blocks the gossip thread
+    /**
+     * Gossip with the member, and go on after a short time if it has not answered. A member can take the whole time that a
+     * call has, each time, and would hold up the consensus of all if the others waited. It is left out until its turn has
+     * ended.
+     *
+     * @return whether the turn has ended
+     */
+    private boolean takeTurn(Member partner) {
+        if (!busy.add(partner.getId())) {
+            log.trace("Not answered yet: {} on: {}", partner.getId(), member.getId());
+            return false;
+        }
+        var ended = new CountDownLatch(1);
+        Thread.ofVirtual().start(Utils.wrapped(() -> {
+            try (var link = comm.connect(partner)) {
+                if (link != null) {
+                    handle(Optional.ofNullable(gossipRound(link)), link);
+                }
+            } catch (IOException e) {
+                log.debug("Error closing", e);
+            } finally {
+                busy.remove(partner.getId());
+                ended.countDown();
+            }
+        }, log));
+        try {
+            return ended.await(PATIENCE.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    // Test seam: the only way this class delays a retry
     void setSleeper(Sleeper sleeper) {
         this.sleeper = sleeper;
     }
@@ -252,8 +289,7 @@ public class ChRbcGossip {
     /**
      * Perform the first phase of the gossip. Send our partner the Have state of the receiver.
      * <p>
-     * The gossip loop talks to one partner at a time, so an in-line retry stops gossip with every other member for the
-     * whole backoff. By default there is none.
+     * With a retry in line the partner is left out of the gossip loop for the whole backoff. By default there is none.
      */
     Update gossipRound(Gossiper link) {
         if (!started.get()) {

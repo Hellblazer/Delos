@@ -60,6 +60,7 @@ public class SilentMemberTest {
     private final MemKERL                          kerl     = new MemKERL(DigestAlgorithm.DEFAULT);
     private final String                           prefix   = UUID.randomUUID().toString();
     private final String                           gateways = UUID.randomUUID().toString();
+    private final Parameters.Builder               parameters = Parameters.newBuilder();
     private       boolean                          shared;
 
     @AfterEach
@@ -85,6 +86,18 @@ public class SilentMemberTest {
         assertTrue(Utils.waitForCondition(60_000, () -> others.stream().anyMatch(
         v -> v.getShunnedMembers().contains(id) || v.getAccusedMembers().anyMatch(p -> p.getId().equals(id))
         || v.getContext().getMember(id) == null)), "nobody accuses the silent member");
+    }
+
+    /** By default it has 5 seconds to answer */
+    @Test
+    public void theTimeForACallCanBeSet() throws Exception {
+        parameters.setCallTimeout(Duration.ofMillis(300));
+        start(4, Duration.ofMillis(10));
+        silent.set(true);
+        var id = members.getLast().getId();
+        assertTrue(Utils.waitForCondition(4_000, () -> others().stream().anyMatch(
+        v -> v.getShunnedMembers().contains(id) || v.getAccusedMembers().anyMatch(p -> p.getId().equals(id)))),
+                   "nobody accuses the silent member in time");
     }
 
     @Test
@@ -464,7 +477,7 @@ public class SilentMemberTest {
                                                             .setCardinality(cardinality)
                                                             .build();
         var view = new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
-                            Parameters.newBuilder().build(), gateway, DigestAlgorithm.DEFAULT, null);
+                            parameters.build(), gateway, DigestAlgorithm.DEFAULT, null);
         members.add(member);
         views.add(view);
         closing.add(() -> {

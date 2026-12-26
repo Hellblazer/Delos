@@ -29,6 +29,7 @@ import java.lang.reflect.Proxy;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -65,15 +66,21 @@ public class StaleReadTest extends AbstractDhtTest {
     }
 
     private void group(int bias) {
+        group(bias, getCardinality());
+    }
+
+    private void group(int bias, int size) {
         routers.values().forEach(r -> r.close(Duration.ofMillis(1)));
         dhts.values().forEach(d -> d.stop());
         dhts.clear();
         routers.clear();
         // each DHT keeps the members there are when it is made
-        prefix = prefix + "-" + bias;
-        context = DynamicContext.newBuilder().setBias(bias).setpByz(0.1).setCardinality(getCardinality()).build();
-        identities.keySet().forEach(m -> context.activate((Member) m));
-        identities.keySet().forEach(m -> instantiate(m, context, new ConcurrentSkipListMap<>()));
+        prefix = prefix + "-" + bias + "-" + size;
+        answers.clear();
+        var members = identities.keySet().stream().limit(size).toList();
+        context = DynamicContext.newBuilder().setBias(bias).setpByz(0.1).setCardinality(size).build();
+        members.forEach(m -> context.activate((Member) m));
+        members.forEach(m -> instantiate(m, context, new ConcurrentSkipListMap<>()));
         var slice = context.bftSubset(
         DigestAlgorithm.DEFAULT.digest(owner.getIdentifier().toIdent().toByteString()));
         replicas = new ArrayList<>();
@@ -137,6 +144,59 @@ public class StaleReadTest extends AbstractDhtTest {
         for (var reader : dhts.values()) {
             assertThrows(DhtException.class, () -> read(reader));
         }
+    }
+
+    /** A group with fewer members than a majority of the rings needs all of them */
+    @Test
+    public void inASmallGroupAllAreAQuorum() {
+        for (var size : new int[] { 1, 2, 3 }) {
+            group(3, size);
+            assertEquals(3, context.majority());
+            assertEquals(size, context.quorum());
+            var old = copy();
+            give(logs(size, old));
+            for (var reader : dhts.values()) {
+                assertEquals(state(old), read(reader));
+                assertEquals(Verdict.TAKE, compare(old));
+            }
+        }
+    }
+
+    /** One that is lost is still a member, so the other one alone is no quorum */
+    @Test
+    public void aLostMemberCounts() {
+        group(3, 2);
+        var old = copy();
+        give(old, old);
+        context.offline(context.allMembers().filter(m -> dhts.get(m) == replicas.get(1)).findFirst().orElseThrow());
+        replicas.get(1).stop();
+        assertEquals(2, context.quorum());
+        assertThrows(DhtException.class, () -> read(replicas.get(0)));
+        assertEquals(Verdict.RETRY, replicas.get(0)
+                                            .firstSight(Duration.ofSeconds(5))
+                                            .compare(owner.getIdentifier(), log(old)));
+    }
+
+    /** Of three replicas or fewer none can be faulty, so one that has another log is enough */
+    @Test
+    public void inASmallGroupOneReplicaCanRefuse() throws Exception {
+        var old = copy();
+        var thief = new Controller();
+        thief.rotateToOtherKeys();
+        owner.rotate();
+        for (var size : new int[] { 1, 2, 3 }) {
+            group(3, size);
+            var logs = logs(size, old);
+            logs[size - 1] = copy();
+            give(logs);
+            assertEquals(Verdict.REFUSE, compare(thief.kerl));
+        }
+    }
+
+    private static MemKERL[] logs(int size, MemKERL log) {
+        var logs = new MemKERL[size];
+        Arrays.fill(logs, log);
+        return logs;
     }
 
     @Test

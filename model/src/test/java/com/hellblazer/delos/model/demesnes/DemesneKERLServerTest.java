@@ -13,6 +13,10 @@ import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.proto.EventCoords;
+import com.hellblazer.delos.stereotomy.event.proto.KERL_;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEventWithAttachments;
+import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
@@ -25,13 +29,16 @@ import io.grpc.Server;
 import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -45,6 +52,7 @@ public class DemesneKERLServerTest {
     private          KeyEvent         event;
     private          Server           server;
     private          ManagedChannel   channel;
+    private          CommonKERLClient client;
     private          KERLAdapter      service;
 
     @AfterEach
@@ -76,8 +84,8 @@ public class DemesneKERLServerTest {
                                        .build()
                                        .start();
         channel = InProcessChannelBuilder.forName(name).build();
-        service = new KERLAdapter(new CommonKERLClient(KERLServiceGrpc.newBlockingStub(channel), null),
-                                  DigestAlgorithm.DEFAULT);
+        client = new CommonKERLClient(KERLServiceGrpc.newBlockingStub(channel), null);
+        service = new KERLAdapter(client, DigestAlgorithm.DEFAULT);
     }
 
     /** Else the subdomain takes the event for one that may be appended, and tries it again for good */
@@ -87,6 +95,8 @@ public class DemesneKERLServerTest {
         assertEquals("refused here",
                      assertThrows(InvalidKeyEventException.class, () -> service.append(event)).getMessage());
         assertThrows(InvalidKeyEventException.class, () -> service.append(List.of(event), List.of()));
+        assertThrows(InvalidKeyEventException.class, () -> client.append(
+        KERL_.newBuilder().addEvents(KeyEventWithAttachments.newBuilder().setInception(event.toKeyEvent_().getInception())).build()));
 
         failure = new IllegalStateException("not now");
         assertThrows(StatusRuntimeException.class, () -> service.append(event));
@@ -95,5 +105,34 @@ public class DemesneKERLServerTest {
     @Test
     public void theStateAtUnknownCoordinatesIsAnsweredOnce() {
         assertNull(service.getKeyState(event.getCoordinates()));
+
+        // the client takes the first of two answers, so they are counted here
+        var answers = new ArrayList<KeyState_>();
+        var ends = new AtomicInteger();
+        var none = new ProtoKERLAdapter(new MemKERL(DigestAlgorithm.DEFAULT)) {
+            @Override
+            public KeyState_ getKeyState(EventCoords coordinates) {
+                return null; // a service may
+            }
+        };
+        new DemesneKERLServer(none, null).getKeyStateCoords(
+        event.getCoordinates().toEventCoords(), new StreamObserver<>() {
+            @Override
+            public void onCompleted() {
+                ends.incrementAndGet();
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                fail(t);
+            }
+
+            @Override
+            public void onNext(KeyState_ state) {
+                answers.add(state);
+            }
+        });
+        assertEquals(List.of(KeyState_.getDefaultInstance()), answers);
+        assertEquals(1, ends.get());
     }
 }

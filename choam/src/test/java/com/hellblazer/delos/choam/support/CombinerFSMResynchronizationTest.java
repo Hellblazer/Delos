@@ -187,8 +187,32 @@ public class CombinerFSMResynchronizationTest {
         when(choam.blockChainState().pollPending()).thenReturn(late);
         transitions.combine();
 
+        verify(choam).askForChain();
+        verify(choam).transitionsBootstrap(genesis);
+    }
+
+    /** The members do not tell how far they are, and it is not asked about each block */
+    @Test
+    public void joinsFromALaterBlockWhenTheMembersDoNotSay() {
+        var late = block(9, 7);
+        start(0, null, 0, false);
+        when(choam.blockChainState().pollPending()).thenReturn(late);
+        transitions.combine();
+
+        verify(choam).askForChain();
         verify(choam).transitionsBootstrap(late);
-        verify(choam, never()).askForChain();
+    }
+
+    /** One member can make up a block */
+    @Test
+    public void aForgedLaterBlockIsNotJoinedFrom() {
+        atStart = true;
+        start(0, genesis, 3, true);
+        when(choam.blockChainState().pollPending()).thenReturn(block(2, 9), (HashedCertifiedBlock) null);
+        transitions.combine();
+
+        verify(choam).startFrom(genesis);
+        verify(choam, never()).transitionsBootstrap(any());
     }
 
     private static HashedCertifiedBlock block(long height, long lastCheckpoint) {

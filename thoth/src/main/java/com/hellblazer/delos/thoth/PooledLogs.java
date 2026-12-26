@@ -9,6 +9,7 @@ package com.hellblazer.delos.thoth;
 
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.LogsUnavailableException;
 import com.hellblazer.delos.stereotomy.caching.CachingKERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
@@ -44,6 +45,7 @@ public final class PooledLogs {
      *
      * @param pool - to another database than that of a {@link KerlDHT}, if the logs are the copy that a node goes by:
      *             others write to that one
+     * @return the logs. They throw a {@link LogsUnavailableException} if the database fails
      */
     public static KERL.AppendKERL open(JdbcConnectionPool pool, DigestAlgorithm digestAlgorithm) {
         initialize(pool, "/stereotomy/initialize.xml");
@@ -54,9 +56,14 @@ public final class PooledLogs {
             } catch (InvalidKeyEventException | UnmetSigningThresholdException | UnmetWitnessThresholdException e) {
                 throw e;
             } catch (Exception e) {
-                throw new IllegalStateException("Cannot use the key event logs", e);
+                throw new LogsUnavailableException("Cannot use the key event logs", e);
             }
-        });
+        }) {
+            @Override
+            public DigestAlgorithm getDigestAlgorithm() {
+                return digestAlgorithm; // needs no connection
+            }
+        };
     }
 
     static void initialize(JdbcConnectionPool pool, String changes) {

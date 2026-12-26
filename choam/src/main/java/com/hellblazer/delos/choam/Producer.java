@@ -84,6 +84,7 @@ public class Producer {
     private final        ULong                        restored; // the last block this member had when it began
     private final        Object                       replay             = new Object();
     private              boolean                      replaying; // guarded by replay
+    private final        Set<Digest>                  ordered            = ConcurrentHashMap.newKeySet();
     private              Set<Digest>                  orphans            = new HashSet<>(); // of this epoch
     private              Set<Digest>                  formerOrphans      = new HashSet<>(); // of the one before
 
@@ -295,6 +296,16 @@ public class Producer {
                                .build();
         }
 
+        if (!isOfThisView(transaction)) {
+            // Members take up a view at different times. UNAVAILABLE has the client try again
+            return SubmitResult.newBuilder()
+                               .setResult(Result.UNAVAILABLE)
+                               .setErrorMsg("the transaction is not of view: " + initialBlock.hash)
+                               .build();
+        }
+        if (ordered.contains(CHOAM.hashOf(transaction, params().digestAlgorithm()))) {
+            return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build(); // the client is to wait for the block
+        }
         if (!ds.fits(transaction)) {
             return SubmitResult.newBuilder()
                                .setResult(Result.INVALID_SUBMIT)
@@ -475,15 +486,31 @@ public class Producer {
         return blocks;
     }
 
+    private boolean isOfThisView(Transaction transaction) {
+        return transaction.getView().equals(initialBlock.hash.toDigeste());
+    }
+
+    /**
+     * Whether the transaction goes into a block: if it is of this view, and in no block yet. All members have to decide the
+     * same, so nothing but the preblocks may count. A member that starts again in the view goes through all of them again.
+     */
+    private boolean isNew(Transaction transaction) {
+        return isOfThisView(transaction) && ordered.add(CHOAM.hashOf(transaction, params().digestAlgorithm()));
+    }
+
     private void processTransactions(boolean last, List<UnitData> aggregate) {
-        var ordered = aggregate.stream().flatMap(e -> e.getTransactionsList().stream()).toList();
-        if (finalBlock.isEnding() && !ordered.isEmpty()) {
+        var offered = aggregate.stream().flatMap(e -> e.getTransactionsList().stream()).toList();
+        if (finalBlock.isEnding() && !offered.isEmpty()) {
             // The last block of the view has been made. Another after it would be for the same height
-            log.warn("Dropped: {} transactions ordered after the end of view: {} on: {}", ordered.size(), getViewId(),
+            log.warn("Dropped: {} transactions ordered after the end of view: {} on: {}", offered.size(), getViewId(),
                      params().member().getId());
-            ordered = List.of();
+            offered = List.of();
         }
-        final var txns = ordered;
+        final var txns = offered.stream().filter(this::isNew).toList();
+        if (txns.size() < offered.size()) {
+            log.debug("Left out: {} transactions that are in a block already, or of another view than: {} on: {}",
+                      offered.size() - txns.size(), getViewId(), params().member().getId());
+        }
 
         if (txns.isEmpty()) {
             if (isReplaying()) {

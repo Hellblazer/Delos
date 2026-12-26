@@ -269,6 +269,15 @@ public interface Context<T extends Member> {
      */
     int memberCount();
 
+    /**
+     * Answer how many of the members in the {@link #bftSubset} of a digest have to say the same. That is the majority of
+     * the rings, or all members if there are fewer than that. Members that are offline count as members, so a quorum does
+     * not get smaller as members are lost.
+     */
+    default int quorum() {
+        return Math.max(1, Math.min(majority(), size()));
+    }
+
     T predecessor(int ring, Digest location);
 
     /**
@@ -553,7 +562,8 @@ public interface Context<T extends Member> {
      * @author hal.hildebrand
      **/
     abstract class Builder<Z extends Member> {
-        protected int    bias    = 2;
+        // Of 2t + 1 replicas, a faulty one and one that lags can outvote those that have what is stored
+        protected int    bias    = 3;
         protected int    cardinality;
         protected double epsilon = DEFAULT_EPSILON;
         protected Digest id      = DigestAlgorithm.DEFAULT.getOrigin();

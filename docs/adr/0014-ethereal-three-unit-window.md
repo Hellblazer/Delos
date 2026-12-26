@@ -78,7 +78,7 @@ On halting, `Ethereal` calls the action set by `whenHalted`, once, with the epoc
 
 logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordered here, no preblock of it or of a later epoch is produced. In the other case the member may still get what it lacks from a member that is less far on;
 
-answers new transactions with `UNAVAILABLE` (`Producer.submit`), so a client tries again with another member or in the next view;
+answers new transactions with `UNAVAILABLE` (`Producer.submit`), so the session of the submitter offers the transaction to another member, or its content in the next view;
 
 keeps taking part in gossip and voting.
 

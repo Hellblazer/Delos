@@ -52,7 +52,7 @@ public class CombinerFSM implements Combine {
         if (anchor == null || heardGenesis(anchor)) {
             return;
         }
-        if (mayStartFromGenesis(anchor)) {
+        if (mayStartFromGenesis(anchor) || !askedOnBlock.get()) {
             choam.blockChainState().addPending(anchor);
             askOnBlock();
             return;
@@ -101,7 +101,7 @@ public class CombinerFSM implements Combine {
         if (anchor != null && heardGenesis(anchor)) {
             return;
         }
-        if (anchor != null && mayStartFromGenesis(anchor)) {
+        if (anchor != null && (mayStartFromGenesis(anchor) || !askedOnBlock.get())) {
             choam.blockChainState().addPending(anchor);
             if (askOnBlock()) {
                 return;
@@ -212,7 +212,7 @@ public class CombinerFSM implements Combine {
     /**
      * Whether this member does not join from this block, but asks the others how far they are. If it joined it would not be
      * active until the next view, and it may still go on from the genesis: as a founder, or if the block was made before
-     * the second checkpoint.
+     * the second checkpoint. What the block says of that can be false, so this member asks once in any case.
      */
     private boolean mayStartFromGenesis(HashedCertifiedBlock block) {
         return choam.isFounding() || Long.compareUnsigned(block.block.getHeader().getLastCheckpoint(), 1) <= 0;

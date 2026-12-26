@@ -462,7 +462,9 @@ public class SqlStateMachine {
     }
 
     private JdbcConnection connect() {
-        return withContext(() -> {
+        // There is no block yet to take the entropy from. H2 needs some for the salt of a password, which is part of the
+        // state and so has to be the same on all members, and after a failed login to any database of this process
+        return withContext(seededWith(DigestAlgorithm.DEFAULT.getOrigin()), () -> {
             JdbcConnection c;
             try {
                 c = new JdbcConnection(url, info, "", "", false);
@@ -1535,8 +1537,12 @@ public class SqlStateMachine {
     }
 
     private <T> T withContext(Callable<T> action) {
+        return withContext(entropy.get(), action);
+    }
+
+    private <T> T withContext(SecureRandom random, Callable<T> action) {
         SecureRandom prev = MathUtils.SECURE_RANDOM.get();
-        MathUtils.SECURE_RANDOM.set(entropy.get());
+        MathUtils.SECURE_RANDOM.set(random);
         BlockClock prevClock = DateTimeUtils.CLOCK.get();
         DateTimeUtils.CLOCK.set(clock);
         try {

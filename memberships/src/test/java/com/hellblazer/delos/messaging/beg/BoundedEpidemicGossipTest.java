@@ -8,6 +8,7 @@
 package com.hellblazer.delos.messaging.beg;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.archipelago.*;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -25,6 +26,7 @@ import com.hellblazer.delos.membership.messaging.beg.comms.BegServer;
 import com.hellblazer.delos.membership.messaging.beg.comms.Gossip;
 import com.hellblazer.delos.messaging.proto.MessageBff;
 import com.hellblazer.delos.messaging.proto.Reconcile;
+import com.hellblazer.delos.messaging.proto.ReconcileContext;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
@@ -36,12 +38,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.IOException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -170,6 +175,110 @@ class BoundedEpidemicGossipUnitTest {
         broadcasters.forEach(BoundedEpidemicGossip::stop);
         assertTrue(Utils.waitForCondition(10_000, () -> borrowed.get() == released.get()),
                    "borrowed: " + borrowed + " released: " + released);
+    }
+
+    /** Messages age by rounds, so rounds must not run ahead of the calls that carry them */
+    @Test
+    @Timeout(60)
+    void slowCallsLoseNoMessages() throws Exception {
+        var random = new Random(17);
+        losesNoMessages(_ -> _ -> 300 + random.nextInt(600));
+    }
+
+    /** The others are done at once, and a round has to wait for the one */
+    @Test
+    void oneSlowMemberLosesNoMessages() throws Exception {
+        var slow = members.getFirst();
+        losesNoMessages(from -> to -> from.equals(slow) || to.equals(slow) ? 600 : 0);
+    }
+
+    /** @param latency - of each call from the one member to the other, in milliseconds */
+    private void losesNoMessages(Function<Member, ToIntFunction<Member>> latency) throws Exception {
+        var received = new ConcurrentSkipListSet<String>();
+        var prefix = UUID.randomUUID().toString();
+        for (int i = 0; i < members.size(); i++) {
+            var router = new LocalServer(prefix, members.get(i)).router(ServerConnectionCache.newBuilder(), executor);
+            routers.add(router);
+            router.start();
+            var gossip = new BoundedEpidemicGossip(context, members.get(i), Parameters.newBuilder().build(),
+                                                   slow(router, latency.apply(members.get(i))), null,
+                                                   BoundedEpidemicGossip.defaultMessageAdapter(context,
+                                                                                               DigestAlgorithm.DEFAULT));
+            var to = i;
+            gossip.registerHandler((_, messages) -> messages.forEach(m -> {
+                try {
+                    received.add(to + "<" + ByteMessage.parseFrom(m.content()).getContents().toStringUtf8());
+                } catch (InvalidProtocolBufferException e) {
+                    throw new IllegalStateException(e);
+                }
+            }));
+            broadcasters.add(gossip);
+        }
+        broadcasters.forEach(b -> b.start(Duration.ofMillis(5)));
+        var expected = new TreeSet<String>();
+        for (int k = 0; k < 20; k++) {
+            for (int from = 0; from < members.size(); from++) {
+                var message = from + "/" + k;
+                broadcasters.get(from)
+                            .publish(ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8(message)).build());
+                for (int to = 0; to < members.size(); to++) {
+                    if (to != from) {
+                        expected.add(to + "<" + message);
+                    }
+                }
+            }
+            Thread.sleep(150);
+        }
+        Utils.waitForCondition(20_000, () -> received.containsAll(expected));
+        expected.removeAll(received);
+        assertThat(expected).as("lost").isEmpty();
+    }
+
+    /** @return the router, but calls to other members take that many milliseconds */
+    private static Router slow(Router router, ToIntFunction<Member> latency) {
+        return (Router) java.lang.reflect.Proxy.newProxyInstance(Router.class.getClassLoader(),
+                                                                 new Class<?>[] { Router.class }, (_, method, args) -> {
+            for (int i = 0; args != null && i < args.length; i++) {
+                if (args[i] instanceof ServerConnectionCache.CreateClientCommunications<?> create) {
+                    args[i] = (ServerConnectionCache.CreateClientCommunications<Object>) channel -> {
+                        var client = (Gossip) create.create(channel);
+                        return new Gossip() {
+                            @Override
+                            public void close() throws IOException {
+                                client.close();
+                            }
+
+                            @Override
+                            public Member getMember() {
+                                return client.getMember();
+                            }
+
+                            @Override
+                            public Reconcile gossip(MessageBff bff) {
+                                var answer = client.gossip(bff);
+                                pause();
+                                return answer;
+                            }
+
+                            @Override
+                            public void update(ReconcileContext update) {
+                                pause();
+                                client.update(update);
+                            }
+
+                            private void pause() {
+                                try {
+                                    Thread.sleep(latency.applyAsInt(client.getMember()));
+                                } catch (InterruptedException e) {
+                                    throw new IllegalStateException(e);
+                                }
+                            }
+                        };
+                    };
+                }
+            }
+            return method.invoke(router, args);
+        });
     }
 
     /** It takes the call and does not answer, until the call has run out of time */

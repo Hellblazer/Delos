@@ -53,8 +53,9 @@ public class GenesisDataTest {
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
         var kerl = KERL_.newBuilder();
-        stereotomy.newIdentifier().getKerl().forEach(e -> kerl.addEvents(e.toKeyEvente()));
-        var id = DigestAlgorithm.DEFAULT.getOrigin();
+        var identifier = stereotomy.newIdentifier();
+        identifier.getKerl().forEach(e -> kerl.addEvents(e.toKeyEvente()));
+        var id = identifier.getIdentifier().getDigest();
         var mutator = new Mutator(null, null);
 
         assertEquals(1, Domain.manifest(id, kerl.build(), mutator, DigestAlgorithm.DEFAULT).size());
@@ -65,6 +66,10 @@ public class GenesisDataTest {
         assertNull(Domain.manifest(id, kerl.clone()
                                            .addEvents(KeyEventWithAttachments.newBuilder().setInception(unreadable))
                                            .build(), mutator, DigestAlgorithm.DEFAULT), "an empty event");
+
+        var other = stereotomy.newIdentifier().getKerl().getFirst().toKeyEvente();
+        assertNull(Domain.manifest(id, kerl.clone().addEvents(other).build(), mutator, DigestAlgorithm.DEFAULT),
+                   "an event of another identifier");
     }
 
     private static String founder(String zone) throws Exception {

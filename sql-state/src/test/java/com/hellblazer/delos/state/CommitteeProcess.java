@@ -366,7 +366,7 @@ class CommitteeProcess implements AutoCloseable {
                     try {
                         execute("merge into t values (" + id + ")", client);
                     } catch (Exception e) {
-                        // a view change cancels what waits
+                        // a timeout, or this member has skipped blocks
                     }
                 }
             });

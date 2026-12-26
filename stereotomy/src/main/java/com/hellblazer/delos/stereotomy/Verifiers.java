@@ -113,7 +113,8 @@ public interface Verifiers {
     }
 
     /** @see KnownKeys#adopt(Identifier, KERL_) */
-    default void adopt(Identifier identifier, KERL_ log) {
+    default boolean adopt(Identifier identifier, KERL_ log) {
+        return true;
     }
 
     /** @see KnownKeys#compareAgain(Identifier) */
@@ -213,8 +214,8 @@ public interface Verifiers {
         }
 
         @Override
-        public void adopt(Identifier identifier, KERL_ log) {
-            delegate().adopt(identifier, log);
+        public boolean adopt(Identifier identifier, KERL_ log) {
+            return delegate().adopt(identifier, log);
         }
 
         @Override

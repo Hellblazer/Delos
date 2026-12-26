@@ -16,6 +16,7 @@ import com.hellblazer.delos.cryptography.SigningThreshold.Unweighted;
 import com.hellblazer.delos.model.Domain;
 import com.hellblazer.delos.state.Emulator;
 import com.hellblazer.delos.stereotomy.*;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
@@ -265,6 +266,22 @@ public class ShardedKERLTest {
             int count = dsl.selectCount().from(VALIDATION).fetchOne(0, int.class);
             assertEquals(0, count, "Empty validations map must not insert any records");
         }
+    }
+
+    /** An empty list of attachments is an SQL array like any other: the replicas read no Java objects */
+    @Test
+    public void anEmptyListOfAttachmentsIsTaken() throws Exception {
+        var emmy = new Emulator();
+        emmy.start(Domain.boostrapMigration());
+        var kerl = new ShardedKERL(emmy.newConnector(), emmy.getMutator(), Duration.ofSeconds(10),
+                                   DigestAlgorithm.DEFAULT);
+        var source = new MemKERL(DigestAlgorithm.DEFAULT);
+        var identifier = new StereotomyImpl(new MemKeyStore(), source, secureRandom).newIdentifier();
+        var inception = source.getKeyEvent(identifier.getCoordinates());
+
+        assertDoesNotThrow(() -> kerl.append(List.<AttachmentEvent>of()));
+        assertEquals(1, kerl.append(List.of(inception), List.of()).size());
+        assertNotNull(kerl.getKeyState(identifier.getIdentifier()));
     }
 
     /** Someone else has the current key and was first. The owner learns of it, and its rotation settles it */
