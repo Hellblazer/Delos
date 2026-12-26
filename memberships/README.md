@@ -26,7 +26,7 @@ be supplied by another system using the context. All members are mapped to the R
 offline.
 
 Although not enforced, the Context rings, by convention, have a cardinality = bias x tolerance + 1. That is, the number
-of rings is a function of the provided byzantine tolerance level multiplied by the tolerance level (typically 2 - 3).
+of rings is a function of the provided byzantine tolerance level multiplied by the tolerance level (typically 2 - 3, and 3 or more for a Fireflies View).
 The number of rings is calculated from the probability of any member being byzantine and the cardinality of the group.
 Thus, when large changes of membership occur, the Rings may well need to be recalculated to preserve properties.
 

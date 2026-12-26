@@ -72,7 +72,7 @@ public class ApiReferenceClusterExamplesTest {
 
         // example:initialize-cluster
         // 1. Membership: the node's View. It is started in step 3, once CHOAM listens to it
-        // CHOAM needs bias 3: four members then have four rings and can form a committee
+        // A View needs a bias of 3 or more: four members then have four rings and can form a committee
         DynamicContext<View.Participant> membership = DynamicContext.<View.Participant>newBuilder()
                                                                     .setBias(3)
                                                                     .setpByz(0.1)

@@ -9,6 +9,7 @@ package com.hellblazer.delos.fireflies;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
+import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.context.DynamicContext;
@@ -674,6 +675,29 @@ public class ViewAgreementTest {
         assertNull(asked.failure);
         observer.stop();
         assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(asked.failure).getCode());
+    }
+
+    /** With fewer rings for each faulty member the observers cannot always agree */
+    @Test
+    public void aViewNeedsABiasOfThree() {
+        var member = member();
+        var comms = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder(), executor);
+        for (int bias = 1; bias < 5; bias++) {
+            DynamicContext<Participant> context = DynamicContext.<Participant>newBuilder()
+                                                                .setBias(bias)
+                                                                .setCardinality(8)
+                                                                .build();
+            if (bias < 3) {
+                assertThrows(IllegalArgumentException.class, () -> view(context, member, comms));
+            } else {
+                view(context, member, comms);
+            }
+        }
+    }
+
+    private View view(DynamicContext<Participant> context, ControlledIdentifierMember member, Router comms) {
+        return new View(context, member, "0", EventValidation.NONE, Verifiers.from(kerl), comms,
+                        Parameters.newBuilder().build(), ALGO, null);
     }
 
     /** The wait after a join is counted in rounds, of which one of a timer has several */

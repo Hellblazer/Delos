@@ -41,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class LockContentionTest {
 
-    private static final int                                                         BIAS       = 2;
+    private static final int                                                         BIAS       = 3;
     private static final int                                                         CARDINALITY;
     private static final int                                                         TEST_CARDINALITY;  // Reduced cardinality for lock contention testing
     private static final double                                                      P_BYZ      = 0.1;
