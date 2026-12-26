@@ -18,7 +18,9 @@ import com.hellblazer.delos.choam.support.HashedCertifiedBlock;
 import com.hellblazer.delos.context.DynamicContextImpl;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
+import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -38,6 +40,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -66,7 +69,7 @@ public class GenesisExchangeTest {
     private static final DigestAlgorithm ALGO        = DigestAlgorithm.DEFAULT;
     private static final int             DEADLINE_MS = 20_000;
 
-    private final Map<Digest, Set<Certification>> countersigned = new ConcurrentHashMap<>(); // by join, and who
+    private final Map<Digest, Set<Digest>>        countersigned = new ConcurrentHashMap<>(); // joins, by founder and who
     private final Map<Integer, Integer>           asked         = new ConcurrentHashMap<>(); // see late
     private final Set<Digest>                     signers       = ConcurrentHashMap.newKeySet(); // of joins or blocks
     private final Map<Integer, Node>              nodes         = new ConcurrentHashMap<>();
@@ -162,6 +165,26 @@ public class GenesisExchangeTest {
             nodes.get(i).context.remove(members.get(3));
         }
         assertFounded(List.of(nodes.get(0), nodes.get(1), nodes.get(2)));
+    }
+
+    /** One that comes late knows only the keys that the others have by then, and there is no genesis without it */
+    @Test
+    public void aFounderReplacesItsKeysBeforeTheLastOneComes() {
+        for (int i = 0; i < 3; i++) {
+            new Node(i, 4).start();
+        }
+        var gone = nodes.get(0);
+        var first = List.of(nodes.get(0), nodes.get(1), nodes.get(2));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 1,
+                                          () -> first.stream().allMatch(n -> first.stream().allMatch(n::fixed))));
+        gone.stop();
+        ((ControlledIdentifierMember) members.get(1)).getIdentifier().rotate();
+
+        var last = new Node(3, 4);
+        members.subList(0, 3)
+               .forEach(m -> last.context.activate(new WithPresentKeys((ControlledIdentifierMember) m)));
+        last.start();
+        assertFounded(List.of(nodes.get(1), nodes.get(2), last));
     }
 
     /**
@@ -749,6 +772,18 @@ public class GenesisExchangeTest {
                             .build();
     }
 
+    /** As a member that is known from its key event log only. One with its own keys takes what it signed before, too */
+    private static class WithPresentKeys extends ControlledIdentifierMember {
+        private WithPresentKeys(ControlledIdentifierMember member) {
+            super(member.getIdentifier());
+        }
+
+        @Override
+        public boolean verify(JohnHancock signature, InputStream message) {
+            return new Verifier.DefaultVerifier(getIdentifier().getKeys()).verify(signature, message);
+        }
+    }
+
     private interface Lie {
         FoundingAnswer of(int to, FoundingAnswer answer);
     }
@@ -887,7 +922,7 @@ public class GenesisExchangeTest {
                                  .peek(_ -> signers.add(who))
                                  .forEach(c -> countersigned.computeIfAbsent(
                                  ALGO.digest(who + "/" + Digest.from(j.getJoin().getMember().getVm().getId()) + "/" + nonce),
-                                 _ -> ConcurrentHashMap.newKeySet()).add(c)));
+                                 _ -> ConcurrentHashMap.newKeySet()).add(ALGO.digest(j.getJoin().toByteString()))));
             return answer;
         }
     }

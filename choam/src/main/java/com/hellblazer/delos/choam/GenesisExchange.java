@@ -352,6 +352,7 @@ public class GenesisExchange {
                 return;
             }
             if (accepted == null) {
+                signAgain();
                 offer();
             }
             var ask = FoundingQuery.newBuilder()
@@ -433,6 +434,27 @@ public class GenesisExchange {
         } catch (RejectedExecutionException e) {
             log.debug("Stopped on: {}", member);
         }
+    }
+
+    /**
+     * Those that have not heard this member yet verify it with the keys it has now, and it may have replaced those that it
+     * had. So it signs what it has said once more. It says nothing else, and its join stays as it is: another one would be
+     * a second one.
+     */
+    private void signAgain() {
+        if (!signs) {
+            return;
+        }
+        var before = record();
+        offers.values()
+              .stream()
+              .flatMap(joins -> joins.values().stream())
+              .filter(o -> o.countersigned.containsKey(member))
+              .forEach(this::countersign);
+        if (vote != null) {
+            voted(certifiedBy(vote.block));
+        }
+        keepSince(before);
     }
 
     /** This member's own join. It makes one, and only if it has none */
@@ -573,17 +595,24 @@ public class GenesisExchange {
         }
         var none = new NullBlock(algorithm);
         var block = CHOAM.genesis(id, joins, none, none, params, none, params.genesisData().apply(joins));
-        var certification = Certification.newBuilder()
-                                         .setId(member.toDigeste())
-                                         .setSignature(
-                                         params.member().sign(block.getHeader().toByteString()).toSig())
-                                         .build();
-        var made = CertifiedBlock.newBuilder().setBlock(block).addCertifications(certification).build();
+        var made = certifiedBy(block);
         keep(record().toBuilder().setVote(made).build());
         voted(made);
         log.info("Certifying genesis: {} transactions: {} founding: {} on: {}", vote.hash,
                  block.getGenesis().getInitializeCount(), id, member);
         answers.forEach((from, answer) -> vouch(vote, answer.getVote(), from));
+    }
+
+    /** The block with the certification of this member only */
+    private CertifiedBlock certifiedBy(Block block) {
+        return CertifiedBlock.newBuilder()
+                             .setBlock(block)
+                             .addCertifications(Certification.newBuilder()
+                                                             .setId(member.toDigeste())
+                                                             .setSignature(params.member()
+                                                                                 .sign(block.getHeader().toByteString())
+                                                                                 .toSig()))
+                             .build();
     }
 
     private void voted(CertifiedBlock made) {
