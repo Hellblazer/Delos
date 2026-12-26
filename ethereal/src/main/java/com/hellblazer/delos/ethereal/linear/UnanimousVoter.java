@@ -24,8 +24,7 @@ import java.util.function.Consumer;
  * <pre>
  * d = 1          POPULAR if it is above the candidate, UNPOPULAR if not
  * d = 2, 4       the vote that a quorum of its parents has, else none
- * d = 3          the vote that some parent has, else UNPOPULAR
- * d = 5          the vote that some parent has, else POPULAR
+ * d = 3, 5       the vote that some parent has, else POPULAR
  * d = 6, 9, ..   the vote that a quorum of its parents has, else none
  * d = 7, 10, ..  the vote that some parent has, else none
  * d = 8, 11, ..  the vote that some parent has, else the coin
@@ -36,6 +35,10 @@ import java.util.function.Consumer;
  * among them, and once a unit decides, every unit of its level has that vote and so do all levels above. This holds
  * whatever the coin gives. The coin is what ends a vote that is split again and again: it is a bit of the least of the
  * parents' {@link LevelValues}, which no member can choose, and which nobody knows before the units that carry them.
+ * <p>
+ * Every level has a popular candidate, as the vote at d = 3 without one from the parents is POPULAR. Each unit is above
+ * a quorum of the candidates, so on average less than a quorum of the units are not above a candidate, and there is one
+ * for which that is so. No unit at d = 2 finds a quorum against that one, and then all units at d = 3 are for it.
  *
  * @author hal.hildebrand
  */
@@ -143,10 +146,7 @@ public record UnanimousVoter(Dag dag, Unit uc, Map<Digest, Vote> votingMemo, Str
         if (votes.unpopular > 0) {
             return Vote.UNPOPULAR;
         }
-        if (round == FIRST_DECIDING_ROUND) {
-            return Vote.UNPOPULAR;
-        }
-        if (round == LAST_FIXED_ROUND) {
+        if (round <= LAST_FIXED_ROUND) {
             return Vote.POPULAR;
         }
         return round % ROUNDS_FOR_EACH_COIN == 1 ? Vote.UNDECIDED : coin(u);

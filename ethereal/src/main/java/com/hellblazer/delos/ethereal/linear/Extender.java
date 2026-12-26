@@ -114,6 +114,7 @@ public class Extender {
         final long unitsTime = System.nanoTime() - startUnits;
 
         var decided = false;
+        var undecided = false;
         Unit currentTU = null;
         int unitCount = 0;
         long totalVotingTime = 0;
@@ -143,6 +144,7 @@ public class Extender {
                 break;
             }
             if (decision.decision() == Vote.UNDECIDED) {
+                undecided = true;
                 log.trace("Undecided: {} decided on: {} level: {} max: {} on: {}", uc, decision.decisionLevel(), level,
                           dagMaxLevel, logLabel);
                 log.debug("Timing - nextRound UNDECIDED after {} units ({}μs voting) on: {}",
@@ -154,6 +156,10 @@ public class Extender {
         }
 
         if (!decided) {
+            if (!undecided) {
+                log.error("No unit of level: {} can be the timing unit, so nothing more is ordered in this epoch, dag mxLvl: {} on: {}",
+                          level, dagMaxLevel, logLabel);
+            }
             log.trace("No round decided, dag mxLvl: {} level: {} max: {} on: {}", dagMaxLevel, level, logLabel);
             final long totalTime = System.nanoTime() - startTotal;
             log.debug("Timing - nextRound NO_DECISION: maxLevel: {}μs unitsOnLevel: {}μs permutation: {}μs voting: {}μs total: {}μs on: {}",

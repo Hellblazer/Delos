@@ -27,6 +27,9 @@ import java.util.HashSet;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -92,22 +95,65 @@ public class VoteInRoundsTest {
 
     /** A unit has all units of the level below as parents with the chance given, in 100, and else a quorum of them */
     private static Dag random(int members, int levels, int all, Random random) {
-        int quorum = members - (members - 1) / 3;
+        return graph(members, levels, (_, pid) -> someParents(members, random.nextInt(100) < all ? members
+                                                                                                 : quorum(members), pid,
+                                                              Set.of(), Set.of(), random));
+    }
+
+    /**
+     * The vote on the unit of member 0 on level 1 is still open on the last level with a fixed vote. On each second level
+     * just the last member finds a quorum against the candidate. A quorum of the units above hears of that and follows,
+     * and the others take the fixed vote.
+     */
+    private static Dag splitUntilTheCoin(int members, int levels, Random random) {
+        int quorum = quorum(members);
+        int last = members - 1;
+        return graph(members, levels, (level, pid) -> {
+            var round = level - 1;
+            var against = pid >= members - quorum;
+            Set<Integer> with = Set.of();
+            Set<Integer> without = Set.of();
+            if (round == 1) {
+                with = against ? with : Set.of(0);
+                without = against ? Set.of(0) : without;
+            } else if (round == 2 || round == 4) {
+                if (pid == last) {
+                    return IntStream.range(members - quorum, members).boxed().collect(Collectors.toSet());
+                }
+                with = Set.of(0);
+            } else if (round == 3 || round == 5) {
+                with = against ? Set.of(last) : with;
+                without = against ? without : Set.of(last);
+            }
+            return someParents(members, quorum, pid, with, without, random);
+        });
+    }
+
+    private static int quorum(int members) {
+        return members - (members - 1) / 3;
+    }
+
+    private static Set<Integer> someParents(int members, int count, int pid, Set<Integer> with, Set<Integer> without,
+                                            Random random) {
+        var parents = new HashSet<>(with);
+        parents.add(pid);
+        var others = new ArrayList<>(IntStream.range(0, members).boxed().toList());
+        others.removeAll(parents);
+        others.removeAll(without);
+        Collections.shuffle(others, random);
+        parents.addAll(others.subList(0, count - parents.size()));
+        return parents;
+    }
+
+    /** Where the parents leave a member out, the parent is its unit of the level before */
+    private static Dag graph(int members, int levels, BiFunction<Integer, Integer, Set<Integer>> parentsOf) {
         var dag = new StringBuilder(members + "\n");
         for (int pid = 0; pid < members; pid++) {
             dag.append(pid).append("-0-0\n");
         }
         for (int level = 1; level <= levels; level++) {
             for (int pid = 0; pid < members; pid++) {
-                var others = new ArrayList<Integer>();
-                for (int other = 0; other < members; other++) {
-                    if (other != pid) {
-                        others.add(other);
-                    }
-                }
-                Collections.shuffle(others, random);
-                var parents = new HashSet<>(others.subList(0, (random.nextInt(100) < all ? members : quorum) - 1));
-                parents.add(pid);
+                var parents = parentsOf.apply(level, pid);
                 dag.append(pid).append("-").append(level).append("-0");
                 for (int other = 0; other < members; other++) {
                     if (parents.contains(other)) {
@@ -143,7 +189,6 @@ public class VoteInRoundsTest {
     @ValueSource(ints = { 4, 7, 13 })
     public void noTwoUnitsDecideDifferently(int members) {
         var random = new Random(members);
-        var late = 0;
         for (int run = 0; run < 30; run++) {
             var dag = random(members, 34, 30 * (run % 4), random);
             for (int level = 1; level <= 3; level++) {
@@ -151,11 +196,55 @@ public class VoteInRoundsTest {
                     var needed = levelsNeeded(dag, candidate, seeded(run));
                     assertTrue(needed > 0, "not decided: " + candidate);
                     assertEquals(1, decisions(dag, candidate, seeded(run)).size());
-                    late += needed > 5 ? 1 : 0;
                 }
             }
         }
-        assertTrue(late > 0, "no vote got past the levels with a fixed vote");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7, 13 })
+    public void noTwoUnitsDecideDifferentlyWithCoins(int members) {
+        var found = EnumSet.noneOf(Vote.class);
+        for (int run = 0; run < 100; run++) {
+            var dag = splitUntilTheCoin(members, 40, new Random(run));
+            var candidate = dag.unitsOnLevel(1).getFirst();
+            var needed = levelsNeeded(dag, candidate, seeded(run));
+            assertTrue(needed > 5, "decided with the fixed votes: " + needed);
+            var decided = decisions(dag, candidate, seeded(run));
+            assertEquals(1, decided.size());
+            found.addAll(decided);
+        }
+        assertEquals(EnumSet.of(Vote.POPULAR, Vote.UNPOPULAR), found, "the coins all fell on one side");
+    }
+
+    /** If a level has none, it has no timing unit, and no later level has one either */
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 7, 13 })
+    public void everyLevelHasAPopularCandidate(int members) {
+        var random = new Random(members);
+        for (int run = 0; run < 40; run++) {
+            everyLevelHasAPopularCandidate(random(members, 24, 0, random), run);
+        }
+    }
+
+    /** Each unit leaves out two others, in turn such that no unit two levels above a candidate has a quorum for one vote */
+    @Test
+    public void everyLevelHasAPopularCandidateWhenNoVoteHasAQuorum() {
+        everyLevelHasAPopularCandidate(graph(7, 24, (level, pid) -> {
+            var parents = new HashSet<>(IntStream.range(0, 7).boxed().toList());
+            parents.remove((pid + 1) % 7);
+            parents.remove((pid + 2 + level % 2) % 7);
+            return parents;
+        }), 0);
+    }
+
+    private static void everyLevelHasAPopularCandidate(Dag dag, long seed) {
+        for (int level = 0; level <= dag.maxLevel() - 5; level++) {
+            assertTrue(dag.unitsOnLevel(level)
+                          .stream()
+                          .anyMatch(c -> decisions(dag, c, seeded(seed)).contains(Vote.POPULAR)),
+                       "none on level: " + level + " run: " + seed);
+        }
     }
 
     /** Liars can put any value in their units, or none: it changes how long a vote takes, never that it ends one way */
