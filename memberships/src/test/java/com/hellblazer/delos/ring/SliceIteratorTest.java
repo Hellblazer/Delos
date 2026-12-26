@@ -126,12 +126,14 @@ public class SliceIteratorTest {
                                                                                                     link -> {
                 asked.computeIfAbsent(link.getMember(), _ -> new AtomicInteger()).incrementAndGet();
                 all.countDown();
-                if (link.getMember().equals(silent)) {
-                    try {
+                try {
+                    // whatever the order, one after another does not get past this
+                    all.await(30, TimeUnit.SECONDS);
+                    if (link.getMember().equals(silent)) {
                         speak.await();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
                     }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
                 return Boolean.TRUE;
             }, (_, tally, _, _) -> {
@@ -141,7 +143,6 @@ public class SliceIteratorTest {
 
             assertTrue(majority.await(10, TimeUnit.SECONDS), "held up");
             assertEquals(1, completed.getCount());
-            assertTrue(all.await(10, TimeUnit.SECONDS), "asked: " + asked.keySet());
             speak.countDown();
             assertTrue(completed.await(10, TimeUnit.SECONDS));
             assertFalse(failed.get());
