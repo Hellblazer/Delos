@@ -1216,7 +1216,13 @@ public class Gorgoneion implements Closeable {
         public void enroll(Notarization request, Digest from) {
             var kerl = request.getKerl();
             var identifier = identifier(kerl);
-            if (!validate(request, identifier, kerl, from)) {
+            final boolean valid;
+            try {
+                valid = validate(request, identifier, kerl, from);
+            } catch (RuntimeException e) {
+                throw refusal(e);
+            }
+            if (!valid) {
                 log.warn("Invalid notarization for: {} from: {} on: {}", identifier, from, member.getId());
                 throw new StatusRuntimeException(Status.UNAUTHENTICATED.withDescription("Invalid notarization"));
             }
@@ -1288,18 +1294,30 @@ public class Gorgoneion implements Closeable {
                 // 3. The enrollment phase will separately collect signatures from enrollment BFT members
                 // 4. What matters is: are these validators members with valid signatures? Do we have majority?
                 var validators = new HashSet<Digest>();
+                var unread = new HashSet<Digest>();
+                RuntimeException unanswered = null;
                 for (var validation : request.getValidations().getValidationsList()) {
                     try {
                         var validator = validatorOf(validation, establishment);
                         if (validator != null) {
                             validators.add(validator);
                         }
-                    } catch (Exception e) {
+                    } catch (RuntimeException e) {
                         log.warn("Error verifying notarization signature for: {} from: {} on: {}", identifier, from,
                                  member.getId(), e);
+                        if (e instanceof Unanswered) { // the validator is a member
+                            unanswered = e;
+                            unread.add(((SelfAddressingIdentifier) Identifier.from(
+                            validation.getValidator().getIdentifier())).getDigest());
+                        }
                     }
                 }
                 var count = validators.size();
+                unread.removeAll(validators);
+                if (unanswered != null && !credentialValidator.hasMajority(count) && credentialValidator.hasMajority(
+                count + unread.size())) {
+                    throw unanswered;
+                }
                 // Use CredentialValidator for consistent majority calculation
                 if (!credentialValidator.hasMajority(count)) {
                     log.warn("Invalid notarization, no majority: {} required: {} for: {} from: {} on: {}", count,
