@@ -29,7 +29,6 @@ import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.thoth.exception.DhtException;
 import com.hellblazer.delos.utils.Utils;
 import org.h2.jdbcx.JdbcConnectionPool;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
@@ -157,9 +156,11 @@ public class DelegationSealDhtTest extends AbstractDhtTest {
         delegate.commit(own, commitment(own, delegator.seal(sealOf(own))));
 
         var sealing = log.kerl(delegator.getIdentifier()).stream().map(e -> (KeyEvent) e.event()).toList();
-        sealing.forEach(e -> logs.get(0).append(e));
+        // before they run, or the one passes the false rotation on to another that has nothing yet
         write(behind, List.of(inception, stolen));
         replicas.stream().filter(m -> !m.equals(behind)).forEach(m -> write(m, List.of(inception, interaction, own)));
+        start();
+        sealing.forEach(e -> logs.get(0).append(e));
 
         var url = "jdbc:h2:mem:%s-%s;DB_CLOSE_ON_EXIT=FALSE".formatted(behind.getId(), prefix);
         var store = JdbcConnectionPool.create(url, "", "");
@@ -170,8 +171,7 @@ public class DelegationSealDhtTest extends AbstractDhtTest {
         }
     }
 
-    @BeforeEach
-    public void start() {
+    private void start() {
         routers.values().forEach(r -> r.start());
         dhts.values().forEach(dht -> dht.start(Duration.ofMillis(20)));
         logs = new ArrayList<>(dhts.values().stream().map(KerlDHT::asKERL).toList());
@@ -179,6 +179,7 @@ public class DelegationSealDhtTest extends AbstractDhtTest {
 
     @Test
     public void anOutsiderIsNoDelegate() throws Exception {
+        start();
         var delegator = new StereotomyImpl(new MemKeyStore(), logs.get(0), entropy(1)).newIdentifier();
         var outsider = new StereotomyImpl(new MemKeyStore(), logs.get(1), entropy(2));
         var claim = outsider.newDelegatedIdentifier(delegator.getIdentifier(), IdentifierSpecification.newBuilder());
@@ -204,6 +205,7 @@ public class DelegationSealDhtTest extends AbstractDhtTest {
 
     @Test
     public void aFalseRotationIsGoneWithItsSeal() throws Exception {
+        start();
         var keys = new MemKeyStore();
         var delegator = new StereotomyImpl(keys, logs.get(0), entropy(1)).newIdentifier();
         var delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
