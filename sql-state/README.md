@@ -184,6 +184,8 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `ALTER USER` and `DROP USER`, as the members connect with the one user there is
 - `ABORT_SESSION` and `CANCEL_SESSION`, as the members execute everything in one session
 - `SET ALLOW_LITERALS`, `SET CLUSTER` and `SET EXCLUSIVE`, after which the members cannot go on
+- `_ROWID_` of a table whose primary key is not an integer, or was added after rows. A member that restores a checkpoint
+  numbers the rows of such a table again. Where the row id is the primary key, it can be used
 
 **Refused after the genesis**, unless the group allows it, as this is Java code that runs in the process of every member,
 or reaches what is outside of the database and not the same on all members:

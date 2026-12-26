@@ -133,6 +133,40 @@ public class SenderSqlTest {
         goesOn();
     }
 
+    /**
+     * The members number the rows of a table whose primary key is not an integer, or came later than its rows. One that
+     * restores a checkpoint numbers those that are left from 1 again
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "insert into s select _rowid_ from n", "delete from n where _rowid_ = 2",
+                             "update n set id = 7 where n._rowid_ = 2", "insert into s select id from n order by _rowid_",
+                             "insert into n(_rowid_, id) values (9, 9)", "insert into n(_rowid_, id) select id, id from s",
+                             "merge into n using s on n._rowid_ = s.id when matched then delete",
+                             "create view v as select _rowid_ r from n", "create table c as select _rowid_ r from n",
+                             "insert into s select _rowid_ from late" })
+    public void noRowIdsThatARestoredMemberDoesNotHave(String sql) throws Exception {
+        found(batch("create table n(id int)", "create table s(id int)", "insert into n values (1), (2), (3)",
+                    "insert into s values (2)", "create table late(id int not null)", "insert into late values (3), (1)",
+                    "alter table late add primary key(id)"));
+        refused(batch(sql));
+        refused(batch("execute immediate '" + sql + "'"));
+        goesOn();
+    }
+
+    /** They are the keys, and a statement that names none uses them where it likes */
+    @Test
+    public void rowIdsThatAreTheKeyAreAllowed() throws Exception {
+        found(batch("create table n(id int)", "create table s(id int)", "insert into n values (1), (2), (2)"));
+        execute(batch("insert into t(_rowid_, id) values (10, 10)", "insert into s select _rowid_ from t",
+                      "update n set id = 3 where id = 2", "delete from n where id = 1",
+                      "merge into n using s on n.id = s.id when not matched then insert values (4)",
+                      "merge into n(id) key(id) values (5)", "alter table n add column m int default 1",
+                      "delete from t where _rowid_ = 10"));
+        assertEquals(1, count("s"));
+        assertEquals(4, count("n"));
+        goesOn();
+    }
+
     /** Reading the object runs the code of its class, and its size does not limit how long that takes */
     @Test
     public void noJavaObjectIsRead() throws Exception {

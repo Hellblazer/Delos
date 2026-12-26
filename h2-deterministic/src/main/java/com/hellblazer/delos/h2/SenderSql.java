@@ -9,7 +9,9 @@ package com.hellblazer.delos.h2;
 
 import org.h2.api.ErrorCode;
 import org.h2.message.DbException;
+import org.h2.result.SearchRow;
 import org.h2.schema.Schema;
+import org.h2.table.Table;
 
 /**
  * What the SQL of a sender may not do. It is in force on the thread that executes the sender's transaction, for as long
@@ -48,6 +50,16 @@ public record SenderSql(String reserved, boolean codeAllowed) {
      */
     public static void reachesOutside(String statement) {
         bringsCode(statement);
+    }
+
+    /**
+     * Refuse the row ids of a table that has none of its own. If its primary key is not the row id, the members number the
+     * rows, and one that restores a checkpoint numbers them from 1 again
+     */
+    public static void usesRowId(Table table) {
+        if (CURRENT.get() != null && table.getMainIndexColumn() == SearchRow.ROWID_INDEX) {
+            throw DbException.getUnsupportedException("_ROWID_ that is not the primary key, in a transaction");
+        }
     }
 
     /** Refuse a statement that brings Java code, unless that is allowed */

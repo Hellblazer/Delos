@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import com.hellblazer.delos.h2.SenderSql;
 import org.h2.api.DatabaseEventListener;
 import org.h2.api.ErrorCode;
 import org.h2.command.ddl.CreateTableData;
@@ -755,6 +756,14 @@ public class MVTable extends TableBase {
             return DbException.get(ErrorCode.DEADLOCK_1, e, getName());
         }
         return store.convertMVStoreException(e);
+    }
+
+    @Override
+    public void convertInsertRow(SessionLocal session, Row row, Boolean overridingSystem) {
+        if (row.getKey() != 0) { // the statement gives it
+            SenderSql.usesRowId(this);
+        }
+        super.convertInsertRow(session, row, overridingSystem);
     }
 
     @Override

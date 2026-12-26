@@ -301,7 +301,7 @@ public class CheckpointRestoreTest {
     public void aTableKeepsItsParameters() throws Exception {
         checkpointsAreEqual(List.of("create table t(id int not null) with \"x\"", "insert into t values (3), (1)",
                                     "alter table t add primary key(id)"),
-                            List.of("create table s as select _rowid_ r, id from t"));
+                            List.of("create table s as select id from t"));
     }
 
     /** A constraint without an index of its own takes one of the table, which can't be dropped then */
