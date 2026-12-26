@@ -440,10 +440,13 @@ public class MtlsServer implements RouterSupplier {
         };
     }
 
-    /** Those that introduce themselves are not proven to be who they say, so they are told apart by their address */
+    /**
+     * Those that introduce themselves are not proven to be who they say. Whoever fills the places of a name, or of an
+     * address, could keep the member out that has it. {@link Introductions} has bounds of its own where it has to wait
+     */
     private static Object caller(GrpcServerRequestContext call, ClientIdentity identity) {
-        return Introductions.isIntroduction(call.getCall().getMethodDescriptor()) ? Introductions.network(
-        Introductions.ADDRESS.get()) : identity.getFrom();
+        return Introductions.isIntroduction(call.getCall().getMethodDescriptor()) ? CallerLimits.NOT_COUNTED
+                                                                                  : identity.getFrom();
     }
 
     private X509Certificate getCert() {

@@ -35,7 +35,23 @@ import java.util.function.Supplier;
 class CallerLimits implements Limiter<GrpcServerRequestContext> {
     private static final int MAX_CALLERS = 10_000;
 
-    private static final Object UNKNOWN = "unknown";
+    /** In place of a caller */
+    static final Object NOT_COUNTED = new Object();
+
+    private static final Listener FREE    = new Listener() {
+        @Override
+        public void onDropped() {
+        }
+
+        @Override
+        public void onIgnore() {
+        }
+
+        @Override
+        public void onSuccess() {
+        }
+    };
+    private static final Object   UNKNOWN = "unknown";
 
     private final Function<GrpcServerRequestContext, Object>               caller;
     private final LoadingCache<Object, Limiter<GrpcServerRequestContext>> limiters;
@@ -75,6 +91,9 @@ class CallerLimits implements Limiter<GrpcServerRequestContext> {
     @Override
     public Optional<Listener> acquire(GrpcServerRequestContext context) {
         var from = caller.apply(context);
+        if (from == NOT_COUNTED) {
+            return Optional.of(FREE);
+        }
         return limiters.getUnchecked(from == null ? UNKNOWN : from).acquire(context);
     }
 

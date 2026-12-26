@@ -196,9 +196,6 @@ class Introductions extends IntroductionGrpc.IntroductionImplBase {
                 try {
                     verdict = get(certificate, connect);
                 } catch (RuntimeException e) {
-                    if (Status.fromThrowable(e).getCode() == Status.Code.RESOURCE_EXHAUSTED) {
-                        verdict = FirstSight.Verdict.RETRY; // the server has no place, which is no fault of it
-                    }
                     log.debug("Cannot get the log of: {} on: {}", server, member.getId(), e);
                 } finally {
                     if (verdict == FirstSight.Verdict.TAKE) {

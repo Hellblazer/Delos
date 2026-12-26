@@ -119,71 +119,39 @@ public class IntroductionTest {
         assertEquals(Set.of(), without(a.callUntilServed(b), Status.Code.UNAVAILABLE));
     }
 
-    /** Anyone can name a member in a certificate, and introduce itself with that */
+    /** Anyone can name a member in a certificate, and be at its address. The calls it makes with that take no place */
     @Test
-    public void anIntroductionTakesNoPlaceOfTheMemberItNames() throws Exception {
+    public void anIntroductionTakesNoPlace() throws Exception {
         limit = () -> FixedLimit.of(1);
         a.rotate(MANY);
-        start();
-        a.callUntilServed(b);
-        var held = held(a, b);
-        assertNull(a.call(b));
-        held.cancel("done", null);
-    }
-
-    /** The server is not to blame for that */
-    @Test
-    public void aServerWithoutAPlaceIsAskedAgain() throws Exception {
-        limit = () -> FixedLimit.of(1);
         b.rotate(MANY);
         start();
-        var held = held(a, b);
-        // it connects again after a second or two, and repeats the last failure until then
-        for (int i = 0; i < 12; i++) {
-            var failed = a.failure(b);
-            assertTrue(UnprovenException.isCauseOf(failed), "it would be accused: " + failed);
-            Thread.sleep(500);
-        }
-        held.cancel("done", null);
-        a.callUntilServed(b);
-    }
-
-    /** @return a call for the log of a server that takes a place there and does not send its request */
-    private ClientCall<EventsAfter, KERL_> held(Node by, Node server) throws Exception {
-        var certificate = by.certificate.get();
-        var channel = NettyChannelBuilder.forAddress(EndpointProvider.reify(endpoints.get(server.member.getId())))
+        var certificate = a.certificate.get();
+        var channel = NettyChannelBuilder.forAddress(EndpointProvider.reify(endpoints.get(b.member.getId())))
                                          .sslContext(MtlsServer.forClient(ClientAuth.REQUIRE, "node",
                                                                           certificate.getX509Certificate(),
                                                                           certificate.getPrivateKey(),
                                                                           CertificateValidator.NONE))
                                          .build();
         channels.add(channel);
-        // the headers of a call that streams are sent at once
+        // the headers of a call that streams are sent at once, and the request never
         var method = IntroductionGrpc.getEventsMethod()
                                      .toBuilder()
                                      .setType(MethodDescriptor.MethodType.CLIENT_STREAMING)
                                      .build();
-        // until it has the only place
-        assertTrue(Utils.waitForCondition(10_000, 50, () -> {
-            try {
-                IntroductionGrpc.newBlockingStub(channel).events(EventsAfter.getDefaultInstance());
-                return true;
-            } catch (StatusRuntimeException e) {
-                return false;
-            }
-        }));
-        var call = channel.newCall(method, CallOptions.DEFAULT);
-        call.start(new ClientCall.Listener<>() {
-        }, new Metadata());
-        assertTrue(Utils.waitForCondition(10_000, 50, () -> {
-            try {
-                IntroductionGrpc.newBlockingStub(channel).events(EventsAfter.getDefaultInstance());
-                return false;
-            } catch (StatusRuntimeException e) {
-                return e.getStatus().getCode() == Status.Code.RESOURCE_EXHAUSTED;
-            }
-        }), "it has no place");
-        return call;
+        var refused = new AtomicInteger();
+        for (int i = 0; i < 3; i++) {
+            channel.newCall(method, CallOptions.DEFAULT).start(new ClientCall.Listener<>() {
+                @Override
+                public void onClose(Status status, Metadata trailers) {
+                    refused.incrementAndGet();
+                }
+            }, new Metadata());
+        }
+        // on the same connection, so the server has the others by then
+        IntroductionGrpc.newBlockingStub(channel).events(EventsAfter.getDefaultInstance());
+        a.callUntilServed(b); // it asks for the log of the server first
+        assertEquals(0, refused.get());
     }
 
     @Test
