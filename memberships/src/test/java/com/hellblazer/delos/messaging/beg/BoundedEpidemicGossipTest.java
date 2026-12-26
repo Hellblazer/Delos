@@ -46,6 +46,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.function.ToIntFunction;
 import java.util.stream.IntStream;
 
@@ -285,6 +286,28 @@ class BoundedEpidemicGossipUnitTest {
     @Test
     @Timeout(60)
     void aSilentMemberHoldsUpNobody() throws Exception {
+        silentOn(_ -> true);
+    }
+
+    /** It answers on the other rings, and that must not have the rounds wait for this one again */
+    @Test
+    void aMemberSilentOnOneRingHoldsUpNobody() throws Exception {
+        var silent = members.getLast();
+        var ring = members.stream()
+                          .filter(m -> !m.equals(silent))
+                          .map(m -> context.successors(m.getId(), _ -> true, m)
+                                           .stream()
+                                           .filter(s -> silent.equals(s.m()))
+                                           .toList())
+                          .filter(rings -> rings.size() > 1)
+                          .findFirst()
+                          .orElseThrow()
+                          .getFirst()
+                          .ring();
+        silentOn(r -> r == ring);
+    }
+
+    private void silentOn(IntPredicate rings) throws Exception {
         var silence = new CountDownLatch(1);
         var asked = new AtomicInteger();
         var silent = members.getLast();
@@ -304,6 +327,9 @@ class BoundedEpidemicGossipUnitTest {
                 comm.register(context.getId(), gossip.new Service() {
                     @Override
                     public Reconcile gossip(MessageBff request, Digest from) {
+                        if (!rings.test(request.getRing())) {
+                            return super.gossip(request, from);
+                        }
                         asked.incrementAndGet();
                         try {
                             silence.await();
@@ -320,9 +346,9 @@ class BoundedEpidemicGossipUnitTest {
             honest.forEach(b -> b.start(Duration.ofMillis(10)));
             assertTrue(Utils.waitForCondition(10_000, () -> asked.get() > 0), "the silent one was not asked");
             var before = honest.stream().mapToInt(BoundedEpidemicGossip::getRound).toArray();
-            Thread.sleep(3_000); // less than the time that a call may take
+            Thread.sleep(4_000); // less than the time that a call may take
             for (int i = 0; i < before.length; i++) {
-                assertThat(honest.get(i).getRound() - before[i]).as("rounds of " + i).isGreaterThan(20);
+                assertThat(honest.get(i).getRound() - before[i]).as("rounds of " + i).isGreaterThan(60);
             }
         } finally {
             silence.countDown();
