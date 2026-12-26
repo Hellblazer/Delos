@@ -8,6 +8,7 @@
 package com.hellblazer.delos.thoth;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.cryptography.ssl.CertificateValidator;
 import com.hellblazer.delos.stereotomy.*;
@@ -126,6 +127,12 @@ public class Ani {
     }
 
     private boolean validateKerl(KeyEvent event, Duration timeout) {
+        // the coordinates name the event before, so another event can have the same
+        var stored = kerl.getKeyEvent(event.getCoordinates());
+        if (stored != null && !stored.hash(DigestAlgorithm.DEFAULT).equals(event.hash(DigestAlgorithm.DEFAULT))) {
+            log.info("Kerl validation: {} is not the event that is stored on: {}", event.getCoordinates(), member);
+            return false;
+        }
         return performKerlValidation(event.getCoordinates(), timeout);
     }
 }
