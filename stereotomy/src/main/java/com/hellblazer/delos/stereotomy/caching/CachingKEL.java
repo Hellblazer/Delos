@@ -124,9 +124,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
             log.error("Cannot complete append", e);
             return null;
         } finally {
-            for (var event : events) {
-                keyCoords.invalidate(event.getCoordinates());
-            }
+            forget(List.of(events));
         }
     }
 
@@ -146,9 +144,15 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         } finally {
             // Invalidate cache entries for appended events - CRITICAL FIX for Delos-4026
             // Without this, cache gets out of sync with underlying KEL after append succeeds
-            for (var event : events) {
-                keyCoords.invalidate(event.getCoordinates());
-            }
+            forget(events);
+        }
+    }
+
+    /** A batch can put events in the place of others that have the same coordinates */
+    private void forget(List<KeyEvent> events) {
+        for (var event : events) {
+            keyCoords.invalidate(event.getCoordinates());
+            ksCoords.invalidate(event.getCoordinates());
         }
     }
 

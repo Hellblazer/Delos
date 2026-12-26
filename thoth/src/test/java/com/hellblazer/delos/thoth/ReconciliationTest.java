@@ -15,6 +15,9 @@ import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
+import com.hellblazer.delos.stereotomy.event.Seal;
+import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
+import com.hellblazer.delos.stereotomy.KeyCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirectPooled;
@@ -36,6 +39,8 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.joou.ULong;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -98,6 +103,84 @@ public class ReconciliationTest extends AbstractDhtTest {
             // and it is sent nothing that it does not hold
             others.forEach(e -> assertEquals(0, actual.getKERL(e.getFirst().getIdentifier().toIdent())
                                                       .getEventsCount()));
+        }
+    }
+
+    /**
+     * A member has interactions that somebody else signed with the owner's key, and missed the owner's own and the
+     * rotation after them. The long log does not fit in one answer, so that the rotation comes without the first ones.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 2, 400 })
+    public void aMemberWithFalseInteractionsTakesTheRotation(int interactions) throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { 0x77, 0x70 });
+        var absent = dhts.lastKey();
+        var keys = new MemKeyStore();
+        var log = new MemKERL(ALGORITHM);
+        var stereotomy = new StereotomyImpl(keys, log, entropy);
+        var owner = stereotomy.newIdentifier();
+        while (!context.bftSubset(ALGORITHM.digest(owner.getIdentifier().toIdent().toByteString())).contains(absent)) {
+            owner = stereotomy.newIdentifier();
+        }
+        var inception = log.getKeyEvent(owner.getCoordinates());
+        var key = keys.getKey(KeyCoordinates.of(owner.getLastEstablishingEvent(), 0)).orElseThrow();
+        // in the long log they are of about 9 KB each, and an answer is of 2 MB at most
+        var seals = new ArrayList<Seal>();
+        for (int i = 0; interactions > 2 && i < 100; i++) {
+            seals.add(EventSeal.construct(owner.getIdentifier(), ALGORITHM.digest("seal " + i), i));
+        }
+        for (int i = 0; i < interactions; i++) {
+            owner.seal(InteractionSpecification.newBuilder().addAllSeals(seals));
+        }
+        owner.rotate();
+        var size = log.kerl(owner.getIdentifier()).stream().mapToInt(e -> e.event().getBytes().length).sum();
+        assertTrue(interactions == 2 || size > KerlSpace.MAX_REPLY_BYTES, "a log of %s bytes".formatted(size));
+        owner.seal(InteractionSpecification.newBuilder());
+        var events = log.kerl(owner.getIdentifier()).stream().map(e -> e.event()).toList();
+        assertEquals(interactions + 3, events.size());
+
+        dhts.keySet().stream().filter(m -> !m.equals(absent)).forEach(m -> {
+            routers.get(m).start();
+            dhts.get(m).start(Duration.ofMillis(50));
+        });
+        try (var reference = new Replica(store("reference-" + prefix));
+             var replica = new Replica(store(absent.getId().toString() + "-" + prefix))) {
+            events.forEach(reference.kerl::append);
+            replica.kerl.append(inception);
+            var previous = inception;
+            for (int i = 0; i < 3; i++) {
+                var seal = EventSeal.construct(owner.getIdentifier(), ALGORITHM.digest("false"), i);
+                previous = ProtobufEventFactory.INSTANCE.interaction(
+                InteractionSpecification.newBuilder()
+                                        .setPriorEventDigest(previous.hash(ALGORITHM))
+                                        .setLastEvent(previous.getCoordinates())
+                                        .setIdentifier(owner.getIdentifier())
+                                        .addAllSeals(List.of(seal))
+                                        .setSigner(new Signer.SignerImpl(key.getPrivate(), ULong.MIN))
+                                        .build());
+                replica.kerl.append(previous);
+            }
+            for (int i = 0; i < events.size(); i += 100) {
+                dhts.firstEntry()
+                    .getValue()
+                    .append(events.subList(i, Math.min(i + 100, events.size()))
+                                  .stream()
+                                  .map(KeyEvent::toKeyEvent_)
+                                  .toList());
+            }
+
+            routers.get(absent).start();
+            dhts.get(absent).start(Duration.ofMillis(50));
+            var expected = new ProtoKERLAdapter(reference.kerl);
+            var actual = new ProtoKERLAdapter(replica.kerl);
+            assertTrue(Utils.waitForCondition(60_000, 200, () -> same(expected, actual, events)),
+                       "has: %s".formatted(replica.kerl.getKeyState(owner.getIdentifier()).getCoordinates()));
+            var identifier = owner.getIdentifier().toIdent();
+            assertEquals(expected.getKeyState(identifier), actual.getKeyState(identifier));
+            // the running member gives what is in its store, not what it had before
+            var own = new ProtoKERLAdapter(dhts.get(absent).asKERL());
+            assertEquals(expected.getKeyState(identifier), own.getKeyState(identifier));
         }
     }
 

@@ -16,10 +16,13 @@ import com.hellblazer.delos.stereotomy.DigestKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
+import com.hellblazer.delos.stereotomy.event.InteractionEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.RotationEvent;
 import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.thoth.proto.Holdings;
 import com.hellblazer.delos.thoth.proto.Position;
 import com.hellblazer.delos.thoth.proto.Update;
@@ -34,18 +37,25 @@ import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.hellblazer.delos.utils.Entropy;
+
 import java.math.BigInteger;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static com.hellblazer.delos.stereotomy.schema.tables.Attachment.ATTACHMENT;
 import static com.hellblazer.delos.stereotomy.schema.tables.Coordinates.COORDINATES;
@@ -83,6 +93,8 @@ public class KerlSpace {
     static final int MAX_REPLY_BYTES  = 2 * 1024 * 1024;
     /** What one item may be: gRPC takes in 4 MiB in one message */
     static final int MAX_ITEM_BYTES   = 4 * 1024 * 1024 - 64 * 1024;
+    /** The answers that the whole log of one identifier is gathered from, at most */
+    static final int MAX_LOG_REPLIES  = 8;
     /** What the event of a position is, at most: the base64 of a digest of any algorithm */
     static final int MAX_EVENT_TEXT   = 128;
 
@@ -115,6 +127,16 @@ public class KerlSpace {
             return reached;
         }
         return end == null ? Position.getDefaultInstance() : end;
+    }
+
+    /** @return the request for all that another member has of one identifier */
+    static Holdings whole(Digest placement, double fpr) {
+        var identifier = Position.newBuilder().setIdentifier(b64(placement.getBytes()));
+        return Holdings.newBuilder()
+                       .setAfter(identifier)
+                       .setThrough(identifier.clone().setSequenceNumber(-1L))
+                       .setHave(new DigestBloomFilter(Entropy.nextBitsStreamLong(), 100, fpr).toBff())
+                       .build();
     }
 
     /** The query for the next identifiers in the order, between two positions */
@@ -285,14 +307,18 @@ public class KerlSpace {
     /**
      * Take what another member has sent. Each item is checked as an append to the log is, and one that the log does not
      * take is dropped, on its own. So is one whose predecessor is not there: it is sent again, after its predecessor.
+     * <p>
+     * If the log has interactions that conflict with those before a rotation, the rotation is taken together with them.
      *
      * @param events the events, each with its attachment and validations
      * @param kerl   the log they are appended to
+     * @return the identifiers with a rotation among the events that the log does not have now. If it is one that the log
+     * lacks interactions for, all that the other member has of the identifier brings them
      */
-    public void update(List<KeyEventWithAttachmentAndValidations_> events, KERL.AppendKERL kerl) {
+    public Set<Identifier> update(List<KeyEventWithAttachmentAndValidations_> events, KERL.AppendKERL kerl) {
         if (events.isEmpty()) {
             log.trace("No events to update on: {}", member);
-            return;
+            return Collections.emptySet();
         }
 
         log.trace("Events to update: {} on: {}", events.size(), member);
@@ -300,14 +326,91 @@ public class KerlSpace {
         updating.lock();
         try {
             // so that one pass takes a log from where it stands to its end
-            events.stream()
-                  .map(this::read)
-                  .filter(Objects::nonNull)
-                  .sorted(Comparator.comparing(a -> a.event().getSequenceNumber()))
-                  .forEach(arrival -> take(arrival, kerl));
+            var arrivals = events.stream()
+                                 .map(this::read)
+                                 .filter(Objects::nonNull)
+                                 .sorted(Comparator.comparing(a -> a.event().getSequenceNumber()))
+                                 .toList();
+            arrivals.forEach(arrival -> take(arrival, kerl));
+            var lacking = lacking(arrivals, kerl);
+            for (var identifier : lacking) {
+                recover(arrivals.stream().filter(a -> a.event().getIdentifier().equals(identifier)).toList(), kerl);
+            }
+            return lacking.isEmpty() ? lacking : lacking(arrivals, kerl);
         } finally {
             updating.unlock();
         }
+    }
+
+    /** @return the identifiers of the rotations that the log does not have */
+    private Set<Identifier> lacking(List<Arrival> arrivals, KERL.AppendKERL kerl) {
+        return arrivals.stream()
+                       .map(Arrival::event)
+                       .filter(e -> e instanceof RotationEvent && !holds(e, kerl))
+                       .map(KeyEvent::getIdentifier)
+                       .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    private boolean holds(KeyEvent event, KERL.AppendKERL kerl) {
+        try {
+            var stored = kerl.getKeyEvent(event.getCoordinates());
+            return stored != null && stored.hash(algorithm).equals(event.hash(algorithm));
+        } catch (RuntimeException e) {
+            log.warn("Cannot look up: {} on: {}", event.getCoordinates(), member, e);
+            return false;
+        }
+    }
+
+    /**
+     * Take rotations together with the interactions that they follow
+     *
+     * @param arrivals what has come of one identifier, in order
+     */
+    private void recover(List<Arrival> arrivals, KERL.AppendKERL kerl) {
+        var byDigest = new HashMap<Digest, KeyEvent>();
+        arrivals.forEach(a -> byDigest.put(a.event().hash(algorithm), a.event()));
+        for (var arrival : arrivals) {
+            var rotation = arrival.event();
+            if (!(rotation instanceof RotationEvent) || holds(rotation, kerl)) {
+                continue;
+            }
+            try {
+                var chain = chain(rotation, byDigest, kerl);
+                if (chain.size() > 1) {
+                    kerl.append(chain, Collections.emptyList());
+                    // what is attached to them, and what follows
+                    arrivals.forEach(a -> take(a, kerl));
+                }
+            } catch (RuntimeException e) {
+                log.warn("Discarding: {} on: {}", rotation.getCoordinates(), member, e);
+            }
+        }
+    }
+
+    /**
+     * @return the rotation and the interactions before it, from the last establishment event of the log on, or empty if
+     * one of them is not there
+     */
+    private List<KeyEvent> chain(KeyEvent rotation, Map<Digest, KeyEvent> byDigest, KERL.AppendKERL kerl) {
+        var current = kerl.getKeyState(rotation.getIdentifier());
+        if (current == null) {
+            return Collections.emptyList();
+        }
+        var chain = new LinkedList<KeyEvent>();
+        chain.add(rotation);
+        while (!chain.getFirst().getPrevious().equals(current.getLastEstablishmentEvent())) {
+            var digest = chain.getFirst().getPriorEventDigest();
+            var previous = byDigest.get(digest);
+            if (previous == null) {
+                // it is not sent if this member has it
+                previous = kerl.getKeyEvent(chain.getFirst().getPrevious());
+            }
+            if (!(previous instanceof InteractionEvent) || !previous.hash(algorithm).equals(digest)) {
+                return Collections.emptyList();
+            }
+            chain.addFirst(previous);
+        }
+        return chain;
     }
 
     private Arrival read(KeyEventWithAttachmentAndValidations_ item) {

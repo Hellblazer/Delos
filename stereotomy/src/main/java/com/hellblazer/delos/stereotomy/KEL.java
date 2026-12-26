@@ -97,6 +97,10 @@ public interface KEL {
 
         /**
          * Append the list of events and attachments. The events will be validated before inserted.
+         * <p>
+         * Interactions that conflict with those of this log are refused, but for one case: if they follow the last
+         * establishment event that this log has, and a rotation follows them, they come with it in the place of the
+         * others.
          */
         List<KeyState> append(List<KeyEvent> events, List<AttachmentEvent> attachments);
     }
