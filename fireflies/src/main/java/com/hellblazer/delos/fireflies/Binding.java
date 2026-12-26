@@ -89,7 +89,7 @@ class Binding {
             bootstrap();
             return;
         }
-        if (!view.started.get()) {
+        if (!view.isStarted()) {
             return;
         }
         Entropy.secureShuffle(seeds);
@@ -108,7 +108,7 @@ class Binding {
         var seedlings = new SliceIterator<>("Seedlings", node, bootstrappers, approaches, scheduler);
         AtomicReference<Runnable> reseed = new AtomicReference<>();
         reseed.set(() -> {
-            if (!view.started.get()) {
+            if (!view.isStarted()) {
                 return;
             }
             final var registration = registration();
@@ -162,7 +162,7 @@ class Binding {
     }
 
     void complete(Member member, Round round, ListenableFuture<Gateway> futureSailor) {
-        if (!view.started.get() || round.complete.isDone()) {
+        if (!view.isStarted() || round.complete.isDone()) {
             return;
         }
         Gateway g = null;
@@ -356,7 +356,7 @@ class Binding {
         }, log));
         view.unanswered.add(futureSailor);
         futureSailor.addListener(answer::start, Runnable::run);
-        if (!view.started.get()) { // stopped meanwhile, perhaps before this could be cancelled
+        if (!view.isStarted()) { // stopped meanwhile, perhaps before this could be cancelled
             futureSailor.cancel(true);
         }
 
@@ -441,7 +441,7 @@ class Binding {
         final var join = join(v);
         regate.set(() -> {
             log.info("Round: {} formally joining view: {} on: {}", rounds.get(), v, node.getId());
-            if (!view.started.get()) {
+            if (!view.isStarted()) {
                 return;
             }
             // Of this round only: an answer to an earlier one may still arrive
@@ -458,7 +458,7 @@ class Binding {
                     reseedDepth.set(0); // Reset on successful join
                     return;
                 }
-                if (!view.started.get()) {
+                if (!view.isStarted()) {
                     return;
                 }
                 List<String> trustsSummary;
@@ -513,7 +513,7 @@ class Binding {
             redirecting.iterate((link) -> join(v, link, gateway, join, abandon, complete),
                                 (futureSailor, _, _, member) -> join(member, futureSailor, attempt),
                                 () -> {
-                                    if (!view.started.get() || gateway.isDone() || complete.isDone()) {
+                                    if (!view.isStarted() || gateway.isDone() || complete.isDone()) {
                                         return;
                                     }
                                     if (abandon.get() >= majority) {
@@ -550,7 +550,7 @@ class Binding {
 
     private ListenableFuture<Gateway> join(Digest v, Entrance link, CompletableFuture<Bound> gateway, Join join,
                                            AtomicInteger abandon, CompletableFuture<Boolean> complete) {
-        if (!view.started.get() || complete.isDone() || gateway.isDone()) {
+        if (!view.isStarted() || complete.isDone() || gateway.isDone()) {
             return null;
         }
         log.debug("Joining: {} contacting: {} on: {}", v, link.getMember().getId(), node.getId());

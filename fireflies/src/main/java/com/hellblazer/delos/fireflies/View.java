@@ -390,6 +390,11 @@ public class View {
         viewManagement.stopped();
     }
 
+    /** Whether this has been started, and not stopped since */
+    boolean isStarted() {
+        return started.get();
+    }
+
     /**
      * Wait, after {@link #stop()}, until nothing that this View has started is still at work, listeners of view changes
      * included. The keys of this member and the stores that its verifiers read may be closed then. The calls of other
