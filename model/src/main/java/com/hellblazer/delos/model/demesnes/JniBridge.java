@@ -65,6 +65,9 @@ public class JniBridge implements Demesne, AutoCloseable {
     public JniBridge(DemesneParameters parameters) {
         log.info("Creating isolate");
         isolateId = call(JniBridge::createIsolate);
+        if (isolateId == 0) {
+            throw new IllegalStateException("Cannot create an isolate");
+        }
         final var serialized = parameters.toByteString().toByteArray();
         log.info("launching isolate: {}", isolateId);
         if (!call(() -> launch(isolateId, serialized, serialized.length))) {

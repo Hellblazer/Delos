@@ -157,7 +157,7 @@ public class DemesneIsolateTest {
         Thread.sleep(Duration.ofSeconds(2));
         assertEquals(incp.getIdentifier(), demesne.getId());
 
-        // Any thread may call, and one that joins has to be known for the change to be taken
+        // Any thread may call
         var joining = controller.newIdentifier();
         var changed = new AtomicReference<Throwable>();
         var other = Thread.ofPlatform().start(() -> {

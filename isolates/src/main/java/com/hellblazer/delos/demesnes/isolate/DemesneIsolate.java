@@ -6,6 +6,7 @@
  */
 package com.hellblazer.delos.demesnes.isolate;
 
+import ch.qos.logback.classic.BasicConfigurator;
 import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.joran.JoranConfigurator;
 import com.hellblazer.delos.cryptography.Digest;
@@ -98,6 +99,10 @@ public class DemesneIsolate {
             configurator.doConfigure(file);
         } catch (Throwable e) {
             System.err.println("Cannot use logging configuration: " + file + ": " + e);
+            context.reset();
+            final var basic = new BasicConfigurator();
+            basic.setContext(context);
+            basic.configure(context);
         }
     }
 
@@ -242,15 +247,21 @@ public class DemesneIsolate {
      * the entry point would end the process of the host, with all its domains.
      */
     private static void throwInHost(JNIEnvironment jniEnv, Throwable error) {
-        log.error("Failed in the isolate", error);
-        // The trace too, as the exception of the host has only its own
-        final var trace = new StringWriter();
-        error.printStackTrace(new PrintWriter(trace, true));
+        String message;
+        try {
+            log.error("Failed in the isolate", error);
+            // The trace too, as the exception of the host has only its own
+            final var trace = new StringWriter();
+            error.printStackTrace(new PrintWriter(trace, true));
+            message = "In the isolate: " + trace;
+        } catch (Throwable e) { // out of memory, perhaps
+            message = "In the isolate, and its error cannot be told";
+        }
         try (var name = CTypeConversion.toCString("java/lang/IllegalStateException");
-             var message = CTypeConversion.toCString("In the isolate: " + trace)) {
+             var text = CTypeConversion.toCString(message)) {
             final var clazz = jniEnv.getFunctions().getFindClass().call(jniEnv, name.get());
             if (clazz.isNonNull()) { // or there is another one to throw already
-                jniEnv.getFunctions().getThrowNew().call(jniEnv, clazz, message.get());
+                jniEnv.getFunctions().getThrowNew().call(jniEnv, clazz, text.get());
             }
         }
     }
