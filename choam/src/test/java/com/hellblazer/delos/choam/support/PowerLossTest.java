@@ -10,6 +10,7 @@ package com.hellblazer.delos.choam.support;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.stereotomy.db.WholeChunks;
 import org.h2.mvstore.MVStore;
 import org.h2.store.fs.FileBaseDefault;
 import org.h2.store.fs.FilePath;

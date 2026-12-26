@@ -1351,7 +1351,16 @@
       "type": "deterministic.org.h2.schema.UserDefinedFunction[]"
     },
     {
-      "type": "com.hellblazer.delos.choam.support.WholeChunks",
+      "type": "com.hellblazer.delos.stereotomy.db.WholeChunks",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "com.hellblazer.delos.stereotomy.db.WholeChunks$Synced",
       "methods": [
         {
           "name": "<init>",
