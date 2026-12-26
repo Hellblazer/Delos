@@ -9,6 +9,7 @@ package com.hellblazer.delos.choam.support;
 import com.hellblazer.delos.choam.proto.Views;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.ethereal.Dag;
 import com.hellblazer.delos.membership.Member;
 
 import java.util.Collections;
@@ -35,7 +36,7 @@ import java.util.Map;
 public record ImmutablePendingViews(Map<Digest, PendingView> views) {
 
     /**
-     * The most that are kept, the newest. A member proposes all it has, in one message, and while no next committee can be
+     * The most that are kept, the newest of those that a committee can be made of. A member proposes all it has, in one message, and while no next committee can be
      * formed each change of the membership adds one. The members choose a view that a majority of them knows, so this must
      * be far more than the views by which one of them can be behind another.
      */
@@ -72,7 +73,14 @@ public record ImmutablePendingViews(Map<Digest, PendingView> views) {
         newViews.remove(diadem);
         newViews.put(diadem, new PendingView(diadem, context));
         if (newViews.size() > MAX_VIEWS) {
-            newViews.pollFirstEntry();
+            // First those that no committee can be made of, as when many members are gone: one from before may be needed yet
+            var oldest = newViews.values()
+                                 .stream()
+                                 .filter(view -> !view.diadem().equals(diadem) && !view.hasCommittee())
+                                 .findFirst()
+                                 .map(PendingView::diadem)
+                                 .orElse(newViews.firstEntry().getKey());
+            newViews.remove(oldest);
         }
         return new ImmutablePendingViews(newViews);
     }
@@ -171,6 +179,10 @@ public record ImmutablePendingViews(Map<Digest, PendingView> views) {
      * @param context the membership context
      */
     public record PendingView(Digest diadem, Context<Member> context) {
+        private boolean hasCommittee() {
+            return Dag.validate((int) getView(diadem).getCommitteeList().stream().distinct().count());
+        }
+
         /**
          * Answer the view created by finding the successors of the supplied hash on this Context
          *
