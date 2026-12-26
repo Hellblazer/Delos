@@ -78,7 +78,7 @@ public class RestartFromStoreTest {
     }
 
     @ParameterizedTest(name = "members: {0}")
-    @ValueSource(ints = { 4, 5 })
+    @ValueSource(ints = { 4, 5, 7 })
     public void aCommitteeKilledAtWorkGoesOnEachTime(int members) throws Exception {
         try (var committee = committee(true, "before", members)) {
             run(committee, members);

@@ -34,17 +34,19 @@ import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
 import io.netty.handler.ssl.ClientAuth;
+import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -52,6 +54,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -77,9 +80,12 @@ public class MtlsProcessDomainTest {
     }
 
     @BeforeEach
-    public void before() throws Exception {
+    public void before() {
         executor = Executors.newVirtualThreadPerTaskExecutor();
-        for (int i = 0; i < CARDINALITY; i++) {
+    }
+
+    private void found(int members) throws Exception {
+        for (int i = 0; i < members; i++) {
             var entropy = SecureRandom.getInstance("SHA1PRNG");
             entropy.setSeed(new byte[] { 6, 8, (byte) i });
             nodes.add(new Node(new ControlledIdentifierMember(
@@ -107,8 +113,9 @@ public class MtlsProcessDomainTest {
     /** A rotation, a view without one of the members after it, and that one again with other keys and what it knew */
     @Test
     public void rotationsReconfigurationAndRestart() throws Exception {
+        found(CARDINALITY);
         nodes.get(1).member.getIdentifier().rotate(); // nobody has heard of that when it connects
-        form();
+        form(nodes);
         nodes.forEach(n -> n.domain.start());
         awaitActive(nodes);
         write(nodes.getFirst(), "founded");
@@ -148,6 +155,64 @@ public class MtlsProcessDomainTest {
         write(last, "restarted");
     }
 
+    /** All at once, and another one is the first of the new Fireflies group */
+    @Test
+    public void aGroupStartsAgainFromItsStores() throws Exception {
+        found(7);
+        startsAgain(nodes.reversed());
+    }
+
+    /** As many as the committee needs, and the other two never come back */
+    @Test
+    public void aGroupStartsAgainWithoutTwoOfItsMembers() throws Exception {
+        found(7);
+        startsAgain(nodes.subList(2, 7));
+    }
+
+    private void startsAgain(List<Node> some) throws Exception {
+        form(nodes);
+        nodes.forEach(n -> n.domain.start());
+        awaitActive(nodes);
+        write(nodes.getFirst(), "before");
+        awaitNames(nodes, "before");
+        var genesis = genesisOf(nodes.getFirst());
+        var height = nodes.stream().map(n -> n.domain.choam.currentHeight()).max(Comparator.naturalOrder()).get();
+
+        nodes.forEach(Node::stop);
+        for (var node : some) {
+            node.create();
+        }
+        form(some);
+        some.forEach(n -> n.domain.start());
+        awaitActive(some);
+        write(some.getFirst(), "after");
+        awaitNames(some, "before", "after");
+        some.forEach(n -> assertEquals(genesis, genesisOf(n)));
+        some.forEach(n -> assertTrue(n.domain.choam.currentHeight().compareTo(height) > 0, "the chain did not go on"));
+    }
+
+    private Digest genesisOf(Node node) {
+        return node.domain.choam.getBlockStore().hash(ULong.valueOf(0));
+    }
+
+    private void awaitNames(List<Node> some, String... names) {
+        assertTrue(Utils.waitForCondition(60_000, () -> some.stream().allMatch(n -> namesOf(n).containsAll(List.of(names)))),
+                   () -> "names: " + some.stream().map(this::namesOf).toList());
+    }
+
+    private List<String> namesOf(Node node) {
+        var names = new ArrayList<String>();
+        try (var connection = node.domain.sqlStateMachine.newConnection();
+             var rows = connection.createStatement().executeQuery("select name from delphinius.namespace")) {
+            while (rows.next()) {
+                names.add(rows.getString(1));
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+        return names;
+    }
+
     private void awaitActive(List<Node> some) {
         assertTrue(Utils.waitForCondition(120_000, () -> some.stream().allMatch(n -> n.domain.active())),
                    () -> "not active: " + some.stream().map(n -> n.domain.logState()).toList());
@@ -171,18 +236,18 @@ public class MtlsProcessDomainTest {
         assertNotEquals(before, viewOf(some.getFirst()));
     }
 
-    private void form() throws Exception {
+    private void form(List<Node> some) throws Exception {
         var first = new CountDownLatch(1);
-        nodes.getFirst().domain.getFoundation().start(first::countDown, GOSSIP, List.of());
+        some.getFirst().domain.getFoundation().start(first::countDown, GOSSIP, List.of());
         assertTrue(first.await(30, TimeUnit.SECONDS), "the first did not start");
-        var joined = new CountDownLatch(CARDINALITY - 1);
-        nodes.subList(1, CARDINALITY)
-             .forEach(n -> n.domain.getFoundation().start(joined::countDown, GOSSIP, List.of(nodes.getFirst().seed())));
+        var joined = new CountDownLatch(some.size() - 1);
+        some.subList(1, some.size())
+             .forEach(n -> n.domain.getFoundation().start(joined::countDown, GOSSIP, List.of(some.getFirst().seed())));
         assertTrue(joined.await(60, TimeUnit.SECONDS), "did not form");
-        assertTrue(Utils.waitForCondition(30_000, () -> nodes.stream()
+        assertTrue(Utils.waitForCondition(30_000, () -> some.stream()
                                                              .allMatch(n -> n.domain.getFoundation()
                                                                                     .getContext()
-                                                                                    .activeCount() == CARDINALITY)),
+                                                                                    .activeCount() == some.size())),
                    "the views differ");
     }
 
@@ -200,7 +265,6 @@ public class MtlsProcessDomainTest {
         private final String                     id       = UUID.randomUUID().toString();
         private       ProcessDomain              domain;
         private       Router                     router;
-        private       int                        starts;
 
         private Node(ControlledIdentifierMember member) {
             this.member = member;
@@ -218,12 +282,7 @@ public class MtlsProcessDomainTest {
                                                                0.00125, Duration.ofSeconds(5), 3,
                                                                Duration.ofMillis(100), 10, 0.1, database("keys"));
             var own = params.clone();
-            var blocks = directory.resolve("%s-%s.blocks".formatted(id, starts));
-            if (starts > 0) { // the one before is still locked by this process
-                Files.copy(directory.resolve("%s-%s.blocks".formatted(id, starts - 1)), blocks);
-            }
-            starts++;
-            own.setMvBuilder(new Parameters.MvStoreBuilder().setFileName(blocks.toFile()));
+            own.setMvBuilder(new Parameters.MvStoreBuilder().setFileName(directory.resolve(id + ".blocks").toFile()));
             domain = new ProcessDomain(DigestAlgorithm.DEFAULT.getOrigin(), member, pd, own,
                                        RuntimeParameters.newBuilder()
                                                         .setFoundation(FoundationSeal.getDefaultInstance())
