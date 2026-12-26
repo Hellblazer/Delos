@@ -5,6 +5,7 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.hellblazer.delos.ethereal.Config;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
@@ -80,6 +81,10 @@ public class TransactionVerificationTest {
                                    .setProducer(ProducerParameters.newBuilder()
                                                                   .setGossipDuration(Duration.ofMillis(10))
                                                                   .setBatchInterval(Duration.ofMillis(50))
+                                                                  // these tests are to end long before the view does
+                                                                  .setEthereal(Config.newBuilder()
+                                                                                     .setNumberOfEpochs(12)
+                                                                                     .setEpochLength(33))
                                                                   .build());
         params.setFoundWithoutStore(true)
               .setFounding(Founders.among(context, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getLast()));
@@ -258,7 +263,9 @@ public class TransactionVerificationTest {
     private void assertExecutedOnce(Transaction transaction, Runnable offer) {
         assertTrue(Utils.waitForCondition(60_000, 50, () -> executed.stream()
                                                                     .allMatch(e -> e.contains(hashOf(transaction)))));
+        var view = view();
         afterTwoRounds(offer);
+        assertEquals(view, view(), "the next view takes none of it, whatever the committee does");
         for (var transactions : executed) {
             assertEquals(1, transactions.stream().filter(hashOf(transaction)::equals).count());
         }
@@ -330,7 +337,7 @@ public class TransactionVerificationTest {
         return Session.transactionOf(members.get(source).getId(), nonce, view(), message(nonce), signer);
     }
 
-    /** All are in one view, as these tests end long before it does */
+    /** The one that all are in */
     private Digest view() {
         var view = choams.get(0).blockChainState().getView();
         return view.height() == null ? DigestAlgorithm.DEFAULT.getOrigin() : view.hash;

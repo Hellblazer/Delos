@@ -7,6 +7,7 @@
  */
 package com.hellblazer.delos.choam;
 
+import com.hellblazer.delos.choam.support.TxDataSource;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.LocalServer;
 import com.hellblazer.delos.archipelago.Router;
@@ -39,6 +40,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.HashSet;
+import java.util.ArrayList;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -229,6 +232,98 @@ public class FoundingClusterTest {
         assertTrue(Utils.waitForCondition(PATIENCE, 10, () -> !back.executed.isEmpty()), this::states);
     }
 
+    /** The members change to a view at different times. What the one before did not execute is submitted in it again */
+    @Test
+    public void eachSubmissionIsExecutedOnceAcrossViews() throws Exception {
+        epochs = 2;
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        var node = nodes.get(0);
+        var views = new HashSet<Digest>();
+        var submitted = new ArrayList<ByteString>();
+        var results = new ArrayList<CompletableFuture<?>>();
+        var deadline = System.currentTimeMillis() + PATIENCE;
+        while (views.size() < 5) {
+            assertTrue(System.currentTimeMillis() < deadline, this::states);
+            views.add(node.choam.blockChainState().getView().hash);
+            var content = ByteString.copyFromUtf8("submission " + submitted.size());
+            var message = ByteMessage.newBuilder().setContents(content).build();
+            submitted.add(message.toByteString());
+            results.add(node.choam.getSession().submit(message, Duration.ofSeconds(60)));
+            Thread.sleep(20);
+        }
+        for (var result : results) {
+            result.get(90, TimeUnit.SECONDS);
+        }
+        for (var n : nodes.values()) {
+            assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> contents(n).containsAll(submitted)), this::states);
+            assertEquals(submitted.size(), contents(n).stream().filter(submitted::contains).count(), "executed twice");
+        }
+    }
+
+    /**
+     * It goes through the consensus of the view again from what it has kept. The others make no block without it, as one of
+     * them is gone.
+     */
+    @Test
+    public void aMemberThatRestartsLeavesOutWhatWasOrderedBefore() throws Exception {
+        for (int i = 0; i < FOUNDERS; i++) {
+            new Node(i, FOUNDERS).start();
+        }
+        assertOneChain(nodes.values());
+        var first = nodes.get(0);
+        var view = first.choam.blockChainState().getView().hash;
+        var transaction = first.transactions.stream().toList().getLast();
+        nodes.get(3).stop();
+        var back = nodes.get(3).restarted();
+        back.start();
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> contents(back).contains(transaction.getContent())),
+                   this::states);
+        assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> producer(back) != null), this::states);
+        nodes.get(2).stop();
+        var group = List.of(first, nodes.get(1), back);
+
+        for (int round = 0; round < 3; round++) {
+            for (var n : group) {
+                putInAUnit(n, transaction);
+            }
+            var message = ByteMessage.newBuilder().setContents(ByteString.copyFromUtf8("round " + round)).build();
+            first.choam.getSession().submit(message, Duration.ofSeconds(60)).get(90, TimeUnit.SECONDS);
+            assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream()
+                                                                       .allMatch(n -> contents(n).contains(
+                                                                       message.toByteString()))), this::states);
+        }
+        assertEquals(view, first.choam.blockChainState().getView().hash, "the test took longer than the view");
+        for (var n : group) {
+            assertEquals(1, contents(n).stream().filter(transaction.getContent()::equals).count());
+        }
+    }
+
+    private static List<ByteString> contents(Node node) {
+        return node.transactions.stream().map(Transaction::getContent).toList();
+    }
+
+    // as a member that does not check would
+    private static void putInAUnit(Node node, Transaction transaction) throws ReflectiveOperationException {
+        var source = Producer.class.getDeclaredField("ds");
+        source.setAccessible(true);
+        ((TxDataSource) source.get(producer(node))).offer(transaction);
+    }
+
+    /** @return null if the member has no seat, or not taken it yet */
+    private static Producer producer(Node node) {
+        try {
+            var producer = Associate.class.getDeclaredField("producer");
+            producer.setAccessible(true);
+            return node.choam.committeeState().getCommittee() instanceof Associate associate
+                   ? (Producer) producer.get(associate) : null;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** All have the same genesis, take part or follow, and execute what one of them submits */
     private void assertOneChain(Collection<Node> group) throws Exception {
         assertTrue(Utils.waitForCondition(PATIENCE, 50, () -> group.stream().allMatch(n -> n.genesis() != null)),
@@ -250,7 +345,7 @@ public class FoundingClusterTest {
             try {
                 session.submit(transaction, Duration.ofSeconds(10)).get(15, TimeUnit.SECONDS);
                 break;
-            } catch (ExecutionException | CancellationException | TimeoutException e) { // a view change cancels it
+            } catch (ExecutionException | CancellationException | TimeoutException e) {
                 if (System.currentTimeMillis() > deadline) {
                     throw new AssertionError(states(), e);
                 }
@@ -270,6 +365,7 @@ public class FoundingClusterTest {
     private class Node {
         private final CHOAM         choam;
         private final Queue<Digest> executed = new ConcurrentLinkedQueue<>();
+        private final Queue<Transaction> transactions = new ConcurrentLinkedQueue<>();
         private final Path          home;
         private final int           index;
         private final Router        router;
@@ -311,6 +407,7 @@ public class FoundingClusterTest {
                 @Override
                 public void execute(int i, Digest hash, Transaction tx, CompletableFuture onComplete) {
                     executed.add(hash);
+                    transactions.add(tx);
                     if (onComplete != null) {
                         onComplete.completeAsync(Object::new, executor);
                     }

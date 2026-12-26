@@ -57,6 +57,7 @@ public class Session {
     private final Parameters                                   params;
     private final Function<SubmittedTransaction, SubmitResult> service;
     private final Map<Digest, Submission<?>>                   submitted = new ConcurrentHashMap<>();
+    private final Set<Submission<?>>                           executing = ConcurrentHashMap.newKeySet();
     private final AtomicReference<Entered>                     entered   = new AtomicReference<>();
     private final ScheduledExecutorService                     scheduler;
     private final NonceTracker                                 nonceTracker;
@@ -100,12 +101,13 @@ public class Session {
         return verifier.verify(JohnHancock.of(transaction.getSignature()), signedBy(transaction));
     }
 
-    /** What the source signs. It has the length of the view, as the content after that can be anything */
+    /** What the source signs. The lengths tell where each part ends */
     private static ByteBuffer[] signedBy(TransactionOrBuilder transaction) {
+        var source = transaction.getSource().toByteString();
         var view = transaction.getView().toByteString();
-        var numbers = ByteBuffer.allocate(8).putInt(transaction.getNonce()).putInt(view.size()).flip();
-        return new ByteBuffer[] { transaction.getSource().toByteString().asReadOnlyByteBuffer(), numbers,
-                                  view.asReadOnlyByteBuffer(), transaction.getContent().asReadOnlyByteBuffer() };
+        var numbers = ByteBuffer.allocate(12).putInt(source.size()).putInt(transaction.getNonce()).putInt(view.size()).flip();
+        return new ByteBuffer[] { numbers, source.asReadOnlyByteBuffer(), view.asReadOnlyByteBuffer(),
+                                  transaction.getContent().asReadOnlyByteBuffer() };
     }
 
     /**
@@ -246,6 +248,7 @@ public class Session {
     public void cancelAll() {
         closed = true;
         submitted.values().forEach(submission -> submission.result.cancel(true));
+        executing.forEach(submission -> submission.result.cancel(true));
     }
 
     /**
@@ -327,11 +330,14 @@ public class Session {
         if (submission == null) {
             return null;
         }
+        executing.add(submission);
+        submission.result.whenComplete((_, _) -> executing.remove(submission));
         log.trace("Completed: {} on: {}", hash, params.member().getId());
         return submission.signed;
     }
 
-    private Offer offer(SubmittedTransaction stx) {
+    /** @param asking run once a member is about to be asked */
+    private Offer offer(SubmittedTransaction stx, Runnable asking) {
         var listener = limiter.acquire(null);
         if (listener.isEmpty()) {
             log.debug("Transaction submission: {} rejected on: {}", stx.hash(), params.member().getId());
@@ -342,6 +348,7 @@ public class Session {
             return new Offer(SubmitResult.newBuilder().setResult(SubmitResult.Result.RATE_LIMITED).build(), listener);
         }
         log.debug("Submitting txn: {} on: {}", stx.hash(), params.member().getId());
+        asking.run();
         return new Offer(service.apply(stx), listener);
     }
 
@@ -365,6 +372,9 @@ public class Session {
         // guarded by this
         private          Duration                 again      = OFFER_AGAIN;
         private          Entered                  in;
+        private          boolean                  mayBeTaken; // the transaction as it is signed now
+        private          int                      refusals; // of the same
+        private          int                      unanswered; // offers of the same
         private          ScheduledFuture<?>       next;
         private          int                      turn; // of the last offer begun. What an earlier one comes to is of no interest
 
@@ -418,7 +428,11 @@ public class Session {
         }
 
         private void timedOut() {
-            if (taken) {
+            boolean asking;
+            synchronized (this) {
+                asking = unanswered > 0;
+            }
+            if (taken || asking) {
                 log.debug("Timeout of txn: {} on: {}", signed.hash(), params.member().getId());
                 result.completeExceptionally(new TimeoutException("Transaction timeout"));
             } else {
@@ -444,7 +458,7 @@ public class Session {
                         next.cancel(false);
                     }
                 }
-            } catch (InvalidTransaction | CancellationException e) {
+            } catch (InvalidTransaction | RuntimeException e) {
                 result.completeExceptionally(e); // not under the lock: this runs what the sender does then
                 return;
             }
@@ -452,11 +466,25 @@ public class Session {
                 params.metrics().transactionSubmitRetry();
             }
             log.trace("Submitting: {} on: {}", transaction.hash(), params.member().getId());
-            var pause = answered(offer(transaction));
+            var pause = answered(transaction, offer(transaction, () -> asked(transaction, mine)));
             synchronized (this) {
                 if (pause != null && mine == turn && !result.isDone()) {
+                    if (next != null) {
+                        next.cancel(false);
+                    }
                     next = schedule(this::offerNow, pause);
                 }
+            }
+        }
+
+        /** A member may not answer for long, or at all. It is not waited for longer than for a result */
+        private synchronized void asked(SubmittedTransaction transaction, int asking) {
+            if (transaction == signed) {
+                unanswered++;
+            }
+            if (asking == turn && !result.isDone()) {
+                next = schedule(this::offerNow, again);
+                again = again.multipliedBy(2);
             }
         }
 
@@ -481,6 +509,9 @@ public class Session {
             }
             in = now;
             again = OFFER_AGAIN;
+            mayBeTaken = false;
+            refusals = 0;
+            unanswered = 0;
             signed = sign();
             submitted.put(signed.hash(), this);
             if (closed) {
@@ -493,21 +524,37 @@ public class Session {
             return true;
         }
 
-        /** @return how long to wait before it is offered again, null if it is not to be */
-        private Duration answered(Offer offer) {
+        /**
+         * Whether the submission fails, as more members than can be faulty have refused the transaction. One that refuses may
+         * also only not know the source yet. If a member may have taken the transaction, it may be executed whatever others
+         * say, and it is not refused.
+         */
+        private synchronized boolean isRefused(SubmittedTransaction transaction) {
+            return transaction == signed && !mayBeTaken && unanswered == 0
+            && ++refusals > params.context().toleranceLevel();
+        }
+
+        /** @return how long to wait before it is offered again, null if that is settled */
+        private Duration answered(SubmittedTransaction transaction, Offer offer) {
             var metrics = params.metrics();
+            if (offer.limiter.isPresent()) {
+                synchronized (this) {
+                    if (transaction == signed) {
+                        unanswered--;
+                        taken |= offer.result.getResult() == SubmitResult.Result.PUBLISHED;
+                        // also if it is unavailable: only its answer may have been lost
+                        mayBeTaken |= offer.result.getResult() == SubmitResult.Result.PUBLISHED
+                        || offer.result.getResult() == SubmitResult.Result.UNAVAILABLE;
+                    }
+                }
+            }
             switch (offer.result.getResult()) {
             case PUBLISHED -> {
                 offer.limiter.get().onSuccess();
-                taken = true;
                 if (metrics != null) {
                     metrics.transactionSubmittedSuccess();
                 }
-                synchronized (this) {
-                    var pause = again;
-                    again = again.multipliedBy(2);
-                    return pause;
-                }
+                return null; // scheduled when it was asked
             }
             case RATE_LIMITED -> {
                 if (metrics != null) {
@@ -539,18 +586,22 @@ public class Session {
                     metrics.transactionSubmissionError();
                 }
                 offer.limiter.get().onIgnore();
-                result.completeExceptionally(
-                new TransactionFailed("Invalid submission: " + offer.result.getErrorMsg()));
-                return null;
+                if (isRefused(transaction)) {
+                    result.completeExceptionally(
+                    new TransactionFailed("Invalid submission: " + offer.result.getErrorMsg()));
+                    return null;
+                }
             }
             default -> {
                 if (metrics != null) {
                     metrics.transactionSubmittedInvalidResult();
                 }
                 offer.limiter.get().onIgnore();
-                result.completeExceptionally(
-                new TransactionFailed("Unrecognized or invalid result: " + offer.result.getErrorMsg()));
-                return null;
+                if (isRefused(transaction)) {
+                    result.completeExceptionally(
+                    new TransactionFailed("Unrecognized or invalid result: " + offer.result.getErrorMsg()));
+                    return null;
+                }
             }
             }
             synchronized (this) {

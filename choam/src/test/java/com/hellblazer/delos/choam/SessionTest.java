@@ -44,6 +44,7 @@ import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -283,6 +284,7 @@ public class SessionTest {
 
         var result = session.submit(message("once"), 1, Duration.ofMinutes(1));
         clock.fire(Duration.ofMinutes(1));
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> accepted.size() == 2));
         clock.fire(Duration.ofMinutes(1));
         var failure = assertThrows(ExecutionException.class, () -> result.get(60, TimeUnit.SECONDS));
 
@@ -312,8 +314,106 @@ public class SessionTest {
         clock.fire(Session.OFFER_AGAIN.multipliedBy(4));
         session.enter(viewAt(101));
         session.carryOver();
-        result.complete(null);
-        assertEquals(3, accepted.size(), "offered while it is executed");
+        assertFalse(Utils.waitForCondition(500, 5, () -> accepted.size() > 3), "offered while it is executed");
+    }
+
+    /** One member took the transaction, so it may be executed. That another refuses it does not make the submission fail */
+    @Test
+    public void aRefusalDoesNotEndWhatAnotherMemberTook() throws Exception {
+        for (var first : List.of(Result.PUBLISHED, Result.UNAVAILABLE)) {
+            var offers = new AtomicInteger();
+            var session = session(stx -> SubmitResult.newBuilder()
+                                                     .setResult(
+                                                     offers.incrementAndGet() == 1 ? first : Result.INVALID_SUBMIT)
+                                                     .build(),
+                                  Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
+            var result = session.submit(message("once"), Duration.ofMinutes(1));
+            assertTrue(Utils.waitForCondition(60_000, 5, () -> offers.get() > 2));
+            assertFalse(result.isDone());
+            session.cancelAll();
+        }
+    }
+
+    /** The call of a member that is cut off can take longer than the submission has */
+    @Test
+    public void aMemberThatDoesNotAnswerIsNotWaitedFor() throws Exception {
+        var offers = new CopyOnWriteArrayList<SubmittedTransaction>();
+        var answer = new CountDownLatch(1);
+        var clock = new Clockless();
+        var session = session(stx -> {
+            offers.add(stx);
+            if (offers.size() > 1) {
+                return SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build();
+            }
+            try {
+                answer.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return SubmitResult.newBuilder().setResult(Result.UNAVAILABLE).build();
+        }, clock);
+        var submitted = new AtomicReference<CompletableFuture<Object>>();
+        var submitter = Thread.ofVirtual().start(() -> {
+            try {
+                submitted.set(session.submit(message("once"), Duration.ofMinutes(1)));
+            } catch (InvalidTransaction e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        clock.fire(Session.OFFER_AGAIN);
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> offers.size() == 2));
+        assertSame(offers.get(0), offers.get(1));
+        assertFalse(Utils.waitForCondition(300, 5, () -> session.submitted() == 0), "the first may have taken it");
+        answer.countDown();
+        submitter.join();
+        assertFalse(submitted.get().isDone());
+    }
+
+    /** The member that was asked in the last view answers when the content is submitted in the next */
+    @Test
+    public void aLateRefusalDoesNotEndTheSubmissionInTheNextView() throws Exception {
+        var offers = new AtomicInteger();
+        var asked = new CountDownLatch(1);
+        var answer = new CountDownLatch(1);
+        var session = session(stx -> {
+            if (offers.incrementAndGet() > 1) {
+                return SubmitResult.newBuilder().setResult(Result.PUBLISHED).build();
+            }
+            asked.countDown();
+            try {
+                answer.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build();
+        }, Executors.newScheduledThreadPool(1, Thread.ofVirtual().factory()));
+        var submitted = new AtomicReference<CompletableFuture<Object>>();
+        var submitter = Thread.ofVirtual().start(() -> {
+            try {
+                submitted.set(session.submit(message("once"), Duration.ofMinutes(1)));
+            } catch (InvalidTransaction e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        asked.await();
+        session.enter(viewAt(101));
+        session.carryOver();
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> offers.get() == 2));
+        answer.countDown();
+        submitter.join();
+        assertFalse(submitted.get().isDone());
+        assertEquals(1, session.submitted());
+    }
+
+    /** The executor may never answer once this member has stopped */
+    @Test
+    public void whatIsBeingExecutedEndsWithTheSession() throws Exception {
+        var accepted = new CopyOnWriteArrayList<SubmittedTransaction>();
+        var session = acceptingSession(accepted);
+        var result = session.submit(message("once"), Duration.ofMinutes(1));
+        session.complete(accepted.getFirst().hash());
+        session.cancelAll();
+        assertTrue(result.isCancelled());
     }
 
     /** The committee of another view does not take the transaction, so the content can be submitted again */
