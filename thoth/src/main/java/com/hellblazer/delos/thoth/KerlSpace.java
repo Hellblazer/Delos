@@ -16,6 +16,8 @@ import com.hellblazer.delos.stereotomy.DigestKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
+import com.hellblazer.delos.stereotomy.event.DelegatedRotationEvent;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.InteractionEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.RotationEvent;
@@ -53,6 +55,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -104,10 +107,19 @@ public class KerlSpace {
     private final        JdbcConnectionPool connectionPool;
     private final        Digest             member;
     private final        DigestAlgorithm    algorithm;
+    private final        BiConsumer<List<KeyEvent>, KERL> before;
     // one batch at a time: batches often have the same identifiers
     private final        ReentrantLock      updating = new ReentrantLock();
 
     public KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm) {
+        this(connectionPool, member, algorithm, (_, _) -> {
+        });
+    }
+
+    /** @param before - is given the events that have come, and the log, before they are appended to it */
+    KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm,
+              BiConsumer<List<KeyEvent>, KERL> before) {
+        this.before = before;
         this.connectionPool = connectionPool;
         this.member = member;
         this.algorithm = algorithm;
@@ -323,14 +335,15 @@ public class KerlSpace {
 
         log.trace("Events to update: {} on: {}", events.size(), member);
 
+        // so that one pass takes a log from where it stands to its end
+        var arrivals = events.stream()
+                             .map(this::read)
+                             .filter(Objects::nonNull)
+                             .sorted(Comparator.comparing(a -> a.event().getSequenceNumber()))
+                             .toList();
+        before.accept(arrivals.stream().map(Arrival::event).toList(), kerl);
         updating.lock();
         try {
-            // so that one pass takes a log from where it stands to its end
-            var arrivals = events.stream()
-                                 .map(this::read)
-                                 .filter(Objects::nonNull)
-                                 .sorted(Comparator.comparing(a -> a.event().getSequenceNumber()))
-                                 .toList();
             arrivals.forEach(arrival -> take(arrival, kerl));
             var lacking = lacking(arrivals, kerl);
             for (var identifier : lacking) {
@@ -353,8 +366,7 @@ public class KerlSpace {
 
     private boolean holds(KeyEvent event, KERL.AppendKERL kerl) {
         try {
-            var stored = kerl.getKeyEvent(event.getCoordinates());
-            return stored != null && stored.hash(algorithm).equals(event.hash(algorithm));
+            return SealedLogs.isCurrent(event, kerl);
         } catch (RuntimeException e) {
             log.warn("Cannot look up: {} on: {}", event.getCoordinates(), member, e);
             return false;
@@ -409,7 +421,14 @@ public class KerlSpace {
                 // it is not sent if this member has it
                 previous = kerl.getKeyEvent(chain.getFirst().getPrevious());
             }
-            if (!(previous instanceof InteractionEvent) || !previous.hash(algorithm).equals(digest)) {
+            if (previous == null || !previous.hash(algorithm).equals(digest)) {
+                return Collections.emptyList();
+            }
+            if (rotation instanceof DelegatedRotationEvent && previous instanceof EstablishmentEvent && holds(previous,
+                                                                                                              kerl)) {
+                return chain; // which may take the place of another rotation
+            }
+            if (!(previous instanceof InteractionEvent)) {
                 return Collections.emptyList();
             }
             chain.addFirst(previous);
@@ -447,7 +466,9 @@ public class KerlSpace {
         var item = arrival.item();
         var coordinates = event.getCoordinates();
         var stored = kerl.getKeyEvent(coordinates);
-        if (stored != null && !stored.hash(algorithm).equals(event.hash(algorithm))) {
+        // The log decides whether one rotation of a delegated identifier takes the place of another
+        var replaces = event instanceof DelegatedRotationEvent && !holds(event, kerl);
+        if (stored != null && !replaces && !stored.hash(algorithm).equals(event.hash(algorithm))) {
             log.debug("Another event is at: {} on: {}", coordinates, member);
             return;
         }
@@ -460,9 +481,9 @@ public class KerlSpace {
         if (!validations.isEmpty()) {
             kerl.appendValidations(coordinates, validations);
         }
-        if (stored == null) {
+        if (stored == null || replaces) {
             kerl.append(event);
-            if (kerl.getKeyEvent(coordinates) == null) {
+            if (kerl.getKeyEvent(coordinates) == null || replaces && !holds(event, kerl)) {
                 return;
             }
         }

@@ -1,0 +1,150 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.thoth;
+
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.stereotomy.*;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
+import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
+import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
+import com.hellblazer.delos.thoth.exception.DhtException;
+import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The delegator and the delegate have different replicas, so those of the delegate ask for the seals
+ *
+ * @author hal.hildebrand
+ */
+public class DelegationSealDhtTest extends AbstractDhtTest {
+    private static final DigestAlgorithm ALGORITHM = DigestAlgorithm.DEFAULT;
+
+    private List<KERL.AppendKERL> logs;
+
+    private static SecureRandom entropy(int seed) throws Exception {
+        var entropy = SecureRandom.getInstance("SHA1PRNG");
+        entropy.setSeed(new byte[] { (byte) seed });
+        return entropy;
+    }
+
+    private static InteractionSpecification.Builder sealOf(KeyEvent event) {
+        return InteractionSpecification.newBuilder()
+                                       .addAllSeals(List.of(
+                                       EventSeal.construct(event.getIdentifier(), event.hash(ALGORITHM),
+                                                           event.getSequenceNumber().longValue())));
+    }
+
+    private static AttachmentEvent commitment(KeyEvent event, EventCoordinates sealing) {
+        return ProtobufEventFactory.INSTANCE.attachment(event, new AttachmentImpl(
+        EventSeal.construct(sealing.getIdentifier(), sealing.getDigest(), sealing.getSequenceNumber().longValue())));
+    }
+
+    private static MemKeyStore stolen(StereotomyKeyStore keys, KERL log, Identifier identifier) {
+        var at = KeyCoordinates.of(
+        (EstablishmentEvent) log.getKeyEvent(log.getKeyState(identifier).getLastEstablishmentEvent()), 0);
+        var stolen = new MemKeyStore();
+        stolen.storeKey(at, keys.getKey(at).orElseThrow());
+        stolen.storeNextKey(at, keys.getNextKey(at).orElseThrow());
+        keys.getInteractions(identifier).forEach(stolen::storeInteraction); // else it would not follow them
+        return stolen;
+    }
+
+    private static boolean isAt(KERL log, KeyEvent event) {
+        try {
+            var state = log.getKeyState(event.getIdentifier());
+            return state != null && state.getDigest().equals(event.hash(ALGORITHM));
+        } catch (DhtException e) {
+            return false; // the replicas do not agree yet
+        }
+    }
+
+    @BeforeEach
+    public void start() {
+        routers.values().forEach(r -> r.start());
+        dhts.values().forEach(dht -> dht.start(Duration.ofMillis(20)));
+        logs = new ArrayList<>(dhts.values().stream().map(KerlDHT::asKERL).toList());
+    }
+
+    @Test
+    public void anOutsiderIsNoDelegate() throws Exception {
+        var delegator = new StereotomyImpl(new MemKeyStore(), logs.get(0), entropy(1)).newIdentifier();
+        var outsider = new StereotomyImpl(new MemKeyStore(), logs.get(1), entropy(2));
+        var claim = outsider.newDelegatedIdentifier(delegator.getIdentifier(), IdentifierSpecification.newBuilder());
+
+        assertThrows(DhtException.class, () -> logs.get(1).append(claim));
+        for (var log : logs) {
+            assertNull(log.getKeyState(claim.getIdentifier()));
+        }
+
+        // it was no refusal
+        delegator.seal(sealOf(claim));
+        assertTrue(Utils.waitForCondition(20_000, 50, () -> {
+            try {
+                return logs.get(1).append(claim) != null;
+            } catch (DhtException e) {
+                return false;
+            }
+        }));
+        assertTrue(Utils.waitForCondition(20_000, 50, () -> logs.stream().allMatch(l -> isAt(l, claim))));
+    }
+
+    @Test
+    public void aFalseRotationIsGoneWithItsSeal() throws Exception {
+        var keys = new MemKeyStore();
+        var delegator = new StereotomyImpl(keys, logs.get(0), entropy(1)).newIdentifier();
+        var delegate = delegator.newIdentifier(IdentifierSpecification.newBuilder());
+        var inception = logs.get(0).getKeyEvent(delegate.getCoordinates());
+        assertTrue(Utils.waitForCondition(20_000, 50, () -> logs.stream().allMatch(l -> isAt(l, inception))));
+
+        // Someone has the current key of the delegator, and the next one of the delegate
+        var thief = new StereotomyImpl(stolen(keys, logs.get(0), delegate.getIdentifier()), logs.get(1),
+                                       entropy(2)).controlOf(delegate.getIdentifier());
+        var forger = new StereotomyImpl(stolen(keys, logs.get(0), delegator.getIdentifier()), logs.get(1),
+                                        entropy(3)).controlOf(delegator.getIdentifier());
+        var stolen = thief.delegateRotate(RotationSpecification.newBuilder());
+        thief.commit(stolen, commitment(stolen, forger.seal(sealOf(stolen))));
+        assertTrue(Utils.waitForCondition(20_000, 50, () -> logs.stream().allMatch(l -> isAt(l, stolen))));
+        logs.forEach(l -> assertNotNull(l.getKeyState(stolen.getCoordinates())));
+
+        // The rotation of the delegator takes the seal out, and nothing else has to happen
+        delegator.rotate();
+        assertTrue(Utils.waitForCondition(20_000, 50, () -> logs.stream().allMatch(l -> isAt(l, inception))));
+        for (var log : logs) {
+            assertNull(log.getKeyState(stolen.getCoordinates()));
+            assertEquals(1, log.kerl(delegate.getIdentifier()).size());
+        }
+
+        var own = delegate.delegateRotate(RotationSpecification.newBuilder());
+        delegate.commit(own, commitment(own, delegator.seal(sealOf(own))));
+        assertTrue(Utils.waitForCondition(20_000, 50, () -> logs.stream().allMatch(l -> isAt(l, own))));
+        for (var log : logs) {
+            var state = log.getKeyState(own.getCoordinates());
+            assertEquals(own.hash(ALGORITHM), state.getDigest(), "the coordinates are those of the false one too");
+            assertEquals(List.of(inception.hash(ALGORITHM), own.hash(ALGORITHM)),
+                         log.kerl(delegate.getIdentifier()).stream().map(e -> e.event().hash(ALGORITHM)).toList());
+        }
+        assertTrue(logs.stream().map(l -> l.getKeyState(delegate.getIdentifier())).allMatch(Objects::nonNull));
+    }
+}
