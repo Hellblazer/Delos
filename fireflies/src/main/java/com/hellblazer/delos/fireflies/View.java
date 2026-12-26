@@ -69,6 +69,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static com.hellblazer.delos.fireflies.comm.gossip.FfClient.getCreate;
@@ -2537,6 +2538,8 @@ public class View {
         private volatile Keys                       keys;
         /** The last establishment event when this node signed again what it had said before */
         private volatile EventCoordinates           followed;
+        /** The rings of the last accusations, the newest one first */
+        private volatile List<Integer>              accusedOn = List.of();
 
         public Node(ControlledIdentifierMember wrapped, String endpoint) {
             super(wrapped.getId());
@@ -2620,50 +2623,19 @@ public class View {
         }
 
         /**
-         * @return a new mask based on the previous mask and previous accusations.
+         * @return a new mask, that disables the rings this member was last accused on. The rest of those to disable are
+         * chosen at random
          */
         BitSet nextMask() {
-            final var current = note;
-            if (current == null) {
-                BitSet mask = createInitialMask(context);
-                assert isValidMask(mask, context) : "Invalid mask: " + mask + " majority: " + context.majority()
-                + " for node: " + getId();
-                return mask;
-            }
-
-            BitSet mask = new BitSet(context.getRingCount());
-            mask.flip(0, context.getRingCount());
-            final var accusations = validAccusations;
-
-            // disable current accusations
-            for (int i = 0; i < context.getRingCount() && i < accusations.length; i++) {
-                if (accusations[i] != null) {
-                    mask.set(i, false);
-                }
-            }
-            // clear masks from previous note
-            BitSet previous = BitSet.valueOf(current.getMask().toByteArray());
-            for (int index = 0; index < context.getRingCount() && index < accusations.length; index++) {
-                if (!previous.get(index) && accusations[index] == null) {
-                    mask.set(index, true);
-                }
-            }
-
-            // Fill the rest of the mask with randomly-set index
-
-            while (mask.cardinality() != ((context.getBias() - 1) * context.toleranceLevel()) + 1) {
-                int index = Entropy.nextBitsStreamInt(context.getRingCount());
-                if (index < accusations.length) {
-                    if (accusations[index] != null) {
-                        continue;
-                    }
-                }
-                if (mask.cardinality() > context.toleranceLevel() + 1 && mask.get(index)) {
-                    mask.set(index, false);
-                } else if (mask.cardinality() < context.toleranceLevel() && !mask.get(index)) {
-                    mask.set(index, true);
-                }
-            }
+            var rings = context.getRingCount();
+            var random = IntStream.range(0, rings).boxed().collect(Collectors.toCollection(ArrayList::new));
+            Entropy.secureShuffle(random);
+            var mask = new BitSet(rings);
+            mask.set(0, rings);
+            Stream.concat(accusedOn.stream().filter(ring -> ring < rings), random.stream())
+                  .distinct()
+                  .limit(context.toleranceLevel())
+                  .forEach(mask::clear);
             assert isValidMask(mask, context) : "Invalid mask: " + mask + " t: " + context.toleranceLevel()
             + " for node: " + getId();
             return mask;
@@ -2678,12 +2650,15 @@ public class View {
         }
 
         /**
-         * Answer an accusation with a new note, that disables the ring the accuser watches this member on. One at a time,
-         * as a mask has to leave most rings enabled
+         * Answer an accusation with a new note, that disables the ring the accuser watches this member on. Those of the
+         * accusers before stay disabled too, as many as a mask can disable. Otherwise, two faulty watchers could keep on
+         * accusing this member in turn
          */
         synchronized void rebut(AccusationWrapper accusation) {
-            clearAccusations();
-            addAccusation(accusation);
+            var ring = accusation.getRingNumber();
+            accusedOn = Stream.concat(Stream.of(ring), accusedOn.stream().filter(r -> r != ring))
+                              .limit(Math.max(1, context.toleranceLevel()))
+                              .toList();
             nextNote();
             clearAccusations();
         }
