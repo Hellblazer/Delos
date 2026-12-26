@@ -7,6 +7,7 @@
 package com.hellblazer.delos.archipelago;
 
 import com.netflix.concurrency.limits.Limiter;
+import com.netflix.concurrency.limits.limit.VegasLimit;
 import com.netflix.concurrency.limits.grpc.client.ConcurrencyLimitClientInterceptor;
 import com.netflix.concurrency.limits.grpc.client.GrpcClientLimiterBuilder;
 import com.netflix.concurrency.limits.grpc.client.GrpcClientRequestContext;
@@ -37,7 +38,8 @@ public class MtlsClient {
     MtlsClient(SocketAddress address, ClientAuth clientAuth, String alias, ClientContextSupplier supplier,
                CertificateValidator validator, List<ClientInterceptor> interceptors) {
 
-        Limiter<GrpcClientRequestContext> limiter = new GrpcClientLimiterBuilder().blockOnLimit(false).build();
+        Limiter<GrpcClientRequestContext> limiter = new GrpcClientLimiterBuilder().limit(
+        VegasLimit.newBuilder().maxConcurrency(RouterImpl.MAX_CALLS).build()).blockOnLimit(false).build();
         channel = NettyChannelBuilder.forAddress(address)
                                      //                                     .executor(executor)
                                      .withOption(ChannelOption.TCP_NODELAY, true)

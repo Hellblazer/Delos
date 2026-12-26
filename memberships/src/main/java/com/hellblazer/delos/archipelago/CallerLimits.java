@@ -25,8 +25,10 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
- * Limits how many calls of each caller a server answers at a time. One caller cannot use up the places of the others,
- * and its slow calls lower no limit but its own. Calls that stream, in either direction, are not counted.
+ * Limits how many calls of each caller a server answers at a time, all its services together. One caller cannot use up
+ * the places of the others, if the server knows who calls: {@link MtlsServer} does, by the certificate. The others go by
+ * what the caller says. There is no limit for all callers together. Calls that stream, in either direction, are not
+ * counted.
  *
  * @author hal.hildebrand
  */
@@ -56,7 +58,7 @@ class CallerLimits implements Limiter<GrpcServerRequestContext> {
 
     /**
      * @param caller - asked in the context of the call, null if it is not known who calls. Those share one limit
-     * @param limit  - asked for each caller
+     * @param limit  - asked for each caller, and has to return another one each time
      */
     static ServerInterceptor interceptor(Supplier<Digest> caller, Supplier<Limit> limit, MetricRegistry registry) {
         return ConcurrencyLimitServerInterceptor.newBuilder(new CallerLimits(caller, limit, registry))
