@@ -6,18 +6,15 @@
 package org.h2.schema;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import org.h2.constraint.Constraint;
 import org.h2.constraint.ConstraintDomain;
 import org.h2.engine.DbObject;
 import org.h2.engine.SessionLocal;
+import org.h2.engine.StoredExpressions;
 import org.h2.expression.Expression;
-import org.h2.expression.ExpressionVisitor;
 import org.h2.expression.ValueExpression;
-import org.h2.message.DbException;
 import org.h2.message.Trace;
 import org.h2.table.ColumnTemplate;
-import org.h2.table.Table;
 import org.h2.util.Utils;
 import org.h2.value.TypeInfo;
 import org.h2.value.Value;
@@ -90,26 +87,12 @@ public final class Domain extends SchemaObject implements ColumnTemplate {
         // also to test that no column names are used
         if (defaultExpression != null) {
             defaultExpression = defaultExpression.optimize(session);
-            checkReadsNoTable(defaultExpression);
+            StoredExpressions.refuseQuery(defaultExpression, null);
             if (defaultExpression.isConstant()) {
                 defaultExpression = ValueExpression.get(defaultExpression.getValue(session));
             }
         }
         this.defaultExpression = defaultExpression;
-    }
-
-    /**
-     * Delos: a script has the domains before the tables, as they need the domains, so there could be no checkpoint that can
-     * be restored
-     */
-    private static void checkReadsNoTable(Expression expression) {
-        HashSet<DbObject> dependencies = new HashSet<>();
-        expression.isEverything(ExpressionVisitor.getDependenciesVisitor(dependencies));
-        for (DbObject dependency : dependencies) {
-            if (dependency instanceof Table) {
-                throw DbException.getUnsupportedException("DOMAIN with an expression that reads a table");
-            }
-        }
     }
 
     @Override
@@ -134,7 +117,7 @@ public final class Domain extends SchemaObject implements ColumnTemplate {
         // also to test that no column names are used
         if (onUpdateExpression != null) {
             onUpdateExpression = onUpdateExpression.optimize(session);
-            checkReadsNoTable(onUpdateExpression);
+            StoredExpressions.refuseQuery(onUpdateExpression, null);
             if (onUpdateExpression.isConstant()) {
                 onUpdateExpression = ValueExpression.get(onUpdateExpression.getValue(session));
             }

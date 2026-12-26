@@ -1531,6 +1531,25 @@ public final class Database implements DataHandler, CastDataProvider {
                 }
             }
         }
+        updateMetaOfReaders(session);
+    }
+
+    /**
+     * Delos: a column of a domain, the default that is a value of a sequence, and a synonym have the name of something that
+     * is not their parent. H2 writes only what is below the one that is renamed, so the database could not be opened again.
+     */
+    private void updateMetaOfReaders(SessionLocal session) {
+        for (Schema schema : getAllSchemasNoMeta()) {
+            ArrayList<DbObject> readers = new ArrayList<>(schema.getAllDomains());
+            readers.addAll(schema.getAllTablesAndViews(null));
+            readers.addAll(schema.getAllConstraints());
+            readers.addAll(schema.getAllSynonyms());
+            for (DbObject reader : readers) {
+                if (!reader.isTemporary() && reader.getCreateSQL() != null) {
+                    updateMeta(session, reader);
+                }
+            }
+        }
     }
 
     /**

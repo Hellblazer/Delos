@@ -184,6 +184,8 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `ALTER USER` and `DROP USER`, as the members connect with the one user there is
 - `ABORT_SESSION` and `CANCEL_SESSION`, as the members execute everything in one session
 - `SET ALLOW_LITERALS`, `SET CLUSTER` and `SET EXCLUSIVE`, after which the members cannot go on
+- a query in a default, `ON UPDATE`, generated value or check. After a table or view that it reads was renamed or replaced,
+  the database could not be opened again
 - `_ROWID_` of a table whose primary key is not an integer, or was added after rows. A member that restores a checkpoint
   numbers the rows of such a table again. Where the row id is the primary key, it can be used
 

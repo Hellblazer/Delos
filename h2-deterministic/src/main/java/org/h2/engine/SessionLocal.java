@@ -266,10 +266,6 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      */
     private boolean quirksMode;
 
-    /** the state of the schema that the expressions it stores were compiled for */
-    private long compiledAt = -1;
-    private List<Runnable> compiled = List.of();
-
     public SessionLocal(Database database, User user, int id) {
         this.database = database;
         this.queryTimeout = database.getSettings().maxQueryTimeout;
@@ -354,16 +350,8 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
         clearViewIndexCache();
         currentValueFor = null;
         lastIdentity = ValueNull.INSTANCE;
-        var modification = database.getModificationMetaId();
-        if (modification != compiledAt) {
-            compiled = StoredExpressions.compile(this);
-        } else {
-            // for the tables of now, as a database that was restored does
-            compiled.forEach(Runnable::run);
-        }
         // a trigger can keep a statement, which is compiled again when it is used the next time
         database.getNextModificationMetaId();
-        compiledAt = database.getModificationMetaId();
     }
 
     public SessionServices getServices() {

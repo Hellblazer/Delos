@@ -44,7 +44,7 @@ public class ConstraintCheck extends Constraint {
     }
 
     public void setExpression(Expression expr) {
-        StoredExpressions.refuseWith(expr); // Delos
+        StoredExpressions.refuseQuery(expr, table); // Delos
         this.expr = expr;
     }
 

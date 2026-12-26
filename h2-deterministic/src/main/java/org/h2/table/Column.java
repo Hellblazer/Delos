@@ -224,7 +224,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
      * @param expression the computed expression
      */
     public void setGeneratedExpression(Expression expression) {
-        StoredExpressions.refuseWith(expression); // Delos
+        StoredExpressions.refuseQuery(expression, table); // Delos
         this.isGeneratedAlways = true;
         this.defaultExpression = expression;
     }
@@ -248,7 +248,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
     public void setDefaultExpression(SessionLocal session, Expression defaultExpression) {
         // also to test that no column names are used
         if (defaultExpression != null) {
-            StoredExpressions.refuseWith(defaultExpression); // Delos
+            StoredExpressions.refuseQuery(defaultExpression, table); // Delos
             defaultExpression = defaultExpression.optimize(session);
             if (defaultExpression.isConstant()) {
                 defaultExpression = ValueExpression.get(
@@ -263,7 +263,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
     public void setOnUpdateExpression(SessionLocal session, Expression onUpdateExpression) {
         // also to test that no column names are used
         if (onUpdateExpression != null) {
-            StoredExpressions.refuseWith(onUpdateExpression); // Delos
+            StoredExpressions.refuseQuery(onUpdateExpression, table); // Delos
             onUpdateExpression = onUpdateExpression.optimize(session);
             if (onUpdateExpression.isConstant()) {
                 onUpdateExpression = ValueExpression.get(onUpdateExpression.getValue(session));
