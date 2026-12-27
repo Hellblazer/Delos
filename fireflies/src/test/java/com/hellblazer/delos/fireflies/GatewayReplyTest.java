@@ -143,7 +143,22 @@ public class GatewayReplyTest {
         assertFalse(complete.isDone());
         reply(linked(ALGO.digest("link")), remaining);
 
-        assertEquals(ALGO.digest("link"), gateway.getNow(null).link());
+        assertEquals(ALGO.digest("link"), gateway.getNow(null).chained().history());
+    }
+
+    /** Else the joining member could take a view that it has voted in for a later one */
+    @Test
+    public void aGatewayCannotChangeTheHeightForOthers() {
+        var remaining = new AtomicInteger(3);
+        var higher = linked(ALGO.digest("link")).toBuilder();
+        higher.getTrustBuilder().setHeight(7);
+
+        reply(higher.build(), remaining);
+        reply(linked(ALGO.digest("link")), remaining);
+        assertFalse(complete.isDone());
+        reply(linked(ALGO.digest("link")), remaining);
+
+        assertEquals(0, gateway.getNow(null).chained().height());
     }
 
     @Test
@@ -335,6 +350,27 @@ public class GatewayReplyTest {
         none.getTrustBuilder().clearSuccessors();
         reply(none.build(), remaining);
         assertEquals(false, complete.getNow(null));
+    }
+
+    /** The list says whose votes count in the view, so one gateway cannot name others there */
+    @Test
+    public void theGatewaysHaveToAgreeOnTheObservers() {
+        var remaining = new AtomicInteger(3);
+        reply(listing("one run"), remaining);
+        reply(listing("another run"), remaining);
+        assertFalse(complete.isDone(), "one gateway is not enough");
+        reply(listing("one run"), remaining);
+
+        assertEquals(true, complete.getNow(null));
+        assertEquals(ByteString.copyFromUtf8("one run"),
+                     gateway.getNow(null).chained().listed(ALGO.digest("observer")).run());
+    }
+
+    private static Gateway listing(String run) {
+        var gateway = gateway(diadem("one"), note()).toBuilder();
+        gateway.getTrustBuilder()
+               .addObservers(new Observing(ALGO.digest("observer"), null, ByteString.copyFromUtf8(run)).toProto());
+        return gateway.build();
     }
 
     private KnownKeys keepingLogs() {

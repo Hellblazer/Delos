@@ -752,6 +752,24 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
     }
 
     @Override
+    public SequencedSet<Digest> bftSubsetOf(Collection<Digest> of, Digest hash) {
+        var subset = new LinkedHashSet<Digest>();
+        var count = ringsOf.applyAsInt(Math.max(bias + 1, of.size()));
+        for (int ring = 0; ring < count; ring++) {
+            var points = new TreeMap<Digest, Digest>();
+            for (var member : of) {
+                points.put(Context.hashFor(id, ring, member), member);
+            }
+            var at = Context.hashFor(id, ring, hash);
+            Stream.concat(points.tailMap(at, false).values().stream(), points.headMap(at, false).values().stream())
+                  .filter(member -> !subset.contains(member))
+                  .findFirst()
+                  .ifPresent(subset::add);
+        }
+        return subset;
+    }
+
+    @Override
     public boolean validRing(int ring) {
         return ring >= 0 && ring < rings.size();
     }

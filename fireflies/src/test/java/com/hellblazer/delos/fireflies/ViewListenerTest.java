@@ -262,7 +262,7 @@ public class ViewListenerTest {
 
         var viewChange = received.poll(60, TimeUnit.SECONDS);
         assertNotNull(viewChange);
-        assertNotEquals(view.currentView(), viewChange.diadem(), "announced the live identifier");
+        assertNotEquals(view.viewManagement.viewId(), viewChange.diadem(), "announced the live identifier");
         assertEquals(viewChange.diadem(), view.getCurrentViewId());
         assertEquals(installed.get().currentView(), viewChange.diadem());
     }
@@ -816,8 +816,7 @@ public class ViewListenerTest {
         view.viewChange(() -> {
             view.viewManagement.addJoin(note);
             installed.set(view.viewManagement.installCore(
-            new ViewManagement.Ballot(view.currentView(), List.of(), List.of(joiner.getNodeId()),
-                                      DigestAlgorithm.DEFAULT)));
+            view.viewManagement.ballot(List.of(), List.of(joiner.getNodeId()))));
         });
         assertNotNull(installed.get(), "view was not installed");
         return installed.get();
@@ -828,7 +827,7 @@ public class ViewListenerTest {
     }
 
     private static List<CompletableFuture<Void>> announce(View view, List<Digest> leaving) {
-        return view.notifyListeners(view.currentView(), List.of(), leaving);
+        return view.notifyListeners(view.viewManagement.viewId(), List.of(), leaving);
     }
 
     /**
@@ -918,7 +917,7 @@ public class ViewListenerTest {
                                    gateway, DigestAlgorithm.DEFAULT, null));
             } else {
                 views.add(new View(context, node, "0", EventValidation.NONE, Verifiers.from(kerl), comms, parameters,
-                                   gateway, DigestAlgorithm.DEFAULT, null,
+                                   gateway, DigestAlgorithm.DEFAULT, null, VoteStore.NONE,
                                    delivery != null ? delivery : task -> Thread.ofVirtual().start(task),
                                    roundTimers != null ? roundTimers
                                                        : new RoundScheduler("test", context.timeToLive())));

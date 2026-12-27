@@ -82,7 +82,7 @@ public class OldViewVotesReplayTest {
             // One member sends another the votes it saved, in the third message of a gossip exchange
             var replayer = victim.getContext().predecessor(0, victim.getNode(), _ -> true).getId();
             victim.new Service().update(State.newBuilder()
-                                             .setView(first.toDigeste())
+                                             .setView(victim.currentView().toDigeste())
                                              .setRing(0)
                                              .setUpdate(Update.newBuilder().addAllObservations(old))
                                              .build(), replayer);
@@ -102,13 +102,13 @@ public class OldViewVotesReplayTest {
         final var observers = observers(views);
         // The join, voted for by the observers
         var joiner = new ControlledIdentifierMember(stereotomy.newIdentifier());
-        var joinNote = note(joiner, first, victim);
+        var joinNote = note(joiner, victim.currentView(), victim);
         views.forEach(v -> assertTrue(v.addJoin(joinNote)));
         final var oldVotes = observers.stream().map(this::vote).toList();
         views.forEach(v -> oldVotes.forEach(v::add));
         // Gossip hands out the votes while they are held, so finding none later means something
         views.forEach(v -> assertEquals(oldVotes.size(), gossipedVotes(v).size()));
-        views.forEach(View::finalizeViewChange);
+        finish(views);
         final var joined = onlyView(views, 9);
         assertNotEquals(first, joined);
         views.forEach(v -> assertTrue(v.isObservationsEmpty()));
@@ -120,10 +120,10 @@ public class OldViewVotesReplayTest {
         final var leaveVotes = observersThen.stream().map(this::vote).toList();
         leaveVotes.forEach(v -> assertEquals(List.of(joiner.getId().toDigeste()), v.getChange().getLeavesList()));
         views.forEach(v -> leaveVotes.forEach(v::add));
-        views.forEach(View::finalizeViewChange);
+        finish(views);
         final var again = onlyView(views, 8);
         assertEquals(first, again, "the id of the view does not come back");
-        assertEquals(1, views.stream().map(v -> v.viewManagement.link()).distinct().count());
+        assertEquals(1, views.stream().map(v -> v.viewManagement.currentView()).distinct().count());
 
         // No member holds an old vote, none has voted in this view, and gossip hands out none
         for (var v : views) {
@@ -144,8 +144,8 @@ public class OldViewVotesReplayTest {
         for (int i = 0; i < 2; i++) {
             view.viewManagement.start(new CompletableFuture<>(), true);
             view.bootstrap(view.getNode().getNote(), Duration.ofDays(1));
-            links.add(view.viewManagement.link());
-            ids.add(view.currentView());
+            links.add(view.viewManagement.currentView());
+            ids.add(view.viewManagement.viewId());
         }
         assertEquals(1, ids.size());
         assertEquals(2, links.size());
@@ -183,10 +183,23 @@ public class OldViewVotesReplayTest {
         return vote;
     }
 
+    /** The observers confirm the votes, and all hear of it */
+    private static void finish(List<View> views) {
+        views.forEach(View::finalizeViewChange);
+        var said = views.stream()
+                        .flatMap(v -> v.votes.toPassOn().stream())
+                        .sorted(Comparator.comparingInt(s -> s.level))
+                        .map(ViewVotes.Said::signed)
+                        .distinct()
+                        .toList();
+        views.forEach(v -> said.forEach(v::add));
+        views.forEach(View::finalizeViewChange);
+    }
+
     private static Digest onlyView(List<View> views, int size) {
         assertEquals(1, views.stream().map(View::currentView).distinct().count(), "the members have different views");
         views.forEach(v -> assertEquals(size, v.getContext().size()));
-        return views.getFirst().currentView();
+        return views.getFirst().viewManagement.viewId();
     }
 
     private static List<View> observers(List<View> views) {
@@ -239,6 +252,15 @@ public class OldViewVotesReplayTest {
             HexBloom.construct(members, view.getContext().allMembers().map(Participant::getId), view.bootstrapView(),
                                2));
             view.introduced();
+        }
+        for (var view : views) {
+            var listed = views.stream()
+                              .filter(v -> view.viewManagement.isObserver(v.getNode().getId()))
+                              .map(v -> new Observing(v.getNode().getId(), view.lastEstablishment(v.getNode().getId()), v.run()))
+                              .sorted(Comparator.comparing(Observing::id))
+                              .toList();
+            var origin = DigestAlgorithm.DEFAULT.getOrigin();
+            view.viewManagement.chained = new Binding.Chained(origin, 0, origin, listed);
         }
         views.forEach(View::reset);
         for (var view : views) {
