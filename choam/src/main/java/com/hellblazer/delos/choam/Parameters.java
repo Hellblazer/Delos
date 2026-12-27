@@ -168,11 +168,11 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
         private boolean readOnly             = false;
         private boolean recoveryMode         = false;
 
+        /**
+         * Open the store. There is none that H2 encrypts: it would do so above {@link WholeChunks}, which then cannot tell
+         * where the chunks are, so that the store may not open after a loss of power.
+         */
         public MVStore build() {
-            return build(null);
-        }
-
-        public MVStore build(char[] encryptionKey) {
             var builder = new MVStore.Builder();
             if (autoCommitBufferSize > 0) {
                 builder.autoCommitBufferSize(autoCommitBufferSize);
@@ -182,9 +182,6 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             }
             if (fileName != null) {
                 builder.fileName(WholeChunks.name(fileName));
-            }
-            if (encryptionKey != null) {
-                builder.encryptionKey(encryptionKey);
             }
             if (readOnly) {
                 builder.readOnly();
