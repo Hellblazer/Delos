@@ -236,6 +236,105 @@ public class SameWorkTest {
         return Stream.of(CHANGES);
     }
 
+    /** Without what is written for each block */
+    private static List<String> tables(SqlStateMachine member, int height) throws Exception {
+        var tables = new ArrayList<String>();
+        boolean internal = false;
+        for (var line : schema(member, height)) {
+            internal |= line.contains("DELOS_INTERNAL");
+            if (!internal) {
+                tables.add(line.replaceAll(" RESTART WITH \\d+", "").strip()); // a value that is drawn stays drawn
+            }
+            internal &= !line.stripTrailing().endsWith(";");
+        }
+        return tables;
+    }
+
+    /** Each fails for the data, at another point */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table d alter column s varchar(20) not null", "alter table d alter column s int not null",
+                             "alter table d alter column n bigint auto_increment not null",
+                             "alter table d alter column n int sequence q not null", "alter table d alter column n int sequence q",
+                             "alter table d add column (c int sequence q, e int default 5 unique)",
+                             "alter table d add column (c int auto_increment, e int default 5 unique)",
+                             "alter table p add column e int default 5 unique", "alter table p alter column u set data type date" })
+    public void aChangeThatFailsForTheDataChangesNothing(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create sequence q start with 40", "create table p(id int primary key, u int constraint pu unique)",
+                "create table d(id int primary key, s varchar(10) default 'x', n date, pid int references p, pu int references p(u))",
+                "insert into p values(1, 1), (2, 2)",
+                "insert into d values(1, null, null, 1, 1), (2, 'a', date '2026-01-01', 2, 2)");
+        var before = tables(member, 1);
+        assertTrue(execute(member, 2, List.of(change)).contains("refused"));
+        assertEquals(before, tables(member, 2));
+        member = startedAgain(member);
+        assertEquals(before, tables(member, 2));
+        assertTrue(execute(member, 3, List.of("insert into p values(next value for q, 7)")).endsWith("done"));
+    }
+
+    /** A sequence that a column only names is of the schema, and can be of other columns too */
+    @Test
+    public void aSequenceThatIsNotOfTheColumnStays() throws Exception {
+        var member = machine(true);
+        genesis(member, "create sequence q", "create table t(v int)", "create table d(id int sequence q, o int sequence q, s int)",
+                "create table e(id int sequence q)", "insert into d(s) values(1)");
+        int height = 2;
+        for (var sql : List.of("alter table d alter column id int", "alter table d alter column id bigint",
+                               "alter table d add column n int default 1 unique", "insert into e values(default)",
+                               "insert into t values(next value for q)")) {
+            var did = execute(member, height, List.of(sql));
+            assertTrue(did.endsWith("done"), sql + ": " + did);
+        }
+        var before = schema(member, 2);
+        member = startedAgain(member);
+        assertEquals(before, schema(member, 2));
+        assertTrue(execute(member, 3, List.of("alter table d drop column o", "insert into t values(next value for q)"))
+                   .endsWith("done"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "c", "a.c", "public.a.c", "\"PUBLIC\".\"A\".\"C\"" })
+    public void theCheckOfANewColumnCanNameTheTable(String column) throws Exception {
+        var member = machine(true);
+        genesis(member, "create table a(a int)", "insert into a values(1)");
+        assertTrue(execute(member, 2, List.of("alter table a add column c int default 3 check (" + column + " > 0)")).endsWith("done"));
+        member = startedAgain(member);
+        assertTrue(execute(member, 3, List.of("insert into a values(1, 1)")).endsWith("done"));
+        assertTrue(execute(member, 4, List.of("insert into a values(1, 0)")).contains("Check constraint violation"));
+    }
+
+    /** What is counted after the change can be refused, and must not take the change back in the store alone */
+    @ParameterizedTest
+    @ValueSource(strings = { "create view w as select id from c", "create index ca on a(a)", "alter table a rename to b",
+                             "comment on table a is 'a'", "alter table a alter column a set default 1", "drop view v" })
+    public void aSmallChangeIsMadeInFullOrNotAtAll(String change) throws Exception {
+        final int limit = 5_000;
+        var member = machine(true);
+        member.getExecutor()
+              .genesis(DIGEST.getOrigin(), List.of(transaction(Mutator.senderRules(true, limit, 0))));
+        for (int i = 0; i < TABLES.length; i++) {
+            assertTrue(execute(member, i + 1, List.of(TABLES[i])).endsWith("done"), TABLES[i]);
+        }
+        boolean refused = false;
+        for (int left = 1, height = TABLES.length + 1; left < 600; left++, height++) {
+            var before = tables(member, height - 1);
+            var did = execute(member, height, List.of("set @v = (select sum(x) from system_range(1, " + (limit - left) + "))", change));
+            var after = tables(member, height);
+            if (!before.equals(after) || did.endsWith("done")) {
+                assertTrue(refused, "Not refused: " + change);
+                member = startedAgain(member);
+                assertEquals(after, tables(member, height), change + ", with " + left + " steps left: " + did);
+                return;
+            }
+            refused = true;
+        }
+        fail("Always refused: " + change);
+    }
+
+    private static void genesis(SqlStateMachine member, String... sql) throws Exception {
+        member.getExecutor().genesis(DIGEST.getOrigin(), List.of(transaction(batch(List.of(sql)))));
+    }
+
     /** What a checkpoint has, and the statistics, which it does not have */
     private static List<String> schema(SqlStateMachine member, int height) throws Exception {
         var schema = new ArrayList<String>();

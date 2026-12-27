@@ -220,8 +220,9 @@ public class AlterTableAlterColumn extends CommandWithColumns {
             stored = true;
         }
         for (Sequence sequence : newSequences) {
-            // one that has gone with the copy has no name
-            if (sequence.getName() != null && sequence.getSchema().findSequence(sequence.getName()) == sequence
+            // one that has gone with the copy has no name, and one that was only named for the column stays
+            if (sequence.getBelongsToTable() && sequence.getName() != null
+                    && sequence.getSchema().findSequence(sequence.getName()) == sequence
                     && db.getDependentTable(sequence, null) == null) {
                 sequence.setBelongsToTable(false);
                 db.removeSchemaObject(session, sequence);
@@ -319,12 +320,14 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                 Sequence sequence = oldColumn.getSequence();
                 convertIdentityColumn(table, oldColumn, newColumn);
                 oldColumn.copy(newColumn);
-                // Delos: H2 keeps the old sequence, which no table has then. It isn't in a checkpoint
+                // Delos: H2 keeps the old sequence of an identity, which no table has then. It isn't in a checkpoint
                 if (oldColumn.getSequence() != sequence) {
                     if (oldColumn.getSequence() != null) {
                         table.addSequence(oldColumn.getSequence());
                     }
-                    removeSequence(table, sequence);
+                    if (sequence != null && sequence.getBelongsToTable()) {
+                        removeSequence(table, sequence);
+                    }
                 }
                 db.updateMeta(session, table);
             } else {
@@ -661,6 +664,13 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     /** Delos: the copy goes, also if the transaction has no work left */
     private void dropCopy(Table newTable) {
         before.restore(); // first, as the copy takes the sequences with it that no other table has
+        for (Column column : newTable.getColumns()) {
+            Sequence sequence = column.getSequence();
+            if (sequence != null && !sequence.getBelongsToTable()) { // not made for a column, and not to go with it
+                newTable.removeSequence(sequence);
+                column.setSequence(null, false);
+            }
+        }
         StringBuilder builder = new StringBuilder("DROP TABLE ");
         newTable.getSQL(builder, HasSQL.DEFAULT_SQL_FLAGS);
         Work work = Work.completing();
