@@ -427,26 +427,20 @@ public class WorkTest {
         sameWhenRestored(state, "select count(*) from big", "insert into big(id) values(-1)");
     }
 
-    /** The table with all that is in it is longer than a value may be */
+    /** The table with all that is in it is longer than a value may be, though no part of it is */
     @Test
     public void aTableWithALongTextIsReadAgain() throws Exception {
-        var text = IntStream.range(0, 25_000)
-                            .mapToObj(i -> "mod(second(current_timestamp), 2) + " + i)
-                            .collect(Collectors.joining(", ", "greatest(", ")"));
         var directory = Files.createTempDirectory("long");
         var url = "file:" + directory.resolve("state");
         var state = machine(url);
         state.getExecutor().genesis(DIGEST.getOrigin(), List.of(transaction(Mutator.senderRules(false, 0, 0)),
                                                                 transaction(batch("create table u(x int, y int)"))));
         execute(state, batch("insert into u values(1, 1)"));
-        try {
-            execute(state, batch("alter table u alter column y set on update " + text));
-        } catch (ExecutionException e) {
-            // it is long, all members say so
+        for (var column : List.of("x", "y")) {
+            execute(state, batch("comment on column u." + column + " is '" + column.repeat(700_000) + "'"));
         }
         sameWhenRestored(state, "update u set x = x + 1", "select * from u");
         var height = heights.get(state);
-        var steps = state.getLastWork().getSteps();
         execute(state, batch("update u set x = x + 1"));
         var update = state.getLastWork().getSteps();
         state.close();
