@@ -70,6 +70,14 @@ A node with state catches up by `MissedBlocks` only from blocks that members sti
 
 The default gossip duration is one second, which is also that of the broadcast of blocks. The ordering has its own, `ProducerParameters.gossipDuration`, of 100 ms. The election waits at least one gossip duration per round.
 
+Members of a committee can be set to rest while there is nothing to order (`Config.Builder.setSlowestPace`, off by default). An idle group of four then uses a third less processor time at a pace of one second, and writes are not slower. The next view of an idle group comes later, as a view ends after a number of epochs. While the next committee is chosen and in the last epoch, members do not rest. What waits for the next view of an idle group waits longer:
+
+- A member that joins from a checkpoint. `active()` is false until the next view, which takes about 7 seconds with the defaults, and about a minute with members at rest at a pace of one second. The time grows with the pace, `numberOfEpochs` and `epochLength`.
+- A change of the committee after a member has left or been removed, and a member whose consensus has halted.
+- The next checkpoint, so the blocks that are kept are those of a longer time.
+
+Any write wakes the members until it is ordered.
+
 ## Consequences
 
 ### Positive
