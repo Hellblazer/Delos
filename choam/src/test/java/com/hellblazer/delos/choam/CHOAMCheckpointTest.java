@@ -253,7 +253,12 @@ public class CHOAMCheckpointTest {
         assertTrue(completed, "Checkpoint under load should complete");
 
         // Verify system remained stable and checkpoints created
-        choams.values().forEach(c -> assertTrue(c.active(), "System should remain active under load"));
+        // One that is making a checkpoint is not active for that moment
+        assertTrue(Utils.waitForCondition(10_000, 10, () -> choams.values().stream().allMatch(CHOAM::active)),
+                   () -> "System should remain active under load: " + choams.values()
+                                                                            .stream()
+                                                                            .map(CHOAM::getCurrentState)
+                                                                            .toList());
         assertTrue(checkpointCounts.values().stream().anyMatch(c -> c.get() > 0),
                    "Checkpoints should be created under load");
     }

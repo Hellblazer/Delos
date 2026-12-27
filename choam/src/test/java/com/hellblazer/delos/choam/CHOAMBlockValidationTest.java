@@ -215,10 +215,15 @@ public class CHOAMBlockValidationTest {
         }
 
         // Verify all members processed blocks successfully and remain active
-        choams.values().forEach(c -> {
-            assertTrue(c.active(), "Member should remain active after block validation");
-            assertTrue(c.currentHeight().longValue() > 0, "Block height should progress beyond genesis");
-        });
+        // One that is making a checkpoint is not active for that moment
+        assertTrue(Utils.waitForCondition(10_000, 10, () -> choams.values().stream().allMatch(CHOAM::active)),
+                   () -> "Members should remain active after block validation: " + choams.values()
+                                                                                         .stream()
+                                                                                         .map(CHOAM::getCurrentState)
+                                                                                         .toList());
+        choams.values()
+              .forEach(c -> assertTrue(c.currentHeight().longValue() > 0,
+                                       "Block height should progress beyond genesis"));
 
         routers.values().forEach(e -> e.close(Duration.ofSeconds(0)));
         choams.values().forEach(CHOAM::stop);
