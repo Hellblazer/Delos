@@ -30,7 +30,9 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collector;
@@ -45,7 +47,8 @@ import static java.util.stream.Collectors.toList;
  **/
 public class Utils {
 
-    private static final Collector<?, ?, ?> SHUFFLER = Collectors.collectingAndThen(
+    private static final Set<Integer>       ALLOCATED = ConcurrentHashMap.newKeySet(); // the ports given out
+    private static final Collector<?, ?, ?> SHUFFLER  = Collectors.collectingAndThen(
     Collectors.toCollection(ArrayList::new), list -> {
         Collections.shuffle(list);
         return list;
@@ -211,21 +214,26 @@ public class Utils {
     }
 
     /**
-     * Find a free port on the interface with the given address
+     * Find a free port on the interface with the given address. The system may name the same free port again as long as
+     * nobody has taken it, so one that this process was given before is passed over, unless there is no other.
      *
      * @return the port number or -1 if none available
      */
     public static int allocatePort(InetAddress host) {
         InetAddress address = host == null ? InetAddress.getLoopbackAddress() : host;
 
-        try (ServerSocket socket = new ServerSocket(0, 0, address)) {
-            socket.setReuseAddress(true);
-            var localPort = socket.getLocalPort();
-            socket.close();
-            return localPort;
-        } catch (IOException e) {
-            return -1;
+        int port = -1;
+        for (int attempt = 0; attempt < 100; attempt++) {
+            try (ServerSocket socket = new ServerSocket(0, 0, address)) {
+                port = socket.getLocalPort();
+            } catch (IOException e) {
+                return -1;
+            }
+            if (ALLOCATED.add(port)) {
+                return port;
+            }
         }
+        return port;
     }
 
     public static <T> Callable<T> wrapped(Callable<T> c, Logger log) {
