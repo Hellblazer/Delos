@@ -198,6 +198,10 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                          label, pid);
             }
             var key = wtk == null ? new NoOpWeakThresholdKey(Config.quorum(nProc, bias)) : wtk;
+            if (key.threshold() < Config.quorum(nProc, bias)) {
+                throw new IllegalArgumentException(
+                "An epoch may end only with the shares of " + Config.quorum(nProc, bias) + " members: " + key.threshold());
+            }
             Objects.requireNonNull(signer, "Signer cannot be null");
             Objects.requireNonNull(digestAlgorithm, "Digest Algorithm cannot be null");
             if (epochLength <= 10) {

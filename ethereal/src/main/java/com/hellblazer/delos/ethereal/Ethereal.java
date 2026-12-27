@@ -272,8 +272,8 @@ public class Ethereal {
      * was ordered here, or because f+1 members have opened an epoch so far on that they no longer hold the first which is
      * not wholly ordered here (another, less far on, may still). It is given the epoch this member does not get past,
      * once at most. The member goes on gossiping, and voting in the epochs it had entered, and has to get the blocks it
-     * lacks some other way. It enters no other epoch, so there it makes no units and votes on the first two of each creator
-     * only. This is called on a thread of the
+     * lacks some other way. In a later one it makes no units and votes on the first two of each creator only, until it
+     * may enter it. This is called on a thread of the
      * consensus, which may hold its locks: it must not block, or call back into this.
      */
     public void whenHalted(IntConsumer action) {
@@ -495,7 +495,8 @@ public class Ethereal {
 
     /**
      * Whether this member may make units of the epoch. It may not if it would halt when the one after it opens: were it one
-     * of the quorum that ends this one, more than f could halt. A member that has halted enters none
+     * of the quorum that ends this one, more than f could halt. A member whose epoch was closed on it orders no more, so it
+     * soon enters none
      */
     private boolean mayEnter(int epoch) {
         return epoch - order.epoch() <= config.epochsHeld() - 2;

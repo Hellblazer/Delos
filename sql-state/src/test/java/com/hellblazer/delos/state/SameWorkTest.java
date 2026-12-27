@@ -406,15 +406,16 @@ public class SameWorkTest {
     @ValueSource(strings = { "create domain dm as int default cast(next value for q as p)", "create domain dm as int on update cast(next value for q as p)",
                              "create domain dm as int check (cast(value as p) > 0)", "alter domain p add constraint c check (cast(value as p) is not null)",
                              "alter domain p set default cast(next value for q as p)", "alter domain p set on update 1 + cast(next value for q as \"PUBLIC\".\"P\")",
-                             "create domain dm as int default cast(coalesce(cast(next value for q as p), 1) as bigint)" })
+                             "create domain dm as int default cast(coalesce(cast(next value for q as p), 1) as bigint)",
+                             "create domain dm as int default cast(next value for q as \"\u00e9\".p)" })
     public void aDomainConvertsToNoDomain(String change) throws Exception {
         var member = machine(true);
-        genesis(member, "create sequence q", "create domain p as int", "create table t(x p)");
+        genesis(member, "create sequence q", "create domain p as int", "create table t(x p)", "create schema \"\u00e9\"", "create domain \"\u00e9\".p as int");
         var before = tables(member, 1);
         var did = execute(member, 2, List.of(change));
         assertTrue(did.contains("onversion to a domain"), did);
         assertEquals(before, tables(member, 2));
-        did = execute(member, 3, List.of("create domain dm as varchar default 'as \"' || cast(next value for q as varchar)", "insert into t values(cast(3 as p))"));
+        did = execute(member, 3, List.of("create domain dm as varchar default 'AS \"' || cast(next value for q as varchar)", "insert into t values(cast(3 as p))"));
         assertTrue(did.endsWith("done"), did);
         assertEquals(tables(member, 3), tables(restored(member, 3, true), 3));
     }
@@ -423,8 +424,9 @@ public class SameWorkTest {
     @Test
     public void aSenderDoesNotSeeTheNumbersOfTheObjects() throws Exception {
         for (var code : List.of(true, false)) {
-            var member = machine(code);
-            genesis(member, "create sequence q", "create table t(x varchar)");
+            var member = machine(true);
+            member.getExecutor().genesis(DIGEST.getOrigin(), List.of(transaction(Mutator.senderRules(code)), transaction(
+            batch(List.of("create sequence q", "create table t(x varchar)")))));
             for (var function : List.of("db_object_id('SEQUENCE','PUBLIC','Q')", "db_object_sql('TABLE','PUBLIC','T')")) {
                 var did = execute(member, 2, List.of("insert into t values(" + function + ")"));
                 assertTrue(did.contains("refused"), did);
