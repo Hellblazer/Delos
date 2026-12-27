@@ -8,6 +8,7 @@ package com.hellblazer.delos.choam.support;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
+import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -70,7 +72,7 @@ public class MVBlockStoreTest {
      * it was at any one moment
      */
     @Test
-    public void anInterruptedThreadSyncsAndStaysInterrupted(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) {
+    public void anInterruptedThreadSyncsAndStaysInterrupted(@TempDir Path directory) {
         try (var file = new MVStore.Builder().fileName(directory.resolve("blocks").toString()).open()) {
             Thread.currentThread().interrupt();
             new MVBlockStore(DigestAlgorithm.DEFAULT, file).sync();
@@ -80,6 +82,14 @@ public class MVBlockStoreTest {
     }
 
     /** There is no file to sync */
+    /** The file of a store is whole after a loss of power only if it is opened so */
+    @Test
+    public void theFileOfAStoreHasWholeChunks(@TempDir File directory) {
+        try (var made = new Parameters.MvStoreBuilder().setFileName(new File(directory, "blocks")).build()) {
+            assertTrue(made.getFileStore().getFileName().startsWith("chunks:"));
+        }
+    }
+
     @Test
     public void aStoreInMemorySyncs() {
         new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open()).sync();

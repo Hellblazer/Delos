@@ -73,35 +73,65 @@ public class WholeChunksTest {
         }
     }
 
+    /** A chunk of the same number and length was in the place, and its last block is as good as the new one */
+    @Test
+    public void aFooterThatWasThereDoesNotMakeAChunkWhole() throws Exception {
+        FilePath.register(new Lossy());
+        disk = new Disk(new byte[2 * PAGE]);
+        var watched = disk;
+        var random = new Random(1);
+        var name = WholeChunks.name(directory.resolve("f.mv.db").toFile()).replace("chunks:", "chunks:lossy:");
+        try (var file = FilePath.get(name).open("rw")) {
+            for (byte content = 1; content < 4; content++) {
+                var chunk = new byte[3 * PAGE];
+                Arrays.fill(chunk, content);
+                Arrays.fill(chunk, chunk.length - 128, chunk.length, (byte) 9);
+                watched.changing = () -> {
+                    for (int i = 0; i < 20; i++) {
+                        var cut = watched.afterPowerLoss(random, 3);
+                        if (cut.length == 5 * PAGE && cut[cut.length - 1] == 9) {
+                            for (int page = 2; page < 5; page++) {
+                                assertEquals(cut[2 * PAGE], cut[page * PAGE], "page: " + page);
+                            }
+                        }
+                    }
+                };
+                file.write(ByteBuffer.wrap(chunk), 2 * PAGE);
+            }
+        }
+    }
+
     /**
-     * The power fails between any two writes and syncs, and again after the store was opened with what that had left. The
-     * store uses its space again
+     * The power fails between any two writes and syncs. The store is opened again with what that has left, or what a killed
+     * process or one that has closed it has, and the power fails again. The store uses its space again
      */
     @Test
     public void aStoreIsWholeWheneverThePowerFails() throws Exception {
         FilePath.register(new Lossy());
         var name = WholeChunks.name(directory.resolve("store.mv.db").toFile()).replace("chunks:", "chunks:lossy:");
-        for (int seed = 0; seed < 8; seed++) {
+        for (int seed = 0; seed < 12; seed++) {
             var random = new Random(seed);
             var size = new int[] { 60, 600, 6000, 20000 }[seed % 4]; // some commits are a chunk of one block
             var values = new HashMap<Integer, byte[]>();
-            var left = new byte[0];
-            for (int life = 0; life < 3; life++) {
-                disk = new Disk(left);
-                left = live(name, values, size, random, "seed: " + seed + " life: " + life);
+            var synced = new HashSet<Integer>();
+            disk = new Disk(new byte[0]);
+            for (int life = 0; life < 4; life++) {
+                live(name, values, synced, size, random, (seed + life) % 3, "seed: " + seed + " life: " + life);
             }
         }
     }
 
-    /** @return what one of the last cuts has left */
-    private byte[] live(String name, Map<Integer, byte[]> values, int size, Random random, String at) {
+    /** The power fails at the end (0), the process is killed (1), or the store is closed (2) */
+    private void live(String name, Map<Integer, byte[]> values, Set<Integer> synced, int size, Random random, int end,
+                      String at) {
         var cuts = new ArrayList<byte[]>();
-        var synced = new HashSet<Integer>();
         var watched = disk;
         try (var store = new MVStore.Builder().fileName(name).autoCommitDisabled().open()) {
             store.setRetentionTime(0);
             var map = store.<Integer, byte[]>openMap("values");
-            synced.addAll(map.keySet());
+            if (Arrays.equals(watched.durable, watched.written)) {
+                synced.addAll(map.keySet());
+            }
             watched.changing = () -> {
                 if (random.nextInt(4) == 0) {
                     var cut = watched.afterPowerLoss(random, random.nextInt(4));
@@ -128,10 +158,16 @@ public class WholeChunksTest {
                     synced.addAll(map.keySet());
                 }
             }
+            if (end == 2) {
+                store.close();
+            }
             watched.changing = null;
             store.closeImmediately();
         }
-        return cuts.get(cuts.size() - 1 - random.nextInt(5));
+        if (end == 0) {
+            synced.clear();
+            disk = new Disk(cuts.get(cuts.size() - 1 - random.nextInt(5)));
+        }
     }
 
     private void whole(byte[] cut, Set<Integer> synced, Map<Integer, byte[]> values, String at) {
@@ -157,7 +193,8 @@ public class WholeChunksTest {
         assertEquals("jdbc:h2:chunks:~/b;USER=x", WholeChunks.url("jdbc:h2:~/b;USER=x"));
         assertEquals("jdbc:h2:chunks:C:/b", WholeChunks.url("jdbc:h2:C:/b"));
         assertEquals("jdbc:h2:synced:/a/b;USER=x;WRITE_DELAY=0", WholeChunks.syncedUrl("jdbc:h2:file:/a/b;USER=x"));
-        assertEquals("jdbc:h2:synced:/a/b;write_delay=10", WholeChunks.syncedUrl("jdbc:h2:file:/a/b;write_delay=10"));
+        assertEquals("jdbc:h2:synced:/a/b;USER=x;WRITE_DELAY=0",
+                     WholeChunks.syncedUrl("jdbc:h2:file:/a/b;write_delay=10;USER=x"));
         for (var other : new String[] { "jdbc:h2:mem:", "jdbc:h2:mem:a;DB_CLOSE_DELAY=-1", "jdbc:h2:tcp://host/~/a",
                                         "jdbc:h2:split:/a/b", "jdbc:postgresql://host/a" }) {
             assertEquals(other, WholeChunks.url(other));

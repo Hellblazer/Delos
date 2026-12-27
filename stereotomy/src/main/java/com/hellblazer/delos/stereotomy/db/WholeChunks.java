@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.util.regex.Pattern;
 
 /**
  * The file of an MVStore, or of an H2 database, that opens with whole chunks when the power has failed.
@@ -37,6 +38,8 @@ public class WholeChunks extends FilePathWrapper {
     private static final int    HEADER = 2 * BLOCK; // two copies of the header of the store
     private static final String SCHEME = "chunks";
 
+    private static final Pattern WRITE_DELAY = Pattern.compile("(?i);write_delay=[^;]*");
+
     /** The name to open the file with */
     public static String name(File file) {
         FilePath.register(new WholeChunks());
@@ -44,8 +47,8 @@ public class WholeChunks extends FilePathWrapper {
     }
 
     /**
-     * The URL to open an H2 database with that is whole after the power has failed. What was committed in about the last
-     * second may be lost. The URL of a database which has no file of its own here is returned as it is.
+     * The URL to open an H2 database with that is whole after the power has failed. What was committed last may be
+     * lost, until something is written after it. The URL of a database which has no file of its own here is returned as it is.
      */
     public static String url(String url) {
         return url(url, SCHEME, "");
@@ -53,7 +56,7 @@ public class WholeChunks extends FilePathWrapper {
 
     /** As {@link #url}, but nothing is lost once its commit has returned. That takes two syncs for each */
     public static String syncedUrl(String url) {
-        return url(url, Synced.SCHEME, url.toUpperCase().contains(";WRITE_DELAY=") ? "" : ";WRITE_DELAY=0");
+        return url(url, Synced.SCHEME, ";WRITE_DELAY=0");
     }
 
     private static String url(String url, String scheme, String settings) {
@@ -68,7 +71,7 @@ public class WholeChunks extends FilePathWrapper {
         }
         FilePath.register(new WholeChunks());
         FilePath.register(new Synced());
-        return H2 + scheme + ":" + name + settings;
+        return H2 + scheme + ":" + (settings.isEmpty() ? name : WRITE_DELAY.matcher(name).replaceAll("")) + settings;
     }
 
     @Override
@@ -99,7 +102,7 @@ public class WholeChunks extends FilePathWrapper {
     private static class Channel extends FileBaseDefault {
         private final FileChannel file;
         private final boolean     synced;
-        private       boolean     unsynced; // guarded by this
+        private       boolean     unsynced = true; // a killed process may have left writes. Guarded by this
 
         private Channel(FileChannel file, boolean synced) {
             this.file = file;
