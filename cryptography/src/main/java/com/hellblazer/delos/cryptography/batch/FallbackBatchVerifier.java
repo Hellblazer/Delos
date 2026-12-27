@@ -7,9 +7,10 @@
  */
 package com.hellblazer.delos.cryptography.batch;
 
+import com.hellblazer.delos.cryptography.EdDSAOperations;
+
 import java.security.KeyFactory;
 import java.security.PublicKey;
-import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
 
 /**
@@ -22,7 +23,7 @@ public class FallbackBatchVerifier implements BatchVerifier {
     private static final int    MIN_BATCH_SIZE = 4;
 
     /**
-     * Verify signatures sequentially using JDK's EdDSA implementation.
+     * Verify signatures sequentially.
      */
     @Override
     public boolean[] batchVerify(byte[][] messages, byte[][] signatures, byte[][] publicKeys) {
@@ -64,11 +65,7 @@ public class FallbackBatchVerifier implements BatchVerifier {
             X509EncodedKeySpec spec = new X509EncodedKeySpec(publicKeyBytes);
             PublicKey publicKey = keyFactory.generatePublic(spec);
 
-            // Verify signature
-            Signature verifier = Signature.getInstance(ALGORITHM);
-            verifier.initVerify(publicKey);
-            verifier.update(message);
-            return verifier.verify(signature);
+            return EdDSAOperations.verify(publicKey, signature, message);
         } catch (Exception e) {
             return false;
         }
@@ -76,7 +73,7 @@ public class FallbackBatchVerifier implements BatchVerifier {
 
     @Override
     public boolean isAvailable() {
-        // Fallback verifier is always available (uses JDK)
+        // Fallback verifier is always available 
         return true;
     }
 
