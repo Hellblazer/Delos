@@ -394,11 +394,11 @@ public class Producer {
 
     /** Units of the new epoch are about to be made: they may be given data again */
     private void epochOpened(Integer e) {
-        serialize.execute(Utils.wrapped(() -> {
+        inSequence(() -> {
             if (!finalBlock.isEnding()) {
                 ds.reset();
             }
-        }, log));
+        });
     }
 
     /**
@@ -406,7 +406,7 @@ public class Producer {
      * also at a member which lags and opened this one while still in that one.
      */
     private void newEpoch(Integer e) {
-        serialize.execute(Utils.wrapped(() -> {
+        inSequence(() -> {
             this.epoch.set(e);
             log.trace("new epoch: {} preblocks: {} on: {}", e, preblocks.get(), params().member().getId());
             assembly.newEpoch();
@@ -419,7 +419,7 @@ public class Producer {
                 Producer.this.transitions.viewComplete();
             }
             transitions.newEpoch(e, last);
-        }, log));
+        });
     }
 
     /**
@@ -427,7 +427,7 @@ public class Producer {
      * told they are published. The rest of what is in the units, {@link #offerAgain} sees to.
      */
     private void submitAgain(List<ByteString> lost) {
-        serialize.execute(Utils.wrapped(() -> {
+        inSequence(() -> {
             var transactions = lost.stream().map(data -> {
                 try {
                     return UnitData.parseFrom(data).getTransactionsList();
@@ -441,7 +441,7 @@ public class Producer {
                          epoch, params().member().getId());
                 ds.offerAgain(transactions);
             }
-        }, log));
+        });
     }
 
     private Parameters params() {
@@ -704,12 +704,15 @@ public class Producer {
     }
 
     private void serial(List<ByteString> preblock, Boolean endsEpoch) {
+        inSequence(() -> create(preblock, endsEpoch));
+    }
+
+    /** One after the other. Consensus can still tell something while this is closed: nobody waits for that any more */
+    private void inSequence(Runnable action) {
         try {
-            serialize.execute(Utils.wrapped(() -> create(preblock, endsEpoch), log));
-        } catch (Throwable e) {
-            if (!(e instanceof RejectedExecutionException ree)) {
-                log.error("cannot serialize preblock processing: {} on: {}", preblock, params().member().getId(), e);
-            }
+            serialize.execute(Utils.wrapped(action, log));
+        } catch (RejectedExecutionException e) {
+            log.trace("Closed: {} on: {}", getViewId(), params().member().getId());
         }
     }
 
@@ -873,7 +876,7 @@ public class Producer {
                 return;
             }
             // What came before the restart is now in the queue, and this is behind it
-            serialize.execute(Utils.wrapped(Producer.this::replayed, log));
+            inSequence(Producer.this::replayed);
         }
     }
 }

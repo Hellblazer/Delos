@@ -207,6 +207,13 @@ public class ProducerStopTest {
             assertFalse(running(ethereal), "consensus still running");
             assertTrue(serialize.isShutdown(), "serialize executor still running");
 
+            // consensus can be about to tell of an epoch when it is stopped, as when it starts from what it had stored
+            for (var told : List.of("newEpoch", "epochOpened")) {
+                var tell = Producer.class.getDeclaredMethod(told, Integer.class);
+                tell.setAccessible(true);
+                assertDoesNotThrow(() -> tell.invoke(producer, 1));
+            }
+
             // what was still going on in it then fails, and the member goes on with the next one
             var driven = Class.forName(Producer.class.getName() + "$DriveIn").getDeclaredConstructor(Producer.class);
             driven.setAccessible(true);
