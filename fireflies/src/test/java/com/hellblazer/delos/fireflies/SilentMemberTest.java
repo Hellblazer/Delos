@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Timeout;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -479,9 +480,13 @@ public class SilentMemberTest {
         Stream.concat(views.stream().filter(v -> observers.contains(v.getNode().getId())),
                       views.stream().filter(v -> !observers.contains(v.getNode().getId())))
               .forEach(v -> (one.size() > two.size() ? two : one).add(v));
-        giveUp(one, two);
-        giveUp(two, one);
-        assertTrue(views.stream().allMatch(v -> v.getShunnedMembers().size() == 4));
+        var shunned = new ArrayList<Integer>();
+        together(views, () -> { // or the first are back before the last are given up on
+            giveUp(one, two);
+            giveUp(two, one);
+            views.forEach(v -> shunned.add(v.getShunnedMembers().size()));
+        });
+        assertEquals(Collections.nCopies(8, 4), shunned);
 
         assertTrue(Utils.waitForCondition(60_000, () -> views.stream().allMatch(
         v -> v.getShunnedMembers().isEmpty() && v.getContext().activeCount() == 8)),
@@ -490,6 +495,15 @@ public class SilentMemberTest {
                                                                + v.getContext().size() + ", " + v.getCurrentViewId())
                                                                .toList());
         assertEquals(1, views.stream().map(View::getCurrentViewId).distinct().count());
+    }
+
+    /** Do it while none of them takes anything of another */
+    private static void together(List<View> views, Runnable what) {
+        if (views.isEmpty()) {
+            what.run();
+        } else {
+            views.getFirst().viewChange(() -> together(views.subList(1, views.size()), what));
+        }
     }
 
     /** As after a rebuttal that did not come in time */
