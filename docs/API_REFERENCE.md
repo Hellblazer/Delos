@@ -41,7 +41,8 @@ Builder setGenesisViewId(Digest id)
 Builder setMvBuilder(MvStoreBuilder store)
     // Where the blocks are kept. A founder needs a file
 Builder setGossipDuration(Duration duration)
-    // Of the broadcast of blocks. Default 1 second. The ordering has its own in ProducerParameters, default 100 ms
+    // Of the broadcast of blocks. Default 1 second. The ordering has its own in ProducerParameters, default 100 ms. In a
+    // round of that a member gossips once with each of the others
 Builder setSubmitTimeout(Duration timeout)
     // Default 30 seconds
 Builder setProducer(ProducerParameters producer)
