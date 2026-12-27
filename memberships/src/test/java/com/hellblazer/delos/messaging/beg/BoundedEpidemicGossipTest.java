@@ -589,6 +589,19 @@ class BoundedEpidemicGossipUnitTest {
         broadcaster.stop();
     }
 
+    /** A member with another view can have more rings, or none of that number */
+    @Test
+    void shouldIgnoreARingThatIsNotThere() {
+        var broadcaster = createBroadcasters().getFirst();
+        var service = broadcaster.new Service();
+        for (var ring : new int[] { -1, context.getRingCount(), Integer.MAX_VALUE }) {
+            var from = members.getLast().getId();
+            assertThat(service.gossip(MessageBff.newBuilder().setRing(ring).build(), from)).isEqualTo(
+            Reconcile.getDefaultInstance());
+            service.update(ReconcileContext.newBuilder().setRing(ring).build(), from);
+        }
+    }
+
     // === Contact Tests ===
 
     @Test

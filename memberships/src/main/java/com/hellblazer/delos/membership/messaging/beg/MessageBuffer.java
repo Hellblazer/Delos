@@ -26,6 +26,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -210,7 +211,10 @@ public class MessageBuffer {
                         })
                         // Per-source rate limiting (Delos-d1an Byzantine defense)
                         .filter(am -> {
-                            List<Digest> sources = adapter.source().apply(am.getContent());
+                            List<Digest> sources = read(adapter.source(), am.getContent());
+                            if (sources == null) {
+                                return false;
+                            }
                             for (Digest source : sources) {
                                 var counter = sourceMessageCount.computeIfAbsent(source, _ -> new AtomicInteger(0));
                                 if (counter.incrementAndGet() > MAX_MESSAGES_PER_SOURCE) {
@@ -226,6 +230,7 @@ public class MessageBuffer {
                         })
                         // Create state with hash
                         .map(am -> stateOf(am, from))
+                        .filter(Objects::nonNull)
                         // Insert-first dedup using putIfAbsent (Delos-l1bl)
                         .filter(s -> {
                             var existing = state.putIfAbsent(s.hash, s);
@@ -293,7 +298,7 @@ public class MessageBuffer {
      */
     private boolean verifyAndTrack(State s) {
         long verifyStart = metrics != null ? System.nanoTime() : 0;
-        boolean verified = adapter.verifier().test(s.msg.getContent());
+        boolean verified = Boolean.TRUE.equals(read(adapter.verifier()::test, s.msg.getContent()));
         if (metrics != null) {
             metrics.recordVerificationDuration(System.nanoTime() - verifyStart);
         }
@@ -309,9 +314,24 @@ public class MessageBuffer {
         return true;
     }
 
+    /**
+     * What the adapter makes of the content, or null if it cannot read that. One that is thrown out of here would end the
+     * batch, with messages in the state that were not verified, and that no other member would bring again.
+     */
+    private <T> T read(Function<ByteString, T> function, ByteString content) {
+        try {
+            return function.apply(content);
+        } catch (RuntimeException e) {
+            log.debug("Dropping a message that cannot be read on: {}", memberId, e);
+            return null;
+        }
+    }
+
+    /** @return null if the message cannot be read */
     private State stateOf(AgedMessage message, Digest from) {
         var content = message.getContent();
-        return new State(adapter.hasher().apply(content), Suppliers.memoize(
+        var hash = read(adapter.hasher(), content);
+        return hash == null ? null : new State(hash, Suppliers.memoize(
         () -> adapter.formerHasher() == null ? null : adapter.formerHasher().apply(content))::get, message, from);
     }
 

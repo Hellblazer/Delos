@@ -243,6 +243,8 @@ public class BoundedEpidemicGossip {
 
     public void removeHandler(UUID registration) {
         channelHandlers.remove(registration);
+        handlerFailures.remove(registration);
+        disabledHandlers.remove(registration);
     }
 
     public void removeRoundListener(UUID registration) {
@@ -870,6 +872,12 @@ public class BoundedEpidemicGossip {
          * Validate that the sender is our predecessor on the specified ring (Delos-c2w5)
          */
         private boolean validatePredecessor(int ring, Digest from, String operation) {
+            if (!context.validRing(ring)) {
+                // Members that do not know of each other's last view may have another number of rings
+                log.debug("Invalid inbound {} on {}:{} from: {} no such ring: {}", operation, context.getId(),
+                          member.getId(), from, ring);
+                return false;
+            }
             Member predecessor = context.predecessor(ring, member);
             if (predecessor == null || !from.equals(predecessor.getId())) {
                 log.debug("Invalid inbound {} on {}:{} from: {} on ring: {} - not predecessor: {}",
