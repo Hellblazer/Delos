@@ -601,9 +601,11 @@ public abstract class Table extends SchemaObject {
     @Override
     public void removeChildrenAndResources(SessionLocal session) {
         while (!dependentViews.isEmpty()) {
-            TableView view = getDependentViews().get(0);
-            dependentViews.remove(view);
-            database.removeSchemaObject(session, view);
+            for (TableView view : getDependentViews()) { // put in order once, not for each
+                if (dependentViews.remove(view)) { // else it went with another
+                    database.removeSchemaObject(session, view);
+                }
+            }
         }
         while (synonyms != null && !synonyms.isEmpty()) {
             TableSynonym synonym = synonyms.remove(0);
