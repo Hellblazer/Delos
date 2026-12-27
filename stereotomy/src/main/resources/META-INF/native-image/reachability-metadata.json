@@ -1,6 +1,24 @@
 {
   "reflection": [
     {
+      "type": "com.hellblazer.delos.stereotomy.db.WholeChunks",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "com.hellblazer.delos.stereotomy.db.WholeChunks$Synced",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
       "type": "[Lliquibase.pro.packaged.bW;"
     },
     {
