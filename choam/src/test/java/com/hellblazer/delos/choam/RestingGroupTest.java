@@ -26,8 +26,8 @@ import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.test.proto.ByteMessage;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -57,8 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author hal.hildebrand
  */
 public class RestingGroupTest {
-    private static final int CARDINALITY = 4;
-    private static final int VIEWS       = 3;
+    private static final int VIEWS = 3;
 
     private Map<Digest, CHOAM>                         choams;
     private Map<Digest, ConcurrentLinkedQueue<Digest>> executed;
@@ -79,8 +78,7 @@ public class RestingGroupTest {
         FeatureFlagManager.getInstance().resetAll();
     }
 
-    @BeforeEach
-    public void before() throws Exception {
+    private void group(int cardinality) throws Exception {
         scheduler = Executors.newScheduledThreadPool(10, Thread.ofVirtual().factory());
         executor = Executors.newVirtualThreadPerTaskExecutor();
         executed = new ConcurrentHashMap<>();
@@ -88,12 +86,12 @@ public class RestingGroupTest {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-        var members = IntStream.range(0, CARDINALITY)
+        var members = IntStream.range(0, cardinality)
                                .mapToObj(i -> stereotomy.newIdentifier())
                                .map(ControlledIdentifierMember::new)
                                .map(SigningMember.class::cast)
                                .toList();
-        var context = new StaticContext<>(origin, members, (short) CARDINALITY, 3, 0.99999, 0.2, CARDINALITY);
+        var context = new StaticContext<>(origin, members, (short) cardinality, 3, 0.99999, 0.2, cardinality);
         var params = Parameters.newBuilder()
                                .setGossipDuration(Duration.ofMillis(10))
                                .setProducer(ProducerParameters.newBuilder()
@@ -110,7 +108,7 @@ public class RestingGroupTest {
         var prefix = UUID.randomUUID().toString();
         routers = members.stream()
                          .collect(Collectors.toMap(SigningMember::getId, m -> new LocalServer(prefix, m).router(
-                         ServerConnectionCache.newBuilder().setTarget(CARDINALITY), executor)));
+                         ServerConnectionCache.newBuilder().setTarget(cardinality), executor)));
         choams = members.stream().collect(Collectors.toMap(SigningMember::getId, m -> {
             var hashes = new ConcurrentLinkedQueue<Digest>();
             executed.put(m.getId(), hashes);
@@ -126,8 +124,10 @@ public class RestingGroupTest {
     }
 
     /** Over the end of a committee, of which two epochs have to pass once the next is chosen, and with pauses */
-    @Test
-    public void eachTransactionIsExecutedInTime() throws Exception {
+    @ParameterizedTest(name = "members: {0}")
+    @ValueSource(ints = { 4, 7 })
+    public void eachTransactionIsExecutedInTime(int cardinality) throws Exception {
+        group(cardinality);
         routers.values().forEach(Router::start);
         choams.values().forEach(CHOAM::start);
         assertTrue(Utils.waitForCondition(30_000, 20, () -> choams.values().stream().allMatch(CHOAM::active)),
@@ -140,7 +140,7 @@ public class RestingGroupTest {
         while (views.size() < VIEWS) {
             assertTrue(submitted < 200, "the committee stays: " + views);
             var start = System.nanoTime();
-            submit(from.get(submitted % CARDINALITY).getSession(), submitted++);
+            submit(from.get(submitted % cardinality).getSession(), submitted++);
             slowest = Math.max(slowest, System.nanoTime() - start);
             views.add(from.getFirst().getViewId());
             Thread.sleep(submitted % 3 * 200);
