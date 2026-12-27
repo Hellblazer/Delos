@@ -154,6 +154,8 @@ public class ServerConnectionCache {
                     }
                     queue.remove(cached);
                 }
+                // This may be the one that the breaker lets through, and it waits to hear how that went
+                circuitBreaker.recordSuccess(to);
                 log.trace("Borrowed cached channel to: {}, borrowed: {} on: {}", cached.member.getId(),
                           cached.borrowed, member);
                 return new ManagedServerChannel(context, cached, credentials);
@@ -208,8 +210,10 @@ public class ServerConnectionCache {
         if (channel == null) {
             // CAS remove: only remove if our future is still the current entry.
             // A newer future may have been created by a concurrent thread.
-            connecting.remove(to, attempt);
-            circuitBreaker.recordFailure(to);
+            // The others that waited for it do not count its failure again.
+            if (connecting.remove(to, attempt)) {
+                circuitBreaker.recordFailure(to);
+            }
             if (metrics != null) {
                 metrics.recordFailedConnection();
                 metrics.incrementFailedOpenConnection();
@@ -360,7 +364,7 @@ public class ServerConnectionCache {
      */
     private CompletableFuture<ManagedChannel> connect(Member to) {
         var attempt = new CompletableFuture<ManagedChannel>();
-        connectionExecutor.execute(() -> {
+        Runnable connecting = () -> {
             log.debug("Establishing connection to: {} on: {}", to.getId(), member);
             ManagedChannel channel = null;
             try {
@@ -371,7 +375,12 @@ public class ServerConnectionCache {
             if (!attempt.complete(channel) && channel != null) {
                 channel.shutdown();
             }
-        });
+        };
+        try {
+            connectionExecutor.execute(connecting);
+        } catch (RejectedExecutionException e) {
+            throw new IllegalStateException("closed on: " + member, e);
+        }
         return attempt;
     }
 
