@@ -18,6 +18,8 @@ import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
 import com.hellblazer.delos.stereotomy.event.protobuf.KeyStateImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import org.joou.ULong;
+import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.util.*;
@@ -56,8 +58,44 @@ public interface Verifiers {
         }
     };
 
+    /** @return the establishment event of the identifier with that sequence number, if the log has it */
+    static Optional<EstablishmentEvent> establishmentIn(KERL kerl, Identifier identifier, long sequenceNumber) {
+        try {
+            var state = kerl.getKeyState(identifier, ULong.valueOf(sequenceNumber));
+            return state != null && kerl.getKeyEvent(state.getCoordinates()) instanceof EstablishmentEvent event
+            && event.getSequenceNumber().longValue() == sequenceNumber ? Optional.of(event) : Optional.empty();
+        } catch (RuntimeException e) {
+            LoggerFactory.getLogger(Verifiers.class)
+                         .debug("Cannot read the event: {} of: {}", sequenceNumber, identifier, e);
+            return Optional.empty();
+        }
+    }
+
     static Verifiers from(KERL kerl) {
         return new Verifiers() {
+            @Override
+            public boolean keepsLogs() {
+                return true;
+            }
+
+            @Override
+            public Optional<EstablishmentSeal> lastEstablishment(Identifier identifier) {
+                try {
+                    var state = kerl.getKeyState(identifier);
+                    return state == null ? Optional.empty() : Optional.of(
+                    EstablishmentSeal.of(kerl.getKeyEvent(state.getLastEstablishmentEvent()),
+                                         kerl.getDigestAlgorithm()));
+                } catch (RuntimeException e) {
+                    LoggerFactory.getLogger(Verifiers.class).debug("Cannot read the log of: {}", identifier, e);
+                    return Optional.empty();
+                }
+            }
+
+            @Override
+            public Optional<EstablishmentEvent> establishmentEvent(Identifier identifier, long sequenceNumber) {
+                return establishmentIn(kerl, identifier, sequenceNumber);
+            }
+
             @Override
             public Optional<Verifier> verifierFor(EventCoordinates coordinates) {
                 return verifierFor(coordinates.getIdentifier());
@@ -93,6 +131,21 @@ public interface Verifiers {
 
     /** @see KnownKeys#establishment(Identifier) */
     default Optional<EstablishmentSeal> establishment(Identifier identifier) {
+        return Optional.empty();
+    }
+
+    /** @return true if logs are kept here, so that establishment events can be read */
+    default boolean keepsLogs() {
+        return false;
+    }
+
+    /** @return the last establishment event of the identifier in the logs kept here */
+    default Optional<EstablishmentSeal> lastEstablishment(Identifier identifier) {
+        return establishment(identifier);
+    }
+
+    /** @return the establishment event of the identifier with that sequence number in the logs kept here */
+    default Optional<EstablishmentEvent> establishmentEvent(Identifier identifier, long sequenceNumber) {
         return Optional.empty();
     }
 
@@ -195,6 +248,21 @@ public interface Verifiers {
         @Override
         public Optional<EstablishmentSeal> establishment(Identifier identifier) {
             return delegate().establishment(identifier);
+        }
+
+        @Override
+        public boolean keepsLogs() {
+            return delegate().keepsLogs();
+        }
+
+        @Override
+        public Optional<EstablishmentSeal> lastEstablishment(Identifier identifier) {
+            return delegate().lastEstablishment(identifier);
+        }
+
+        @Override
+        public Optional<EstablishmentEvent> establishmentEvent(Identifier identifier, long sequenceNumber) {
+            return delegate().establishmentEvent(identifier, sequenceNumber);
         }
 
         @Override

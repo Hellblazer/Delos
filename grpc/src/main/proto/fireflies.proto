@@ -37,6 +37,8 @@ message Rotated {
   EstablishedBy establishment = 2;
 }
 
+// Here and below, but for the first view that a Registration names: the place of the view. That is a digest of the views of
+// the group up to this one, and so of no other view, whereas views with the same members have the same id
 message SayWhat {
   crypto.Digeste view = 1;
   SignedNote note = 2;
@@ -77,16 +79,37 @@ message Note {
   bytes mask = 4;
   string endpoint = 5;
   EstablishedBy establishment = 6;
+  // Of the run of the member: random, and another one once it has started again and does not know what it voted
+  bytes run = 7;
 }
 
 message ViewChange {
   crypto.Digeste observer = 1;
+  // The place of the current view, as in a note
   crypto.Digeste current = 2;
   int32 attempt = 3;
   repeated crypto.Digeste joins = 4;
   repeated crypto.Digeste leaves = 5;
-  // Of the current view to those before it. The id of a view is the same whenever it has the same members
-  crypto.Digeste link = 6;
+  reserved 6;
+  // Whether this confirms votes of the attempt, and is no vote itself. It has no joins and leaves: what it confirms follows
+  // from the votes it names
+  bool confirms = 7;
+  // What this follows from, by the digest of the ViewChange, which stays the same if it is signed again. A confirmation
+  // names a majority of the votes of its attempt, and a vote a majority of the confirmations of the attempt before
+  repeated crypto.Digeste names = 8;
+  // In a vote, the observers of the view that these changes make, sorted by id
+  repeated Observing observers = 9;
+  // Of the run of the observer that says this
+  bytes run = 10;
+}
+
+// An observer of a view. What it says on the next view counts only if it is signed with the keys of this event, whatever
+// keys it has since, and comes from this run of it
+message Observing {
+  crypto.Digeste observer = 1;
+  // None if no key event logs are kept
+  EstablishedBy establishment = 2;
+  bytes run = 3;
 }
 
 message SignedViewChange {
@@ -191,6 +214,23 @@ message Join {
   stereotomy.KERL_ keys = 3;
 }
 
+// What a member has said on the next view, as it keeps it for when it starts again
+message CastVotes {
+  // Of the view that it was said in, the last one that the member has said something in
+  crypto.Digeste link = 1;
+  repeated SignedViewChange said = 2;
+  // The number of views before that one
+  int64 height = 3;
+  // By others, that what was said follows from. Nobody else may have it, and without it what was said does not count
+  repeated SignedViewChange follows = 4;
+  // Of the member, for as long as this is kept
+  bytes run = 5;
+  // Of the first view of the group that it was said in
+  crypto.Digeste origin = 6;
+  // Of those that this member was in before. It does not know any more what it has said there
+  repeated crypto.Digeste left = 7;
+}
+
 message Gateway {
   BootstrapTrust trust = 1;
   repeated SignedNote initialSeedSet = 2;
@@ -203,6 +243,11 @@ message BootstrapTrust {
   repeated SignedNote successors = 2;
   // Of the view to those before it, which the votes on the next view carry
   crypto.Digeste link = 3;
+  // The number of views before it
+  int64 height = 4;
+  // Random, of the first one of them
+  crypto.Digeste origin = 5;
+  repeated Observing observers = 6;
 }
 
 message JoinAcknowledgment {

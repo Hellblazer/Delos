@@ -61,17 +61,25 @@ public final class FirefliesStateInvariants {
 
     // ========== Invariant Checkers ==========
 
+    private static Set<Digest> observersOf(Map<?, ?> observations) throws ReflectiveOperationException {
+        var observers = new HashSet<Digest>();
+        for (var said : observations.values()) {
+            observers.add(getPrivateField(said, "observer", Digest.class));
+        }
+        return observers;
+    }
+
     /**
-     * Check: observations.size() <= context.size()
-     * The observations map should not contain more entries than context members.
+     * Check: the observers with observations are members
+     * There should be no more of them than there are context members.
      */
     @SuppressWarnings("unchecked")
     public static InvariantCheckResult checkObservationsSizeInvariant(View view) {
         var invariantName = "OBSERVATIONS_SIZE_BOUND";
         try {
-            var observations = getPrivateField(view, "observations", Map.class);
+            var observations = getPrivateField(getPrivateField(view, "votes", Object.class), "byName", Map.class);
             var context = view.getContext();
-            var observationsSize = observations.size();
+            var observationsSize = observersOf(observations).size();
             var contextSize = context.size();
 
             if (observationsSize <= contextSize) {
@@ -80,8 +88,8 @@ public final class FirefliesStateInvariants {
 
             return InvariantCheckResult.fail(new InvariantViolation(
                 invariantName,
-                "observations.size() exceeds context.size()",
-                "observations.size() <= " + contextSize,
+                "more observers than context.size()",
+                "observers <= " + contextSize,
                 observationsSize
             ));
         } catch (Exception e) {
@@ -102,11 +110,11 @@ public final class FirefliesStateInvariants {
     public static InvariantCheckResult checkObservationsKeysInvariant(View view) {
         var invariantName = "OBSERVATIONS_VALID_KEYS";
         try {
-            var observations = getPrivateField(view, "observations", Map.class);
+            var observations = getPrivateField(getPrivateField(view, "votes", Object.class), "byName", Map.class);
             var context = view.getContext();
 
             var invalidKeys = new ArrayList<Digest>();
-            for (var key : ((Map<Digest, ?>) observations).keySet()) {
+            for (var key : observersOf(observations)) {
                 if (context.getMember(key) == null) {
                     invalidKeys.add(key);
                 }
