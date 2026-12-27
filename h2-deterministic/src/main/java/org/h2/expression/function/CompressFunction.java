@@ -43,6 +43,7 @@ public final class CompressFunction extends Function1_2 {
 
     @Override
     public Value getValue(SessionLocal session, Value v1, Value v2) {
+        Work.steps(10); // Delos: the tables that it makes, however short the value is
         switch (function) {
         case COMPRESS:
             v1 = ValueVarbinary.getNoCopy(

@@ -47,6 +47,7 @@ public final class StringFunction2 extends Function2 {
 
     @Override
     public Value getValue(SessionLocal session, Value v1, Value v2) {
+        Work.steps(1); // Delos
         String s = v1.getString();
         int count = v2.getInt();
         if (count <= 0) {

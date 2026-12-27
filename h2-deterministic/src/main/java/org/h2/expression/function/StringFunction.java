@@ -77,6 +77,7 @@ public final class StringFunction extends FunctionN {
     @Override
     public Value getValue(SessionLocal session) {
         Value v1 = args[0].getValue(session), v2 = args[1].getValue(session);
+        Work.steps(1); // Delos
         switch (function) {
         case LOCATE: {
             if (v1 == ValueNull.INSTANCE || v2 == ValueNull.INSTANCE) {

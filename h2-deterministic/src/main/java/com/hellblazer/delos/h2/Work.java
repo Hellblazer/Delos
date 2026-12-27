@@ -334,7 +334,7 @@ public final class Work {
 
     /** What remains of the first when it is divided by the second. All digits before and after the points are gone through */
     public static void remainder(BigDecimal a, BigDecimal b) {
-        steps((long) (a.precision() + Math.abs(a.scale())) * (b.precision() + Math.abs(b.scale())) >> 12);
+        steps(1 + ((long) (a.precision() + Math.abs(a.scale())) * (b.precision() + Math.abs(b.scale())) >> 9));
     }
 
     /** The formats of numbers and times are gone through many times */

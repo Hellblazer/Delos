@@ -216,9 +216,9 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - a transaction of more than 10 million steps. A step is about the work of looking at a row. More is counted for a sort, an
   index, a table in the schema that is changed, and for each 128 characters of a text that a function makes. A row costs one
   more for each 128 characters of the statement, with the views it reads, and for each 512 bytes of its parameters. So a
-  report of 400 characters can look at some 2.5 million rows, and one `MERGE` can bring some 4,000 rows as text; a batch of
-  prepared statements has no such limit. All that we tried ends within 10 seconds on a laptop, most of it within 5, and
-  takes several times that on a slow machine
+  report of 400 characters can look at some 2.5 million rows, and one `MERGE` can bring some 4,000 short rows as text; a
+  batch of prepared statements has no such limit. The slowest statement we know ends after some 15 seconds on a laptop,
+  most within 5, and it takes several times that on a slow machine
 - a transaction that collects more than 128 MB: rows of results and groups, written values, and text and bytes that
   functions make. What is let go of again counts too
 - a value of more than 1 MB (1,048,576 characters or bytes) that a transaction makes, an array or result as a value of more

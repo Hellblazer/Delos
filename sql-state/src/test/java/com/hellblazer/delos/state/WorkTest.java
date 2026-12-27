@@ -534,6 +534,19 @@ public class WorkTest {
             execute(state, batch("insert into e select x from system_range(1, 1000) where " + condition));
             assertTrue(state.getLastWork().getSteps() > 7_000, condition + ": " + state.getLastWork().getSteps());
         }
+        // these have a price of their own, far above that of what they make
+        for (var condition : List.of("to_char(" + time + ", repeat('-', 1000)) = 'q'", "mod(" + number + ", " + number + ") < 0")) {
+            execute(state, batch("insert into e select x from system_range(1, 1000) where " + condition));
+            assertTrue(state.getLastWork().getSteps() > 700_000, condition + ": " + state.getLastWork().getSteps());
+        }
+        // and these take as long for a short value
+        for (var condition : List.of("compress(cast(x as varbinary), 'DEFLATE') = x'00'", "replace(x, '1', '') = 'q'", "upper(x) = 'q'",
+                                     "left(x, 3) = 'q'", "mod(cast('1e999' as decfloat), x) < 0")) {
+            execute(state, batch("insert into e select 1 from system_range(1, 1000) where x + 1 < 0"));
+            var without = state.getLastWork().getSteps();
+            execute(state, batch("insert into e select 1 from system_range(1, 1000) where " + condition));
+            assertTrue(state.getLastWork().getSteps() >= without + 1_000, condition + ": " + state.getLastWork().getSteps());
+        }
         refused(state, "digits", "insert into e select x from system_range(1, 2) where cast(x as decfloat(19000)) / 7 < 0");
         refused(state, "digits", "insert into e select 1 where cast(1 as numeric(19000, 18000)) < 1");
         refused(state, "characters", "insert into e select 1 where to_char(2000000000, 'RN') = 'q'");
@@ -542,7 +555,42 @@ public class WorkTest {
                              + "or cast(1.7e308 as numeric(400)) < 0"));
     }
 
-    /** A long parameter is counted when it is read as well, and rows given with VALUES go into a table one by one */
+    /** H2 keeps what it parsed for as long as there is memory, and a member that restored a checkpoint has nothing yet */
+    @Test
+    public void jsonCostsTheSameEachTime() throws Exception {
+        var state = state(false, 0, 0, "create table j(id int primary key, d json)", "create table w(v json)", "create table n(v int)");
+        execute(state, batch("insert into j select x, ('[' || repeat(repeat('7', 300) || ',', 100) || '1]') format json "
+                             + "from system_range(1, 10)", "insert into j values (11, json '{\"a\": [1, 2, 3]}')"));
+        var uses = new String[] { "insert into w select d[1] from j where id < 11", "insert into w select (d).\"a\" from j where id = 11",
+                                  "insert into n select cardinality(d) from j where id < 11",
+                                  "insert into w select c from unnest((select d from j where id = 1)) u(c)" };
+        for (var use : uses) {
+            execute(state, batch(use));
+            var first = state.getLastWork().getSteps();
+            execute(state, batch(use));
+            assertEquals(first, state.getLastWork().getSteps(), use);
+        }
+        number(state, "select count(d[2]) from j");
+        sameWhenRestored(state, uses);
+        sameWhenRestored(state, uses);
+    }
+
+    /** The parameters are read once, and the text is gone through for each row */
+    @Test
+    public void aParameterCostsAQuarterOfWhatTextDoes() throws Exception {
+        var state = state(false, 0, 0, TABLE);
+        execute(state, batch("create table e(id int)"));
+        var insert = "insert into e select 1 from system_range(1, 1000) where cast(x as varchar) = ";
+        execute(state, Txn.newBuilder()
+                          .setBatchUpdate(state.getMutator(null).batchOf(insert + "?", List.of(List.of("q".repeat(8000)))))
+                          .build());
+        var parameter = state.getLastWork().getSteps();
+        execute(state, batch(insert + "'" + "q".repeat(8000) + "'"));
+        assertTrue(parameter > 10_000 && parameter * 3 / 2 < state.getLastWork().getSteps(),
+                   parameter + " and " + state.getLastWork().getSteps());
+    }
+
+    /** Rows given with VALUES go into a table one by one */
     @Test
     public void manyRowsInOneStatementAreTaken() throws Exception {
         var state = state(false, 0, 0, TABLE);

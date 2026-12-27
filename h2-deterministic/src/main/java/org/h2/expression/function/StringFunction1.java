@@ -113,6 +113,7 @@ public final class StringFunction1 extends Function1 {
         if (v == ValueNull.INSTANCE) {
             return ValueNull.INSTANCE;
         }
+        Work.steps(1); // Delos
         switch (function) {
         case UPPER:
             // TODO this is locale specific, need to document or provide a way
