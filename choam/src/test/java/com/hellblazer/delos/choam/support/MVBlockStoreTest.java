@@ -284,6 +284,17 @@ public class MVBlockStoreTest {
         assertEquals(List.of(), List.copyOf(failures));
     }
 
+    /** The race above does not show itself in each run, so the maps are asked as well */
+    @Test
+    public void theMapsByHeightHaveTheirType() {
+        try (var memory = new MVStore.Builder().open()) {
+            new MVBlockStore(digestAlgorithm, memory);
+            for (var name : List.of("BLOCKS", "HASHES", "CERTIFICATIONS", "VIEW_CHAIN")) {
+                assertInstanceOf(HeightType.class, memory.openMap(name).getKeyType(), name);
+            }
+        }
+    }
+
     /** The order of the heights is that of numbers without a sign, also on the disk */
     @Test
     public void heightsKeepTheirOrder(@TempDir Path directory) {
@@ -312,6 +323,19 @@ public class MVBlockStoreTest {
 
         assertFalse(store.containsBlock(ULong.valueOf(2)));
         assertFalse(store.containsBlock(ULong.valueOf(3)));
+    }
+
+    /** The block the collection goes down to can be missing itself */
+    @Test
+    public void nothingBelowTheLowestIsCollected() {
+        store(1, 5, 16);
+        mvStore.openMap("BLOCKS").remove(ULong.valueOf(2));
+
+        store.gcFrom(ULong.valueOf(5), ULong.valueOf(2));
+
+        assertTrue(store.containsBlock(ULong.valueOf(1)));
+        assertFalse(store.containsBlock(ULong.valueOf(3)));
+        assertFalse(store.containsBlock(ULong.valueOf(4)));
     }
 
     /** A commit in the middle of a put can hold the view chain entry of a block, and not the block */
