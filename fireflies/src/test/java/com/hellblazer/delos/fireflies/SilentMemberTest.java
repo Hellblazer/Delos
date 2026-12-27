@@ -146,6 +146,33 @@ public class SilentMemberTest {
         assertEquals(1, verdicts().size());
     }
 
+    /** It comes back when the others have gone on, and hears that from them */
+    @Test
+    public void aMemberThatStallsIsToldThatItWasVotedOut() throws Exception {
+        start(12, Duration.ofMillis(10));
+        var last = views.getLast();
+        var before = last.getCurrentViewId();
+        var told = last.votedOut();
+        stallTheLast(Duration.ofSeconds(25));
+        assertTrue(Utils.waitForCondition(90_000, () -> others().stream().allMatch(v -> v.getContext().size() == 11)),
+                   "it was not dropped");
+        assertEquals(before, told.get(60, TimeUnit.SECONDS));
+        assertTrue(others().stream().noneMatch(v -> v.votedOut().isDone()), "another was told");
+    }
+
+    /** It is back before the others have a view without it, and is refused until then. */
+    @Test
+    public void aMemberThatIsShunnedIsToldThatItWasVotedOut() throws Exception {
+        start(12, Duration.ofMillis(10));
+        var last = views.getLast();
+        var before = last.getCurrentViewId();
+        var told = last.votedOut();
+        for (var other : others()) {
+            assertTrue(other.shun(last.getNodeId()).get(10, TimeUnit.SECONDS));
+        }
+        assertEquals(before, told.get(60, TimeUnit.SECONDS));
+    }
+
     @Test
     public void theOthersAgreeOnAMemberThatStallsWithSlowGossip() throws Exception {
         start(12, Duration.ofMillis(100));

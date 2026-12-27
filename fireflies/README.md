@@ -216,6 +216,8 @@ class an application builds and starts.
   new cluster if the list is empty, and start gossip. Also `start(Runnable, Duration, List<Seed>)`
 * `stop()` - stop gossip and monitoring. A stopped View does not start again
 * `register(String key, Consumer<ViewChange> listener)` / `deregister(Consumer<ViewChange>)` - be told of view changes
+* `votedOut()` - a future that completes when the others have voted this member out of the view. It comes back only with
+  a new View
 * `getContext()` - the `DynamicContext<View.Participant>` holding the current membership
 * `getNodeId()`, `getNode()` - this member
 * `getCurrentViewId()` - identifier of the current view as last announced to listeners, or the bootstrap identifier
@@ -301,6 +303,20 @@ views.forEach(view -> view.register("app", viewChange -> {
                        + viewChange.joining() + ", left " + viewChange.leaving());
 }));
 ```
+
+A member that did not answer in time, or was shunned, is voted out by the others. It then stays in its last view and
+takes no more part, until the application joins with a new View. In a `ProcessDomain` the View is `getFoundation()`,
+and its domain has to be made anew as well.
+
+```java
+views.forEach(view -> view.votedOut().thenAccept(last -> {
+    System.out.println(view.getNodeId() + " was voted out of view " + last);
+    view.stop(); // then join with a new View
+}));
+```
+
+It is told by the others when it gossips with them. If it is away until they have changed the view once more, it does
+not hear of it.
 
 ### 3. Start: bootstrap the first member, join the others
 

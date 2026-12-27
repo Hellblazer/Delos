@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -2020,6 +2021,65 @@ public class ViewAgreementTest {
         out.finalizeViewChange(); // the votes are still there
         assertEquals(view, out.currentView());
         assertEquals(8, out.getContext().size());
+    }
+
+    /** It asks one that has removed it already, and that hands on what has decided it, but nothing else */
+    @Test
+    public void aMemberThatIsVotedOutIsToldByTheOthers() throws Exception {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var out = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        var others = views.stream().filter(v -> v != out).toList();
+        var before = out.currentView();
+        var told = out.votedOut();
+        votedOut(out, observers, others);
+        assertEquals(7, onlyView(others));
+        assertFalse(told.isDone());
+
+        var from = others.getFirst();
+        var asks = SayWhat.newBuilder()
+                          .setView(before.toDigeste())
+                          .setNote(out.getNode().getNote().getWrapped())
+                          .setGossip(out.commonDigests())
+                          .build();
+        var stranger = member().getId();
+        assertThrows(StatusRuntimeException.class, () -> from.new Service().rumors(asks, stranger));
+        var reply = from.new Service().rumors(asks, out.getNodeId());
+        assertEquals(0, reply.getNotes().getUpdatesCount());
+        reply.getObservations().getUpdatesList().forEach(said -> assertTrue(out.add(said)));
+        out.finalizeViewChange();
+
+        assertEquals(out.getCurrentViewId(), told.get(10, TimeUnit.SECONDS));
+        assertEquals(before, out.currentView());
+        assertTrue(others.stream().noneMatch(v -> v.votedOut().isDone()), "another was told");
+        var again = SayWhat.newBuilder(asks).setGossip(out.commonDigests()).build();
+        assertThrows(StatusRuntimeException.class, () -> from.new Service().rumors(again, out.getNodeId()),
+                     "it has them all, and is no member");
+    }
+
+    /** What the application does then is not under the lock of the view, and may stop it */
+    @Test
+    public void anApplicationThatIsVotedOutCanStopItsView() throws Exception {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var out = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        out.votedOut().cancel(true); // which is no other's
+        var stopped = out.votedOut().thenRun(() -> {
+            assertTrue(CompletableFuture.supplyAsync(() -> out.stable(() -> true), executor).join());
+            out.stop();
+        });
+        votedOut(out, observers, views);
+        stopped.get(10, TimeUnit.SECONDS);
+        assertFalse(out.isStarted());
+        assertTrue(out.votedOut().isDone());
+    }
+
+    @Test
+    public void aViewThatIsStoppedTellsNothing() throws Exception {
+        var out = formed(8, 0.1).getFirst();
+        out.stop();
+        out.tellVotedOut();
+        assertThrows(TimeoutException.class, () -> out.votedOut().get(200, TimeUnit.MILLISECONDS));
     }
 
     /** What it said would count for nothing, and nobody joins through it */
