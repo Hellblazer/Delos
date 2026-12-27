@@ -134,7 +134,8 @@ observer that has already said that the member is to leave holds it as well, unl
 that does not know what it has voted for refuses, as does one that is in another view than the member asks for.
 
 The member goes on in the old view only if so many observers take it back, within a quarter of that time, that the
-rest cannot leave it out: 3 of 4, or 2 of the other 3 if it is an observer itself.
+rest cannot leave it out: 3 of 4, or 2 of the other 3 if it is an observer itself. With a faulty observer among them,
+while somebody else joins, it can still be voted out afterwards, as any member can. `View.votedOut()` tells the application.
 
 One that was shunned with `shun(Digest)`, for what it did, stays shunned until a view leaves it out. Only these are
 reported to the `ByzantineIntelligenceCoordinator`.
