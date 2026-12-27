@@ -40,6 +40,7 @@ import org.h2.schema.TriggerObject;
 import org.h2.table.Column;
 import org.h2.table.Table;
 import org.h2.table.TableBase;
+import org.h2.table.TableSynonym;
 import org.h2.table.TableView;
 import org.h2.util.HasSQL;
 import org.h2.util.Utils;
@@ -530,6 +531,7 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         for (TableView view : dependentViews) {
             table.removeDependentView(view);
         }
+        moveSynonyms(synonymsOf(table), newTable); // else they go with the old table
         StringBuilder builder = new StringBuilder("DROP TABLE ");
         table.getSQL(builder, HasSQL.DEFAULT_SQL_FLAGS).append(" IGNORE");
         execute(builder.toString());
@@ -781,24 +783,43 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     /**
      * Check that all views and other dependent objects.
      */
-    private void checkViews(SchemaObject sourceTable, SchemaObject newTable) {
+    private void checkViews(Table sourceTable, Table newTable) {
         String sourceTableName = sourceTable.getName();
         String newTableName = newTable.getName();
         Database db = sourceTable.getDatabase();
         // save the real table under a temporary name
         String temp = db.getTempTableName(sourceTableName, session);
         db.renameSchemaObject(session, sourceTable, temp);
+        ArrayList<TableSynonym> synonyms = synonymsOf(sourceTable);
         try {
             // have our new table impersonate the target table
             db.renameSchemaObject(session, newTable, sourceTableName);
+            moveSynonyms(synonyms, newTable); // Delos: a view can name one
             checkViewsAreValid(sourceTable);
         } finally {
             // always put the source tables back with their proper names
+            moveSynonyms(synonyms, sourceTable);
             try {
                 db.renameSchemaObject(session, newTable, newTableName);
             } finally {
                 db.renameSchemaObject(session, sourceTable, sourceTableName);
             }
+        }
+    }
+
+    private static ArrayList<TableSynonym> synonymsOf(Table table) {
+        ArrayList<TableSynonym> synonyms = new ArrayList<>();
+        for (DbObject child : table.getChildren()) {
+            if (child instanceof TableSynonym) {
+                synonyms.add((TableSynonym) child);
+            }
+        }
+        return synonyms;
+    }
+
+    private static void moveSynonyms(ArrayList<TableSynonym> synonyms, Table table) {
+        for (TableSynonym synonym : synonyms) {
+            synonym.pointTo(table);
         }
     }
 

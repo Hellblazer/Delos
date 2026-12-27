@@ -385,6 +385,31 @@ public class SameWorkTest {
         assertEquals(before, tables(startedAgain(member), 2));
     }
 
+    /** The copy of the table takes the synonyms over, with the views and references that name them */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table d add column x int", "alter table d add column x int unique", "alter table d add column x int references a.s(id)",
+                             "alter table d alter column n varchar", "alter table d drop column m", "alter table d add column x int check (x > 0) before n" })
+    public void aTableWithSynonymsChanges(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create schema a", "create table d(id int primary key, n int, m int)", "create synonym a.s for d", "create synonym s2 for d",
+                "create view v as select n from a.s", "create view w as select n from v", "create table r(x int references a.s(id))",
+                "insert into a.s values(1, 2, 3)", "insert into r values(1)");
+        var did = execute(member, 2, List.of(change, "insert into s2(id, n) values(2, 5)", "insert into r values(2)", "create table seen as select n from w"));
+        assertTrue(did.endsWith("done"), did);
+        did = execute(member, 3, List.of("alter table d drop column n"));
+        assertTrue(did.contains("may be referenced"), did); // by the view, through the synonym
+        did = execute(member, 4, List.of("alter table d rename to e", "alter table e add column y int", "insert into a.s(id, y) values(3, 4)"));
+        assertTrue(did.endsWith("done"), did);
+
+        var restored = restored(member, 4, true);
+        member = startedAgain(member);
+        var last = List.of("alter table e add column z int", "insert into s2(id, y) select id + 10, y from a.s");
+        did = execute(member, 5, last);
+        assertTrue(did.endsWith("done"), did);
+        assertEquals(did, execute(restored, 5, last));
+        assertEquals(tables(member, 5), tables(restored, 5));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "alter table d alter column id drop identity", "alter table d alter column id set default 5",
                              "alter table d alter column id drop default", "alter table d alter column id bigint" })
