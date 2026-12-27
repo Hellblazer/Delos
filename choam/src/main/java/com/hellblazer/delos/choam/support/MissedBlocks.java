@@ -253,6 +253,7 @@ public class MissedBlocks {
             return false;
         }
         log.info("Found: {} blocks after: {} on: {}", found.size(), head.get().height(), params.member().getId());
+        dropped.clear(); // somebody has it, so there is no need to ask all others
         asking = false;
         outdated = false;
         offered = null;

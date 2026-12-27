@@ -96,7 +96,7 @@ public class ResumedMemberTest {
     @Test
     public void saysWhichBlocksItKeeps() throws Exception {
         var store = new MVBlockStore(ALGO, new MVStore.Builder().open());
-        for (long height : new long[] { 0, 5, 6, 7 }) {
+        for (long height : new long[] { 0, 5, 6, 7, 9 }) { // 9 is there, and not applied
             put(store, height, Block.newBuilder().setExecutions(Executions.getDefaultInstance()));
         }
         var chain = mock(BlockChainStateHolder.class);

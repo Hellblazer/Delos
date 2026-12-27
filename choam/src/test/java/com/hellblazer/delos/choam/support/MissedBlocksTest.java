@@ -76,16 +76,20 @@ public class MissedBlocksTest {
 
     @BeforeEach
     public void before() throws Exception {
+        group(5, 0.2);
+    }
+
+    private void group(int size, double pByz) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
         entropy.setSeed(new byte[] { 6, 6, 6 });
         var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
-        List<SigningMember> members = IntStream.range(0, 5)
+        List<SigningMember> members = IntStream.range(0, size)
                                                .mapToObj(_ -> stereotomy.newIdentifier())
                                                .map(ControlledIdentifierMember::new)
                                                .map(m -> (SigningMember) m)
                                                .toList();
         others = members.subList(1, members.size());
-        var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), 0.2,
+        var context = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getOrigin(), pByz,
                                                 new ArrayList<Member>(members), 3);
         var params = Parameters.newBuilder()
                                .setGossipDuration(Duration.ofMillis(5))
@@ -345,6 +349,43 @@ public class MissedBlocksTest {
         missed.ask();
         assertEquals(ULong.valueOf(1), take().height());
         assertFalse(early.get());
+    }
+
+    /** In a larger group a round asks some members only. The one with the block is most often not of them */
+    @RepeatedTest(20)
+    public void asksThoseOutsideTheSampleBeforeItTells() throws Exception {
+        group(31, 0.01);
+        chain.userBlocks(1);
+        serve = dropped(7);
+        var early = new AtomicBoolean();
+        by.put(others.get(2), request -> {
+            early.compareAndSet(false, missed.lowestKept().isPresent());
+            return held(request);
+        });
+        missed.ask();
+        assertEquals(ULong.valueOf(1), take().height());
+        assertFalse(early.get());
+    }
+
+    /** Else a faulty member could have all asked for one block after another, though nothing is missing */
+    @Test
+    public void doesNotAskAllWhenSomebodyHasTheBlock() throws Exception {
+        group(31, 0.01);
+        chain.userBlocks(20);
+        var ofAll = new AtomicInteger();
+        var asked = ConcurrentHashMap.<Long>newKeySet();
+        serve = request -> {
+            if (request.getFrom() == request.getTo()) {
+                ofAll.incrementAndGet();
+            }
+            return asked.add(request.getTo()) ? Blocks.newBuilder().setLowestKept(1_000_000).build() // the first one lies
+                                              : held(request.toBuilder().setFrom(request.getTo()).build()); // one block
+        };
+        missed.ask();
+        for (int height = 1; height <= 20; height++) {
+            assertEquals(ULong.valueOf(height), take().height());
+        }
+        assertEquals(0, ofAll.get());
     }
 
     private Function<BlockReplication, Blocks> dropped(long lowestKept) {
