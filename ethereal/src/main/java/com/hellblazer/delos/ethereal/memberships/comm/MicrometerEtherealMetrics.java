@@ -124,7 +124,7 @@ public class MicrometerEtherealMetrics extends MicrometerEndpointMetrics impleme
                                          .register(registry);
 
         gossipRoundDuration = Timer.builder("ethereal.gossip.round.duration")
-                                   .description("Gossip round duration")
+                                   .description("Duration of the gossip with one member")
                                    .tags("context", contextTag, "system", system)
                                    .register(registry);
 

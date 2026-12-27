@@ -23,7 +23,6 @@ import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
-import com.hellblazer.delos.ring.SliceIterator;
 import com.hellblazer.delos.utils.Entropy;
 import com.hellblazer.delos.utils.Threads;
 import com.hellblazer.delos.utils.Utils;
@@ -33,11 +32,12 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -56,8 +56,6 @@ import static com.hellblazer.delos.ethereal.memberships.comm.GossiperClient.getC
  */
 public class ChRbcGossip {
     private static final Logger   log      = LoggerFactory.getLogger(ChRbcGossip.class);
-    /** How long the others wait for a member. What it answers later still counts */
-    private static final Duration PATIENCE = Duration.ofMillis(250);
 
     private final    CommonCommunications<Gossiper, GossiperService> comm;
     private final    Set<Digest>                                     busy     = ConcurrentHashMap.newKeySet(); // those whose turn has not ended
@@ -65,7 +63,7 @@ public class ChRbcGossip {
     private final    SigningMember                                   member;
     private final    EtherealMetrics                                 metrics;
     private final    Processor                                       processor;
-    private final    SliceIterator<Gossiper>                         ring;
+    private final    List<Member>                                    others;
     private final    AtomicBoolean                                   started  = new AtomicBoolean();
     private final    Terminal                                        terminal = new Terminal();
     private final    ScheduledExecutorService                        scheduler;
@@ -77,9 +75,10 @@ public class ChRbcGossip {
     private final    Duration                                        maxGossipInterval;
     private          Sleeper                                         sleeper  = Thread::sleep;
     private volatile ScheduledFuture<?>                              scheduled;
+    private volatile int                                             asked; // how many of the others had their turn in this round
 
     /**
-     * A failed peer is not retried in line; the ring comes back to it on its turn.
+     * A failed peer is not retried in line; it has its turn again in the next round.
      */
     public ChRbcGossip(Digest id, SigningMember member, Collection<Member> membership, Processor processor,
                        Router communications, EtherealMetrics m, ScheduledExecutorService scheduler) {
@@ -130,14 +129,14 @@ public class ChRbcGossip {
         comm = communications.create(member, id, terminal, getClass().getCanonicalName(),
                                      r -> new GossiperServer(communications.getClientIdentityProvider(), metrics, r),
                                      getCreate(metrics, callTimeout), Gossiper.getLocalLoopback(member));
-        // A turn with itself brings nothing, and in a group of four it is every fourth
-        final var others = membership.stream().filter(p -> !p.getId().equals(member.getId())).toList();
-        ring = new SliceIterator<>("ChRbcGossip[%s on: %s]".formatted(id, member.getId()), member,
-                                   others.isEmpty() ? membership : others, comm, scheduler);
+        // A turn with itself brings nothing
+        others = new ArrayList<>(membership.stream().filter(p -> !p.getId().equals(member.getId())).toList());
     }
 
     /**
      * Start the receiver's gossip
+     *
+     * @param duration of a round, in which this member gossips once with each of the others
      */
     public void start(Duration duration) {
         start(duration, null);
@@ -238,42 +237,39 @@ public class ChRbcGossip {
         return adaptiveInterval;
     }
 
-    private void gossip(Duration frequency, ScheduledExecutorService scheduler) {
+    /**
+     * Start the turn of the next member. Each of the others has one turn in a round, which takes the interval, and the
+     * order of them is new in each round. The turns are spread evenly over the round, so that a turn can bring on what
+     * those before it brought. No turn waits for the one before it, as a member can take the whole time that a call has,
+     * and would hold up the consensus of all. One that has not answered yet is left out.
+     */
+    private void gossip(Duration interval, ScheduledExecutorService scheduler) {
         if (!started.get()) {
             return;
         }
-        long start = System.nanoTime();
-        ring.iterate((link) -> takeTurn(link.getMember()), (_, _, _, _) -> true, () -> {
-            if (metrics != null) {
-                metrics.recordGossipRoundDuration(System.nanoTime() - start);
-            }
-            if (started.get()) {
-                try {
-                    // Calculate adaptive interval based on current backlog
-                    var adaptiveInterval = calculateAdaptiveInterval(frequency);
-                    scheduled = scheduler.schedule(
-                    () -> Threads.start(scheduler, Utils.wrapped(() -> gossip(frequency, scheduler), log)),
-                    adaptiveInterval.toNanos(), TimeUnit.NANOSECONDS);
-                } catch (RejectedExecutionException e) {
-                    log.trace("Reject scheduling on: {}", member.getId());
-                }
-            }
-        }, frequency);
+        if (others.isEmpty()) {
+            return;
+        }
+        if (asked == 0) {
+            Entropy.secureShuffle(others);
+        }
+        try {
+            takeTurn(others.get(asked));
+            asked = (asked + 1) % others.size();
+            scheduled = scheduler.schedule(
+            () -> Threads.start(scheduler, Utils.wrapped(() -> gossip(interval, scheduler), log)),
+            calculateAdaptiveInterval(interval).toNanos() / others.size(), TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException e) {
+            log.trace("Reject scheduling on: {}", member.getId());
+        }
     }
 
-    /**
-     * Gossip with the member, and go on after a short time if it has not answered. A member can take the whole time that a
-     * call has, each time, and would hold up the consensus of all if the others waited. It is left out until its turn has
-     * ended.
-     *
-     * @return whether the turn has ended
-     */
-    private boolean takeTurn(Member partner) {
+    private void takeTurn(Member partner) {
         if (!busy.add(partner.getId())) {
             log.trace("Not answered yet: {} on: {}", partner.getId(), member.getId());
-            return false;
+            return;
         }
-        var ended = new CountDownLatch(1);
+        final long start = System.nanoTime();
         Threads.start(scheduler, Utils.wrapped(() -> {
             try (var link = comm.connect(partner)) {
                 if (link != null) {
@@ -283,15 +279,11 @@ public class ChRbcGossip {
                 log.debug("Error closing", e);
             } finally {
                 busy.remove(partner.getId());
-                ended.countDown();
+                if (metrics != null) {
+                    metrics.recordGossipRoundDuration(System.nanoTime() - start);
+                }
             }
         }, log));
-        try {
-            return ended.await(PATIENCE.toNanos(), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
     }
 
     // Test seam: the only way this class delays a retry

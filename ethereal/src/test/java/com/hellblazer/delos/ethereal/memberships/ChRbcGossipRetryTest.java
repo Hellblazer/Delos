@@ -28,11 +28,15 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -138,30 +142,42 @@ public class ChRbcGossipRetryTest {
         }
     }
 
-    /** It is one of the members it is given, and a turn with itself is one that the others wait for */
+    /** With each of the others once, and not with itself, though it is one of the members it is given */
     @Test
     @Timeout(60)
-    public void noTurnIsTakenWithItself() {
-        var other = mock(Member.class);
-        when(other.getId()).thenReturn(DigestAlgorithm.DEFAULT.digest("other"));
-        var asked = new ConcurrentLinkedQueue<Member>();
+    public void aRoundIsATurnWithEachOfTheOthers() {
+        var others = Stream.of("one", "two", "three").map(name -> {
+            var member = mock(Member.class);
+            when(member.getId()).thenReturn(DigestAlgorithm.DEFAULT.digest(name));
+            return member;
+        }).toList();
+        var asked = new CopyOnWriteArrayList<Member>();
         @SuppressWarnings("unchecked")
         CommonCommunications<Gossiper, GossiperService> comm = mock(CommonCommunications.class);
         when(comm.connect(any())).thenAnswer(connect -> {
-            var to = connect.getArgument(0, Member.class);
-            var link = mock(Gossiper.class);
-            when(link.getMember()).thenReturn(to);
-            asked.add(to);
-            return link;
+            asked.add(connect.getArgument(0, Member.class));
+            return null;
         });
         var router = mock(Router.class);
         doReturn(comm).when(router).create(any(), any(), any(), any(), any(), any(), any());
-        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        var delays = new CopyOnWriteArrayList<Long>();
+        var scheduler = new ScheduledThreadPoolExecutor(1) {
+            @Override
+            public <V> ScheduledFuture<V> schedule(Callable<V> command, long delay, TimeUnit unit) {
+                delays.add(unit.toMicros(delay));
+                return super.schedule(command, delay, unit);
+            }
+        };
         try {
-            gossip = new ChRbcGossip(id, self(), List.of(self, other), mock(Processor.class), router, null, scheduler);
-            gossip.start(Duration.ofMillis(1));
-            assertTrue(Utils.waitForCondition(10_000, 5, () -> asked.size() >= 20));
-            assertEquals(Set.of(other), Set.copyOf(asked));
+            gossip = new ChRbcGossip(id, self(), Stream.concat(Stream.of(self), others.stream()).toList(),
+                                     mock(Processor.class), router, null, scheduler);
+            gossip.start(Duration.ofMillis(60));
+            assertTrue(Utils.waitForCondition(30_000, 5, () -> asked.size() >= 9));
+            for (int round = 0; round < 3; round++) {
+                assertEquals(Set.copyOf(others), Set.copyOf(asked.subList(3 * round, 3 * round + 3)));
+            }
+            // the first is the wait before the gossip starts
+            assertEquals(Set.of(20_000L), Set.copyOf(delays.subList(1, 9)));
         } finally {
             scheduler.shutdownNow();
         }
