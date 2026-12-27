@@ -7,6 +7,7 @@ package org.h2.command.ddl;
 
 import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 
@@ -327,6 +328,9 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                     }
                     if (sequence != null && sequence.getBelongsToTable()) {
                         removeSequence(table, sequence);
+                    } else if (sequence != null && Arrays.stream(table.getColumns())
+                            .noneMatch(column -> column.getSequence() == sequence)) {
+                        table.removeSequence(sequence);
                     }
                 }
                 db.updateMeta(session, table);
@@ -664,13 +668,6 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     /** Delos: the copy goes, also if the transaction has no work left */
     private void dropCopy(Table newTable) {
         before.restore(); // first, as the copy takes the sequences with it that no other table has
-        for (Column column : newTable.getColumns()) {
-            Sequence sequence = column.getSequence();
-            if (sequence != null && !sequence.getBelongsToTable()) { // not made for a column, and not to go with it
-                newTable.removeSequence(sequence);
-                column.setSequence(null, false);
-            }
-        }
         StringBuilder builder = new StringBuilder("DROP TABLE ");
         newTable.getSQL(builder, HasSQL.DEFAULT_SQL_FLAGS);
         Work work = Work.completing();

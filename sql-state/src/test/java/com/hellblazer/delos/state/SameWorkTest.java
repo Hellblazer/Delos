@@ -312,6 +312,72 @@ public class SameWorkTest {
                    .endsWith("done"));
     }
 
+    /** Whoever made it for itself keeps it, also when no column names it any more */
+    @ParameterizedTest
+    @ValueSource(strings = { "drop table d", "alter table d alter column id int; alter table d add column z int",
+                             "alter table d alter column id int; alter table d alter column o int; alter table d add column z int",
+                             "alter table d alter column id int; alter table d drop column o", "alter table d drop column id",
+                             "alter table d add column z int; drop table d", "truncate table d restart identity",
+                             "drop table d; drop sequence q; create sequence q start with 50", "drop schema public cascade" })
+    public void aSequenceOfTheSchemaOutlivesItsColumns(String changes) throws Exception {
+        var member = machine(true);
+        genesis(member, "create sequence q", "create table d(id int sequence q, o int sequence q, own int auto_increment, s int)",
+                "insert into d(s) values(1)");
+        var did = execute(member, 2, List.of(changes.split("; ")));
+        var restored = restored(member, 2, true);
+        assertEquals(tables(member, 2), tables(restored, 2));
+        var before = schema(member, 2);
+        member = startedAgain(member);
+        assertEquals(before, schema(member, 2), did);
+        if (changes.contains("schema")) {
+            return;
+        }
+        assertTrue(did.endsWith("done"), did);
+        var next = List.of("create table n(v int)", "insert into n values(next value for q)");
+        did = execute(member, 3, next);
+        assertTrue(did.endsWith("done"), did);
+        assertEquals(did, execute(restored, 3, next));
+        assertEquals(schema(member, 3), schema(restored, 3));
+    }
+
+    @Test
+    public void aSenderDoesNotSayWhoseASequenceIs() throws Exception {
+        var member = machine(true);
+        genesis(member, "create table t(v int)");
+        var did = execute(member, 2, List.of("create sequence q belongs_to_table"));
+        assertTrue(did.contains("BELONGS_TO_TABLE"), did);
+        assertTrue(execute(member, 3, List.of("create table d(id int auto_increment)", "insert into d values(default)")).endsWith("done"));
+        assertTrue(execute(startedAgain(member), 4, List.of("insert into d values(default)")).endsWith("done"));
+    }
+
+    /** What a check calls its table is not kept, as the table and the schema can get another name */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table z.a add column c int default 3 check (z.a.c > 0)",
+                             "alter table z.a add column c int default 3 check (a.c > 0 and z.a.a > 0)",
+                             "alter table z.a add constraint k check (z.a.a > 0)", "alter table z.a add constraint k check (a.a > 0)",
+                             "alter table z.a add constraint k check (case when a.a in (1, 2) then z.a.a else a.a end > 0)" })
+    public void aCheckOutlivesTheNameOfItsTable(String check) throws Exception {
+        for (var renames : List.of(List.of("alter table z.a rename to b"), List.of("alter schema z rename to y"),
+                                   List.of("alter table z.a rename to b", "alter schema z rename to y"))) {
+            var member = machine(true);
+            genesis(member, "create schema z", "create table z.a(a int)", "insert into z.a values(1)");
+            assertTrue(execute(member, 2, List.of(check)).endsWith("done"));
+            var did = execute(member, 3, renames);
+            assertTrue(did.endsWith("done"), did);
+            var before = schema(member, 3);
+            var restored = restored(member, 3, true);
+            assertEquals(tables(member, 3), tables(restored, 3));
+            member = startedAgain(member);
+            assertEquals(before, schema(member, 3));
+            var table = (renames.toString().contains("rename to y") ? "y." : "z.") + (renames.toString().contains("rename to b") ? "b" : "a");
+            for (var state : List.of(member, restored)) {
+                assertTrue(execute(state, 4, List.of("update " + table + " set a = 2")).endsWith("done"));
+                assertTrue(execute(state, 5, List.of("insert into " + table + "(a) values(-1)")).contains("onstraint")
+                           || check.contains(" c int"));
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "c", "a.c", "public.a.c", "\"PUBLIC\".\"A\".\"C\"" })
     public void theCheckOfANewColumnCanNameTheTable(String column) throws Exception {

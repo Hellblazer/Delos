@@ -72,6 +72,11 @@ public record SenderSql(String reserved, boolean codeAllowed, Work work) {
         }
     }
 
+    /** Refuse a clause that only the database writes, for itself. A checkpoint does not keep what it says of an object */
+    public static void writesInternal(String clause) {
+        ends(clause);
+    }
+
     /**
      * Refuse what reads or writes files of the members or connects to another database, unless Java code is allowed. The
      * members do not have the same files, and the driver of a connection can run code

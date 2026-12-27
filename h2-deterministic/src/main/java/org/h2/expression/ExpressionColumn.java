@@ -20,6 +20,7 @@ import org.h2.message.DbException;
 import org.h2.mode.ModeFunction;
 import org.h2.schema.Constant;
 import org.h2.schema.Schema;
+import org.h2.table.CheckedTable;
 import org.h2.table.Column;
 import org.h2.table.ColumnResolver;
 import org.h2.table.Table;
@@ -44,8 +45,8 @@ import org.h2.value.ValueTinyint;
 public final class ExpressionColumn extends Expression {
 
     private final Database database;
-    private final String schemaName;
-    private final String tableAlias;
+    private String schemaName; // Delos: not final
+    private String tableAlias;
     private final String columnName;
     private final boolean rowId;
     private final boolean quotedName;
@@ -194,6 +195,10 @@ public final class ExpressionColumn extends Expression {
             queryLevel = level;
             column = col;
             this.columnResolver = resolver;
+            if (resolver instanceof CheckedTable) { // Delos
+                schemaName = null;
+                tableAlias = null;
+            }
         } else if (queryLevel == level && this.columnResolver != resolver) {
             if (resolver instanceof SelectListColumnResolver) {
                 // ignore - already mapped, that's ok

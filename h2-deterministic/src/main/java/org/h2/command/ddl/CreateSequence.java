@@ -5,6 +5,7 @@
  */
 package org.h2.command.ddl;
 
+import com.hellblazer.delos.h2.SenderSql;
 import java.util.BitSet;
 
 import org.h2.api.ErrorCode;
@@ -71,6 +72,7 @@ public class CreateSequence extends SchemaOwnerCommand {
     }
 
     public void setBelongsToTable(boolean belongsToTable) {
+        SenderSql.writesInternal("BELONGS_TO_TABLE"); // Delos
         this.belongsToTable = belongsToTable;
     }
 

@@ -191,6 +191,7 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `_ROWID_` of a table whose primary key is not an integer, or was added after rows. A member that restores a checkpoint
   numbers the rows of such a table again. Where the row id is the primary key, it can be used
 - `PREPARE`, whose statement would be compiled once and executed uncounted
+- `CREATE SEQUENCE ... BELONGS_TO_TABLE`, which the database writes for itself. A checkpoint does not keep the clause
 - dropping a primary key while a unique or foreign key constraint of the same table uses its index. Drop that constraint
   first, and add it again after
 
