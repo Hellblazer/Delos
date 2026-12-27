@@ -435,10 +435,10 @@ public class GatewayReplyTest {
      */
     @Test
     public void tooFewAreLeftToLeaveOutAMemberThatGoesOn() {
-        assertEquals(3, Binding.present(4, 1, 4, false));
-        assertEquals(2, Binding.present(4, 1, 4, true), "or one that is silent keeps an observer out");
-        assertEquals(5, Binding.present(7, 2, 7, false));
-        assertEquals(4, Binding.present(7, 2, 7, true));
+        assertEquals(3, Binding.present(4, 1, 4, false, true));
+        assertEquals(2, Binding.present(4, 1, 4, true, true), "or one that is silent keeps an observer out");
+        assertEquals(5, Binding.present(7, 2, 7, false, true));
+        assertEquals(4, Binding.present(7, 2, 7, true, true));
         for (int bias = 3; bias <= 7; bias++) {
             for (int t = 1; t <= 8; t++) {
                 var rings = bias * t + 1;
@@ -446,7 +446,7 @@ public class GatewayReplyTest {
                 for (int listed = majority; listed <= rings; listed++) {
                     for (var observer : new boolean[] { true, false }) {
                         var others = observer ? listed - 1 : listed;
-                        var needed = Math.max(t + 1, Binding.present(rings, t, listed, observer));
+                        var needed = Math.max(t + 1, Binding.present(rings, t, listed, observer, true));
                         assertTrue(needed <= others, "nobody could go on");
                         for (int seen = majority; seen <= listed; seen++) {
                             assertTrue(Math.min(others - needed, seen) + listed - seen < majority,
@@ -456,6 +456,15 @@ public class GatewayReplyTest {
                 }
             }
         }
+    }
+
+    /** The others would have given up on it. But those of a view that needs the member do not, however slow they are */
+    @Test
+    public void aLateAnswerCountsOnlyIfNoViewCanDoWithoutTheMember() {
+        assertEquals(Integer.MAX_VALUE, Binding.present(4, 1, 4, false, false));
+        assertEquals(Integer.MAX_VALUE, Binding.present(4, 1, 4, true, false));
+        assertEquals(Integer.MAX_VALUE, Binding.present(4, 1, 3, false, false));
+        assertEquals(Binding.present(4, 1, 3, true, true), Binding.present(4, 1, 3, true, false));
     }
 
     /** Whichever of the two is longer, as for those that wait for the member */

@@ -2950,6 +2950,35 @@ public class ViewAgreementTest {
         assertEquals(Set.of(), observer.getShunnedMembers());
     }
 
+    @Test
+    public void aMemberThatGossipsIsBack() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        for (var observer : o) {
+            for (int ring = 0; ring < observer.getContext().getRingCount(); ring++) {
+                var id = observer.getContext().predecessor(ring, observer.getNode(), _ -> true).getId();
+                var node = views.stream().filter(v -> v.getNode().getId().equals(id)).findFirst().orElseThrow();
+                if (o.contains(node)) {
+                    continue;
+                }
+                var call = lateCallOf(node, observer);
+                node.getNode().nextNote();
+                assertTrue(observer.addToView(node.getNode().getNote()), "in with the answers of the others");
+                assertNotNull(ask(observer, call, id).gateway);
+                observer.new Service().rumors(SayWhat.newBuilder()
+                                                     .setView(node.currentView().toDigeste())
+                                                     .setNote(node.getNode().getNote().getWrapped())
+                                                     .setRing(ring)
+                                                     .setGossip(node.commonDigests())
+                                                     .build(), id);
+                ticks(observer, 1_000);
+                assertEquals(Set.of(), observer.getShunnedMembers());
+                return;
+            }
+        }
+        fail("no observer is asked by one that is none");
+    }
+
     /** Its later note was here before its call was. It has nothing more to say, so it has to be asked */
     @Test
     public void aMemberThatIsInAsItsCallIsHandledIsNotGivenUpOn() throws Exception {
@@ -3012,7 +3041,7 @@ public class ViewAgreementTest {
         against.forEach(this::vote);
         against.forEach(v -> assertHeld(ask(v, joinAs(id, v, "again", 0), id)));
         others.forEach(v -> assertNotNull(ask(v, joinAs(id, v, "again", 0), id).gateway));
-        assertTrue(Binding.present(4, 1, 4, false) > others.size(), "it does not go on with these");
+        assertTrue(Binding.present(4, 1, 4, false, true) > others.size(), "it does not go on with these");
         others.forEach(v -> ticks(v, 1_000));
         others.forEach(v -> assertEquals(Set.of(id), v.getShunnedMembers()));
         deliver(others, o);

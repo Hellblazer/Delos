@@ -458,8 +458,7 @@ class Binding {
             // Of this round only: an answer to an earlier one may still arrive
             // Those that have taken this member back give up on it again if they do not hear of it in time
             final var began = System.nanoTime();
-            final ToIntFunction<Bootstrapping> present = in -> System.nanoTime() - began > counted.toNanos()
-                                                               ? Integer.MAX_VALUE : present(in);
+            final ToIntFunction<Bootstrapping> present = in -> present(in, System.nanoTime() - began <= counted.toNanos());
             final var attempt = new Round(v, majority, present, sample.size(), gateway, view.gatewayLogs(majority));
             final var trusts = attempt.trusts;
             final var complete = attempt.complete;
@@ -552,10 +551,10 @@ class Binding {
     }
 
     /** By what the observers agree on. The seed may be lying about the rings */
-    private int present(Bootstrapping in) {
+    private int present(Bootstrapping in, boolean inTime) {
         final var rings = context.ringsOf(in.crown.getCardinality());
         return present(rings, Context.minimalQuorum(rings, context.getBias()) - 1, in.chained.observers().size(),
-                       in.chained.listed(node.getId()) != null);
+                       in.chained.listed(node.getId()) != null, inTime);
     }
 
     /**
@@ -565,11 +564,13 @@ class Binding {
      *
      * @param listed   - how many observers the view has
      * @param observer - whether this member is one of them. It does not answer itself, nor vote until it is in
+     * @param inTime   - whether they still wait for this member. If no view can do without it they always do
      * @return how many of the observers have to answer, so that fewer are left than that takes
      */
-    static int present(int rings, int tolerated, int listed, boolean observer) {
+    static int present(int rings, int tolerated, int listed, boolean observer, boolean inTime) {
         final var others = observer ? listed - 1 : listed;
-        return others - (2 * View.viewMajority(rings, tolerated) - listed) + 1;
+        final var majority = View.viewMajority(rings, tolerated);
+        return inTime || others < majority ? others - (2 * majority - listed) + 1 : Integer.MAX_VALUE;
     }
 
     /** The member will not join: stopping the view tells whoever waits for it */
