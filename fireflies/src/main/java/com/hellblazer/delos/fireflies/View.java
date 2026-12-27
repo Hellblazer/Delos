@@ -177,6 +177,7 @@ public class View {
     private final Asides asides = new Asides();
     private final    Map<Exchange, CompletableFuture<Void>>      exchanges           = new ConcurrentHashMap<>();
     private volatile Digest                                      announcedViewId;
+    private final    CompletableFuture<Digest>                   votedOut            = new CompletableFuture<>();
 
     /** @throws IllegalArgumentException if the bias of the context is less than {@link #MINIMUM_BIAS} */
     public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
@@ -427,6 +428,31 @@ public class View {
         synchronized (cast) {
             voteStore.close();
         }
+    }
+
+    /**
+     * Completes when this member finds that the others have voted it out of the view, with the identifier of the view
+     * that it stays in, see {@link #getCurrentViewId()}. This is final: the member takes no more part, its listeners are
+     * told of no more views, and it comes back only by joining with a new View, once this one is stopped. Stopping it is
+     * left to the application.
+     * <p>
+     * The others tell the member when it gossips with them, until their view has changed once more. It never completes if
+     * the member does not reach them in that time, or stops before. What depends on it is run on a virtual thread, or by
+     * the caller if it has completed already, and as a listener it may stop this View but not await its termination. Each
+     * call answers another future, so that no caller can complete that of the others.
+     */
+    public CompletableFuture<Digest> votedOut() {
+        return votedOut.copy();
+    }
+
+    /** The caller holds the view change lock, which what the application does then must not wait for */
+    void tellVotedOut() {
+        final var last = announcedViewId;
+        delivery.execute(() -> {
+            if (started.get()) {
+                votedOut.complete(last);
+            }
+        });
     }
 
     /** Whether this has been started, and not stopped since */
@@ -1092,7 +1118,7 @@ public class View {
                 log.info("View consensus successful: {} confirmed by: {} cardinality: {} for: {} on: {}", won.ballot(),
                          won.said().size(), viewManagement.cardinality(), currentView(), node.getId());
                 undecided = 0;
-                final var proof = new HandedOn(currentView(), votes.proofOf(won));
+                final var proof = new HandedOn(currentView(), votes.proofOf(won), Set.copyOf(won.ballot().leaving()));
                 // Capture result from atomic consensus operation, complete outside lock
                 installResult.set(viewManagement.installCore(won.ballot()));
                 handedOn = proof;
@@ -2848,14 +2874,15 @@ public class View {
 
     /**
      * The member has not installed the present view yet, and those that have do not vote on the one before any more. It
-     * gets what has installed it here.
+     * gets what has installed it here. So does one that this has voted out, which would not hear of it otherwise: it is
+     * refused in all else.
      *
      * @return the reply, or null if the member is not one that is just behind
      */
     private Gossip handOn(Digest from, SayWhat request) {
         final var last = handedOn;
         if (last == null || !last.view.equals(Digest.from(request.getView())) || last.view.equals(currentView())
-        || shunned.containsKey(from) || !context.isMember(from)) {
+        || shunned.containsKey(from) || !(context.isMember(from) || last.votedOut.contains(from))) {
             return null;
         }
         final var updates = within(MAX_VOTE_BYTES,
@@ -3001,8 +3028,8 @@ public class View {
     private record Awaited(int level, long round, long nanos, int times) {
     }
 
-    /** What has installed a view, and the view it was said on */
-    private record HandedOn(Digest view, List<Said> proof) {
+    /** What has installed a view, the view it was said on, and those that it has voted out */
+    private record HandedOn(Digest view, List<Said> proof, Set<Digest> votedOut) {
     }
 
     public record Seed(SelfAddressingIdentifier identifier, String endpoint) {
