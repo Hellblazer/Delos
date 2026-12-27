@@ -153,11 +153,10 @@ public interface BlockStore {
     ULong firstGap(ULong from, ULong to);
 
     /**
-     * Performs garbage collection on blocks from a starting height down to a target height.
-     * Retains reconfiguration blocks.
+     * Performs garbage collection on the blocks between two heights. Retains reconfiguration blocks.
      *
-     * @param from the starting height
-     * @param to the target height
+     * @param from the height above them, which is kept
+     * @param to the height below them, which is kept
      */
     void gcFrom(ULong from, ULong to);
 

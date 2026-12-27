@@ -217,7 +217,7 @@ public class MVBlockStore implements BlockStore {
         transactionally(() -> {
             while (gcd.hasNext()) {
                 ULong test = gcd.next();
-                if (test.equals(to)) {
+                if (test.compareTo(to) <= 0) {
                     log.trace("Reached last checkpoint: {}", test);
                     return;
                 }

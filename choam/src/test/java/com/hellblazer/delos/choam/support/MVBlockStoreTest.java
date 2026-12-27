@@ -412,12 +412,6 @@ public class MVBlockStoreTest {
         assertEquals(2, hashes2.size());
     }
 
-    // ============ Tests for gcFrom ============
-    // Note: gcFrom has complex semantics involving reverse iteration and
-    // checkpoint boundaries. Testing it properly requires understanding
-    // the full context of checkpoint management. The method is covered
-    // in integration tests like CheckpointValidationRaceTest.
-
     // ============ Tests for rollbackTo ============
 
     @Test
