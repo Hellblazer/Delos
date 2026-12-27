@@ -176,6 +176,51 @@ public class RestartFromStoreTest {
         }
     }
 
+    /**
+     * One of four has been away for longer than the others keep their epochs, and makes no more blocks in this view. While
+     * another is away the group waits for that one, and goes on when it is back: it has not fallen too far behind as well.
+     */
+    @Test
+    public void aCommitteeWithAHaltedMemberWaitsForAnotherThatIsAway() throws Exception {
+        try (var committee = longViews(true, "before")) {
+            run(committee);
+            assertEquals("loading", committee.ask("load 1000"));
+            // Only just too long. After longer it could get no epoch of the others
+            for (int away = 2_000; !answers(committee, "halted", "[false, false, false, true]"); away += 500) {
+                assertTrue(away < 20_000, "not halted");
+                assertEquals("ok", committee.ask("cut 3"));
+                Thread.sleep(away);
+                assertEquals("ok", committee.ask("cut"));
+                Thread.sleep(5_000);
+            }
+            assertEquals("ok", committee.ask("cut 2"));
+            Thread.sleep(10_000);
+            var heights = heights(committee);
+            assertEquals("ok", committee.ask("cut"));
+            assertTrue(Utils.waitForCondition(60_000, 500, () -> {
+                try {
+                    return Collections.max(heights(committee)) > Collections.max(heights) + 5;
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }), "from: " + heights + " to: " + heights(committee) + " halted: " + committee.ask("halted"));
+            goesOn(committee, 1);
+            assertEquals("[false, false, false, true]", committee.ask("halted"));
+        }
+        try (var committee = longViews(false, "after")) {
+            assertEquals("started", committee.ask("start"));
+            goesOn(committee, 2);
+        }
+    }
+
+    // with so many epochs that the view does not end
+    private CommitteeProcess longViews(boolean found, String name) throws Exception {
+        var logs = new File("target/restart-from-store");
+        logs.mkdirs();
+        return new CommitteeProcess(directory, found, new File(logs, directory.getName() + "-" + name + ".log"),
+                                    CommitteeProcess.CARDINALITY, 1_000);
+    }
+
     private boolean answers(CommitteeProcess committee, String command, String answer) {
         try {
             return committee.ask(command).equals(answer);

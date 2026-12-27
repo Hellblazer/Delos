@@ -94,10 +94,18 @@ class CommitteeProcess implements AutoCloseable {
     }
 
     CommitteeProcess(File directory, boolean found, File log, int cardinality) throws IOException {
+        this(directory, found, log, cardinality, 0);
+    }
+
+    /**
+     * @param epochs - of a view, or 0 for as many as usual
+     */
+    CommitteeProcess(File directory, boolean found, File log, int cardinality, int epochs) throws IOException {
         var java = new File(System.getProperty("java.home"), "bin/java").getAbsolutePath();
         process = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
                                      CommitteeProcess.class.getName(), directory.getAbsolutePath(),
-                                     Boolean.toString(found), Integer.toString(cardinality)).redirectError(
+                                     Boolean.toString(found), Integer.toString(cardinality),
+                                     Integer.toString(epochs)).redirectError(
         ProcessBuilder.Redirect.appendTo(log)).start();
         commands = new PrintStream(process.getOutputStream(), true, UTF_8);
         Thread.ofVirtual().start(() -> {
@@ -117,7 +125,7 @@ class CommitteeProcess implements AutoCloseable {
 
     public static void main(String[] args) throws Exception {
         var committee = new Members(new File(args[0]), Boolean.parseBoolean(args[1]),
-                                    Integer.parseInt(args[2]));
+                                    Integer.parseInt(args[2]), Integer.parseInt(args[3]));
         var reader = new BufferedReader(new InputStreamReader(System.in, UTF_8));
         for (var command = reader.readLine(); command != null; command = reader.readLine()) {
             var words = command.split(" ", 2);
@@ -138,6 +146,8 @@ class CommitteeProcess implements AutoCloseable {
                     committee.started.stream().map(committee.choams::get).allMatch(CHOAM::active));
                     case "genesis" -> committee.genesis();
                     case "heights" -> committee.choams.stream().map(CHOAM::currentHeight).toList().toString();
+                    case "cut" -> committee.cut(words.length == 1 ? "" : words[1]);
+                    case "halted" -> committee.choams.stream().map(c -> c.halted().isPresent()).toList().toString();
                     case "dropped" -> committee.dropped(Integer.parseInt(words[1]));
                     case "seated" -> committee.seated(Integer.parseInt(words[1]));
                     case "behind" -> committee.choams.stream().map(CHOAM::behindTheStores).map(
@@ -265,7 +275,7 @@ class CommitteeProcess implements AutoCloseable {
         private final Map<Digest, AtomicInteger>      steps    = new ConcurrentHashMap<>();
         private final List<DynamicContextImpl<Member>> contexts = new ArrayList<>(); // what each member knows
 
-        private Members(File directory, boolean found, int cardinality) throws Exception {
+        private Members(File directory, boolean found, int cardinality, int epochs) throws Exception {
             var entropy = SecureRandom.getInstance("SHA1PRNG");
             entropy.setSeed(new byte[] { 6, 6, 6 });
             var stereotomy = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT), entropy);
@@ -295,6 +305,9 @@ class CommitteeProcess implements AutoCloseable {
                                                                       .setGossipDuration(Duration.ofMillis(10))
                                                                       .setBatchInterval(Duration.ofMillis(15))
                                                                       .build());
+                if (epochs > 0) {
+                    params.getProducer().ethereal().setNumberOfEpochs(epochs);
+                }
                 var founding = Founding.of(members, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getLast());
                 if (found) {
                     params.setFounding(founding);
@@ -351,6 +364,14 @@ class CommitteeProcess implements AutoCloseable {
         }
 
         // whether no running member keeps the block that this member will stop at. All keep those that begin a view
+        // cut these members off from the others, and nobody else
+        private String cut(String numbers) {
+            cutOff = Arrays.stream(numbers.split(","))
+                           .filter(number -> !number.isEmpty())
+                           .map(number -> members.get(Integer.parseInt(number)).getId())
+                           .collect(Collectors.toSet());
+            return "ok";
+        // whether no running member keeps the block after the last one in the store of this member
         private String dropped(int member) {
             var needed = choams.get(member).getBlockStore().getLastBlock().height().add(1);
             var store = choams.get(started.iterator().next()).getBlockStore();
