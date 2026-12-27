@@ -31,6 +31,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -134,7 +135,9 @@ public class DomainRestartTest {
         awaitAll("genesis", genesis);
         awaitAll("missing", "");
         for (var h = height; h <= height + 1; h++) {
-            awaitAll("hash " + h, running.firstEntry().getValue().ask("hash " + h));
+            var hash = running.firstEntry().getValue().ask("hash " + h);
+            assertNotEquals("null", hash, "height: " + h);
+            awaitAll("hash " + h, hash);
         }
         assertTrue(heights().stream().mapToLong(Long::parseLong).max().orElseThrow() > height, "no more blocks");
         System.out.println("at the end: " + states());
