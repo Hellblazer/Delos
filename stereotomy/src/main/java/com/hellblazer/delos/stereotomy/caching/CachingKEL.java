@@ -20,10 +20,12 @@ import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent.Attachment;
+import com.hellblazer.delos.stereotomy.event.DelegatedRotationEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.RotationEvent;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.processing.InvalidKeyEventException;
+import com.hellblazer.delos.stereotomy.processing.MissingSealException;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.joou.ULong;
 import org.slf4j.Logger;
@@ -101,7 +103,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
     public KeyState append(KeyEvent event) {
         try {
             return complete(kel -> kel.append(event));
-        } catch (InvalidKeyEventException e) {
+        } catch (InvalidKeyEventException | MissingSealException e) {
             throw e;
         } catch (Throwable e) {
             Unanswered.rethrow(e);
@@ -119,7 +121,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         }
         try {
             return complete(kel -> kel.append(events));
-        } catch (InvalidKeyEventException e) {
+        } catch (InvalidKeyEventException | MissingSealException e) {
             throw e;
         } catch (Throwable e) {
             Unanswered.rethrow(e);
@@ -137,7 +139,7 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         }
         try {
             return complete(kel -> kel.append(events, attachments));
-        } catch (InvalidKeyEventException e) {
+        } catch (InvalidKeyEventException | MissingSealException e) {
             throw e;
         } catch (Throwable e) {
             Unanswered.rethrow(e);
@@ -150,7 +152,10 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
         }
     }
 
-    /** A rotation removes the interactions in its place and after it, and the events that come with it can replace others */
+    /**
+     * A rotation removes the interactions in its place and after it, and the events that come with it can replace others.
+     * One of a delegated identifier can take the place of another rotation too.
+     */
     private void forget(List<KeyEvent> events) {
         var rotated = events.stream()
                             .filter(RotationEvent.class::isInstance)
@@ -199,7 +204,11 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
             return null;
         }
         try {
-            return keyCoords.get(coordinates);
+            var event = keyCoords.get(coordinates);
+            if (event instanceof DelegatedRotationEvent) {
+                keyCoords.invalidate(coordinates); // another can take its place, see getKeyState()
+            }
+            return event;
         } catch (Throwable e) {
             Unanswered.rethrow(e);
             log.error("Cannot load key event for {}", coordinates, e);
@@ -213,7 +222,13 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
             return null;
         }
         try {
-            return ksCoords.get(coordinates);
+            var state = ksCoords.get(coordinates);
+            if (state != null && state.isDelegated()) {
+                // What the delegator does can end it, and one with the same coordinates can take its place. This log does
+                // not hear of that if it happens elsewhere
+                ksCoords.invalidate(coordinates);
+            }
+            return state;
         } catch (Throwable e) {
             Unanswered.rethrow(e);
             log.error("Cannot load key state for {}", coordinates, e);
@@ -270,8 +285,8 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
             @SuppressWarnings("unchecked")
             final var result = (T) kelSupplier.apply(func);
             return result;
-        } catch (InvalidKeyEventException e) {
-            // The log refused the event, and the caller has to know
+        } catch (InvalidKeyEventException | MissingSealException e) {
+            // The log did not take the event, and the caller has to know
             throw e;
         } catch (Throwable t) {
             Unanswered.rethrow(t);

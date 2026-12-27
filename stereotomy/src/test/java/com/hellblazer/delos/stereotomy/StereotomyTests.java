@@ -13,8 +13,11 @@ import com.hellblazer.delos.cryptography.SigningThreshold.Unweighted;
 import com.hellblazer.delos.cryptography.Verifier;
 import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.event.AttachmentEvent.AttachmentImpl;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.Seal.DigestSeal;
+import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.BasicIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
@@ -223,10 +226,21 @@ public class StereotomyTests {
         var event = EventCoordinates.of(kel.getKeyEvent(identifier.getLastEstablishmentEvent()));
         var seals = List.of(DigestSeal.construct(digest), DigestSeal.construct(digest), Seal.construct(event));
 
-        identifier.rotate();
+        rotate(base, identifier, RotationSpecification.newBuilder());
         identifier.seal(InteractionSpecification.newBuilder());
-        identifier.rotate(RotationSpecification.newBuilder().addAllSeals(seals));
+        rotate(base, identifier, RotationSpecification.newBuilder().addAllSeals(seals));
         identifier.seal(InteractionSpecification.newBuilder().addAllSeals(seals));
+    }
+
+    /** A delegate rotates with the seal of its delegator */
+    static void rotate(ControlledIdentifier<?> delegator, ControlledIdentifier<?> delegate,
+                       RotationSpecification.Builder specification) {
+        var rotation = delegate.delegateRotate(specification);
+        var sealing = delegator.seal(InteractionSpecification.newBuilder().addAllSeals(List.of(
+        EventSeal.construct(rotation.getIdentifier(), rotation.hash(DigestAlgorithm.DEFAULT),
+                            rotation.getSequenceNumber().longValue()))));
+        delegate.commit(rotation, ProtobufEventFactory.INSTANCE.attachment(rotation, new AttachmentImpl(
+        EventSeal.construct(sealing.getIdentifier(), sealing.getDigest(), sealing.getSequenceNumber().longValue()))));
     }
 
     @Test

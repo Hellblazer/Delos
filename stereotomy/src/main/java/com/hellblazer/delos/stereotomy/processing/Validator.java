@@ -105,6 +105,8 @@ public interface Validator {
             } else if (event instanceof RotationEvent rot) {
                 validate(!(state.isDelegated()) || rot instanceof DelegatedRotationEvent,
                          "delegated identifiers must use delegated rotation event type");
+                validate(state.isDelegated() || !(rot instanceof DelegatedRotationEvent),
+                         "only delegated identifiers have delegated rotations");
 
                 validate(rot.getSequenceNumber().compareTo(ULong.valueOf(0)) > 0,
                          "non-inception event must have a sequence number greater than 0 (s: %s)",
@@ -113,16 +115,11 @@ public interface Validator {
                 validate(event.getIdentifier().isTransferable(),
                          "only transferable identifiers can have rotation events");
 
-                KeyEvent lookup;
-                lookup = kel.getKeyEvent(state.getLastEstablishmentEvent());
-                if (lookup == null) {
-                    throw new InvalidKeyEventException("previous establishment event does not exist");
-                }
-                EstablishmentEvent lastEstablishmentEvent = (EstablishmentEvent) lookup;
-                validate(lastEstablishmentEvent.getNextKeysDigest().isPresent(),
+                // From the state, as another rotation can have the coordinates of the one that this event follows
+                validate(state.getNextKeyConfigurationDigest().isPresent(),
                          "previous establishment event must have a next key configuration for rotation");
 
-                var nextKeyConfigurationDigest = lastEstablishmentEvent.getNextKeysDigest().get();
+                var nextKeyConfigurationDigest = state.getNextKeyConfigurationDigest().get();
                 validate(
                 KeyConfigurationDigester.matches(rot.getSigningThreshold(), rot.getKeys(), nextKeyConfigurationDigest),
                 "digest of signing threshold and keys must match digest in previous establishment event");

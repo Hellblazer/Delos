@@ -118,7 +118,7 @@ public class AbstractDhtTest {
                               .mapToObj(i -> stereotomy.newIdentifier())
                               .collect(Collectors.toMap(controlled -> new ControlledIdentifierMember(controlled),
                                                         controlled -> controlled));
-        context = DynamicContext.newBuilder().setpByz(PBYZ).setCardinality(getCardinality()).build();
+        context = newContext();
         ConcurrentSkipListMap<Digest, Member> serverMembers = new ConcurrentSkipListMap<>();
         // a DHT knows the members that are there when it is made
         identities.keySet().forEach(context::activate);
@@ -129,6 +129,10 @@ public class AbstractDhtTest {
         System.out.printf("Cardinality: %s, Prob Byz: %s, Rings: %s Majority: %s%n", getCardinality(), PBYZ,
                           context.getRingCount(), context.majority());
         System.out.println();
+    }
+
+    protected DynamicContext<Member> newContext() {
+        return DynamicContext.newBuilder().setpByz(PBYZ).setCardinality(getCardinality()).build();
     }
 
     protected int getCardinality() {
