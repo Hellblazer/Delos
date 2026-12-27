@@ -56,7 +56,7 @@ import java.util.function.Supplier;
  * @param maxCheckpointSegments maximum number of checkpoint segments
  * @param submitTimeout         timeout for transaction submission
  * @param genesisViewId         the id of the genesis view, which is the digest of the {@link Founding} of the group
- * @param checkpointBlockDelta  how many views there are between checkpoints (1-100000, default: 70)
+ * @param checkpointBlockDelta  how many views there are between checkpoints (1-100000, default: 110)
  * @param crowns                number of crowns for HexBloom
  * @param digestAlgorithm       digest algorithm for hashing
  * @param viewSigAlgorithm      signature algorithm for view consensus keys
@@ -800,7 +800,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
          * Checkpoint frequency in blocks. Default: 10 (balanced for most workloads).
          * Range: 1-100000. See {@link #setCheckpointBlockDelta(int)} for tuning guidance.
          */
-        private int                              checkpointBlockDelta  = 70;
+        private int                              checkpointBlockDelta  = 110;
         private int                              checkpointSegmentSize = 8192;
         private BoundedEpidemicGossip.Parameters   combine               = BoundedEpidemicGossip.Parameters.newBuilder()
                                                                                                        .build();
@@ -1003,7 +1003,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
          * Members keep the blocks since their last checkpoint but one. A member that was away catches up from these, so
          * this and the length of a view say how long it may be away. A view ends after a number of rounds of the
          * ordering, also when there is nothing to order. With the defaults and a group of four it takes about 11 seconds,
-         * and the blocks of 13 to 26 minutes are kept. Set a larger value for members that may be away for longer. Members
+         * and the blocks of 20 to 40 minutes are kept. Set a larger value for members that may be away for longer. Members
          * then keep more blocks, and one that joins has more of them to apply.
          * <p>
          * It is part of the {@link Founding}, so all members of a group have to be given the same.
