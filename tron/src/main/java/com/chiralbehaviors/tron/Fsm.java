@@ -58,6 +58,8 @@ public final class Fsm<Context, Transitions> {
     private              PendingTransition                  pushTransition;
     private              Long                               stateEntryTime;
     private              String                             transition;
+    /** While the exit action of the current state runs */
+    private              boolean                            exiting;
 
     Fsm(Context context, boolean sync, Class<Transitions> transitionsType, ClassLoader transitionsCL) {
         this.setContext(context);
@@ -558,6 +560,7 @@ public final class Fsm<Context, Transitions> {
                 String.format("[%s] Exit action: %s.%s", name, prettyPrint(current), prettyPrint(action)));
             }
             var startTime = System.nanoTime();
+            exiting = true;
             try {
                 // For exit action with parameters, inject the context
                 if (action.getParameterTypes().length > 0)
@@ -574,6 +577,8 @@ public final class Fsm<Context, Transitions> {
                     throw (RuntimeException) targetException;
                 }
                 throw new IllegalStateException(targetException);
+            } finally {
+                exiting = false;
             }
         }
     }
@@ -600,6 +605,13 @@ public final class Fsm<Context, Transitions> {
             } finally {
                 thisFsm.set(previousFsm);
             }
+        }
+
+        if (exiting) {
+            thisFsm.set(previousFsm);
+            throw new IllegalStateException(
+            String.format("[%s] Transition %s fired by the exit action of %s", name, prettyPrint(t),
+                          prettyPrint(current)));
         }
 
         var transitionStartTime = System.nanoTime();
