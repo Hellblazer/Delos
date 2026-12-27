@@ -372,6 +372,30 @@ public class SessionTest {
         assertTrue(Utils.waitForCondition(60_000, 5, () -> offers.get() == 8));
     }
 
+    /** What the members of a view refused as it ended says nothing about those of the next, who may only not be there yet */
+    @Test
+    public void refusalsInOneViewDoNotPutOffTheOffersInTheNext() throws Exception {
+        var offers = new AtomicInteger();
+        var clock = new Clockless();
+        var session = session(_ -> {
+            offers.incrementAndGet();
+            return SubmitResult.newBuilder().setResult(Result.BUFFER_FULL).build();
+        }, clock);
+        session.submit(message("once"), Duration.ofMinutes(1));
+        for (int i = 0; i < 6; i++) {
+            clock.fireBackoff();
+        }
+        var before = clock.nextBackoff().getKey();
+        assertTrue(before.toMillis() > 1_000, "waits: " + before);
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> offers.get() == 7));
+
+        session.enter(viewAt(101));
+        session.carryOver();
+        var after = clock.nextBackoff().getKey();
+        assertEquals(8, offers.get());
+        assertTrue(after.toMillis() <= 600, "waits: " + after);
+    }
+
     /** However long the submission has */
     @Test
     public void theTimeBetweenOffersIsLimited() throws Exception {
@@ -559,15 +583,25 @@ public class SessionTest {
 
         /** Runs the next offer after a refusal. Those have odd delays, which are not known here */
         private void fireBackoff() throws Exception {
-            var action = new AtomicReference<Callable<?>>();
+            nextBackoff().getValue().call();
+        }
+
+        /** Takes the next offer after a refusal, with its delay */
+        private Map.Entry<Duration, Callable<?>> nextBackoff() throws Exception {
+            var next = new AtomicReference<Map.Entry<Duration, Callable<?>>>();
             assertTrue(Utils.waitForCondition(60_000, 5, () -> {
-                scheduled.entrySet()
-                         .stream()
-                         .filter(e -> !e.getKey().equals(Session.OFFER_AGAIN) && !e.getKey().equals(Duration.ofMinutes(1)))
-                         .forEach(e -> action.compareAndSet(null, action.get() == null ? e.getValue().poll() : null));
-                return action.get() != null;
+                for (var each : scheduled.entrySet()) {
+                    if (!each.getKey().equals(Session.OFFER_AGAIN) && !each.getKey().equals(Duration.ofMinutes(1))) {
+                        var action = each.getValue().poll();
+                        if (action != null) {
+                            next.set(Map.entry(each.getKey(), action));
+                            return true;
+                        }
+                    }
+                }
+                return false;
             }), "nothing is scheduled after a refusal");
-            action.get().call();
+            return next.get();
         }
 
         private BlockingQueue<Callable<?>> queue(Duration delay) {

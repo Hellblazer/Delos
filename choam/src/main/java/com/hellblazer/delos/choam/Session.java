@@ -375,13 +375,13 @@ public class Session {
 
     /** What the sender waits for: one transaction at a time, of the view the session is in */
     private final class Submission<T> {
-        private final    ExponentialBackoffPolicy backoff    = params.submitPolicy().build();
         private final    Message                  content;
         private final    CompletableFuture<T>     result     = new CompletableFuture<>();
         private final    long                     startNanos = params.metrics() != null ? System.nanoTime() : 0;
         private volatile SubmittedTransaction     signed;
         private volatile boolean                  taken; // by a member, at some time
         // guarded by this
+        private          ExponentialBackoffPolicy backoff    = params.submitPolicy().build();
         private          Duration                 again      = OFFER_AGAIN;
         private          Entered                  in;
         private          boolean                  mayBeTaken; // the transaction as it is signed now
@@ -527,6 +527,7 @@ public class Session {
                 return false;
             }
             in = now;
+            backoff = params.submitPolicy().build(); // the refusals were by the committee of the view before
             again = OFFER_AGAIN;
             mayBeTaken = false;
             unanswered = 0;
