@@ -34,6 +34,7 @@ import org.h2.command.dml.SetTypes;
 import org.h2.constraint.Constraint;
 import org.h2.constraint.Constraint.Type;
 import org.h2.engine.Mode.ModeEnum;
+import org.h2.expression.ExpressionVisitor;
 import org.h2.index.Cursor;
 import org.h2.index.Index;
 import org.h2.index.IndexType;
@@ -48,6 +49,7 @@ import org.h2.mvstore.db.Store;
 import org.h2.result.Row;
 import org.h2.result.RowFactory;
 import org.h2.result.SearchRow;
+import org.h2.schema.Domain;
 import org.h2.schema.InformationSchema;
 import org.h2.schema.Schema;
 import org.h2.schema.SchemaObject;
@@ -1780,6 +1782,9 @@ public final class Database implements DataHandler, CastDataProvider {
         if (SysProperties.CHECK && !map.containsKey(objName)) {
             throw DbException.getInternalError("not found: " + objName);
         }
+        if (obj instanceof Schema schema) {
+            refuseIfUsedOutside(schema); // Delos
+        }
         Comment comment = findComment(obj);
         lockMeta(session);
         if (comment != null) {
@@ -1823,6 +1828,83 @@ public final class Database implements DataHandler, CastDataProvider {
             }
         }
         return null;
+    }
+
+    /**
+     * Delos: refuse to drop what a table or a domain needs. H2 does not look at the domains, and after that the database could
+     * not be opened again. Changes nothing
+     */
+    public void refuseIfUsed(SchemaObject obj) {
+        DbObject user = getDependentTable(obj, obj instanceof Table table ? table : null);
+        if (user == null) {
+            switch (obj.getType()) {
+            case DbObject.SEQUENCE, DbObject.CONSTANT, DbObject.FUNCTION_ALIAS, DbObject.DOMAIN -> {
+                for (Schema schema : schemas.values()) {
+                    for (Domain domain : schema.getAllDomains()) {
+                        if (user == null && domain != obj && !schema.goes() && needs(domain).contains(obj)) {
+                            user = domain;
+                        }
+                    }
+                }
+            }
+            default -> {
+            }
+            }
+        }
+        if (user != null) {
+            throw DbException.get(ErrorCode.CANNOT_DROP_2, obj.getTraceSQL(), user.getTraceSQL());
+        }
+    }
+
+    /** What the default, the value on update and the checks of a domain name */
+    private static HashSet<DbObject> needs(Domain domain) {
+        HashSet<DbObject> needs = new HashSet<>();
+        ExpressionVisitor visitor = ExpressionVisitor.getDependenciesVisitor(needs);
+        if (domain.getDefaultExpression() != null) {
+            domain.getDefaultExpression().isEverything(visitor);
+        }
+        if (domain.getOnUpdateExpression() != null) {
+            domain.getOnUpdateExpression().isEverything(visitor);
+        }
+        if (domain.getConstraints() != null) {
+            domain.getConstraints().forEach(constraint -> constraint.isEverything(visitor));
+        }
+        return needs;
+    }
+
+    /**
+     * Delos: refuse to drop a schema while a table or a domain in another one needs something of it. H2 finds that out when
+     * the tables are gone already. Changes nothing
+     */
+    private void refuseIfUsedOutside(Schema dropped) {
+        for (Schema schema : schemas.values()) {
+            if (schema == dropped) {
+                continue;
+            }
+            for (Domain domain : schema.getAllDomains()) {
+                HashSet<DbObject> needs = needs(domain);
+                needs.add(domain.getDomain());
+                refuseIfOf(dropped, needs, domain);
+            }
+            for (Table table : schema.getAllTablesAndViews(null)) {
+                if (table.getTableType() != TableType.VIEW) {
+                    HashSet<DbObject> needs = new HashSet<>();
+                    table.addDependencies(needs);
+                    for (Column column : table.getColumns()) {
+                        needs.add(column.getDomain());
+                    }
+                    refuseIfOf(dropped, needs, table);
+                }
+            }
+        }
+    }
+
+    private static void refuseIfOf(Schema dropped, HashSet<DbObject> needs, DbObject user) {
+        for (DbObject needed : needs) {
+            if (needed instanceof SchemaObject object && object.getSchema() == dropped) {
+                throw DbException.get(ErrorCode.CANNOT_DROP_2, dropped.getTraceSQL(), user.getTraceSQL());
+            }
+        }
     }
 
     /**
@@ -1870,6 +1952,9 @@ public final class Database implements DataHandler, CastDataProvider {
         checkWritingAllowed();
         lockMeta(session);
         synchronized (this) {
+            if (!starting) {
+                refuseIfUsed(obj); // Delos: before the comment is gone
+            }
             Comment comment = findComment(obj);
             if (comment != null) {
                 removeDatabaseObject(session, comment);
@@ -1877,11 +1962,6 @@ public final class Database implements DataHandler, CastDataProvider {
             obj.getSchema().remove(obj);
             int id = obj.getId();
             if (!starting) {
-                Table t = getDependentTable(obj, null);
-                if (t != null) {
-                    obj.getSchema().add(obj);
-                    throw DbException.get(ErrorCode.CANNOT_DROP_2, obj.getTraceSQL(), t.getTraceSQL());
-                }
                 obj.removeChildrenAndResources(session);
             }
             removeMeta(session, id);

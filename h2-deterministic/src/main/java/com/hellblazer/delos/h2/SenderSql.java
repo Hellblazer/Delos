@@ -12,6 +12,7 @@ import org.h2.message.DbException;
 import org.h2.mode.PgCatalogTable;
 import org.h2.result.SearchRow;
 import org.h2.schema.Schema;
+import org.h2.schema.Sequence;
 import org.h2.table.Column;
 import org.h2.table.MetaTable;
 import org.h2.table.Table;
@@ -34,6 +35,8 @@ import java.util.Set;
 public record SenderSql(String reserved, boolean codeAllowed, Work work) {
 
     public static final ThreadLocal<SenderSql> CURRENT = new ThreadLocal<>();
+
+    private static final ThreadLocal<Boolean> OWN_STATEMENT = ThreadLocal.withInitial(() -> false);
 
     private static final Set<String> OF_ONE_MEMBER = Set.of("COLLATIONS", "IN_DOUBT", "LOCKS", "QUERY_STATISTICS",
                                                             "SESSIONS", "SESSION_STATE", "SETTINGS");
@@ -70,6 +73,25 @@ public record SenderSql(String reserved, boolean codeAllowed, Work work) {
         if (CURRENT.get() != null) {
             throw DbException.getUnsupportedException(statement + " in a transaction");
         }
+    }
+
+    /**
+     * Whether a statement of a transaction is told that there is no such sequence. One that was made for a column goes with
+     * the column, and has another name on a member that has restored a checkpoint
+     */
+    public static boolean hides(Sequence sequence) {
+        return sequence.getBelongsToTable() && CURRENT.get() != null && !OWN_STATEMENT.get();
+    }
+
+    /**
+     * Begin or end a statement that the database writes to carry out one of a transaction
+     *
+     * @return what it was before
+     */
+    public static boolean ownStatement(boolean own) {
+        boolean was = OWN_STATEMENT.get();
+        OWN_STATEMENT.set(own);
+        return was;
     }
 
     /** Refuse a clause that only the database writes, for itself. A checkpoint does not keep what it says of an object */

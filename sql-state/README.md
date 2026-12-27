@@ -192,6 +192,8 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
   numbers the rows of such a table again. Where the row id is the primary key, it can be used
 - `PREPARE`, whose statement would be compiled once and executed uncounted
 - `CREATE SEQUENCE ... BELONGS_TO_TABLE`, which the database writes for itself. A checkpoint does not keep the clause
+- a statement that names the sequence the database made for an identity column (`SYSTEM_SEQUENCE_...`), or makes one with
+  such a name. The sequence has another name on a member that has restored a checkpoint, so it is not found
 - dropping a primary key while a unique or foreign key constraint of the same table uses its index. Drop that constraint
   first, and add it again after
 
