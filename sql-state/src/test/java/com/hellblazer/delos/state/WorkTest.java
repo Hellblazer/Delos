@@ -359,6 +359,7 @@ public class WorkTest {
         execute(state, batch("create force view v as select " + constant + " as x"));
         execute(state, batch("create table z(id int)"));
         assertTrue(Duration.ofNanos(System.nanoTime() - before).toSeconds() < 5);
+        assertThrows(ExecutionException.class, () -> execute(state, one(state, "select * from v")));
         sameWhenRestored(state, "select * from v", "create table y(id int)", "create or replace view v as select 1 as x",
                          "select * from v");
     }

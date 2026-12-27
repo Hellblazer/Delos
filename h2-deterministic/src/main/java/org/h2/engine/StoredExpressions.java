@@ -24,8 +24,8 @@ public final class StoredExpressions {
     /* A literal or a quoted name is one token, so what is in it is not read. Every query is written with one of the words */
     private static final Pattern QUERY = Pattern.compile("'(?:[^']++|'')*+'|\"(?:[^\"]++|\"\")*+\"|\\b(SELECT|VALUES)\\b");
 
-    /* What follows AS in a conversion has quotes only if it is the name of a domain */
-    private static final Pattern DOMAIN = Pattern.compile("'(?:[^']++|'')*+'|\\b(AS) \"|\"(?:[^\"]++|\"\")*+\"");
+    /* What follows AS in a conversion has quotes only if it is the name of a domain. With U& if not all of it is ASCII */
+    private static final Pattern DOMAIN = Pattern.compile("'(?:[^']++|'')*+'|\\b(AS) (?:U&)?\"|\"(?:[^\"]++|\"\")*+\"");
 
     private StoredExpressions() {
     }
