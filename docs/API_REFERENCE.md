@@ -48,8 +48,9 @@ Builder setSubmitTimeout(Duration timeout)
 Builder setProducer(ProducerParameters producer)
     // Batching: setMaxBatchByteSize (default 2 MB), setMaxBatchCount
     // (default 10,000), setBatchInterval (default 100 ms).
-    // getEthereal().setSlowestPace(Duration): members rest while there is nothing to order. Default 0, they do not.
-    // Then writes do not wait for it, but the next view does, and so a checkpoint and a change of the committee
+    // getEthereal().setSlowestPace(Duration): members rest while there is nothing to order. Default 1 second, 0 for
+    // members that do not. Writes do not wait for it, but the next view does, and so a member that joins, a checkpoint
+    // and a change of the committee: about a minute in an idle group
 Parameters build(RuntimeParameters runtime)
 
 // Parameters.RuntimeParameters.newBuilder()

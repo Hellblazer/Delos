@@ -8,7 +8,6 @@
 package com.hellblazer.delos.thoth;
 
 import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
@@ -23,7 +22,6 @@ import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -293,11 +291,7 @@ public class ByzantineFaultToleranceTest extends AbstractDhtTest {
     }
 
     /**
-     * Test that metrics add <1% latency overhead.
-     * <p>
-     * Compares DHT operation latency with and without metrics enabled. The recording is not in the time taken, so what this
-     * measures is how evenly the machine runs the same operation: it fails under load.
-     * </p>
+     * To record a latency takes less than 5% of the time of a short operation.
      */
     @Test
     @Tag("performance")
@@ -306,46 +300,20 @@ public class ByzantineFaultToleranceTest extends AbstractDhtTest {
         var registry = new SimpleMeterRegistry();
         var metrics = new MicrometerKerlDhtMetrics(registry);
 
-        // Simulate a realistic DHT operation (hash computation + sleep)
-        var simulateOperation = (Runnable) () -> {
-            // Simulate some actual work (hash computation)
-            var digest = DigestAlgorithm.DEFAULT.digest("test-data".getBytes());
-            try {
-                // Simulate I/O latency
-                Thread.sleep(0, 100000); // 100 microseconds
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        // Many recordings are timed together, and the best of several rounds counts, so that a busy machine does not
+        // fail this
+        var perRound = 10_000;
+        var best = Long.MAX_VALUE;
+        for (int round = 0; round < 20; round++) {
+            var start = System.nanoTime();
+            for (int i = 0; i < perRound; i++) {
+                metrics.recordReadLatency("test", 100_000 + i);
             }
-        };
-
-        // Measure baseline latency (no metrics)
-        var baselineLatencies = new ArrayList<Long>();
-        for (int i = 0; i < 1000; i++) {
-            var start = System.nanoTime();
-            simulateOperation.run();
-            var elapsed = System.nanoTime() - start;
-            baselineLatencies.add(elapsed);
+            best = Math.min(best, System.nanoTime() - start);
         }
 
-        // Measure latency with metrics
-        var metricsLatencies = new ArrayList<Long>();
-        for (int i = 0; i < 1000; i++) {
-            var start = System.nanoTime();
-            simulateOperation.run();
-            var elapsed = System.nanoTime() - start;
-            metrics.recordReadLatency("test", elapsed);
-            metricsLatencies.add(elapsed);
-        }
-
-        // Calculate average overhead
-        var baselineAvg = baselineLatencies.stream().mapToLong(Long::longValue).average().orElse(0.0);
-        var metricsAvg = metricsLatencies.stream().mapToLong(Long::longValue).average().orElse(0.0);
-        var overhead = ((metricsAvg - baselineAvg) / baselineAvg) * 100.0;
-
-        // Verify overhead < 5%
-        // Note: This is a simplified test. Real overhead measurement requires
-        // actual DHT operations in a cluster environment.
-        assertThat(overhead).isLessThan(5.0); // Relaxed threshold for unit test
+        // 5% of an operation of 100 microseconds, which is short for one that asks other members
+        assertThat(best / (double) perRound).isLessThan(5_000.0);
     }
 
     // ==================== Helper Methods ====================

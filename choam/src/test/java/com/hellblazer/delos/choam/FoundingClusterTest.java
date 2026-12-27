@@ -543,7 +543,10 @@ public class FoundingClusterTest {
                                                                   .setEthereal(Config.newBuilder()
                                                                                      .setSigner(member)
                                                                                      .setNumberOfEpochs(epochs)
-                                                                                     .setEpochLength(epochs == 2 ? 11 : 33))
+                                                                                     .setEpochLength(epochs == 2 ? 11 : 33)
+                                                                                     // a newcomer takes part from the next
+                                                                                     // view on, which comes late at rest
+                                                                                     .setSlowestPace(Duration.ZERO))
                                                                   .build());
             var founding = Founding.of(members.subList(0, FOUNDERS), params.settings(_ -> List.of()), origin);
             if (index < FOUNDERS) {

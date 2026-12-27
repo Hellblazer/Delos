@@ -172,7 +172,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private int                    epochsHeld                   = 5;
         private LevelValues            levelValues;
         private long                   gossipCallTimeoutMs          = 10_000L; // Default 10000ms
-        private long                   slowestPaceMs                = 0L;      // Default members do not rest
+        private long                   slowestPaceMs                = 1_000L;  // Default 1000ms
         private WeakThresholdKey       wtk;
 
         public Builder() {
@@ -356,12 +356,13 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         }
 
         /**
-         * Members rest while there is nothing to order, if this is not zero, the default. A member then makes a unit only
-         * if it has something to say, if a unit with data is not ordered yet, if another member is ahead of it, or if its
-         * last unit is older than this. So this is the time between two levels of an idle committee, and the length of an
+         * Members rest while there is nothing to order, unless this is zero. The default is one second. A member then
+         * makes a unit only if it has something to say, if a unit with data is not ordered yet, if another member is
+         * ahead of it, or if its last unit is older than this. So this is the time between two levels of an idle committee, and the length of an
          * idle epoch is that times its levels, some 16. What waits for epochs to pass takes as much longer, but nothing
          * that is to be ordered does. So a member that joins an idle group, which takes part from its next view on, waits
-         * for all the epochs of the present one: about a minute with a pace of a second and epochs as they are by default. One member that does not rest keeps all awake.
+         * for all the epochs of the present one: about a minute with a pace of a second and epochs as they are by default.
+         * One member that does not rest keeps all awake.
          */
         public Builder setSlowestPace(Duration slowestPace) {
             this.slowestPaceMs = slowestPace.toMillis();

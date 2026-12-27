@@ -1003,8 +1003,9 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
          * <p>
          * Members keep the blocks since their last checkpoint but one. A member that was away catches up from these, so
          * this and the length of a view say how long it may be away. A view ends after a number of rounds of the
-         * ordering, also when there is nothing to order. With the defaults it takes about 7 seconds,
-         * and the blocks of 20 to 40 minutes are kept. Set a larger value for members that may be away for longer. Members
+         * ordering, also when there is nothing to order. With the defaults it takes about 7 seconds in
+         * a busy group, and the blocks of 20 to 40 minutes are kept. It takes about a minute in an idle one, see {@link
+         * Config.Builder#setSlowestPace}. Set a larger value for members that may be away for longer. Members
          * then keep more blocks, and one that joins has more of them to apply.
          * <p>
          * It is part of the {@link Founding}, so all members of a group have to be given the same.
