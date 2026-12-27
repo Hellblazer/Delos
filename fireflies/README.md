@@ -126,9 +126,15 @@ for silence, in turn, with the `reconcile` call. The two tell each other their n
 has given up on it makes a later note. So the two sides of a partition find each other again once it has healed, if no
 view has changed meanwhile. A vote that was cast stands, whoever comes back.
 
-A member whose process has started again joins the view that it is still in. That ends the shunning too, once in a view.
-An observer that has already said that the member is to leave does not answer until the next view, which the member then
-joins. The member goes on in the old view only if as many observers take it back as install a view.
+A member whose process has started again joins the view that it is still in. That ends the shunning too, as often as it
+starts again. From the first call it has the time that an accused member has to rebut, `rebuttalTime` and the rounds, and
+an observer answers in the first half of it. Once the member is in, it makes a later note, which ends that time. If it is
+not back by then it is shunned for its silence, and is held until the next view, or until it is heard after all. An
+observer that has already said that the member is to leave holds it as well, unless no view can do without the member. One
+that does not know what it has voted for refuses, as does one that is in another view than the member asks for.
+
+The member goes on in the old view only if so many observers take it back, within a quarter of `rebuttalTime`, that the
+rest cannot leave it out: 3 of 4, or 2 of the other 3 if it is an observer itself.
 
 One that was shunned with `shun(Digest)`, for what it did, stays shunned until a view leaves it out. Only these are
 reported to the `ByzantineIntelligenceCoordinator`.

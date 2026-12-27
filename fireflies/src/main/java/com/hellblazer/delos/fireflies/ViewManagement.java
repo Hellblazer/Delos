@@ -882,7 +882,20 @@ public class ViewManagement {
                 log.info("ViewManagement.join() inside stable() from: {} thisView: {} joinView: {} contains: {} isObserver: {} on: {}",
                          from, thisView, joinView, contains(from), observers.contains(node.getId()), node.getId());
 
-                if (contains(from) && !view.takesBack(note)) {
+                final var member = contains(from);
+                if (member && !thisView.equals(joinView) && !recentJoins.contains(from)) {
+                    // To the member, an answer for another view than the one it asked for says that it was let in there
+                    responseObserver.onError(new StatusRuntimeException(
+                    Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView)));
+                    return;
+                }
+                if (member && observers.contains(node.getId()) && !mayVote() && canChangeWithout(from)) {
+                    // It may have said that the member is to leave
+                    responseObserver.onError(new StatusRuntimeException(
+                    Status.FAILED_PRECONDITION.withDescription("Does not know what it has voted for")));
+                    return;
+                }
+                if (member && !view.takesBack(note)) {
                     // Not one of the joins: a ballot would let it in and leave it out. The next view refuses the call, and
                     // then the member asks to join that one
                     log.info("ViewManagement.join() IS TO LEAVE - waits for the next view from: {} on: {}", from,
@@ -1453,8 +1466,10 @@ public class ViewManagement {
                                               .filter(id -> !id.equals(newMember.getId()))
                                               .filter(id -> {
                                                   var observer = context.getMember(id);
+                                                  // A member has to hear also from those that may want it to leave
                                                   return observer != null && observer.getNote() != null
-                                                  && context.isActive(observer);
+                                                  && (context.isActive(observer)
+                                                  || context.isMember(from) && view.isSilent(id));
                                               })
                                               .collect(Collectors.toList());
             // Not the same few each time: a joiner that asks again is to be introduced to others

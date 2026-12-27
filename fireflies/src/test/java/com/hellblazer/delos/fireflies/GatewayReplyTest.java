@@ -429,6 +429,35 @@ public class GatewayReplyTest {
         assertTrue(gateway.isDone());
     }
 
+    /**
+     * The rest may have voted to leave the member out. An attempt that failed can still be for that if those votes and the
+     * ones that are not seen could install it, and one sees as many votes as install a view
+     */
+    @Test
+    public void tooFewAreLeftToLeaveOutAMemberThatGoesOn() {
+        assertEquals(3, Binding.present(4, 1, 4, false));
+        assertEquals(2, Binding.present(4, 1, 4, true), "or one that is silent keeps an observer out");
+        assertEquals(5, Binding.present(7, 2, 7, false));
+        assertEquals(4, Binding.present(7, 2, 7, true));
+        for (int bias = 3; bias <= 7; bias++) {
+            for (int t = 1; t <= 8; t++) {
+                var rings = bias * t + 1;
+                var majority = View.viewMajority(rings, t);
+                for (int listed = majority; listed <= rings; listed++) {
+                    for (var observer : new boolean[] { true, false }) {
+                        var others = observer ? listed - 1 : listed;
+                        var needed = Math.max(t + 1, Binding.present(rings, t, listed, observer));
+                        assertTrue(needed <= others, "nobody could go on");
+                        for (int seen = majority; seen <= listed; seen++) {
+                            assertTrue(Math.min(others - needed, seen) + listed - seen < majority,
+                                       "rings: " + rings + " listed: " + listed + " needed: " + needed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     public void aNewViewNeedsNoMoreAnswersThanBefore() {
         present = 3;
@@ -449,7 +478,7 @@ public class GatewayReplyTest {
 
     private void reply(ListenableFuture<Gateway> reply, AtomicInteger remaining) {
         binding.complete(new MockMember(ALGO.digest("gateway")),
-                         new Binding.Round(askedFor, 2, present, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
+                         new Binding.Round(askedFor, 2, _ -> present, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
                                            logs), reply);
     }
 
