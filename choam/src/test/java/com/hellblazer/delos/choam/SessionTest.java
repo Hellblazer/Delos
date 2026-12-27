@@ -47,6 +47,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -396,6 +397,48 @@ public class SessionTest {
         assertTrue(after.toMillis() <= 600, "waits: " + after);
     }
 
+    /** They were asked before the view changed, and their answers come after it */
+    @Test
+    public void lateRefusalsDoNotPutOffTheOffersInTheNextView() throws Exception {
+        var asking = new CopyOnWriteArrayList<Thread>();
+        var late = new CountDownLatch(1);
+        var current = new CountDownLatch(1);
+        var clock = new Clockless();
+        var session = session(_ -> {
+            asking.add(Thread.currentThread());
+            try {
+                (asking.size() <= 4 ? late : current).await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return SubmitResult.newBuilder().setResult(Result.BUFFER_FULL).build();
+        }, clock);
+        Thread.startVirtualThread(() -> {
+            try {
+                session.submit(message("once"), Duration.ofMinutes(1));
+            } catch (InvalidTransaction e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> asking.size() == 1));
+        for (int i = 0; i < 3; i++) {
+            int expected = i + 2;
+            clock.fire(Session.OFFER_AGAIN.multipliedBy(1L << i));
+            assertTrue(Utils.waitForCondition(60_000, 5, () -> asking.size() == expected));
+        }
+
+        session.enter(viewAt(101));
+        Thread.startVirtualThread(session::carryOver);
+        assertTrue(Utils.waitForCondition(60_000, 5, () -> asking.size() == 5));
+        late.countDown();
+        for (var each : asking.subList(0, 4)) {
+            assertTrue(each.join(Duration.ofMinutes(1)));
+        }
+        current.countDown();
+        var pause = clock.nextBackoff().getKey();
+        assertTrue(pause.toMillis() <= 600, "waits: " + pause);
+    }
+
     /** However long the submission has */
     @Test
     public void theTimeBetweenOffersIsLimited() throws Exception {
@@ -588,10 +631,11 @@ public class SessionTest {
 
         /** Takes the next offer after a refusal, with its delay */
         private Map.Entry<Duration, Callable<?>> nextBackoff() throws Exception {
+            var offers = Stream.of(1, 2, 4, 8).map(Session.OFFER_AGAIN::multipliedBy).toList(); // without a refusal
             var next = new AtomicReference<Map.Entry<Duration, Callable<?>>>();
             assertTrue(Utils.waitForCondition(60_000, 5, () -> {
                 for (var each : scheduled.entrySet()) {
-                    if (!each.getKey().equals(Session.OFFER_AGAIN) && !each.getKey().equals(Duration.ofMinutes(1))) {
+                    if (!offers.contains(each.getKey()) && !each.getKey().equals(Duration.ofMinutes(1))) {
                         var action = each.getValue().poll();
                         if (action != null) {
                             next.set(Map.entry(each.getKey(), action));
