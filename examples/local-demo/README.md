@@ -1,31 +1,16 @@
 # Delos Local Demo - Docker Compose Cluster
 
-Multi-node Delos cluster deployment using Docker Compose with real Fireflies membership service.
+A group of Delos nodes on one machine, for trying it out and for the simulations. It is not a way to deploy Delos.
 
 ## Overview
 
-This module provides a containerized Delos cluster demonstrating the **three-tier bootstrap pattern** for Byzantine Fault Tolerant (BFT) consensus:
+1. **Bootstrap Node** - The first node, and the one that the others join through
+2. **Kernel Nodes** (3) - With the bootstrap node, the four that form the genesis block. One of four may fail
+3. **Member Nodes** (N) - Join afterwards
 
-1. **Bootstrap Node** - Initializes the cluster, acts as rendezvous point
-2. **Kernel Nodes** (3) - Form minimal BFT quorum (4 nodes = 3f+1 for f=1 tolerance)
-3. **Member Nodes** (N) - Scalable nodes that join after genesis
-
-### Current Status: Phase 1 Implementation
-
-**Implemented:**
-- ✅ Real Delos node containers with Fireflies membership
-- ✅ Three-tier bootstrap sequence
-- ✅ Docker Compose networking
-- ✅ Prometheus metrics endpoint
-- ✅ Health checks
-- ✅ Scalable member nodes
-
-**Phase 2 (planned):**
-- ⬜ Full MTLS communication between nodes
-- ⬜ CHOAM consensus integration
-- ⬜ KERI identity bootstrap via gRPC
-- ⬜ Witness service integration
-- ⬜ 100+ node testing
+Each node runs Fireflies and CHOAM over mutual TLS with the certificates of its KERI identifier. There is no database behind
+the chain: the transactions count, and do nothing else. There are no witnesses, and nothing survives a restart of the
+container.
 
 ## Architecture
 
@@ -87,8 +72,8 @@ docker compose ps
 # Add 10 member nodes
 docker compose up -d --scale node=10
 
-# Add 100 member nodes (for load testing)
-docker compose up -d --scale node=100
+# Each node is a JVM of its own: mind the memory
+docker compose up -d --scale node=30
 ```
 
 ### 4. Stop the Cluster
@@ -142,6 +127,9 @@ Environment variables for node configuration:
 | `DELOS_PBYZ` | 0.1 | Byzantine fault probability |
 | `DELOS_GOSSIP_DURATION_MS` | 100 | Gossip interval (ms) |
 | `DELOS_SEEDING_TIMEOUT_S` | 30 | Join timeout (seconds) |
+| `DELOS_DISCOVERY_PORT` | 8080 | Port of the HTTP endpoints below |
+| `DELOS_TRANSACTION_INTERVAL_MS` | 0 | Time between the transactions that the node submits by itself (ms), 0 for none |
+| `DELOS_DRAIN_PERIOD_MS` | 500 | Time a stopping node gives to calls in progress (ms) |
 | `JAVA_OPTS` | "" | Additional JVM options |
 
 ## Keys of the Other Nodes
@@ -181,14 +169,15 @@ docker compose -f nodes/compose.yaml up -d --scale node=5
 
 ## Monitoring
 
-### Prometheus Metrics
+### HTTP Endpoints
 
-Bootstrap node exposes metrics at `http://localhost:9090/metrics`
+On the discovery port, 8080:
 
-Sample metrics:
-- `fireflies_active_count` - Active nodes in view
-- `fireflies_gossip_rounds` - Gossip rounds completed
-- `fireflies_ring_count` - Number of rings in context
+- `/health` answers `UP`, or `DOWN` with status 503
+- `/chain?height=n` gives the height of the chain, whether the node has halted, and the hash of its block `n`
+
+On the metrics port, 9090, `/metrics` answers Prometheus, with next to nothing: the metrics of the modules are recorded in the
+node, and not exported yet.
 
 ### Container Logs
 
@@ -227,12 +216,18 @@ Each container runs `DelosNode` with:
 │  └─────────────────────────────────┘    │
 │                  │                       │
 │  ┌─────────────────────────────────┐    │
+│  │      CHOAM (Consensus)          │    │
+│  │  - Chain of blocks               │    │
+│  └─────────────────────────────────┘    │
+│                  │                       │
+│  ┌─────────────────────────────────┐    │
 │  │      Stereotomy (KERI)          │    │
 │  │  - Identity management           │    │
 │  │  - Key event logs               │    │
 │  └─────────────────────────────────┘    │
 │                                          │
-│  Ports: 9999 (gRPC), 9090 (metrics)     │
+│  Ports: 9999 (gRPC), 8080 (HTTP),       │
+│         9090 (metrics)                  │
 └─────────────────────────────────────────┘
 ```
 
@@ -293,19 +288,6 @@ environment:
 ports:
   - "5005:5005"
 ```
-
-## Future Enhancements
-
-Phase 2 roadmap:
-
-1. ⬜ Real MTLS communication between nodes
-2. ⬜ CHOAM consensus integration
-3. ⬜ Witness service integration
-4. ⬜ KERI identity bootstrap via gRPC
-5. ⬜ Checkpoint and recovery testing
-6. ⬜ Byzantine fault injection
-7. ⬜ Performance benchmarks (100+ nodes)
-8. ⬜ Kubernetes deployment patterns
 
 ## License
 

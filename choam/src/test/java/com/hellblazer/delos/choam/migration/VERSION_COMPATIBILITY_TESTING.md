@@ -181,4 +181,4 @@ For production upgrade validation:
 - **CHOAM Design**: `docs/ARCHITECTURE.md`
 - **Migration Framework**: `choam/src/main/java/com/hellblazer/delos/choam/migration/`
 - **Testing Guide**: `docs/TESTING_GUIDE.md`
-- **Upgrade Guide**: `docs/UPGRADE_GUIDE.md`
+- **Changing the version**: `docs/UPGRADE_PROCEDURES.md`

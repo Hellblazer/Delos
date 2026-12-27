@@ -52,80 +52,34 @@ graph TD
     classDef highlight fill:#ffd700,stroke:#333,stroke-width:3px
 ```
 
-**CHOAM's role**: Routes client transactions to committees, manages committee rotation, produces signed blocks, handles checkpointing and bootstrapping.
+**CHOAM's role**: Brings client transactions to the committee, manages committee rotation, produces signed blocks, handles checkpointing and bootstrapping.
 
 ## Design
 
 ### Committee-Based State Machine Replication
 
-CHOAM uses **committees** - subsets of the total membership - to handle consensus for specific key ranges. This distributes load and enables horizontal scaling.
+Not all members make blocks. For each view a **committee** is chosen from the whole membership, and it orders the
+transactions and certifies the blocks. All other members receive the blocks, check them and execute them as well.
 
 ```mermaid
-graph TB
-    subgraph Membership["Full Membership (16 members)"]
-        M1[Member 1]
-        M2[Member 2]
-        M3[Member 3]
-        M4[Member 4]
-        M5[Member 5]
-        M6[Member 6]
-        M7[Member 7]
-        M8[Member 8]
-        M9[Member 9]
-        M10[Member 10]
-        M11[Member 11]
-        M12[Member 12]
-        M13[Member 13]
-        M14[Member 14]
-        M15[Member 15]
-        M16[Member 16]
+graph LR
+    ViewID["View ID"] -->|"Context.bftSubset"| Committee
+    subgraph Members["All members"]
+        subgraph Committee["Committee of this view"]
+            C1[Member 2]
+            C2[Member 5]
+            C3[Member 9]
+            C4[Member 14]
+        end
+        Others["The others"]
     end
-
-    subgraph Committee_A["Committee A (7 members)<br/>Key range: 0.0-0.5"]
-        CA1[M1]
-        CA2[M3]
-        CA3[M5]
-        CA4[M7]
-        CA5[M9]
-        CA6[M11]
-        CA7[M13]
-    end
-
-    subgraph Committee_B["Committee B (7 members)<br/>Key range: 0.5-1.0"]
-        CB1[M2]
-        CB2[M4]
-        CB3[M6]
-        CB4[M8]
-        CB5[M10]
-        CB6[M12]
-        CB7[M14]
-    end
-
-    M1 --> CA1
-    M3 --> CA2
-    M5 --> CA3
-    M7 --> CA4
-    M9 --> CA5
-    M11 --> CA6
-    M13 --> CA7
-
-    M2 --> CB1
-    M4 --> CB2
-    M6 --> CB3
-    M8 --> CB4
-    M10 --> CB5
-    M12 --> CB6
-    M14 --> CB7
-
-    style Committee_A fill:#d4edda
-    style Committee_B fill:#d4edda
+    Committee -->|"certified blocks"| Others
 ```
 
-**Committee selection**:
-- Committees chosen via **consistent hashing** of view ID
-- Each committee handles transactions for specific key ranges
-- BFT quorum (3f+1) within each committee
-- Dynamic reconfiguration as membership changes
+There is one chain with one committee at a time. The committee is the BFT subset of the context for the view ID: the
+member that follows the ID on each ring. The next view has another ID, and so another committee. Rotation spreads the
+work, but it does not make a group order more transactions: each member executes all of them. See
+[ADR-0017](../docs/adr/0017-member-selection.md).
 
 ## Block Production
 
@@ -171,7 +125,7 @@ CHOAM processes different types of blocks for different purposes:
 | **Transaction Block** | Normal state changes | Client transactions, state updates |
 | **Assemble Block** | Start view rotation | Consensus view diadem, next committee signal |
 | **Reconfiguration Block** | Complete view rotation | View keys from next committee |
-| **Checkpoint Block** | State snapshot | Merkle root of state, provenance chain |
+| **Checkpoint Block** | State snapshot | HexBloom of the segments of the state |
 | **Genesis Block** | Bootstrap new chains | Initial configuration, founding members |
 
 ## Views
@@ -309,7 +263,7 @@ sequenceDiagram
 
 **Network load distribution**: Checkpoint state assembly is distributed across membership via gossip, rather than punishing particular nodes. Once assembled, the state of the chain is restored, deferred blocks are processed, and the node is ready to participate.
 
-**Archiving**: Full chain state can be gathered and moved to cold storage if desired. Facilities for performing this archiving in a highly available, exactly-once fashion will be provided in future releases.
+**Archiving**: Full chain state can be gathered and moved to cold storage if desired. There is nothing in Delos that does this.
 
 ## Finite State Machine Model
 
@@ -317,14 +271,16 @@ CHOAM is driven from a **Finite State Machine** model using Tron (another module
 
 ### State Machine Components
 
-Currently, the FSM model has 4 state maps:
+The FSM model has 3 state maps:
 
 | State Map | Purpose | Implementation |
 |-----------|---------|----------------|
 | **Mercantile** | Normal operation of the node | [Combine.java](src/main/java/com/hellblazer/delos/choam/fsm/Combine.java) |
 | **Earner** | Block production | [Driven.java](src/main/java/com/hellblazer/delos/choam/fsm/Driven.java) |
 | **Reconfigure** | View rotation | [Reconfiguration.java](src/main/java/com/hellblazer/delos/choam/fsm/Reconfiguration.java) |
-| **BrickLayer** | Genesis bootstrapping | [Genesis.java](src/main/java/com/hellblazer/delos/choam/fsm/Genesis.java) |
+
+The first block has a protocol of its own: the founders are named in the configuration of each of them, see
+[ADR-0020](../docs/adr/0020-named-founders.md).
 
 The view reconfiguration logic provides dynamic rotation of view/committee members based on random cuts across the underlying context membership rings on the view context ID (digest). This balances the load across all available members.
 
@@ -332,11 +288,11 @@ The view reconfiguration logic provides dynamic rotation of view/committee membe
 
 ### Client Transactions
 
-Client transactions are submitted to the current members of the group using **Point to Point messaging**. The CHOAM session routes transactions to appropriate committee members based on transaction key hashing.
+Client transactions are submitted to the current members of the group using **Point to Point messaging**. The CHOAM session offers a transaction to one committee member after another until its result is there or its time is over. What it does and does not promise is in the [API reference](../docs/API_REFERENCE.md#what-a-submitted-transaction-is-promised).
 
 ### Consensus Communication
 
-Consensus block production uses **Ethereal Gossip** and is reused for view change and genesis bootstrapping consensus. In CHOAM, only a small subset of the total membership produces new blocks. Consequently, the other members of the CHOAM must somehow receive these blocks and do so reliably.
+Consensus block production uses **Ethereal Gossip** and is reused for view changes. In CHOAM, only a small subset of the total membership produces new blocks. Consequently, the other members of the CHOAM must somehow receive these blocks and do so reliably.
 
 ### Bounded Epidemic Gossip (BEG)
 
@@ -349,85 +305,27 @@ Messages ultimately age out and are discarded, ensuring bounded resource usage.
 
 **Liveness guarantee**: As join and recovery synchronization rely upon getting these messages, during periods of no transactions the last block is periodically rebroadcast to ensure joining members can bootstrap.
 
-## Public API Reference
+## API
 
-### Core Classes
-
-#### `CHOAM` (Main Entry Point)
-
-**Location**: `choam/src/main/java/com/hellblazer/delos/choam/CHOAM.java`
-
-Main interface for state machine replication.
-
-**Key Methods**:
-- `start()` - Start CHOAM participant
-- `stop()` - Stop and cleanup
-- `session(): Session` - Get client session for transaction submission
-- `currentView(): View` - Get current committee view
-- `blockHeight(): long` - Get current block height
-
-**Properties**:
-- **Thread-safe**: Concurrent operations supported
-- **Asynchronous**: Non-blocking operations
-- **Reconfiguration-aware**: Handles view changes transparently
-
-#### `Session` (Client Interface)
-
-**Location**: `choam/src/main/java/com/hellblazer/delos/choam/Session.java`
-
-Client session for transaction submission.
-
-**Key Methods**:
-- `submit(Message transaction, Duration timeout)` - Sign and submit; the future completes with the executor's result
-- `submit(Message transaction, int retries, Duration timeout)` - The same, submitting a new transaction on failure
-- `submitted()` - Number of submissions still pending
-- `cancelAll()` - Cancel them
-
-**What is and is not promised**:
-- Replicas apply committed transactions in one order, which is not the order of submission
-- A transaction is applied once or not at all. The session offers it to one committee member after another until its
-  result is there or the timeout is over
-- What a view did not execute is submitted in the next
-- With `retries`, a failed attempt can be applied as well as the next one. See
-  [What a submitted transaction is promised](../docs/API_REFERENCE.md#what-a-submitted-transaction-is-promised)
-
-#### `Block` (Replicated State)
-
-**Location**: `choam/src/main/java/com/hellblazer/delos/choam/proto/Block.java`
-
-Signed block on the replicated log.
-
-**Key Fields**:
-- `height: long` - Block sequence number
-- `type: BlockType` - Transaction/Assemble/Reconfigure/Checkpoint/Genesis
-- `body: ByteString` - Block payload (transactions or metadata)
-- `hash: Digest` - Content hash
-- `signatures: List<Signature>` - Committee member signatures
-
-#### `Committee` (View Context)
-
-**Location**: `choam/src/main/java/com/hellblazer/delos/choam/Committee.java`
-
-Committee membership for current view.
-
-**Key Methods**:
-- `members(): Set<Member>` - Get committee members
-- `viewId(): Digest` - Get view identifier
-- `majority(): int` - Get BFT quorum size (2f+1)
-- `isMember(member: Member): boolean` - Check membership
+An application builds a `CHOAM` from `Parameters`, starts it, and submits transactions through `getSession()`. The
+[API reference](../docs/API_REFERENCE.md#choam-replicated-state-machines) describes them, with examples that are compiled
+as tests. `DynamicTest` shows a whole group in one process, and `DelosNode` in
+[local-demo](../examples/local-demo/README.md) a node.
 
 ## Configuration Profiles
 
-CHOAM provides environment-specific configuration profiles to simplify parameter tuning for different deployment scenarios.
+A `ConfigurationProfile` is a named set of defaults for `Parameters`. It has an effect only if the program builds its
+parameters from it. The profile named PRODUCTION is a set of longer time limits and larger buffers, and no statement that
+CHOAM is fit for production.
 
 ### Available Profiles
 
 | Profile | Purpose | Characteristics |
 |---------|---------|-----------------|
-| **DEVELOPMENT** | Local development and debugging | Relaxed timeouts (2x production), verbose logging, small clusters (3-5 nodes) |
-| **PRODUCTION** | Production deployment | Production timeouts, minimal logging, large clusters (7-21 nodes), optimized for throughput |
-| **TEST** | Unit and integration testing | Fast timeouts (0.4-0.5x production), reduced logging, medium clusters (4-7 nodes), optimized for test speed |
-| **BYZANTINE_TEST** | Byzantine fault tolerance testing | Aggressive detection, fault injection enabled, fixed 4-node cluster, verbose logging for Byzantine indicators |
+| **DEVELOPMENT** | Local development and debugging | Twice the timeouts of PRODUCTION |
+| **PRODUCTION** | Groups of 7 to 21 members | Larger buffers, more cycles to synchronize |
+| **TEST** | Unit and integration testing | Short timeouts |
+| **BYZANTINE_TEST** | Tests with Byzantine members | As TEST, for 4 members |
 
 ### Profile Selection
 
@@ -446,7 +344,7 @@ var profile = ConfigurationProfile.fromEnvironment();
 var profile = ConfigurationProfile.PRODUCTION;
 
 // 4. Default (no configuration)
-// Defaults to TEST for safety
+// Defaults to TEST
 var profile = ConfigurationProfile.fromEnvironment();  // Returns TEST
 ```
 
@@ -455,8 +353,7 @@ var profile = ConfigurationProfile.fromEnvironment();  // Returns TEST
 ```java
 // Start with profile defaults, then customize
 Parameters.Builder builder = Parameters.Builder.from(ConfigurationProfile.PRODUCTION)
-    .setCheckpointInterval(1000)      // Override specific parameters
-    .setViewRotationInterval(100);
+    .setCheckpointBlockDelta(1000);   // Override specific parameters
 
 // Build with runtime parameters
 Parameters params = builder.build(runtimeParams);
@@ -499,253 +396,45 @@ int n = ProfileValidator.minClusterSize(2);  // Returns 7 (for f=2)
 boolean ok = ProfileValidator.satisfiesByzantineTolerance(7, 2);  // true
 ```
 
-## Usage Examples
-
-### 1. Start CHOAM Node with Profile
-
-```java
-// Prerequisites: Fireflies membership, Ethereal consensus
-Context<Member> context = fireflies.currentView().getContext();
-Ethereal ethereal = new Ethereal(params, identifier, context, router, metrics);
-
-// Create CHOAM parameters from production profile
-var profile = ConfigurationProfile.fromEnvironment();  // Reads CHOAM_PROFILE env var
-Parameters params = Parameters.Builder.from(profile)
-    .setCheckpointInterval(1000)  // Checkpoint every 1000 blocks
-    .setViewRotationInterval(100) // Rotate every 100 blocks
-    .build(runtimeParams);
-
-// Create and start CHOAM
-CHOAM choam = new CHOAM(
-    params,
-    identifier,
-    context,
-    ethereal,
-    router,
-    metrics
-);
-
-choam.start();
-```
-
-### 2. Start CHOAM Node (Legacy)
-
-```java
-// Prerequisites: Fireflies membership, Ethereal consensus
-Context<Member> context = fireflies.currentView().getContext();
-Ethereal ethereal = new Ethereal(params, identifier, context, router, metrics);
-
-// Create CHOAM parameters manually (not using profiles)
-Parameters params = Parameters.newBuilder()
-    .setCommitteeSize(7)
-    .setCheckpointInterval(1000)  // Checkpoint every 1000 blocks
-    .setViewRotationInterval(100) // Rotate every 100 blocks
-    .build(runtimeParams);
-
-// Create and start CHOAM
-CHOAM choam = new CHOAM(
-    params,
-    identifier,
-    context,
-    ethereal,
-    router,
-    metrics
-);
-
-choam.start();
-```
-
-### 3. Submit Client Transactions
-
-```java
-// Get session
-Session session = choam.session();
-
-// Submit single transaction
-Transaction tx = new Transaction(ByteString.copyFromUtf8("INSERT INTO users ..."));
-CompletableFuture<Result> future = session.submit(tx);
-
-// Async handling
-future.thenAccept(result -> {
-    if (result.isSuccess()) {
-        System.out.println("Transaction committed at block: " + result.blockHeight());
-    } else {
-        System.err.println("Transaction failed: " + result.error());
-    }
-});
-
-// Batch submission
-List<Transaction> batch = List.of(tx1, tx2, tx3);
-session.submitBatch(batch).thenAccept(results -> {
-    long successCount = results.stream().filter(Result::isSuccess).count();
-    System.out.println("Committed: " + successCount + "/" + batch.size());
-});
-```
-
-### 4. Subscribe to Block Stream
-
-```java
-// Process all blocks as they're produced
-choam.blocks().subscribe(block -> {
-    System.out.println("Block " + block.height() + " type: " + block.type());
-
-    switch (block.type()) {
-        case TRANSACTION:
-            processTransactions(block);
-            break;
-        case RECONFIGURE:
-            handleViewChange(block);
-            break;
-        case CHECKPOINT:
-            saveCheckpoint(block);
-            break;
-    }
-});
-```
-
-### 5. Monitor Committee Changes
-
-```java
-// Subscribe to view changes
-choam.views().subscribe(view -> {
-    System.out.println("Committee changed:");
-    System.out.println("  View ID: " + view.viewId());
-    System.out.println("  Members: " + view.members().size());
-    System.out.println("  Quorum: " + view.majority());
-});
-```
-
-### 6. Handle Checkpoints
-
-```java
-// Subscribe to checkpoint events
-choam.checkpoints().subscribe(checkpoint -> {
-    System.out.println("Checkpoint at height: " + checkpoint.height());
-
-    // Save checkpoint state
-    CheckpointState state = checkpoint.state();
-    persistCheckpoint(state);
-
-    // Prune old blocks before checkpoint
-    choam.pruneBeforeHeight(checkpoint.height());
-});
-```
-
-## Performance Characteristics
-
-### Throughput
-- **Typical**: 5,000-20,000 transactions/second per committee
-- **Horizontal scaling**: Multiple committees process different key ranges
-- **Bottleneck**: Ethereal consensus throughput
-
-### Latency
-- **Transaction commit**: ~500ms-1s (network dependent)
-- **View rotation**: ~2-5 seconds
-- **Checkpoint creation**: ~1-2 seconds
-
-### Scalability
-- **Committee size**: Typically 7-21 members
-- **Total membership**: Tested with 100+ members
-- **Multiple committees**: Distribute load across committees
-
 ## Metrics
 
-CHOAM exposes operational metrics via Dropwizard Metrics.
+`MicrometerChoamMetrics` records through Micrometer, under these names among others:
 
-**Source**: `choam/src/main/java/com/hellblazer/delos/choam/support/ChoamMetrics.java`
+| Name | What |
+|------|------|
+| `choam.transactions.published`, `.completed`, `.failed`, `.dropped`, `.cancelled` | Transactions |
+| `choam.transaction.latency` | From submission to result, as the session sees it |
+| `choam.transaction.submit.*` | The outcomes of single offers to a committee member |
+| `choam.batch.verification.*` | Verification of BLS signatures in batches |
+| `choam.stall.diagnosis.*` | What a member takes for the cause when no blocks come, see [the guide on stalls](../docs/choam/stall-recovery-operator-guide.md) |
 
-### Block Production (Meter)
+Where they go is up to the registry of the application.
 
-| Metric | Description | Typical |
-|--------|-------------|---------|
-| `blocksProduced()` | Blocks produced per second | ~10-50/sec |
-| `transactionBlocks()` | Transaction blocks | ~10-40/sec |
-| `reconfigBlocks()` | Reconfiguration blocks | ~0.01/sec |
-| `checkpointBlocks()` | Checkpoint blocks | ~0.1/sec |
+## Tests
 
-### Transaction Processing (Timer)
-
-| Metric | Description | Healthy Range |
-|--------|-------------|---------------|
-| `submitLatency()` | Client submit to result | p95 < 1s |
-| `blockExecutionTime()` | Block execution duration | p95 < 100ms |
-
-### Batch Verification (Counter/Timer)
-
-| Metric | Description | Healthy Range |
-|--------|-------------|---------------|
-| `batchVerifications()` | BLS batch signature verifications | - |
-| `individualVerifications()` | Individual signature verifications | - |
-| `batchFailures()` | Batch verification fallbacks | < 1% of batches |
-| `batchLatency()` | Batch verification latency | p95 < 10ms |
-
-**Note**: Batch verification uses BLS-12-381 signature aggregation for improved throughput. A circuit breaker automatically disables batch verification if failure rate exceeds 1%.
-
-### Committee State (Gauge)
-
-| Metric | Description |
-|--------|-------------|
-| `currentHeight()` | Current block height |
-| `committeeSize()` | Current committee members |
-| `viewEpoch()` | Current view number |
-| `checkpointHeight()` | Latest checkpoint height |
-
-## Testing and Validation
-
-**See Also**: [docs/TESTING_GUIDE.md](../docs/TESTING_GUIDE.md) - Comprehensive testing patterns, Byzantine fault injection, deterministic testing, and best practices.
-
-**Test Suite Location**: `choam/src/test/java/com/hellblazer/delos/choam/`
-
-**Test Coverage**:
-- **Functionality**: Transaction submission, block production, view rotation
-- **Byzantine Behavior**: Malicious committee members, invalid blocks
-- **View Changes**: Committee reconfiguration, key rotation
-- **Checkpointing**: State snapshots, bootstrap from checkpoint
-- **Performance**: Throughput and latency benchmarks
-- **Determinism**: Seeded randomness, frozen clocks, deterministic state replication
-
-**Running Tests**:
 ```bash
-# All CHOAM tests (fast mode)
 ./mvnw test -pl choam
 
-# Specific test
-./mvnw test -pl choam -Dtest=ReconfigurationTest
-
-# Performance tests (thorough mode)
-./mvnw test -pl choam -Dtest=PerformanceTest -Dlarge_tests=true
-
-# Test optimization details
-# See also: choam/TEST_OPTIMIZATION.md for fast vs. thorough mode breakdown
+# One class
+./mvnw test -pl choam -Dtest=DynamicTest
 ```
+
+They cover joining, view changes, checkpoints, restarts, and members that crash, forge or equivocate. CI leaves out those
+tagged `stress` and `performance`. See the [testing guide](../docs/TESTING_GUIDE.md).
 
 ## Status
 
-CHOAM is currently **MVP status**. It's now very stable and fast enough to do serious simulations and provides the foundation for the next phase of transaction ordering and SQL event generation. Critical features such as view reconfiguration (periodic, pseudo-random committee BFT election), checkpointing, bootstrapping, etc. are currently provided. The system is stable through a very wide range of parameters, and while it may perform poorly when configured with extreme values, it will perform correctly.
+It works in the tests and simulations of this project, and nothing in production uses it. Blocks, votes and stores of
+different versions often do not go together, so all members change version at the same time, with new and empty stores. See
+[changing the version](../docs/UPGRADE_PROCEDURES.md).
 
-## Documentation and Resources
+## More
 
-Developers working with CHOAM can reference these documentation resources:
-
-### Architecture & Consensus
-- **[Architecture Guide](../docs/ARCHITECTURE.md)** - 4-layer architecture, CHOAM's role in consensus layer
-- **[Ethereal README](../ethereal/README.md)** - Aleph-BFT consensus protocol that drives CHOAM
-- **[Fireflies README](../fireflies/README.md)** - Membership overlay that CHOAM depends on
-
-### State Machine & Replication
-- **[SQL-State README](../sql-state/README.md)** - JDBC-accessible replicated state machines built on CHOAM
-- **[Build Guide](../docs/BUILD.md)** - Building CHOAM and related modules
-- **[Testing Guide](../docs/TESTING_GUIDE.md)** - Test patterns, Byzantine fault injection, deterministic testing
-
-### Operations & Deployment
-- **[Configuration Guide](../docs/CONFIGURATION_GUIDE.md)** - CHOAM configuration parameters (view rotation, checkpoint intervals)
-- **[Hardware Requirements](../docs/HARDWARE_REQUIREMENTS.md)** - Sizing for CHOAM-based state machines
-- **[Monitoring and Alerting](../docs/MONITORING_AND_ALERTING.md)** - CHOAM metrics, dashboards, alerts
-- **[Operational Checklists](../docs/OPERATIONAL_CHECKLISTS.md)** - Pre-deployment, operational procedures
-
-### Performance & Troubleshooting
-- **[Troubleshooting Guide](../docs/TROUBLESHOOTING_GUIDE.md)** - Common CHOAM issues, diagnostic procedures
-- **[ADR-0004: CHOAM Architecture](../docs/adr/0004-choam-architecture.md)** - Design decisions and rationale
+- [Design of CHOAM, ADR-0004](../docs/adr/0004-consensus-design-choam.md)
+- [Joining and catching up, ADR-0016](../docs/adr/0016-choam-joining-and-catching-up.md)
+- [Restart of a stopped cluster, ADR-0019](../docs/adr/0019-restart-of-a-stopped-cluster.md)
+- [A transaction executes once, ADR-0022](../docs/adr/0022-a-transaction-executes-once.md)
+- [Architecture](../docs/ARCHITECTURE.md)
 
 ## References
 
@@ -764,9 +453,3 @@ Developers working with CHOAM can reference these documentation resources:
 - **Fireflies**: Membership and overlay (see `fireflies/README.md`)
 - **SQL-State**: JDBC-accessible state machines (see `sql-state/README.md`)
 - **Tron**: Finite state machine framework
-
----
-
-**Last updated**: 2026-02-03
-**Version**: 0.0.6-SNAPSHOT
-**Status**: MVP - production-ready for serious simulations and transaction ordering

@@ -1,12 +1,5 @@
 # Delos Build Guide
 
-**Document Version**: 2.0
-**Date**: 2026-01-27
-**Status**: Production
-**Audience**: Developers, DevOps engineers, CI/CD operators
-
----
-
 ## Quick Start
 
 ```bash
@@ -17,7 +10,7 @@
 ./mvnw clean install
 
 # Single module with dependencies
-./mvnw install -amd -pl delos-fireflies
+./mvnw install -am -pl fireflies
 
 # Run all tests
 ./mvnw test
@@ -47,7 +40,7 @@
 
 | Tool | Version | Purpose | Install |
 |------|---------|---------|---------|
-| **Java** | 25+ | Primary language (REQUIRED for production) | `java -version` |
+| **Java** | 25+ | Primary language | `java -version` |
 | **Maven** | 3.9.3+ | Build automation | `mvn --version` |
 | **Git** | 2.0+ | Version control | `git --version` |
 | **Protobuf Compiler** | 4.28.2+ | gRPC definitions (optional, Maven-generated) | `protoc --version` |
@@ -60,7 +53,7 @@
 
 ### Java Version Requirements
 
-**Production Requirement**: Java 25+ is REQUIRED. Do not deploy with earlier versions.
+Java 25 or later is required.
 
 ```bash
 # Check Java version
@@ -154,7 +147,7 @@ ls ~/.m2/repository/com/hellblazer/h2-deterministic/
 
 ### Profile: `isolates` (GraalVM Isolates)
 
-**When to use**: Multi-tenant deployments requiring isolation, production with strict resource constraints
+**When to use**: For work on the subdomains in GraalVM isolates. Everything else builds without it
 
 **What builds**:
 - All default profile components
@@ -280,7 +273,7 @@ echo "h2-deterministic module installed: $(test -d ~/.m2/repository/com/hellblaz
 
 **Tips**:
 - Use `./mvnw install` instead of `./mvnw compile` (modules depend on each other)
-- Use `-amd` flag to build dependencies: `./mvnw install -amd -pl <module>`
+- Use the `-am` flag to build the modules it needs as well: `./mvnw install -am -pl <module>`
 - Use `./mvnw -T 1C` for single-threaded builds if you encounter race conditions
 
 ---
@@ -293,7 +286,7 @@ echo "h2-deterministic module installed: $(test -d ~/.m2/repository/com/hellblaz
 
 ```bash
 # Build one module and its dependencies
-./mvnw install -amd -pl choam
+./mvnw install -am -pl choam
 
 # Run only that module's tests
 ./mvnw test -pl choam
@@ -306,7 +299,7 @@ echo "h2-deterministic module installed: $(test -d ~/.m2/repository/com/hellblaz
 ```
 
 **Flags explained**:
-- `-amd`: Also-make-dependents (builds dependencies and dependents)
+- `-am`: Also make, builds the modules that it needs. `-amd` builds those that need it
 - `-pl <module>`: Project list (specify which module)
 - `-Dtest=ClassName`: Target test class
 
@@ -369,7 +362,7 @@ find target/generated-sources -name "*.java" | head -5
 ### Build with Custom Properties
 
 ```bash
-# Override Java version requirement (not recommended for production)
+# Override Java version requirement (not recommended)
 ./mvnw install -Djava.version=21
 
 # Set custom artifact repository
@@ -669,7 +662,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        java-version: [21, 25]
+        java-version: [25]
     steps:
       - uses: actions/checkout@v3
       - uses: actions/setup-java@v3
@@ -722,17 +715,15 @@ jobs:
 |----------|---------|----------|
 | First clone | `./mvnw clean install -Ppre -DskipTests` | 15-25 min |
 | Daily development | `./mvnw clean install` | 8-15 min |
-| Single module | `./mvnw install -amd -pl <module>` | 2-5 min |
+| Single module | `./mvnw install -am -pl <module>` | 2-5 min |
 | Run tests | `./mvnw test` | 10-20 min |
 | Full test suite | `./mvnw test -Dlarge_tests=true` | 30-60 min |
 | GraalVM isolates | `./mvnw clean install -Pisolates` | 20-40 min |
-| Pre-deployment | `./mvnw clean install && ./mvnw test` | 25-35 min |
 
 ---
 
 ## Related Documentation
 
-- [Deployment Guide](DEPLOYMENT_GUIDE.md) - Running built artifacts
+- [Running Delos](RUNNING.md)
 - [Architecture Overview](ARCHITECTURE.md) - Module structure
-- [Troubleshooting Guide](TROUBLESHOOTING_GUIDE.md) - Runtime issues
 - [CLAUDE.md](../CLAUDE.md) - Project-specific build directives

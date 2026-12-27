@@ -342,9 +342,7 @@ For example, if "Single BLS Verify" is <3ms but running slow:
 `witness-service/src/test/java/com/hellblazer/delos/witness/benchmark/BLSPerformanceBenchmarkTest.java`
 
 ### Related Documentation
-- [Phase 1C Performance Baselines](../docs/PHASE_1C_PERFORMANCE_BASELINES.md)
-- [Performance Tuning Guide](../../../../docs/PERFORMANCE_TUNING.md)
-- [Deployment Guide](../../../../docs/DEPLOYMENT_GUIDE.md)
+- [Phase 1C Performance Baselines](../../../../../../../../docs/PHASE_1C_PERFORMANCE_BASELINES.md)
 
 ### Performance SLA Definitions
 
@@ -357,5 +355,4 @@ All SLAs use p99 (99th percentile) latency:
 ---
 
 **Last Updated**: 2026-01-22
-**Status**: Production Ready
 **Validated Against**: Java 24, BLS12-381 cryptography, 8-core x86_64 processors

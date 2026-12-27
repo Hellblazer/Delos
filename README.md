@@ -1,95 +1,44 @@
 # Delos
 
-Delos is a **distributed multi-tenant database platform** providing Byzantine fault-tolerant consensus, decentralized identity management, and replicated SQL state machines. Build secure, wide-area distributed systems with verifiable credentials and role-based access control.
+Delos is a set of Java libraries for Byzantine fault-tolerant distributed systems: decentralized identity, group membership, consensus, and an SQL database that is replicated on top of them.
 
-**Status**: [![Build Status](https://github.com/Hellblazer/delos/actions/workflows/maven.yml/badge.svg)](https://github.com/Hellblazer/Delos/actions)
+**It is a hobby project.** Nobody runs it in production, nobody outside the project has audited it, and versions are not compatible with each other. It is tested, and fun to work on, but do not trust it with anything that matters.
+
+[![Build Status](https://github.com/Hellblazer/delos/actions/workflows/maven.yml/badge.svg)](https://github.com/Hellblazer/Delos/actions)
 
 **Current version**: `0.5.4-SNAPSHOT`
 
-> Not A Coin Platform™ — Delos is a distributed database, not blockchain. While it can support cryptocurrencies, that's not the design goal.
+> Not A Coin Platform™ — Delos is a distributed database, not a cryptocurrency.
 
-## Features
+## What is in it
 
-* **Multi-tenancy**: GraalVM isolates for secure tenant enclaves
-* **Cryptography**: Self-describing digests, signatures, identifiers; Bloom filters and windows
-* **Identity**: KERI-based decentralized identity, key management, attestation, bootstrapping
-* **Networking**: MTLS (KERI certificates), multi-instance GRPC routing, virtual synchrony overlay
-* **Consensus**: Byzantine fault-tolerant atomic broadcast (Ethereal with chRBC), block dissemination via Bounded Epidemic Gossip (BEG)
-* **State Machines**: CHOAM — replicated SQL state machines with materialized views, DDL/DML/stored procedures, BLS batch verification
-* **Access Control**: Zanzibar-style relation-based access control (Delphinius)
-* **Witness Service**: Byzantine detection (5 detectors), receipt aggregation, multi-backend storage with compression
+* **Cryptography**: digests, signatures and identifiers that name their own algorithm; Bloom filters
+* **Identity**: KERI identifiers, key rotation, a distributed hash table for key logs, admission of new members
+* **Networking**: gRPC over mutual TLS, with certificates made from the KERI identifiers
+* **Membership**: Fireflies, with views that the members agree on
+* **Consensus**: Ethereal, an implementation of Aleph-BFT, and CHOAM, which makes a chain of blocks with changing committees
+* **State**: an H2 database on each member that executes the blocks, and Liquibase migrations
+* **Access control**: Delphinius, in the style of Google's Zanzibar
+* **Witness receipts** for key events. Experimental
+* **Multi-tenancy** with GraalVM isolates. Begun, and it does not work yet
 
-## Status
+## What works, and what does not
 
-Delos is an experimental distributed platform—well-tested subsystems, solid architecture, but not yet production-deployed:
-
-**Well-Tested Subsystems**:
-- **Fireflies** (membership service): Extensively tested — Critical ReservoirSampler bug eliminated, all canary tests passing at scale (100 nodes). FirefliesWitnessAdapter maps KERI thresholds to Fireflies contexts with production metrics.
-- **Ethereal** (consensus): Well-tested and hardened, parallel unit consumer for improved throughput, fine-grained locking in Adder
-- **CHOAM** (state machine replication): Comprehensive testing with Byzantine concurrency validation, BLS batch signature verification with feature flags and circuit breaker
-- **Bounded Epidemic Gossip (BEG)**: Production-hardened message dissemination with circuit breaker, health checks, Byzantine defense, and comprehensive metrics
-- **Stereotomy/KERI** (identity): Fully integrated
-- **SQL-State**: Mature with comprehensive testing
-- **Domain Sockets**: Pure Java NIO implementation (JEP 380) — No native dependencies, full GraalVM isolates compatibility
-- **Simulation Framework**: Multi-node testing infrastructure validated at 100-node scale
-
-**Experimental Components**:
-- **Witness-Service** (receipt management): Well-tested foundation — Full storage integration with multi-backend persistence, compression, Byzantine detection (5 detectors), and E2E testing. Solid architecture; production hardening in progress
-
-Platform is architecturally sound with excellent test coverage. Integration-level production deployment testing still needed. Simulation framework provides foundation for continuous validation at production scale.
-
-## Examples & Simulation Testing
-
-Delos includes production-scale simulation and testing infrastructure:
-
-- [**Local Demo**](examples/local-demo/README.md) — Single-machine multi-node cluster with Docker Compose
-- [**Simulation Framework**](examples/local-demo/README-SIMULATION.md) — 168-hour production stability testing with chaos engineering, heap dump analysis, state verification, and metric collection
-- **CI/CD Pipelines**: Short (1h) and medium (5h) simulations via GitHub Actions, longer ones (24h, 168h) by hand
-
-Quick start: See [Local Demo Setup](examples/local-demo/README.md) for running a 10-node cluster locally.
+- The modules from cryptography to sql-state, and the node that ties them together (`ProcessDomain`), work in the tests: groups of members in one process, over real sockets, with members that stop, lag, restart and lie. The [Docker demo](examples/local-demo/README.md) runs the layers up to CHOAM in containers, and a simulation of it runs every week that has new commits.
+- Multi-tenancy does not work: subdomains start, but those of different hosts form no group. See [known issues](docs/known-issues.md).
+- All members of a group have to run the same build. Changing the version means starting with empty stores. See [changing the version](docs/UPGRADE_PROCEDURES.md).
+- There are no installers, configuration files or administration tools, and no numbers for load or latency.
 
 ## Documentation
 
-Comprehensive implementation guides, architectural decisions, and testing patterns:
-
-### Getting Started
-- [**Developer Quick Start**](docs/DEVELOPER_QUICKSTART.md) — 30-min setup, first build, architecture overview, code exploration
-- [**CLAUDE.md**](CLAUDE.md) — Developer reference, build commands, troubleshooting, IDE setup
-- [**CONTRIBUTING.md**](CONTRIBUTING.md) — Contribution process, code standards, testing, commit format
-
-### Architecture & Design
-- [**Architecture Guide**](docs/ARCHITECTURE.md) — System layers, data flow, Byzantine fault tolerance model, failure handling
-- [**Module READMEs**](choam/README.md) — Detailed architecture, usage patterns, threat models for each component
-- [**ADRs**](docs/adr/) — Architectural decision records for design rationale
-- [**Code Quality Standards**](docs/CODE_QUALITY_STANDARDS.md) — Design patterns, concurrency, error handling, code review checklist
-
-### Operations & Deployment
-- [**Deployment Guide**](docs/DEPLOYMENT_GUIDE.md) — Production setup, node configuration, cluster initialization
-- [**Build Guide**](docs/BUILD.md) — Build profiles, Maven configuration, troubleshooting
-- [**Configuration Guide**](docs/CONFIGURATION_GUIDE.md) — All parameters, identity, network, consensus, database, performance tuning
-- [**Hardware Requirements**](docs/HARDWARE_REQUIREMENTS.md) — Cluster sizing, Byzantine tolerance, capacity planning
-- [**Monitoring & Alerting**](docs/MONITORING_AND_ALERTING.md) — Health checks, metrics, SLA definitions, Prometheus setup
-- [**Operational Checklists**](docs/OPERATIONAL_CHECKLISTS.md) — Pre-deployment, running, incident response procedures
-- [**Upgrade Procedures**](docs/UPGRADE_PROCEDURES.md) — Rolling updates, blue-green deployment, rollback procedures
-- [**Operational Quick Start**](docs/OPERATIONAL_QUICK_START.md) — Day-1 operations, incident response patterns
-- [**OPS Runbook**](docs/OPS_RUNBOOK_PHASE_1C.md) — Phase 1C specific operational procedures
-
-### Development & Testing
-- [**Testing Guide**](docs/TESTING_GUIDE.md) — BFT testing patterns, deterministic execution, test infrastructure, examples
-- [**IDE Setup**](docs/IDE_SETUP.md) — IntelliJ IDEA, Eclipse, VS Code configuration
-- [**TLS Setup**](docs/TLS_SETUP.md) — Certificate generation, keystore setup, MTLS configuration
-
-### Security & Cryptography
-- [**Cryptography Algorithms**](docs/CRYPTOGRAPHY_ALGORITHMS.md) — Algorithm reference, BLS risk assessment, post-quantum planning
-- [**Security Threat Model**](docs/SECURITY_THREAT_MODEL.md) — Attack scenarios, cryptographic agility, security guarantees
-- [**KERI Integration**](docs/KERI_INTEGRATION.md) — Decentralized identity, key management, identity bootstrapping
-
-### Reference & Support
-- [**Complete Documentation Index**](docs/INDEX.md) — All guides organized by category
-- [**Glossary**](docs/GLOSSARY.md) — Key terminology and acronyms
-- [**Troubleshooting Guide**](docs/TROUBLESHOOTING_GUIDE.md) — Common issues and resolution
-- [**API Reference**](docs/API_REFERENCE.md) — Gorgoneion API, Witness-Service API documentation
-- [**Knowledge Base**](.pm/CONTINUATION.md) — Consolidated research, design patterns, implementation reference (ChromaDB-indexed for semantic search)
+- [**Quick start for developers**](docs/DEVELOPER_QUICKSTART.md)
+- [**Architecture**](docs/ARCHITECTURE.md)
+- [**API reference**](docs/API_REFERENCE.md), with examples that are compiled as tests
+- [**Running Delos**](docs/RUNNING.md)
+- [**Threat model**](docs/SECURITY_THREAT_MODEL.md)
+- [**Decision records**](docs/adr/)
+- [**Contributing**](CONTRIBUTING.md)
+- [**All pages**](docs/INDEX.md)
 
 ---
 
@@ -117,17 +66,17 @@ Each module is a Maven module under the source root with its own README.md.
 
 **Application Layer**
 * [Delphinius](delphinius/README.md) - Zanzibar-style relation-based access control
-* [Model](model/README.md) - Replicated domains; multi-tenant sharding enclaves
+* [Model](model/README.md) - A node made of the other modules; multi-tenant domains
 * [Tron](tron/README.md) - Finite state machine framework using Java Enums
 
 **Specialized Services**
-* [Witness-Service](witness-service/README.md) - Byzantine detection, receipt aggregation, proof validation
+* [Witness-Service](witness-service/README.md) - Receipts for key events, experimental
 
 **Platform & Storage**
 * [Schemas](schemas/README.md) - Liquibase SQL definitions
 * [Deterministic H2](h2-deterministic/README.md) - Deterministic H2 SQL database
 * [Modified Liquibase](liquibase-modified/README.md) - Modified Liquibase with deterministic behavior
-* [Isolates](isolates/README.md) - GraalVM isolate-based multi-tenant enclaves
+* [Isolates](isolates/README.md) - Subdomains in GraalVM isolates
 * [Isolate Functional Testing](isolate-ftesting/README.md) - Enclave functional testing
 
 ## Contributing
@@ -177,19 +126,19 @@ Builds the deterministic SQL module (`h2-deterministic`) which must be installed
 ```bash
 ./mvnw clean install -Pisolates
 ```
-Includes GraalVM-based multi-tenant isolation enclaves (requires GraalVM 24.0.2+).
+Includes the subdomains in GraalVM isolates (requires GraalVM 25).
 
 **Building a single module**
 ```bash
-./mvnw install -amd -pl <module-name>
+./mvnw install -am -pl <module-name>
 ```
-Use `--also-make-dependents` to build a module with its dependencies.
+`-am` builds the modules that it needs as well, `-amd` those that need it.
 
 > **Note**: The `install` goal is required for all builds since modules depend on each other via the local Maven repository.
 
 ### Optional: GraalVM Support
 
-Install [GraalVM 24.0.2+](https://www.graalvm.org/latest/docs/getting-started/) for multi-tenant isolation via the `isolates` profile. On macOS with Apple Silicon, use [Homebrew](https://github.com/graalvm/homebrew-tap).
+Install [GraalVM 25](https://www.graalvm.org/latest/docs/getting-started/) for the `isolates` profile. On macOS with Apple Silicon, use [Homebrew](https://github.com/graalvm/homebrew-tap).
 
 ### Using Delos Modules
 
@@ -220,12 +169,12 @@ Add to your project's `pom.xml`:
   <dependency>
     <groupId>com.hellblazer.delos</groupId>
     <artifactId>fireflies</artifactId>
-    <version>0.0.11-SNAPSHOT</version>
+    <version>0.5.3</version>
   </dependency>
   <dependency>
     <groupId>com.hellblazer.delos</groupId>
     <artifactId>stereotomy</artifactId>
-    <version>0.0.11-SNAPSHOT</version>
+    <version>0.5.3</version>
   </dependency>
 </dependencies>
 ```
@@ -277,38 +226,8 @@ The workflow automatically:
 - Creates GitHub Release with auto-generated release notes
 - Resets to next development version
 
-**Local release alternative** (manual process):
-```bash
-# Update version
-./mvnw versions:set -DnewVersion=0.1.0 -DgenerateBackupPoms=false
-
-# Manually update README.md - replace version strings
-# Current version: 0.0.1-SNAPSHOT → 0.1.0
-# <version>0.0.4-SNAPSHOT</version> → <version>0.0.4-SNAPSHOT</version>
-
-# Commit release
-git add -A
-git commit -m "Release version 0.1.0"
-git tag -a v0.1.0 -m "Release 0.1.0"
-
-# Deploy to GitHub Packages
-./mvnw clean deploy -DskipTests
-
-# Prepare next version
-./mvnw versions:set -DnewVersion=0.1.1-SNAPSHOT -DgenerateBackupPoms=false
-
-# Manually update README.md again with next version
-
-# Commit development version
-git add -A
-git commit -m "Prepare next development iteration: 0.1.1-SNAPSHOT"
-
-# Push all changes
-git push origin main v0.1.0
-```
-
 **Available modules for consumption**:
-- `fireflies` — Byzantine fault-tolerant membership service
+- `fireflies` — Byzantine fault-tolerant membership
 - `stereotomy` — KERI decentralized identity and key management
 - `choam` — Consensus and replicated state machine
 - `ethereal` — Aleph-BFT consensus
@@ -357,24 +276,20 @@ Because Delos uses GRPC/Proto and JOOQ code generation, IDEs occasionally need a
 
 ### Testing
 
-**Default behavior** (as of 0.2.0):
-- **Local builds**: Run large-scale tests by default (100 nodes) for thorough validation
-- **CI environment**: Uses smaller tests (12-25 nodes) for fast feedback
-
 ```bash
-# Local development (default: large tests with 100 nodes)
+# The standard tests
 ./mvnw test
 
-# Local with small tests (faster, 25 nodes)
-./mvnw test -Dlarge_tests=false
+# Larger groups in the same tests, needs 8 GB of memory or more
+./mvnw test -Dlarge_tests=true
 
-# Full build with comprehensive testing
-./mvnw clean install
+# Smaller groups also in the few tests that take the large ones by default
+./mvnw test -Dlarge_tests=false
 ```
 
-Large tests require 8+ GB RAM and validate Byzantine fault tolerance, membership convergence, and consensus at scale. They're designed as **canaries, not flaky tests** — failures indicate real bugs.
+With `CI=true` in the environment, some tests take smaller groups and other time limits. The [testing guide](docs/TESTING_GUIDE.md) has more.
 
-**Metrics**: Dropwizard Metrics are integrated into Fireflies, Bounded Epidemic Gossip (BEG), Ethereal, and CHOAM modules.
+**Metrics**: Fireflies, the gossip in memberships, Ethereal, CHOAM, Thoth and the witness service record through Micrometer, if the application gives them a registry.
 
 ## License
 

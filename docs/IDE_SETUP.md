@@ -237,7 +237,7 @@ Create/edit `.vscode/settings.json` in Delos root:
 
 ### Launch Configuration
 
-Create `.vscode/launch.json` for debugging (see [Debugging Guide](DEBUGGING_GUIDE.md)):
+Create `.vscode/launch.json` for debugging:
 
 ```json
 {
@@ -327,7 +327,7 @@ If you prefer terminal-based development:
 ./mvnw clean install
 
 # Build single module
-./mvnw install -amd -pl choam
+./mvnw install -am -pl choam
 
 # Skip tests
 ./mvnw install -DskipTests
@@ -564,8 +564,7 @@ chmod +x .git/hooks/pre-commit
 
 ### Documentation
 
-- **Transaction Flow**: [TRANSACTION_FLOW_GUIDE.md](TRANSACTION_FLOW_GUIDE.md)
-- **Debugging**: [DEBUGGING_GUIDE.md](DEBUGGING_GUIDE.md)
+- **Architecture**: [ARCHITECTURE.md](ARCHITECTURE.md)
 - **Module Docs**: Start at [INDEX.md](INDEX.md)
 - **Build System**: [CLAUDE.md](../CLAUDE.md)
 
@@ -603,7 +602,7 @@ A: Check the module's README.md for "Core Classes" section
 1. **Set up your IDE** using the guide for your choice above
 2. **Clone and build**: `./mvnw clean install -Ppre -DskipTests`
 3. **Run tests**: `./mvnw test -pl fireflies` (quick smoke test)
-4. **Read** [TRANSACTION_FLOW_GUIDE.md](TRANSACTION_FLOW_GUIDE.md) to understand how Delos works
+4. **Read** [ARCHITECTURE.md](ARCHITECTURE.md) to understand how Delos works
 5. **Explore examples** in `./examples/`
 6. **Start developing** your feature!
 

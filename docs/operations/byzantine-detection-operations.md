@@ -4,7 +4,9 @@ This guide covers configuration, monitoring, and operational procedures for the 
 
 ## Overview
 
-The Byzantine Intelligence Coordinator aggregates anomaly signals from multiple protocol layers to detect Byzantine behavior. It uses a pull-based polling architecture with configurable thresholds and weights.
+The Byzantine Intelligence Coordinator aggregates anomaly signals from multiple protocol layers to detect Byzantine behavior. It polls the layers, adds up their scores by weight, and calls a response handler above the thresholds.
+
+It has been tried in tests only. The defaults are choices, not measurements.
 
 ## Configuration
 
@@ -22,8 +24,8 @@ IntelligenceConfig.builder()
     ))
 
     // Thresholds
-    .warningThreshold(0.15)   // Triggers investigation
-    .criticalThreshold(0.6)   // Triggers immediate response (shunning)
+    .warningThreshold(0.5)
+    .criticalThreshold(0.8)   // FirefliesResponseHandler shuns the member
 
     // Layer weights
     .layerWeights(Map.of(
@@ -43,119 +45,44 @@ IntelligenceConfig.builder()
     .build()
 ```
 
-### Configuration Guidelines
-
-| Parameter | Conservative | Balanced | Aggressive |
-|-----------|--------------|----------|------------|
-| warningThreshold | 0.3 | 0.15 | 0.10 |
-| criticalThreshold | 0.8 | 0.6 | 0.5 |
-| responseCooldown | 30s | 15s | 5s |
-| maxResponsesPerInterval | 5 | 10 | 20 |
-| scoreDecayRate | 0.98 | 0.95 | 0.90 |
-
-**Conservative**: Higher thresholds, slower responses. Use for stable networks.
-**Balanced**: Default settings. Good for most deployments.
-**Aggressive**: Lower thresholds, faster responses. Use when Byzantine attacks are likely.
+These are the defaults. A layer counts with its share of the weights, so a single layer reaches a threshold only if its own
+score is high enough: see [weight tuning](weight-tuning-methodology.md).
 
 ## Monitoring
 
-### Key Metrics
+### Metrics
 
-The system exposes Dropwizard metrics via `ByzantineIntelligenceMetrics`:
+`MicrometerByzantineIntelligenceMetrics` records to a Micrometer registry, under `byzantine.intelligence.`:
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `byzantine.layer.poll.duration` | Timer | Time to poll each layer |
-| `byzantine.evaluation.cycle.duration` | Timer | Full evaluation cycle time |
-| `byzantine.score.distribution` | Histogram | Distribution of aggregated scores |
-| `byzantine.detections.warning` | Counter | Warning-level detections |
-| `byzantine.detections.critical` | Counter | Critical-level detections |
-| `byzantine.responses.triggered` | Meter | Response actions triggered |
-| `byzantine.responses.pending` | Counter | In-flight async responses |
-| `byzantine.responses.failed` | Counter | Failed response actions |
-| `byzantine.cooldown.skips` | Counter | Responses skipped due to cooldown |
-| `byzantine.ratelimit.skips` | Counter | Responses skipped due to rate limit |
-| `byzantine.signals.deduplicated` | Counter | Deduplicated signals |
-| `byzantine.provider.errors` | Counter | Provider polling errors |
-
-### Alerting Thresholds
-
-| Condition | Severity | Action |
-|-----------|----------|--------|
-| `critical_detections/min > 5` | Warning | Investigate potential attack |
-| `critical_detections/min > 20` | Critical | Possible coordinated attack |
-| `failed_responses/total > 10%` | Warning | Check response handler health |
-| `ratelimit_skips/min > 50` | Warning | Review rate limit configuration |
-| `provider_errors/min > 10` | Critical | Check layer provider health |
-
-### Dashboard Queries
-
-**Detection Rate (Prometheus)**:
-```promql
-rate(byzantine_detections_critical_total[5m])
-```
-
-**False Positive Estimate**:
-```promql
-rate(byzantine_detections_warning_total[5m]) / rate(byzantine_members_tracked[5m])
-```
-
-**Response Success Rate**:
-```promql
-1 - (byzantine_responses_failed_total / byzantine_responses_triggered_total)
-```
+| `layer.poll.duration` | Timer | Time to poll each layer |
+| `evaluation.cycle.duration` | Timer | Time of an evaluation |
+| `aggregated.score` | Summary | The scores of the members |
+| `tracked.members` | Summary | Members that have a profile |
+| `detections.warning`, `detections.critical` | Counter | Members found above the thresholds |
+| `responses.triggered`, `responses.failed` | Counter | Calls of the response handler |
+| `responses.pending` | Gauge | Calls that have not finished |
+| `responses.per.interval` | Summary | Responses in each interval |
+| `cooldown.skips`, `rate.limited.skips` | Counter | Responses that were not triggered, and why |
+| `signals.deduplicated` | Counter | Signals that were seen before |
+| `provider.errors` | Counter | Providers that failed when polled |
 
 ## Operational Procedures
 
-### Starting the Coordinator
+### Starting and Stopping
 
 ```java
-var config = IntelligenceConfig.defaults();
-var metrics = new ByzantineIntelligenceMetricsImpl(registry, "node-1");
-var responseHandler = new FirefliesResponseHandler(view);
-
-var coordinator = new ByzantineIntelligenceCoordinator(
-    config,
-    List.of(firefliesProvider, thothProvider, gorgoneionProvider),
-    responseHandler,
-    metrics,
-    scheduler
-);
+var metrics = new MicrometerByzantineIntelligenceMetrics(registry);
+var coordinator = ByzantineIntelligenceCoordinatorFactory.create(new FirefliesResponseHandler(view), metrics);
+coordinator.registerProvider(new FireflyByzantineStateProvider(view));
 
 coordinator.start();
+// ...
+coordinator.close();
 ```
 
-### Graceful Shutdown
-
-```java
-// Stop accepting new evaluations
-coordinator.stop();
-
-// Wait for pending responses (with timeout)
-coordinator.awaitPendingResponses(Duration.ofSeconds(30));
-```
-
-### View Change Handling
-
-On view change, reset detection state to avoid stale data:
-
-```java
-coordinator.reset();  // Clears all member profiles and scores
-```
-
-### Runtime Reconfiguration
-
-To update thresholds without restart:
-
-```java
-var newConfig = IntelligenceConfig.builder()
-    .warningThreshold(0.20)  // Raised from 0.15
-    .criticalThreshold(0.7)  // Raised from 0.6
-    // ... other settings
-    .build();
-
-coordinator.reconfigure(newConfig);
-```
+`reset()` forgets all profiles and scores. The configuration cannot be changed while it runs: close it and make another.
 
 ## Troubleshooting
 
@@ -169,7 +96,7 @@ coordinator.reconfigure(newConfig);
 3. Network instability causing temporary anomalies
 
 **Resolution**:
-1. Raise `warningThreshold` (e.g., 0.15 → 0.25)
+1. Raise `warningThreshold`
 2. Reduce weight of noisy layer
 3. Increase `scoreDecayRate` for faster signal aging
 
@@ -189,7 +116,7 @@ coordinator.reconfigure(newConfig);
 
 ### Response Handler Failures
 
-**Symptoms**: `failed_responses` counter increasing
+**Symptoms**: `responses.failed` counter increasing
 
 **Causes**:
 1. Fireflies view unavailable
@@ -203,7 +130,7 @@ coordinator.reconfigure(newConfig);
 
 ### Rate Limit Exhaustion
 
-**Symptoms**: `ratelimit_skips` counter high during attacks
+**Symptoms**: `rate.limited.skips` counter high during attacks
 
 **Causes**:
 1. `maxResponsesPerInterval` too low for attack intensity
@@ -227,32 +154,8 @@ coordinator.reconfigure(newConfig);
 2. Reduce `signalDeduplicationWindow` duration
 3. Verify departed members are being cleaned up
 
-## Performance Tuning
-
-### For Large Networks (1000+ members)
-
-```java
-IntelligenceConfig.builder()
-    .defaultPollInterval(Duration.ofSeconds(10))  // Slower polling
-    .maxResponsesPerInterval(50)  // Higher batch size
-    .scoreDecayRate(0.98)  // Slower decay
-    .build()
-```
-
-### For Low-Latency Detection
-
-```java
-IntelligenceConfig.builder()
-    .defaultPollInterval(Duration.ofSeconds(1))  // Fast polling
-    .layerPollIntervals(Map.of(
-        "ETHEREAL", Duration.ofMillis(500)  // Sub-second for consensus
-    ))
-    .responseCooldown(Duration.ofSeconds(5))  // Faster re-response
-    .build()
-```
-
 ## Related Documentation
 
 - [Weight Tuning Methodology](weight-tuning-methodology.md)
-- [ADR-007: Cross-Layer Byzantine Detection](../adr/007-cross-layer-byzantine-detection.md)
+- [ADR-007: Cross-Layer Byzantine Detection](../adr/0007-cross-layer-byzantine-detection.md)
 - [Adding Byzantine Layers](../development/adding-byzantine-layers.md)
