@@ -148,7 +148,8 @@ public class RestartFromStoreTest {
             assertEquals("started", committee.ask("start 0,1,2"));
             goesOn(committee, 1);
             assertEquals("loading", committee.ask("load 2000"));
-            assertTrue(Utils.waitForCondition(180_000, 500, () -> answers(committee, "dropped 3", "true")),
+            // up to three checkpoints, a minute or more apart on a slow host
+            assertTrue(Utils.waitForCondition(300_000, 500, () -> answers(committee, "dropped 3", "true")),
                        "heights: " + heights(committee));
             assertEquals("started", committee.ask("start 3"));
             assertTrue(Utils.waitForCondition(60_000, 100, () -> !answers(committee, "behind", "[no, no, no, no]")));

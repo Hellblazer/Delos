@@ -373,22 +373,21 @@ class CommitteeProcess implements AutoCloseable {
             return "ok";
         }
 
-        // whether no running member keeps the block that this member will stop at. All keep those that begin a view
+        // whether this member would stop at a block that no running member keeps any more. It still gets the ones before
+        // it: all keep the blocks that begin a view, the checkpoints, and the block after each of those
         private String dropped(int member) {
-            var needed = choams.get(member).getBlockStore().getLastBlock().height().add(1);
-            var store = choams.get(started.iterator().next()).getBlockStore();
-            for (var block = store.getBlock(needed); block != null && block.block.hasReconfigure(); block = store.getBlock(needed)) {
-                needed = needed.add(1);
-            }
-            return dropped(needed);
-        }
-
-        private String dropped(ULong needed) {
-            return String.valueOf(started.stream()
-                                         .map(choams::get)
-                                         .allMatch(c -> c.currentHeight() != null
-                                         && c.currentHeight().compareTo(needed) > 0 && !c.getBlockStore()
-                                                                                         .containsBlock(needed)));
+            var last = choams.get(member).getBlockStore().getLastBlock().height();
+            return String.valueOf(started.stream().map(choams::get).allMatch(c -> {
+                var current = c.currentHeight();
+                if (current == null) {
+                    return false;
+                }
+                var needed = last.add(1);
+                while (needed.compareTo(current) <= 0 && c.getBlockStore().containsBlock(needed)) {
+                    needed = needed.add(1);
+                }
+                return needed.compareTo(current) < 0;
+            }));
         }
 
         // "ok" if no two members have different blocks at a height
