@@ -271,8 +271,9 @@ public class Ethereal {
      * Set what is told that this member cannot go on producing preblocks, because an epoch was closed before all of it
      * was ordered here, or because f+1 members have opened an epoch so far on that they no longer hold the first which is
      * not wholly ordered here (another, less far on, may still). It is given the epoch this member does not get past,
-     * once at most. The member goes on gossiping and voting, and has to get the blocks it lacks some other way. It makes
-     * no units of an epoch it had not entered. This is called on a thread of the
+     * once at most. The member goes on gossiping, and voting in the epochs it had entered, and has to get the blocks it
+     * lacks some other way. It enters no other epoch, so there it makes no units and votes on the first two of each creator
+     * only. This is called on a thread of the
      * consensus, which may hold its locks: it must not block, or call back into this.
      */
     public void whenHalted(IntConsumer action) {
