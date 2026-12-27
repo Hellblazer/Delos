@@ -624,6 +624,9 @@ public class Session {
             }
             }
             synchronized (this) {
+                if (transaction != signed) {
+                    return null; // the pauses are those of the view after, in which it was offered already
+                }
                 var pause = backoff.nextBackoff();
                 log.debug("Not taken: {} because: {} {} trying again in: {} ms on: {}", signed.hash(),
                           offer.result.getResult(), offer.result.getErrorMsg(), pause.toMillis(),
