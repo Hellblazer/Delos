@@ -143,6 +143,28 @@ keys/KeyHistory  KeysStuck            GetsRotations
 keys/KeyHistory  KeysStuckOne         GetsRotations
 keys/KeyHistory  KeysReachForged      NeverForged
 keys/KeyHistory  KeysReachSuperseded  NeverSuperseded
+# An event of a delegate counts only with a seal of its delegator
+keys/Delegation  DelegSeal            holds
+keys/Delegation  DelegRecovers        holds
+keys/Delegation  DelegNoSeal          NoOutsider
+keys/Delegation  DelegNoSealStolen    OwnInTheEnd
+keys/Delegation  DelegDrops           OwnInTheEnd
+keys/Delegation  DelegTricked         OwnInTheEnd
+keys/Delegation  DelegReachStolen     NeverStolen
+# The key of the delegator is stolen as well
+keys/DelegationSeals  SealsBoth          holds
+keys/DelegationSeals  SealsTwice         holds
+keys/DelegationSeals  SealsNotRechecked  OutsiderGone
+keys/DelegationSeals  SealsNotReplaced   OwnInTheEnd
+keys/DelegationSeals  SealsTwiceLatest   OwnInTheEnd
+keys/DelegationSeals  SealsReach         NeverFooled
+# Which of two sealed rotations counts
+keys/DelegationForks  ForksOrder             holds
+keys/DelegationForks  ForksOrder3            holds
+keys/DelegationForks  ForksLater             holds
+keys/DelegationForks  ForksArrival           Together
+keys/DelegationForks  ForksLaterOldKey       FollowedStays
+keys/DelegationForks  ForksOrderContradicts  Settles
 state/StateRestart  StateKill           holds
 state/StateRestart  StateMarkLeft       SameState
 state/StateRestart  StateAnyDatabase    SameState
