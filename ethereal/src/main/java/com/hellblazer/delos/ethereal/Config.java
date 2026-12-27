@@ -359,7 +359,8 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
          * Members rest while there is nothing to order, if this is not zero, the default. A member then makes a unit only
          * if it has something to say, if a unit with data is not ordered yet, if another member is ahead of it, or if its
          * last unit is older than this. So this is the time between two levels of an idle committee, and the length of an
-         * idle epoch is that times its levels. One member that does not rest keeps all awake.
+         * idle epoch is that times its levels, some 16. What waits for epochs to pass takes as much longer, but nothing
+         * that is to be ordered does. One member that does not rest keeps all awake.
          */
         public Builder setSlowestPace(Duration slowestPace) {
             this.slowestPaceMs = slowestPace.toMillis();
