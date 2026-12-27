@@ -315,7 +315,7 @@ Include:
 - **Coverage**: Critical paths 90%+, public APIs 80%+?
 - **Integration**: Tests isolated and idempotent?
 
-**Comprehensive Checklist**: See [CODE_QUALITY_STANDARDS.md - Code Review Checklist](docs/CODE_QUALITY_STANDARDS.md#code-review-checklist)
+**Before a merge**: See [Code quality](docs/CODE_QUALITY_STANDARDS.md#before-a-merge)
 
 ### Responding to Feedback
 

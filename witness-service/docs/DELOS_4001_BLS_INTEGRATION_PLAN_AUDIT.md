@@ -1,5 +1,7 @@
 # Plan Audit Report: Delos-4001 BLS Integration
 
+**A report of its date, kept as history.** It is not kept up to date. Its verdicts are those of the work at the time: nobody runs Delos in production, and nothing in it is a release for that. The [README](../README.md) of the module says what is there today.
+
 **Plan**: DELOS_4001_BLS_INTEGRATION_PLAN.md
 **Auditor**: plan-auditor
 **Date**: 2026-01-24

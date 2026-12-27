@@ -1,5 +1,7 @@
 # CHOAM Recovery Protocol Mapping
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. The [README](../README.md) of the module says what is there today.
+
 ## Summary
 
 The CHOAM recovery protocol enables nodes to join or rejoin a running consensus cluster by synchronizing their state with the current network state. Recovery is **checkpoint-based** and **pull-oriented**, where recovering nodes actively fetch missing blocks and state from existing cluster members.

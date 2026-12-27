@@ -145,10 +145,10 @@ public record IntelligenceConfig(
     }
 
     /**
-     * Default configuration suitable for production use.
+     * Default configuration.
      * <p>
-     * Uses conservative thresholds and recommended layer weights based on
-     * signal reliability. Rate limiting prevents runaway escalation.
+     * The weights and thresholds were chosen by judgement, not measured. The
+     * cooldown limits how often a member gets a response.
      * </p>
      *
      * @return Default configuration

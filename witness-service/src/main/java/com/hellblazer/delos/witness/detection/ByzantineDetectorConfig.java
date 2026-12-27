@@ -56,7 +56,7 @@ public record ByzantineDetectorConfig(
     }
 
     /**
-     * Default configuration (conservative, suitable for production).
+     * Default configuration.
      */
     public static ByzantineDetectorConfig defaults() {
         return new ByzantineDetectorConfig(

@@ -20,8 +20,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Micrometer-based implementation of WitnessAdapterMetrics.
  * <p>
- * Provides production-grade metrics collection using Micrometer's abstraction layer,
- * enabling integration with Prometheus, Grafana, and other monitoring systems.
+ * Records to a Micrometer registry, from which Prometheus and others can read.
  * <p>
  * Metrics are organized by operational domain:
  * <ul>

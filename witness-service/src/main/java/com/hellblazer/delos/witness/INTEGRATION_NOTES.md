@@ -1,5 +1,7 @@
 # BLSMetrics and ResponseOrchestrationMetrics Integration
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. The [README](../../../../../../../README.md) of the module says what is there today.
+
 **Created**: 2026-01-22
 **Author**: java-developer agent
 **Context**: Phase 1C-3-D-A2 (Delos-3966)

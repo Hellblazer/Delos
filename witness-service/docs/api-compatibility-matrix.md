@@ -1,5 +1,7 @@
 # API Compatibility Matrix
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. The [README](../README.md) of the module says what is there today.
+
 **Task**: Delos-4045 - API Verification Sprint
 **Date**: 2026-01-25
 **Status**: Complete

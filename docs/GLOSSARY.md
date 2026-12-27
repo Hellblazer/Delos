@@ -84,13 +84,13 @@ A transition from one membership view to another, triggered by joins or leaves. 
 The peer-to-peer communication protocol used by Fireflies to propagate state and membership information. Gossip is asynchronous, probabilistic, and Byzantine fault-tolerant.
 - *Context*: Communication protocol
 - *Related*: Peer, Fireflies, Ring
-- *Example*: "Gossip latency p95 < 200ms"
+- *Example*: "A new note reaches all members in a few rounds of gossip"
 
 **Gossip Latency**
 The time required for information to propagate to all members via gossip. Lower latency = faster consensus.
 - *Context*: Performance
 - *Related*: Gossip, Network
-- *Example*: "Gossip latency p95: 45ms (excellent)"
+- *Example*: "With twice the members, it takes about one round more"
 
 **Ring Structure**
 The deterministic ordering of members in a Fireflies view, used for:
@@ -160,7 +160,7 @@ A temporary rejection of a member's gossip messages, typically due to Byzantine 
 Agreement among a BFT quorum of members on a decision (block commitment, view change, checkpoint). Asynchronous Byzantine consensus via CHOAM layer.
 - *Context*: Agreement
 - *Related*: Quorum, CHOAM, Block
-- *Example*: "Consensus latency p95: 320ms"
+- *Example*: "The committee agrees on the next block"
 
 **CHOAM**
 The consensus layer providing committee-based state machine replication. Combines ideas from two papers: BFT consensus transformation and blockchain fundamentals.
@@ -190,7 +190,7 @@ A unit of ordered transactions committed to the Delos ledger via consensus. Type
 Time from transaction proposal to block commitment.
 - *Context*: Performance
 - *Related*: CHOAM, Block
-- *Example*: "Consensus latency p95: 234ms"
+- *Example*: "The time from `Session.submit` until its future completes, less the execution"
 
 **Ledger**
 The append-only log of committed blocks. Each block contains transactions ordered by consensus.
@@ -316,13 +316,13 @@ A network failure that splits the cluster into disconnected groups that can't co
 One complete round of gossip where each member exchanges state with selected peers. Gossip cycles are asynchronous and probabilistic.
 - *Context*: Communication
 - *Related*: Gossip, Latency
-- *Example*: "Gossip cycle completes every 100ms"
+- *Example*: "The interval is a parameter, `gossipDuration`"
 
 **Message Round Trip Time (RTT)**
 Latency for a single peer message exchange.
 - *Context*: Network performance
 - *Related*: Gossip, Latency
-- *Example*: "RTT p95: 45ms"
+- *Example*: "The round trip between two members of one data center"
 
 **Throughput**
 The rate at which transactions are committed to the ledger. Measured in blocks/sec or transactions/sec.
@@ -445,12 +445,6 @@ Specific metric threshold that indicates need to scale. Examples: CPU > 70%, Mem
 Estimation of time until resource exhaustion. Formula: Free_Resource / Daily_Growth_Rate.
 - *Context*: Disk capacity planning
 - *Example*: "100GB disk, 1GB/day growth = 100 day runway"
-
-**Committee Scaling**
-In large clusters, dividing members into multiple committees, each handling different key ranges. Reduces consensus complexity.
-- *Context*: Large-scale deployments
-- *Related*: CHOAM, Committee
-- *Example*: "16-node cluster split into 2 committees of 8 members each"
 
 ---
 

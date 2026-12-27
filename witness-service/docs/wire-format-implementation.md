@@ -1,5 +1,7 @@
 # Wire Format Implementation Summary
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. The [README](../README.md) of the module says what is there today.
+
 **Task**: Delos-4034 - Implement Wire Format Specification
 **Date**: 2026-01-25
 **Status**: ✅ Complete - All tests pass

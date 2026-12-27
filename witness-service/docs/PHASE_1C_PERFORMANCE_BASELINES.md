@@ -1,5 +1,7 @@
 # Phase 1C Performance Baselines
 
+**Measurements of their date, kept as history.** They come from single runs of tests on one machine. The limits and service levels beside them were aims of the work, and not promises. The [README](../README.md) of the module says what is there today.
+
 **Status**: Measured on one machine, in January 2026
 **Last Updated**: 2026-01-22
 **Measured Against**: BLSPerformanceBenchmarkTest.java, Phase 1C implementations
