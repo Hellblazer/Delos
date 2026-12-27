@@ -1,5 +1,7 @@
 # CHOAM Performance Baseline
 
+**Measurements of their date, kept as history.** They come from single runs of tests on one machine. The limits and service levels beside them were aims of the work, and not promises. The [README](../README.md) of the module says what is there today.
+
 **Established**: 2026-02-06T00:27:52Z
 **Purpose**: Baseline metrics for CHOAM module before Phase 2 extractions
 **Milestone**: M2.4 - CHOAM.java < 1500 LOC via state extraction

@@ -232,7 +232,7 @@ public enum ConfigurationProfile {
     }
 
     /**
-     * Check if this profile is suitable for production deployment.
+     * Check if this is the PRODUCTION profile.
      *
      * @return true if PRODUCTION profile
      */

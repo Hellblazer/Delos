@@ -50,7 +50,7 @@ public record BLSKeyRotationConfig(
     }
 
     /**
-     * Default configuration for production use.
+     * Default configuration.
      * <p>
      * - Rotate every 30 days
      * - 1 hour grace period

@@ -1,5 +1,7 @@
 # CHOAM Security Features Rollback Procedure
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. There is no operations team, and `NonceRollback` and the monitoring that it names do not exist. The [README](README.md) of the module says what is there today.
+
 This document provides step-by-step rollback procedures for CHOAM Phase 1 security features.
 
 ## Emergency Contact

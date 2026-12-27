@@ -1,5 +1,7 @@
 # CHOAM State Machine Transition Validation - REVISED Implementation Plan
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. What is true today is in the [documentation](../docs/INDEX.md).
+
 **Bead**: Delos-ckvy (Implement State Machine Transition Pattern)
 **Parent Epic**: Delos-ajgd (CHOAM Reliability Improvements Phase 2)
 **Effort**: 7-9 working days (revised from 5-7)

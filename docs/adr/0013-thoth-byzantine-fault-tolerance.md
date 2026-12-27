@@ -1,5 +1,7 @@
 # ADR-0013: Thoth DHT Byzantine Fault Tolerance Integration
 
+> **Note, December 2026**: this record keeps the words of its date. "Production-ready" was the judgement of that time: Delos is a hobby project that nobody runs in production. The targets were set for this work, and the times are those of a test on one machine.
+
 ## Status
 
 Accepted

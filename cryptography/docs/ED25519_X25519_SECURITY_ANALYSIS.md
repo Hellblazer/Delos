@@ -3,7 +3,7 @@
 **Document Version:** 2.0
 **Date:** 2025-12-31
 **Bead Reference:** Delos-868.6
-**Status:** Final
+**Status:** Internal analysis
 
 ## Executive Summary
 
@@ -277,7 +277,7 @@ where p = 2^448 - 2^224 - 1 (Goldilocks prime)
 
 ### 5.1 Current Implementation
 
-The current implementation is **secure for production use** with the following status:
+This is an analysis by the project itself, and nobody outside has audited the code. What was found and done:
 
 | Recommendation | Priority | Ed25519/X25519 | Ed448/X448 |
 |----------------|----------|----------------|------------|

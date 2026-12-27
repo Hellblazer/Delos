@@ -1,5 +1,7 @@
 # CHOAM Lock Ordering Documentation
 
+**Written in February 2026.** The rule still holds: `headLock` and `viewStateLock` are never held together. The line numbers and test counts are of that date.
+
 ## Executive Summary
 
 **CRITICAL INVARIANT**: `headLock` and `viewStateLock` have **DISJOINT CRITICAL SECTIONS**. They are **NEVER** acquired while holding the other, eliminating deadlock risk.

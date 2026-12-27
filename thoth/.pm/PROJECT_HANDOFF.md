@@ -1,5 +1,7 @@
 # Thoth Byzantine FT Remediation - Project Handoff to Strategic Planning
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. The [README](../README.md) of the module says what is there today.
+
 ## Executive Summary
 
 Comprehensive project management infrastructure created for Thoth module Byzantine fault tolerance remediation. The project addresses 4 critical security issues and 4 significant architectural issues through a systematic 6-8 week, 3-phase remediation program.

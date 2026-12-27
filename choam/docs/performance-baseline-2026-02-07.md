@@ -1,5 +1,7 @@
 # CHOAM Performance Baseline - 2026-02-07
 
+**Measurements of their date, kept as history.** They come from single runs of tests on one machine. The limits and service levels beside them were aims of the work, and not promises. The [README](../README.md) of the module says what is there today.
+
 **Purpose**: Establish pre-validation performance baseline for Phase 0 of State Machine Transition Validation (Delos-idh6).
 
 **Context**: Measurements taken BEFORE implementing validation layer to enable Phase 4 validation overhead detection.
