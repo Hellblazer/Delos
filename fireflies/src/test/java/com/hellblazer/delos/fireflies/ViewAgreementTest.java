@@ -1598,24 +1598,26 @@ public class ViewAgreementTest {
     public void theVoteWaitsForAccusedMembers() throws Exception {
         rebuttalTime = Duration.ofMillis(400);
         var views = formed(8, 0.1);
-        var observer = observers(views).getFirst();
-        var accused = views.stream().filter(v -> v != observer).findFirst().orElseThrow().getNode();
-        assertTrue(observer.addJoin(joinOf(member(), observer).getNote()));
-        for (int i = 0; i < 300; i++) {
-            observer.tick(); // no other wait is left
-        }
-        observer.viewManagement.initiateViewChange();
-        assertEquals(0, observer.viewManagement.votedIn());
+        var observers = observers(views);
+        var observer = observers.getFirst();
+        var accused = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow().getNode();
+        // Each knows of another joiner, so no attempt succeeds
+        observers.forEach(o -> assertTrue(o.addJoin(joinOf(member(), o).getNote())));
 
         for (int attempt = 1; attempt < 3; attempt++) {
-            observer.viewManagement.voteAgain(attempt, null);
+            deliver(observers, observers);
+            confirm(observers);
+            pass(observers, observers);
+            observer.finalizeViewChange();
             assertEquals(-1, observer.viewManagement.votedIn());
+            assertEquals(attempt, observer.viewManagement.nextAttempt());
             accuse(views, observer, observer.getContext().getMember(accused.getId()));
             var began = System.nanoTime();
             observer.viewManagement.initiateViewChange();
             var round = observer.currentRound();
             var ticks = attempt == 1 ? 1 : 20; // few rounds in the time, then many, and never all that the accused has
             while (observer.viewManagement.votedIn() < 0) {
+                assertTrue(System.nanoTime() - began < TimeUnit.SECONDS.toNanos(60), "it does not vote");
                 accused.nextNote();
                 gossipNote(accused, observer);
                 accuse(views, observer, observer.getContext().getMember(accused.getId()));
@@ -1628,6 +1630,8 @@ public class ViewAgreementTest {
             var ttl = observer.getContext().timeToLive();
             assertTrue(System.nanoTime() - began >= 2 * rebuttalTime.toNanos(), "the time was cut short");
             assertTrue(observer.currentRound() - round >= 2 * ttl * ttl, "the rounds were cut short");
+            assertEquals(attempt, observer.viewManagement.votedIn());
+            observers.stream().filter(o -> o != observer).forEach(this::voteAgain);
         }
     }
 

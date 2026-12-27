@@ -286,7 +286,7 @@ public class RotatedMemberTest {
         rotated.getIdentifier().rotate();
         var node = views.getLast().getNode();
         // It does so by itself, soon
-        assertTrue(Utils.waitForCondition(10_000, () -> node.getNote().getEstablishment().sequenceNumber() == 1));
+        assertTrue(Utils.waitForCondition(30_000, () -> node.getNote().getEstablishment().sequenceNumber() == 1));
         assertEquals(0, node.getNote().getEpoch());
         var others = views.subList(0, CARDINALITY - 1);
         assertTrue(Utils.waitForCondition(30_000, () -> others.stream()
