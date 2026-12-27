@@ -68,11 +68,15 @@ public class MVBlockStore implements BlockStore {
         // Opened first, for the sake of a commit by another thread. Such a commit takes the maps one at a time, in the
         // order of their ids, while a put goes on. With BLOCKS taken before the maps that a put writes ahead of it, a
         // commit that holds a block has all of that block.
-        blocks = store.openMap(BLOCKS);
-        hashes = store.openMap(HASHES, new MVMap.Builder<ULong, Digest>().valueType(new DigestType()));
-        hashToHeight = store.openMap(HASH_TO_HEIGHT, new MVMap.Builder<Digest, ULong>().keyType(new DigestType()));
-        certifications = store.openMap(CERTIFICATIONS);
-        viewChain = store.openMap(VIEW_CHAIN);
+        // All with a type for the heights: without one two threads which are the first to read a map can fail
+        blocks = store.openMap(BLOCKS, new MVMap.Builder<ULong, byte[]>().keyType(new HeightType()));
+        hashes = store.openMap(HASHES, new MVMap.Builder<ULong, Digest>().keyType(new HeightType())
+                                                                         .valueType(new DigestType()));
+        hashToHeight = store.openMap(HASH_TO_HEIGHT, new MVMap.Builder<Digest, ULong>().keyType(new DigestType())
+                                                                                       .valueType(new HeightType()));
+        certifications = store.openMap(CERTIFICATIONS, new MVMap.Builder<ULong, byte[]>().keyType(new HeightType()));
+        viewChain = store.openMap(VIEW_CHAIN, new MVMap.Builder<ULong, ULong>().keyType(new HeightType())
+                                                                                .valueType(new HeightType()));
         joining = store.openMap(JOINING);
     }
 
