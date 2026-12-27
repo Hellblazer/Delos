@@ -68,11 +68,11 @@ The rule rests on the number of distinct members, one of which is honest, and no
 
 ### Making units of the next epoch
 
-To hold an epoch and to make units of it are not the same. A member makes units of epoch `e` only once it has wholly ordered epoch `e - epochsHeld + 1` (`Ethereal.mayEnter`). Until then it stays in the epoch it is in, where it goes on as before. Of a later epoch it takes and gossips the units, and votes on the first two of each creator only, as its round there does not move. It keeps the proof that lets it into them (`Creator.enter`). When it has ordered enough it goes on with the newest it may enter (`Creator.resume`). A halted member orders nothing more, so it enters no further epoch.
+To hold an epoch and to make units of it are not the same. A member makes units of epoch `e` only once it has wholly ordered epoch `e - epochsHeld + 1` (`Ethereal.mayEnter`). Until then it stays in the epoch it is in, where it goes on as before. Of a later epoch it takes and gossips the units, and votes on the first two of each creator only, as its round there does not move. It keeps the proof that lets it into them (`Creator.enter`). When it has ordered enough it goes on with the newest it may enter (`Creator.resume`). A member that halted because an epoch closed orders nothing more, so it goes no further than the epochs it could enter by then. One that is only told that others are too far on may still get what it lacks, order it, and enter epochs again.
 
-An epoch ends by a quorum of members that have made units of it. By this rule none of those halts when the epoch after it opens. So no more than f members which keep to the rules halt in one view, however long the others are away. Without the rule a halted member still helped to end epochs. With it the others could go on until another member that was away had halted too. Too few were then left to certify a block, also the one that begins the next view, and a restart of all members did not help.
+An epoch ends by a quorum of members that have made units of it. By this rule none of those halts when the epoch after it opens. So no more than f members which keep to the rules lose an epoch, and with it their preblocks, in one view, however long the others are away. This needs a threshold key for which the shares of a quorum are necessary, as the default one is. Without the rule a halted member still helped to end epochs. With its help the others could go on until another member that was away had halted too. Too few were then left to certify a block, also the one that begins the next view, and a restart of all members did not help.
 
-The price is that a group waits. With four members, one of them halted, the epochs go on until a second member that is away would halt if another one opened. They go on when that member is back and has ordered what it lacks.
+The price is that a group waits. With four members and one of them halted, the other three are the quorum. While one of them is away nothing more is ordered. The group goes on when that member is back.
 
 ### Halted members
 
@@ -88,7 +88,7 @@ logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordere
 
 answers new transactions with `UNAVAILABLE` (`Producer.submit`), so the session of the submitter offers the transaction to another member, or its content in the next view;
 
-keeps taking part in gossip, and in the epochs it had entered in voting. It enters no other, so there it makes no units and votes on the first two of each creator only.
+keeps taking part in gossip, and in the epochs it had entered in voting. In a later one it makes no units and votes on the first two of each creator only, until it may enter it.
 
 The next view builds a new `Producer` and a new `Ethereal`, which take the member back. Resynchronisation inside a view is not built, and the member gets the blocks it lacks some other way.
 
