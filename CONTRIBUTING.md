@@ -22,7 +22,7 @@ Thank you for your interest in contributing to Delos! This document provides gui
 - **Maven 3.9.3+** (Maven wrapper included, no separate installation needed)
 - **Git** for version control
 - **Docker** (optional, for end-to-end testing)
-- **GraalVM 24.0.2+** (optional, for isolates profile)
+- **GraalVM 25** (optional, for isolates profile)
 
 ### Fork and Clone
 
@@ -66,10 +66,10 @@ Verify tests pass:
 ### Building a Single Module
 
 ```bash
-./mvnw install -amd -pl <module-name>
+./mvnw install -am -pl <module-name>
 ```
 
-The `-amd` (also-make-dependents) flag ensures dependencies are built.
+`-am` (also make) builds the modules that it needs. `-amd` builds those that need it.
 
 ### Generating Sources
 
@@ -253,7 +253,7 @@ Use descriptive branch names with prefixes:
 
 1. Push your branch to your fork
 2. Open a pull request against `main` branch
-3. Fill out the PR template completely
+3. Describe the change as below
 4. Link related issues using keywords (Fixes #, Closes #, Relates to #)
 
 ### PR Title
@@ -270,7 +270,7 @@ Include:
 - **Motivation**: Why is this change needed?
 - **Testing**: How was this tested?
 - **Screenshots** (if UI changes)
-- **Checklist** (see template)
+- **Checklist** (see below)
 
 ### PR Checklist
 
@@ -315,7 +315,7 @@ Include:
 - **Coverage**: Critical paths 90%+, public APIs 80%+?
 - **Integration**: Tests isolated and idempotent?
 
-**Comprehensive Checklist**: See [CODE_QUALITY_STANDARDS.md - Code Review Checklist](docs/CODE_QUALITY_STANDARDS.md#code-review-checklist)
+**Before a merge**: See [Code quality](docs/CODE_QUALITY_STANDARDS.md#before-a-merge)
 
 ### Responding to Feedback
 
@@ -337,11 +337,11 @@ Include:
 2. Check documentation and [CLAUDE.md](CLAUDE.md#troubleshooting) (Troubleshooting section)
 3. Verify you're using supported versions (JDK 25+, Maven 3.9.3+)
 
-### Issue Template
+### What to Write
 
 - **Bug reports**: Describe expected vs actual behavior, steps to reproduce, environment details
 - **Feature requests**: Describe use case and proposed solution
-- **Questions**: Check docs first, then ask in Discussions
+- **Questions**: Check docs first, then open an issue
 
 ### Good Issue Examples
 
@@ -350,7 +350,7 @@ Include:
 Title: Consensus timeout during high-load scenarios
 
 Environment:
-- Delos version: 0.0.11-SNAPSHOT
+- Delos version: 0.5.3
 - JDK: 25.0.1
 - OS: Ubuntu 22.04
 
@@ -378,43 +378,15 @@ Add Counter metric "delos_transactions_total" with labels
 for success/failure and transaction type.
 ```
 
-## Documentation and Resources
+## Documentation
 
-Contributors have access to comprehensive documentation organized by topic. Use these resources to understand the codebase, design patterns, and operational requirements:
+- [All pages](docs/INDEX.md)
+- [Architecture](docs/ARCHITECTURE.md) and [decision records](docs/adr/)
+- [Testing guide](docs/TESTING_GUIDE.md)
+- [Code quality standards](docs/CODE_QUALITY_STANDARDS.md)
 
-### Development Resources
-- **[Developer Quick Start](docs/DEVELOPER_QUICKSTART.md)** - Setup instructions, first-time build, IDE configuration
-- **[Testing Guide](docs/TESTING_GUIDE.md)** - Test infrastructure, patterns, Byzantine testing, performance testing
-- **[IDE Setup](docs/IDE_SETUP.md)** - IntelliJ IDEA, Eclipse, VS Code configuration for Delos development
-- **[TLS Setup](docs/TLS_SETUP.md)** - Certificate generation, MTLS configuration, debugging TLS issues
-
-### Architecture & Design
-- **[Architecture Guide](docs/ARCHITECTURE.md)** - 4-layer architecture, module organization, Byzantine consensus design
-- **[Module READMEs](README.md#architecture--design)** - Individual module purposes, entry points, and dependencies
-- **[Architecture Decision Records](docs/ADRS.md)** - Design decisions and their rationale
-- **[Code Quality Standards](docs/CODE_QUALITY_STANDARDS.md)** - Patterns, concurrency guidelines, code review checklist
-
-### Operations & Deployment
-- **[Deployment Guide](docs/DEPLOYMENT_GUIDE.md)** - Production deployment procedures and best practices
-- **[Build Guide](docs/BUILD.md)** - Build system, profiles, troubleshooting build failures
-- **[Configuration Guide](docs/CONFIGURATION_GUIDE.md)** - System configuration, tuning, runtime parameters
-- **[Hardware Requirements](docs/HARDWARE_REQUIREMENTS.md)** - Sizing guidelines, Byzantine fault tolerance requirements
-- **[Monitoring and Alerting](docs/MONITORING_AND_ALERTING.md)** - Metrics, dashboards, alert configurations
-- **[Operational Checklists](docs/OPERATIONAL_CHECKLISTS.md)** - Pre-deployment, operational, and troubleshooting checklists
-- **[Upgrade Procedures](docs/UPGRADE_PROCEDURES.md)** - Version upgrade steps and compatibility notes
-- **[Operations Runbook](docs/OPS_RUNBOOK_PHASE_1C.md)** - Day-2 operations, incident response, playbooks
-
-### Security & Cryptography
-- **[Cryptography Algorithms](docs/CRYPTOGRAPHY_ALGORITHMS.md)** - BLS-12-381, ED25519, signature aggregation, risk assessment
-- **[Security Threat Model](docs/SECURITY_THREAT_MODEL.md)** - Byzantine threat model, attack surfaces, mitigations
-- **[KERI Integration](docs/KERI_INTEGRATION.md)** - Key management, identity, KERI architecture
-
-### Reference & Support
-- **[Documentation Index](docs/INDEX.md)** - Complete directory of all documentation files
-- **[Glossary](docs/GLOSSARY.md)** - Key terms and concepts used throughout Delos
-- **[Troubleshooting Guide](docs/TROUBLESHOOTING_GUIDE.md)** - Common issues, solutions, diagnostic procedures
-- **[API Reference](docs/API_REFERENCE.md)** - Public API documentation and examples
-- **[Knowledge Base](docs/KNOWLEDGE_BASE.md)** - Frequently asked questions, detailed explanations, examples
+Describe what the code does, and what it does not do yet. Leave out numbers that no test has measured, and words such as
+"production-ready": nobody runs Delos in production.
 
 ## Developer Certificate of Origin (DCO)
 
@@ -438,8 +410,7 @@ git commit -s -m "Your commit message"
 ## Questions?
 
 - **Documentation**: See README.md, CLAUDE.md, and docs/ directory
-- **Discussions**: Use GitHub Discussions for questions
-- **Bugs**: File an issue with the bug report template
+- **Bugs**: File an issue
 
 ## License
 

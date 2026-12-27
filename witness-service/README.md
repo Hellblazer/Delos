@@ -1,23 +1,20 @@
 # Witness Service
 
-Byzantine-resilient receipt aggregation and validation service for Delos distributed consensus.
+Collects the signatures of witnesses on KERI key events, and aggregates them into receipts. Experimental.
 
 ## Overview
 
-The witness service provides:
-- **Hierarchical BLS signature aggregation** with Byzantine isolation
-- **Recursive proof validation** for cross-epoch verification
-- **Byzantine anomaly detection** (5 detectors with scoring)
-- **Key rotation orchestration** with grace period support
-- **Receipt persistence** with multi-backend storage (in-memory, JDBC, CHOAM-ready)
-- **Automatic compression** (LZ4, ZSTD, with fallback)
+- **Aggregation** of BLS signatures in a tree, which narrows down who sent a bad one
+- **Recursive proofs** that chain the receipts of several epochs
+- **Detectors** that score suspicious members
+- **Rotation of BLS keys** with a grace period, in which the old key still counts
+- **Receipt stores** in memory or in a database, with optional compression (LZ4, ZSTD)
 
 ## Core Components
 
 ### Aggregation (`aggregation/`)
 
 **HierarchicalAggregator**: Multi-level signature aggregation
-- 7-layer tree structure for scalable Byzantine-resilient verification
 - Leaf nodes isolate Byzantine signers
 - Commitment-based aggregation across tree levels
 
@@ -53,9 +50,9 @@ The witness service provides:
 ### Compression (`aggregation/compression/`)
 
 **ProofCompressionCodec**: Pluggable compression strategies
-- `NONE`: No compression (development)
-- `FAST`: LZ4 codec (10-15% reduction, low CPU)
-- `BEST`: ZSTD codec (15-20% reduction, tuned compression)
+- `NONE`: No compression
+- `FAST`: LZ4 codec
+- `BEST`: ZSTD codec
 - Automatic fallback on decompression failure
 
 ### Storage (`aggregation/storage/`)
@@ -72,26 +69,21 @@ The witness service provides:
 - `JdbcRecursiveReceiptStore`: JDBC for recursive receipts
 - `ReceiptStoreFactory`: Configuration-driven store creation
 
-**Performance**:
-- Store: <5ms (target <10ms)
-- Cache hit: <1ms
-- DB retrieve: <30ms (target <50ms)
-- Throughput: >1500 receipts/sec (target >1000)
-
 ### Detection (`detection/`)
 
-**Byzantine Detectors**: 5-detector framework with anomaly scoring
+`ByzantineDetectorCoordinator` runs the detectors and combines their scores, from 0 to 1. High scores can lead to a new
+key for the member or a change of the view.
 
-1. **EquivocationDetector**: Fork detection across epochs
-2. **TimingAttackDetector**: Cohort correlation analysis
-3. **CoalitionDetector**: Coordinated Byzantine attack patterns
-4. **ReplayProtectionDetector**: Message replay prevention
-5. **Coordinated Attack Detector**: Multi-phase attack scenarios
+| Detector | Looks for |
+|----------|-----------|
+| `EquivocationDetector` | Different statements about the same thing |
+| `TimingAttackDetector`, `TimingAnomalyDetector` | Unusual times |
+| `CoalitionDetector` | Members that misbehave together |
+| `ReplayProtectionDetector` | Messages sent again |
+| `RateAnomalyDetector` | Unusual rates |
+| `SignatureAnomalyDetector` | Bad signatures |
 
-**ByzantineDetectionMetrics**: Scoring and escalation
-- Anomaly scoring (0.0 - 1.0)
-- Score >= 0.85: Key rotation escalation
-- Score >= 0.90: View change escalation
+The scores are heuristics. How often they accuse an honest member has not been measured outside the tests.
 
 ### Key Rotation (`validation/`)
 
@@ -153,44 +145,6 @@ var result = store.retrieve("event-key");
 var receipts = store.listByEpoch(5);
 ```
 
-### Compression Selection
-
-See `witness-service/docs/COMPRESSION_STRATEGY_GUIDE.md`:
-- **Development/Testing**: `NONE` (zero overhead)
-- **Production (fast paths)**: `FAST/LZ4` (10-15%, <5ms)
-- **Archive/Batch**: `BEST/ZSTD` (15-20%, <50ms)
-- Automatic fallback handles codec unavailability
-
-### Byzantine Detection
-
-```java
-var detector = new TimingAttackDetector(config);
-var anomaly = detector.detect(receipt);
-
-if (anomaly.score() >= 0.85) {
-    // Trigger key rotation
-    keyRotation.requestRotation(memberId);
-}
-if (anomaly.score() >= 0.90) {
-    // Trigger view change
-    viewChange.requestChange(memberId);
-}
-```
-
-### Key Rotation
-
-```java
-var result = keyRotation.startRotation(memberId);
-
-// Wait for phases
-Thread.sleep(preDurationMs);      // PRE_ROTATION
-Thread.sleep(graceDurationMs);    // GRACE_PERIOD
-// Automatically transitions to ACTIVATED
-
-// Dual-key validation during grace period
-var isValid = validator.validateSignature(sig, key);  // accepts deprecated keys
-```
-
 ## Testing
 
 ### Contract Tests
@@ -213,24 +167,6 @@ See `WitnessReceiptManagerIntegrationTest` for full workflow:
 - Receipt collection → aggregation → compression → storage → retrieval
 - Byzantine failure handling
 - Multi-backend verification
-
-### Benchmarks
-
-`CompressionEffectivenessTest`: Measures codec effectiveness
-`ReceiptStorageRegressionTest`: Detects performance degradation
-- Baselines: in-memory 100ms/1000, JDBC 2000ms/100
-
-## Documentation
-
-**In Repository**:
-- `ETHEREAL_TEST_CONSOLIDATION_SUMMARY.md` - Byzantine test patterns
-- `TIMING_TESTS_ANALYSIS.md` - CI timeout strategy
-
-**In Memory Bank** (Delos_active project):
-- `WITNESS_SERVICE_STORAGE_INTEGRATION_PATTERN.md` - 5-layer architecture guide
-- `COMPRESSION_STRATEGY_GUIDE.md` - Codec selection decision tree
-- `CONCURRENT_STORAGE_PATTERNS_LESSONS.md` - Thread-safety models
-- `BYZANTINE_TEST_RELIABILITY_LESSON_LEARNED.md` - Root cause analysis
 
 ## Configuration
 
@@ -261,29 +197,8 @@ The service does not gather signatures itself. The program around it verifies th
 `bootstrap.getReceiptManager().addBLSSignature`. A program that makes its own `WitnessReceiptManager` and starts the
 service with it gives the stores to that one: the configuration and the data source of the bootstrap are not used then.
 
-## Performance
-
-| Operation | Target | Actual |
-|-----------|--------|--------|
-| Store | <10ms | <5ms ✅ |
-| Cache hit | <1ms | <1ms ✅ |
-| DB retrieve | <50ms | <30ms ✅ |
-| Throughput | >1000/sec | >1500/sec ✅ |
-| Byzantine overhead | <1% | <1% ✅ |
-
 ## Related
 
-- **Ethereal**: Consensus protocol (uses witness service for receipt validation)
-- **Fireflies**: Membership service (member identification for key rotation)
-- **CHOAM**: State machine replication (CHOAM-ready storage framework in Phase 4)
-
-## Status
-
-Experimental but well-tested foundation (2026-01-24):
-- ✅ Multi-backend storage with compression
-- ✅ Byzantine detection framework (5 detectors)
-- ✅ Key rotation orchestration
-- ✅ Thread-safe with comprehensive testing
-- ✅ 60+ tests, 20+ Byzantine scenarios
-- ✅ <1% Byzantine overhead on consensus
-- 🔄 Production hardening in progress (state persistence validation, failure recovery patterns, scale testing)
+- `docs/`: design papers. The ones named after a phase are records of the work at the time, not of the module as it is
+- [Stereotomy](../stereotomy/README.md), whose events are witnessed
+- [Fireflies](../fireflies/README.md), which gives the committee

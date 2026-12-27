@@ -212,7 +212,7 @@ Each test:
 3. Computes schema/data hashes using SHA-256
 4. Asserts all replicas produce byte-for-byte identical results
 
-**Test failure = Non-deterministic migration** → Must fix changeset before production use.
+**Test failure = Non-deterministic migration** → Fix the changeset.
 
 ### Test Changelogs
 
@@ -309,26 +309,16 @@ This is a Liquibase classpath issue:
    ```
 3. Ensure no exclusions are removing liquibase-modified
 
-## Production Considerations
+## What it depends on
 
-### Byzantine Fault Tolerance
+The members of a group get the same schema only if
 
-This module is **production-ready** for Byzantine fault-tolerant SQL state machines, provided:
+1. the migrations follow the rules above
+2. all members run the same build, with the same H2 and Liquibase
+3. migrations go through CHOAM as `Migration` transactions, and not to the database of one member
 
-1. ✅ All migrations follow determinism requirements (see DETERMINISM_REQUIREMENTS.md)
-2. ✅ `SqlStateMachine` enforces single-threaded execution (guaranteed by design)
-3. ✅ All replicas use identical Liquibase and H2 versions (enforced by CHOAM log)
-4. ✅ Migration tests pass (`MigrationDeterminismTest` suite)
-
-### Schema Evolution Strategy
-
-For production schema evolution:
-
-1. **Test migrations** in dev/staging with multi-replica cluster
-2. **Run determinism tests** to verify byte-for-byte schema consistency
-3. **Deploy via CHOAM** as Migration transactions (not direct SQL)
-4. **Monitor consensus** for any replica divergence after migration
-5. **Roll forward only** (Liquibase rollback not supported in BFT mode)
+`MigrationDeterminismTest` runs the same migrations several times and compares. Rolling back a migration is not supported:
+write another that goes forward.
 
 ---
 

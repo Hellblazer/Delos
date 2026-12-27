@@ -85,7 +85,7 @@ Look for:
 If tests fail:
 - Check logs in `fireflies/target/surefire-reports/`
 - Ensure no other services are using ports (tests use dynamic port allocation)
-- Try running again (distributed systems tests can occasionally be timing-sensitive)
+- Try running again. Some tests depend on timing, and a slow machine can fail them
 
 ### Run a Single Test Class
 
@@ -123,14 +123,14 @@ Delos is organized into four main layers:
 ### Layer 4: Application
 - **delphinius** - Relation-based access control (Zanzibar-style)
 - **tron** - Finite state machine framework using Java enums
-- **model** - Process domains and multi-tenant sharding
+- **model** - A node made of the other modules
 
 ### Data Flow: Transaction to State
 
 ```
 Client submits transaction
     ↓
-CHOAM (routes to current committee)
+CHOAM (offers it to the current committee)
     ↓
 Ethereal (Aleph-BFT consensus on order)
     ↓
@@ -160,7 +160,7 @@ ls src/main/java/com/hellblazer/delos/fireflies/
 
 **Key classes**:
 - `View.java` - Main entry point for membership management
-- `FirefliesMetrics.java` - Observability and monitoring
+- `FireflyMetrics.java` - Metrics
 - `Parameters.java` - Configuration
 
 ### Read a Test to Understand Usage
@@ -262,10 +262,10 @@ Then attach your IDE debugger to port 5005.
 ### Building a Single Module with Dependencies
 
 ```bash
-./mvnw install -amd -pl <module>
+./mvnw install -am -pl <module>
 ```
 
-The `-amd` flag (also-make-dependents) ensures dependencies are built.
+`-am` (also make) builds the modules that it needs. `-amd` builds those that need it.
 
 ### Running Large Tests (Resource-Intensive)
 
@@ -279,12 +279,6 @@ Requires 8+ GB RAM. Runs full test suites with higher node counts.
 
 ## Part 6: Next Steps
 
-Congratulations! You now have:
-- ✅ A working Delos development environment
-- ✅ Successfully built and tested the codebase
-- ✅ Basic understanding of the architecture
-- ✅ Explored actual code and tests
-
 ### Learn More
 
 **Explore specific modules**:
@@ -297,8 +291,7 @@ Congratulations! You now have:
 **Read documentation**:
 - [ARCHITECTURE.md](ARCHITECTURE.md) - Visual architecture diagrams
 - [TESTING_GUIDE.md](TESTING_GUIDE.md) - Comprehensive testing guide with patterns and best practices
-- [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) - Production deployment *(coming soon)*
-- [MONITORING_GUIDE.md](MONITORING_GUIDE.md) - Metrics and observability *(coming soon)*
+- [RUNNING.md](RUNNING.md) - The demo node, and what to know for a node of your own
 - [GLOSSARY.md](GLOSSARY.md) - Key terminology
 
 **Understand the codebase**:

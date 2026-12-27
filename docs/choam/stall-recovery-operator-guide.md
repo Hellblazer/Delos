@@ -475,9 +475,9 @@ tail -f /var/log/choam.log | grep "Synchronized, resuming"
 
 ---
 
-## Performance SLAs
+## Performance Targets
 
-**Target SLAs** (under normal conditions):
+**Targets** (under normal conditions):
 
 | Metric | Target (p95) | Critical Threshold |
 |--------|-------------|-------------------|
@@ -487,11 +487,6 @@ tail -f /var/log/choam.log | grep "Synchronized, resuming"
 | False Positive Rate | <1% | >5% |
 
 These are goals, and nothing measures them. A stall is reported after about 6 seconds, which misses the first target. There is no automatic recovery, so the two recovery rows are not met.
-
-**Monitoring**:
-- Track actual vs target in monitoring dashboard
-- Alert if SLAs breached consistently
-- Investigate root cause if critical thresholds exceeded
 
 ---
 

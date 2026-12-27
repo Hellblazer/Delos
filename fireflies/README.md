@@ -185,22 +185,15 @@ functional use of the system, so this makes perfect sense to me. Also, Delos Fir
 does  _liveness_  pings, etc. So Delos Fireflies merely leverages this existing communications infrastructure to elide
 the necessity of a separate monitoring protocol.
 
-## Current Limitations
-
-The Fireflies module is functionally complete. Full bootstrap and join integration with Thoth is complete and tested.
-
 ## Status
 
-Delos Fireflies is functionally complete and production-ready. As of January 2026, the module has undergone comprehensive
-remediation addressing 109 issues across 4 phases: critical production blockers, security hardening, architectural
-decomposition, and comprehensive testing. Full test suite added including Byzantine behavior, network partition, race
-condition, resource exhaustion, and recovery mechanism tests.
+It works in the tests and simulations of this project, and nothing in production uses it.
 
 __Current Functionality__
 
 * Byzantine intrusion tolerant secure communications overlay
 * Robust, stable, virtually synchronous view membership
-* Incredibly cheap, highly scalable gossip-based implementation
+* Gossip-based implementation, with a bounded cost for each member
 * PKI integration
     * Pluggable authentication. KERI-based authorization as well as simple, trad CA authentication.
     * Node identity, validation, and key management managed via Stereotomy Identifiers
@@ -361,105 +354,36 @@ views.forEach(View::stop);
 routers.forEach(router -> router.close(Duration.ZERO));
 ```
 
-## Performance Characteristics
+## Security
 
-### Gossip Overhead
-- **Bounded per member**: `O(fanout × gossip_interval)`
-- **Default**: fanout=4, interval=500ms → ~2-4KB/sec per member
-- **Tuning**: Adjust fanout and interval for network conditions
+- Fewer than a third of the observers of a view may be malicious
+- Identifiers are KERI identifiers, and notes, votes and accusations are signed with their keys
+- A group that is cut in two does not agree by itself on which side goes on. See the section on a view that cannot change
 
-### View Stability
-- **Convergence time**: Typically 1-2 gossip rounds (~1-2 seconds)
-- **Stability**: Once stable, remains stable unless failures occur
-- **Rebuttal window**: ~5-30 seconds (configurable)
+[ADR-0003](../docs/adr/0003-bft-membership-architecture.md) has the design, [ADR-0023](../docs/adr/0023-observers-confirm-the-votes.md)
+the vote on a view, and the [threat model](../docs/SECURITY_THREAT_MODEL.md) what is assumed.
 
-### Join Latency
-- **Two-phase**: ~2 gossip rounds + membership discovery
-- **Typical**: 2-5 seconds depending on network
-- **Bottleneck**: Member state transfer via gossip (parallel load)
+## Tests
 
-### Failure Detection
-- **Time to detect**: Adaptive phi-accrual, typically 5-30 seconds
-- **False positives**: Tunable; default <1% in stable conditions
-- **Network partitions**: Detected as Byzantine failures
-
-### Scalability
-- **BFT voting subset**: O(log n) to O(n^1/3) members
-- **Gossip ring**: O(n) but each member gossips with O(fanout) peers
-- **Memory**: O(n) for membership, O(log n) for voting subset
-- **Tested**: 100+ member groups, 1000+ member groups
-
-## Security and Threat Model
-
-**See**: [ADR-0003: BFT Membership Architecture](../docs/adr/0003-bft-membership-architecture.md) for comprehensive threat model and security guarantees.
-
-**Quick Reference**:
-- **Byzantine Tolerance**: f < n/3 malicious members
-- **Membership Agreement**: Synchronized across all honest members
-- **Identity Binding**: KERI-based identifiers prevent spoofing
-- **Message Authentication**: Digital signatures on all state
-- **Network Isolation**: Partitioned groups detected as they are in different views
-
-## Testing and Validation
-
-**See Also**: [docs/TESTING_GUIDE.md](../docs/TESTING_GUIDE.md) - Comprehensive testing patterns, Byzantine fault injection, deterministic testing, and best practices.
-
-**Test Suite Location**: `fireflies/src/test/java/com/hellblazer/delos/fireflies/`
-
-**Test Coverage** (109+ tests):
-- **Functionality**: Joins, leaves, votes, gossip, membership discovery
-- **Byzantine Behavior**: Malicious members, message forgery, coordinated attacks
-- **Network Partitions**: Split groups, partition healing, Byzantine isolation
-- **Race Conditions**: Concurrent joins, leaves, view changes
-- **Resource Exhaustion**: Memory limits, connection handling, garbage collection
-- **Recovery**: Failure recovery, view reconciliation, shunning/rejoin
-- **Determinism**: Seeded randomness, time control, reproducible behavior
-
-**Running Tests**:
 ```bash
-# All fireflies tests (fast mode)
 ./mvnw test -pl fireflies
 
-# Specific test class
-./mvnw test -pl fireflies -Dtest=ByzantineScenarioTest
-
-# Large-scale tests (thorough mode)
-./mvnw test -pl fireflies -Dlarge_tests=true
-
-# All cluster tests with Byzantine members
-./mvnw test -pl fireflies -Dtest="*ByzantineTest"
+# One class
+./mvnw test -pl fireflies -Dtest=SwarmTest
 ```
 
-**Canary Tests** (Integration Health):
-- `ChurnTest`: Continuous joins/leaves with concurrent failures
-- `SwarmTest`: Large group (100+) membership stabilization
-- `E2ETest`: End-to-end protocol from bootstrap through consensus
-
-**Test Infrastructure**:
-- **GorgoneionBftTestHelpers**: Fault injection framework for Byzantine behavior
-- **TestContext**: Cluster formation and lifecycle management
-- **SeededSecureRandom**: Deterministic randomness for reproducible tests
-- **Clock.fixed()**: Time control for timing-dependent operations
+`SwarmTest` joins a large group, `ChurnTest` joins and stops members in turns, `MtlsTest` runs over real sockets. With
+`-Dlarge_tests=true` the groups are larger. See the [testing guide](../docs/TESTING_GUIDE.md).
 
 ## Metrics
 
-Fireflies exposes operational metrics via Dropwizard Metrics (Codahale Metrics), available at the metrics endpoint.
+`MicrometerFireflyMetrics` records through Micrometer. Its names begin with the id of the context, `<context>.ff.`:
 
-### Core Implementation
-
-Actual metrics are defined in `FireflyMetrics` interface and tracked via Meters (counters), Timers, and Histograms:
-
-**Source**: `fireflies/src/main/java/com/hellblazer/delos/fireflies/FireflyMetrics.java`
-
-### Membership Events (Meter - tracks counts)
-
-| Metric | Description | Healthy |
-|--------|-------------|---------|
-| `joins()` | Total join operations | Increases with member additions |
-| `leaves()` | Total leave operations | Increases with member removals |
-| `viewChanges()` | Total view change events | 0-1 per hour (stable) |
-| `accusations()` | Total accusations (failure detections) | < 1 per 5 minutes |
-| `shunnedGossip()` | Gossip messages from shunned members | ~0 (indicates Byzantine behavior if > 0) |
+| Name | What |
+|------|------|
+| `ff.view.change`, `ff.joining`, `ff.leaving` | Changes of the view |
+| `ff.gossip.accusations`, `ff.gossip.shunned` | Accusations, and gossip refused from shunned members |
+| `ff.gossip.*`, `ff.update.*`, `ff.join.*`, `ff.seed.*`, `ff.gateway.*`, `ff.redirect.*` | Bytes and times of the messages |
 
 ### A view that cannot change (Gauge)
 
@@ -472,85 +396,9 @@ from for longer than any may put off its vote, each member that waits logs a war
 returns them from `View.getMissingVoters()`. Nobody inside the group can tell whether they are dead or cut off, so a person
 has to act: see S-03a in [DISASTER_RECOVERY.md](../docs/DISASTER_RECOVERY.md). Set an alert on this gauge.
 
-### Message Activity (Histogram - tracks counts/sizes)
-
-| Metric | Description | Purpose |
-|--------|-------------|---------|
-| `inboundGossip()`, `outboundGossip()` | Gossip message sizes | Network bandwidth analysis |
-| `inboundJoin()`, `outboundJoin()` | Join operation sizes | Protocol efficiency |
-| `inboundUpdate()`, `outboundUpdate()` | Update message sizes | View update efficiency |
-| `inboundRedirect()`, `outboundRedirect()` | Redirect message sizes | Join path analysis |
-| `inboundSeed()`, `outboundSeed()` | Seed message sizes | Bootstrap efficiency |
-| `inboundGateway()`, `outboundGateway()` | Gateway message sizes | External communication |
-
-### Timing Metrics (Timer - tracks latency)
-
-| Metric | Description | Healthy Range |
-|--------|-------------|---|
-| `inboundGossipDuration()` | Inbound gossip processing time | p95 < 100ms |
-| `inboundJoinDuration()` | Inbound join processing time | p95 < 500ms |
-| `inboundSeedDuration()` | Inbound seed processing time | p95 < 100ms |
-| `inboundUpdateTimer()` | Inbound update processing time | p95 < 100ms |
-| `joinDuration()` | Total join operation time | p95 < 5s |
-| `seedDuration()` | Total seed operation time | p95 < 500ms |
-| `outboundUpdateTimer()` | Outbound update processing time | p95 < 50ms |
-
-### Response Metrics (Histogram - tracks payload sizes)
-
-| Metric | Description |
-|--------|-------------|
-| `gossipReply()`, `gossipResponse()` | Gossip response payload sizes |
-| `notes()` | Notes exchanged |
-| `filteredNotes()` | Filtered notes (after filtering invalid) |
-
-### Performance Characteristics
-
-**Gossip Protocol:**
-- Expected message latency (p95): < 100-500ms depending on network
-- Join protocol: 500ms - 5 seconds depending on network latency
-- View change: < 1 second if network is healthy
-
-**Monitoring:**
-- Access metrics via `/metrics` HTTP endpoint
-- Integrate with Prometheus for time-series analysis
-- Set alerts on Meter rates exceeding expected churn rates
-- Monitor Timer percentiles (p95, p99) for latency degradation
-
-### Notes on Metric Availability
-
-**Status**: Metrics interfaces defined and integrated; Prometheus export layer available via metrics endpoint
-
-**Limitations**:
-- No pre-aggregated "view_size", "members_stable_count" gauges (derive from membership context)
-- Metric names follow Dropwizard conventions (method names), not Prometheus conventions
-- Requires integration with Prometheus metrics exporter for dashboard display
-
-### Related Guides
-
-- Monitoring Guide: [../docs/MONITORING_GUIDE.md](../docs/MONITORING_GUIDE.md)
-- Troubleshooting Guide: [../docs/TROUBLESHOOTING_GUIDE.md](../docs/TROUBLESHOOTING_GUIDE.md)
-- ADR-0003: [../docs/adr/0003-bft-membership-architecture.md](../docs/adr/0003-bft-membership-architecture.md)
-
 ## References
 
-- **Design Papers**:
-  - Fireflies: https://ymsir.com/papers/fireflies-tocs.pdf
-  - Rapid: https://www.usenix.org/system/files/conference/atc18/atc18-suresh.pdf
-  - DHR: https://www.cs.huji.ac.il/~dolev/pubs/opodis07-DHR-fulltext.pdf
-  - HexBloom: https://eprint.iacr.org/2021/773.pdf
-
-- **Related ADRs**:
-  - ADR-0003: BFT Membership Architecture
-  - ADR-0002: KERI Implementation (Stereotomy)
-  - ADR-0003: BFT Membership
-
-- **Source Code**:
-  - Main: `fireflies/src/main/java/com/hellblazer/delos/fireflies/`
-  - Tests: `fireflies/src/test/java/com/hellblazer/delos/fireflies/`
-  - Protocol Buffers: `grpc/src/main/proto/fireflies.proto`
-
-- **Integration Points**:
-  - Stereotomy: Identity and key management
-  - Ethereal: Consensus layer (built on Fireflies)
-  - Choam: State machine replication
-  - Thoth: Distributed hash table for member discovery
+- [Fireflies](https://ymsir.com/papers/fireflies-tocs.pdf)
+- [Rapid](https://www.usenix.org/system/files/conference/atc18/atc18-suresh.pdf)
+- [Self-stabilizing and Byzantine-Tolerant Overlay Network](https://www.cs.huji.ac.il/~dolev/pubs/opodis07-DHR-fulltext.pdf)
+- [HEX-BLOOM](https://eprint.iacr.org/2021/773.pdf)

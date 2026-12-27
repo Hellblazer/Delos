@@ -1,24 +1,13 @@
 # Delos Examples
 
-Runnable examples demonstrating Delos capabilities.
-
-## Available Examples
-
-| Example | Description |
-|---------|-------------|
-| [local-demo](local-demo/README.md) | Multi-node cluster with Docker Compose, simulation testing |
-| [simple-kv-store](simple-kv-store/README.md) | Basic key-value store on replicated SQL |
-| [fsm-workflow](fsm-workflow/README.md) | Finite state machine workflow using Tron |
-| [multi-tenant-demo](multi-tenant-demo/README.md) | GraalVM isolate-based multi-tenancy |
-
-## Quick Start
+| Example | What it shows |
+|---------|---------------|
+| [local-demo](local-demo/README.md) | A group of nodes in Docker containers, and simulations that run for hours |
+| [simple-kv-store](simple-kv-store/README.md) | A table on the replicated database, in a test with four members |
+| [fsm-workflow](fsm-workflow/README.md) | A state machine made of a Java enum |
+| [multi-tenant-demo](multi-tenant-demo/README.md) | A schema per tenant in one state machine |
 
 ```bash
-# Build all examples
-./mvnw install -pl examples -amd
-
-# Run local demo (requires Docker)
-cd local-demo && docker-compose up
+# From the root of the project: build the examples and what they need
+./mvnw install -am -DskipTests -pl examples/local-demo,examples/simple-kv-store,examples/fsm-workflow,examples/multi-tenant-demo
 ```
-
-See individual example READMEs for detailed instructions.

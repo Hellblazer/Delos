@@ -1,5 +1,7 @@
 # Delphinius Runtime Rewrites Design Document
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. None of it has been built. The [README](README.md) of the module says what is there today.
+
 **Bead**: Delos-868.20
 **Status**: Draft
 **Author**: Claude (AI Assistant)

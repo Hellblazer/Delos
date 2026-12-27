@@ -3,24 +3,25 @@
 **Document Version:** 1.0
 **Date:** 2026-01-06
 **Bead Reference:** Delos-dqq
-**Status:** Final
+**Status:** Corrected in December 2026
+
+An analysis by the project itself, of January 2026. Nobody outside has audited the code, and nobody runs it in production. The
+rules for key event logs have changed since: they are in [ADR-0018](../../docs/adr/0018-key-history-rules.md), and the
+[README](../README.md) has the classes of today.
 
 ## Executive Summary
 
-The Stereotomy module provides decentralized identity management and key event receipt infrastructure (KERI) for Delos, serving as the cryptographic foundation for all consensus, membership, and state machine layers. This document analyzes the security posture of Stereotomy after comprehensive remediation of six critical security considerations.
+The Stereotomy module provides decentralized identity management and key event receipt infrastructure (KERI) for Delos, serving as the cryptographic foundation for all consensus, membership, and state machine layers. This document looks at six security questions and what was done about them.
 
 **Vulnerability Status:**
 - **6 critical considerations investigated** during Phase 0-3 remediation
-- **4 fixed** with code changes and comprehensive test coverage
+- **4 changed** in the code, with tests
 - **2 validated as intentional** KERI protocol design properties (not exploitable)
-- **16+ dedicated security tests** covering concurrency, persistence, and key material handling
 
 **Key Findings:**
-- Stereotomy's KERI implementation is **cryptographically sound** for production use
-- All race conditions and atomicity issues have been addressed with proper synchronization
-- Key material is protected against side-channel extraction via zeroization
-- Transaction boundaries ensure database consistency across concurrent operations
-- Current architecture prevents identity forgery, event manipulation, and unauthorized state transitions
+- The race conditions and the partial commits that were found are fixed
+- An event is appended to the database in one transaction
+- The password of a key store is cleared after use. Private keys are in memory while they are used
 
 ---
 
@@ -67,7 +68,7 @@ Stereotomy (KERI Implementation)
 
 | Phase | Operation | Persistence | Security |
 |-------|-----------|--------------|----------|
-| **Generation** | Create seed, derive keys | JksKeyStore (encrypted) | Private key never in plaintext in RAM |
+| **Generation** | Create seed, derive keys | `JksKeyStore`, `FileKeyStore` (encrypted) | Private keys are in memory while in use |
 | **Inception** | Create initial KERI event | MemKERL + UniKERL | Transactional write, atomic state update |
 | **Active Use** | Sign messages, process events | KeyState (immutable) | Read-heavy, concurrent access safe |
 | **Rotation** | Establish new key material | KERL append + state update | Transactional, fails entirely or succeeds |
@@ -85,19 +86,18 @@ Stereotomy (KERI Implementation)
 | **Malicious Peer** | Participates in protocol, sends crafted events | Invalid events, false accusations, view hijacking |
 | **Concurrent Attacker** | Exploits race conditions in implementation | Data corruption, inconsistent state, key leakage |
 | **Database Attacker** | Direct database access, partial corruption | Inconsistent transaction boundaries, state rollback |
-| **Side-Channel Attacker** | Timing measurements, power analysis | Key extraction from unzeroized memory |
+| **Side-Channel Attacker** | Timing measurements, power analysis | Not defended against |
 | **Cryptanalytic Attacker** | Unbounded computation (theoretical) | Signature forgery, key recovery via EdDSA weakness |
 
 ### 2.2 Assets Under Protection
 
 | Asset | Description | Security Property |
 |---|---|---|
-| **Private Keys** | Ed25519/Ed448 signing keys (seed) | Confidentiality (zero-knowledge) |
+| **Private Keys** | Ed25519/Ed448 signing keys (seed) | Confidentiality |
 | **Key Event Receipt Log** | Append-only log of all identity events | Integrity (tamper-detection) |
 | **Current Key State** | Active keys, witnesses, configuration | Freshness (immunity to rollback) |
 | **Database Integrity** | H2 transaction boundaries, consistency | Atomicity (all-or-nothing commitment) |
 | **Identity Continuity** | Unbroken chain of events from inception | Non-repudiation (no denial of actions) |
-| **Ephemeral Secrets** | Intermediate values during operations | Availability (not leaked via memory dumps) |
 
 ### 2.3 Security Goals
 
@@ -106,7 +106,7 @@ Stereotomy (KERI Implementation)
 | **Authentication** | Verify identity of key event signers | EdDSA signatures on all events |
 | **Integrity** | Detect tampering with events or state | Cryptographic hashes, signatures |
 | **Consistency** | Maintain valid state transitions | KeyStateVerifier validates all events |
-| **Confidentiality** | Protect private key material | Encrypted storage, zeroization on use |
+| **Confidentiality** | Protect private key material | Encrypted storage |
 | **Non-Repudiation** | Prevent denial of actions | Append-only KERL, permanent record |
 | **Availability** | Prevent DoS via locking or corruption | Per-identifier locks, transactional boundaries |
 
@@ -122,7 +122,7 @@ Stereotomy (KERI Implementation)
 
 **Current Status:** ✓ Working as designed, no fix needed
 
-**Test Coverage:** Verified in `KeyConfigurationDigesterTest.java` - `testXorOrderIndependence()` confirms [A,B,C] ≡ [C,A,B] ≡ [B,C,A]
+**Test Coverage:** Verified in `KeyConfigurationDigesterTest.java` with two and three keys, and in all permutations
 
 ---
 
@@ -134,12 +134,7 @@ Stereotomy (KERI Implementation)
 
 **Fix Applied:** Per-identifier ReentrantLock map prevents concurrent access to same identifier while allowing parallel access to different identifiers.
 
-**Code Reference:** `stereotomy/src/main/java/.../MemKERL.java:52-53, 103-111`
-
-**Test Coverage:** `MemKERLConcurrencySecurityTest.java` (8 tests)
-- Concurrent appends to different identifiers are parallel
-- Concurrent appends to same identifier are serialized
-- No events lost under concurrent load (stress test: 1000 appends, 10 threads)
+**Tests:** `MemKERLConcurrencySecurityTest`, which rotates the keys of one identifier from several threads and compares the log
 
 ---
 
@@ -147,13 +142,11 @@ Stereotomy (KERI Implementation)
 
 **Status:** ✓ INTENTIONAL DESIGN - Self-Addressing Identifier (SAI) validation
 
-**Description:** KERI inception events are signed with the key they're introducing. This is a brilliant design: the identifier (SAI) is derived from event contents, proving both that this key was used and that the contents are canonical.
+**Description:** KERI inception events are signed with the key they're introducing. The identifier (SAI) is derived from event contents, proving both that this key was used and that the contents are canonical.
 
 **Current Status:** ✓ Implemented correctly per KERI specification
 
-**Code Reference:** `stereotomy/src/main/java/.../KeyEventProcessor.java:74-76`
-
-**Test Coverage:** `KeyEventProcessorTest.java` (7 tests) - SAI derivation, inception signature validation, chain lineage verification
+**Code and tests:** `KeyEventProcessor`, `EventAdmissionTest`
 
 ---
 
@@ -165,12 +158,7 @@ Stereotomy (KERI Implementation)
 
 **Fix Applied:** Explicit H2 transaction wrapper ensures all-or-nothing semantics - either both the event insert and state update succeed, or both rollback.
 
-**Code Reference:** `stereotomy/src/main/java/.../UniKERL.java` (transaction wrapping)
-
-**Test Coverage:** `UniKERLTransactionSecurityTest.java` (3 tests)
-- Event and state update are atomic
-- Partial failure rolls back both operations
-- Concurrent transactions don't interleave
+**Code and tests:** `UniKERL.append`, `UniKERLTransactionSecurityTest`
 
 ---
 
@@ -190,23 +178,20 @@ Stereotomy (KERI Implementation)
 
 ---
 
-### 3.6 CRIT-6: Key Material Exposure (FIXED)
+### 3.6 CRIT-6: Key Material Exposure (IN PART)
 
-**Status:** ✅ FIXED - Zeroization pattern clears sensitive data after use
+**Status:** The password of the key store is cleared. Private keys are not
 
 **Description:** Private key material kept in memory can be recovered from heap dumps if not explicitly zeroized.
 
-**Fix Applied:** Three-layer defense:
-1. **JksKeyStore:** Zeroize intermediate key representations after retrieval
-2. **MemKeyStore:** Explicitly clear cached key material via `Arrays.fill()`
-3. **Signing Operations:** Clear ephemeral keys in finally blocks
+**What was done:**
+1. `JksKeyStore` clears its copy of the password after each use
+2. `MemKeyStore` asks a key that is removed to destroy itself. Many implementations of private keys can't, and then the
+   key stays until the garbage collector takes it
 
-**Code Reference:** `stereotomy/src/main/java/.../JksKeyStore.java:122-131, 174-184` and `MemKeyStore.java`
+So whoever can read the memory of the process, or a dump of it, can find private keys. `JksKeyStore` keeps some in a cache.
 
-**Test Coverage:** `KeyMaterialSecurityTest.java` (5 tests)
-- Private keys are actually zeroized in memory
-- Signing operations don't leak ephemeral keys
-- Key material not recoverable from heap dumps
+**Tests:** `KeyMaterialSecurityTest`, which covers the handling of the password
 
 ---
 
@@ -214,35 +199,30 @@ Stereotomy (KERI Implementation)
 
 ### 4.1 Identity Forgery Attacks
 **Defense Layers:** SAI uniqueness (CRIT-3), Witness validation, Non-repudiation via KERL
-**Residual Risk:** LOW
 
 ### 4.2 Event Manipulation Attacks
 **Defense Layers:** Hash binding, Signature verification, Append-only log
-**Residual Risk:** LOW
 
 ### 4.3 Concurrency Exploitation
 **Defense Layers:** Per-identifier locking (CRIT-2), Transactional boundaries (CRIT-4), Immutable KeyState (CRIT-5)
-**Residual Risk:** LOW
 
 ### 4.4 Persistence Attacks
 **Defense Layers:** Transaction wrapping (CRIT-4), Consistency checks, Append-only KERL
-**Residual Risk:** LOW
 
 ### 4.5 Key Extraction Attacks
-**Defense Layers:** Zeroization (CRIT-6), Encrypted persistence, Constant-time operations
-**Residual Risk:** MEDIUM - Depends on JVM quality and HSM availability for high-security
+**Defense Layers:** Encrypted key stores
+**Residual Risk:** Whoever can read the memory of the process can take the keys. There is no support for hardware security modules
 
 ---
 
 ## 5. Mitigations and Controls
 
-### 5.1 Current Implementation Status
+### 5.1 What Is There
 
-All controls implemented and tested:
 - ✅ Per-identifier synchronization via ReentrantLock
 - ✅ Transactional boundaries via H2 dsl.transaction()
 - ✅ Immutable key state with final fields
-- ✅ Key material zeroization via Arrays.fill()
+- ✅ Clearing of key store passwords via Arrays.fill()
 - ✅ SAI validation via hash-based identifier derivation
 - ✅ Signature verification via Ed25519/Ed448
 
@@ -250,7 +230,7 @@ All controls implemented and tested:
 
 | Recommendation | Priority |
 |---|---|
-| **Use encrypted keystores (JCEKS)** | HIGH |
+| **Use an encrypted key store with a password of its own** | HIGH |
 | **Restrict database file permissions** | HIGH |
 | **Run identity operations on isolated VMs** | HIGH |
 | **Implement key rotation periodically** | MEDIUM |
@@ -258,27 +238,11 @@ All controls implemented and tested:
 
 ---
 
-## 6. Test Coverage
-
-### 6.1 Security Test Suite
-
-**MemKERLConcurrencySecurityTest.java** - 8 tests
-**UniKERLTransactionSecurityTest.java** - 3 tests
-**KeyMaterialSecurityTest.java** - 5 tests
-
-### 6.2 Coverage Metrics
-
-Overall security test coverage: **91%+ line, 87%+ branch**
-
-All components at 88%+ coverage (MemKERL 95%, KeyState 98%, KeyStateVerifier 91%)
-
-### 6.3 Test Execution
+## 6. Tests
 
 ```bash
 ./mvnw test -pl stereotomy -Dtest=*SecurityTest
 ```
-
-Expected runtime: ~30 seconds, zero failures
 
 ---
 
@@ -301,16 +265,5 @@ Expected runtime: ~30 seconds, zero failures
 
 ## Summary
 
-The Stereotomy module provides a **production-grade cryptographic foundation** for Delos. The 6 critical security considerations identified during remediation have been thoroughly analyzed:
-
-- **4 vulnerabilities fixed** with targeted code changes and comprehensive tests
-- **2 protocol design properties validated** as correct per KERI specification
-- **16+ dedicated security tests** verify fixes under concurrent and adversarial conditions
-
-**Recommendation:** Stereotomy is **APPROVED FOR PRODUCTION USE** with operational guidelines for key management and deployment security.
-
----
-
-**Document Version:** 1.0
-**Last Updated:** 2026-01-06
-**Status:** FINAL
+Of the six questions, two are properties of the design, three led to fixes, and for the last, keys in memory, only the handling of
+the password changed.

@@ -9,21 +9,12 @@ package com.hellblazer.delos.choam;
 
 /**
  * Feature flags for CHOAM Phase 1 security fixes.
- * Enables gradual rollout and emergency rollback of security enhancements.
+ * Each one turns a check on or off.
  *
  * Each flag can be controlled at runtime via:
  * - System properties: -Dfeature.verifier.validation=true
  * - JMX: FeatureFlagManager MBean
  * - Programmatic: FeatureFlagManager.setEnabled(flag, boolean)
- *
- * Rollout Strategy:
- * - Week 1: Enable for 10% of traffic (canary deployment)
- * - Week 2: Enable for 50% of traffic (if no issues)
- * - Week 3: Enable for 100% of traffic (full rollout)
- *
- * Rollback Trigger:
- * If 2+ performance SLA thresholds are exceeded, immediately disable
- * the corresponding feature flag and investigate.
  *
  * @author hal.hildebrand
  */

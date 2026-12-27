@@ -1,5 +1,7 @@
 # Phase 1B-2 BLS Receipt Aggregation Architecture - Audit Report
 
+**A report of its date, kept as history.** It is not kept up to date. Its verdicts are those of the work at the time: nobody runs Delos in production, and nothing in it is a release for that. The [README](../README.md) of the module says what is there today.
+
 **Auditor**: plan-auditor
 **Date**: 2026-01-19
 **Plan Version**: 1.0

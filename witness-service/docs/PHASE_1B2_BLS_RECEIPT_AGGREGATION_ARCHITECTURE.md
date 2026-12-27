@@ -1,5 +1,7 @@
 # Phase 1B-2: BLS Receipt Aggregation Layer Architecture
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. The [README](../README.md) of the module says what is there today.
+
 ## Executive Summary
 
 This document specifies the detailed Java architecture for Phase 1B-2 BLS Receipt Aggregation.

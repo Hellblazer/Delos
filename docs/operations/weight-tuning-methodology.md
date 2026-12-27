@@ -1,186 +1,59 @@
-# Byzantine Detection Weight Tuning Methodology
+# Weighing the Layers of the Byzantine Detection
 
-This document describes the methodology for tuning the Byzantine detection system's layer weights and thresholds to achieve target detection rates.
+`ByzantineIntelligenceCoordinator` makes one score per member out of what the layers say about it. `IntelligenceConfig` has the
+weights and thresholds. The defaults are guesses: no group with real traffic, and no real fault, has been used to
+choose them.
 
-## Overview
+## How the score comes about
 
-The Byzantine Intelligence Coordinator aggregates anomaly signals from multiple layers (FIREFLIES, ETHEREAL, THOTH, GORGONEION) using weighted averaging. Proper tuning ensures:
+- Each layer gives a member a score from 0 to 1, or says nothing about it.
+- The score of a member is the weighted average over the layers that have said something. So the weights matter only
+  if two layers or more speak: with one, its score counts in full, whatever its weight.
+- After each evaluation every score is multiplied by `scoreDecayRate`, until a layer reports again and the average is taken
+  anew. So a member that no layer has anything against any more is forgotten by and by. A **lower** rate forgets faster.
+- From `warningThreshold` on the coordinator calls `handleWarning`, from `criticalThreshold` on `handleCritical`, with
+  `responseCooldown` between two calls for a member.
 
-- **High detection rate**: Correctly identifies Byzantine behavior (≥95%)
-- **Low false positive rate**: Avoids flagging honest members (≤10%)
-- **Multi-layer correlation**: Reduces noise through cross-layer validation (≥30% FP reduction)
+| Setting | Default |
+|---------|---------|
+| Weights | FIREFLIES 0.4, ETHEREAL 0.3, THOTH 0.2, GORGONEION 0.1. A layer without one gets 1.0 |
+| `warningThreshold` | 0.5 |
+| `criticalThreshold` | 0.8 |
+| `scoreDecayRate` | 0.95 |
+| `responseCooldown` | 15 s |
 
-## Baseline Configuration
+These are the weights of `IntelligenceConfig.defaults()`. The builder starts without any, so all layers count the same until
+`layerWeights` is called. No provider for ETHEREAL exists yet.
 
-Start with these baseline weights based on signal quality and reliability:
+## Changing it
 
-| Layer | Weight | Rationale |
-|-------|--------|-----------|
-| FIREFLIES | 0.4 | Core membership layer; high signal quality from gossip and message verification |
-| ETHEREAL | 0.3 | Consensus layer; strong equivocation and timing anomaly detection |
-| THOTH | 0.2 | DHT layer; detects quorum failures and key resolution anomalies |
-| GORGONEION | 0.1 | Identity layer; attestation failures, lower frequency signals |
-
-### Threshold Guidelines
-
-| Threshold | Default | Purpose |
-|-----------|---------|---------|
-| Warning | 0.15 | Initial investigation trigger; catches subtle anomalies |
-| Critical | 0.6 | Immediate response trigger; high-confidence Byzantine detection |
-
-## Tuning Process
-
-### Step 1: Establish Baseline Performance
-
-Run the validation test suite with baseline configuration:
-
-```bash
-./mvnw test -pl memberships -Dtest=WeightTuningValidationTest
-```
-
-Collect metrics:
-- False positive rate (FPR)
-- True positive rate (TPR / detection rate)
-- Per-fault-type detection rates
-
-### Step 2: Adjust for Detection Rate
-
-If detection rate < 95%:
-
-1. **Lower warning threshold**: Reduces the score needed to trigger detection
-   - Start by lowering in 0.05 increments
-   - Monitor false positive rate as you lower
-
-2. **Increase layer weights for high-signal layers**:
-   ```java
-   .layerWeights(Map.of(
-       LAYER_FIREFLIES, 0.5,  // Increased from 0.4
-       LAYER_ETHEREAL, 0.35,  // Increased from 0.3
-       ...
-   ))
-   ```
-
-3. **Check fault type scores**: Some fault types produce lower scores
-   - DELAY: 0.2 (subtle anomaly)
-   - CRASH: 0.3 (definite but not critical)
-   - EQUIVOCATION: 0.9 (strong Byzantine indicator)
-
-### Step 3: Adjust for False Positive Rate
-
-If false positive rate > 10%:
-
-1. **Raise warning threshold**: Requires higher score to trigger
-   - Increase in 0.05 increments
-   - Monitor detection rate as you raise
-
-2. **Increase decay rate**: Reduces influence of stale signals
-   ```java
-   .scoreDecayRate(0.98)  // Faster decay from default 0.95
-   ```
-
-3. **Reduce weights on noisy layers**: If a specific layer generates false signals
-   ```java
-   .layerWeights(Map.of(
-       LAYER_THOTH, 0.15,  // Reduced if generating noise
-       ...
-   ))
-   ```
-
-### Step 4: Validate on Multiple Scenarios
-
-Test the tuned configuration on these scenarios:
-
-| Scenario | Fault Type | Expected Detection |
-|----------|------------|-------------------|
-| Crash failure | CRASH | ≥95% |
-| Slow node | DELAY | ≥95% |
-| Byzantine equivocation | EQUIVOCATION | ≥99% |
-| Mixed faults | Multiple | ≥95% |
-| Normal operation | None | ≤10% FP |
-
-### Step 5: Document Final Configuration
-
-Record the final configuration with justification:
+To notice more, lower the warning threshold. To be wrong less often, raise it, or lower the weight of a layer that is often
+wrong. Raise the critical threshold if healthy members are shunned: `FirefliesResponseHandler` acts on it.
 
 ```java
 IntelligenceConfig.builder()
-    .defaultPollInterval(Duration.ofSeconds(5))
-    .warningThreshold(0.15)      // Rationale: catches DELAY (0.2) faults
-    .criticalThreshold(0.6)      // Rationale: EQUIVOCATION (0.9) triggers critical
     .layerWeights(Map.of(
-        LAYER_FIREFLIES, 0.4,    // Primary membership signals
-        LAYER_ETHEREAL, 0.3,     // Consensus verification
-        LAYER_THOTH, 0.2,        // DHT coordination
-        LAYER_GORGONEION, 0.1    // Identity attestation
-    ))
-    .responseCooldown(Duration.ofSeconds(15))
-    .scoreDecayRate(0.95)
-    .maxResponsesPerInterval(10)
-    .signalDeduplicationWindow(Duration.ofSeconds(30))
-    .build()
+        IntelligenceConfig.LAYER_FIREFLIES, 0.4,
+        IntelligenceConfig.LAYER_ETHEREAL, 0.3,
+        IntelligenceConfig.LAYER_THOTH, 0.2,
+        IntelligenceConfig.LAYER_GORGONEION, 0.1))
+    .warningThreshold(0.5)
+    .criticalThreshold(0.8)
+    .build();
 ```
 
-## Quantitative Targets
-
-The tuned configuration must meet these targets:
-
-| Metric | Target | Test Method |
-|--------|--------|-------------|
-| False Positive Rate | ≤10% | Normal load simulation (100+ members) |
-| Byzantine Detection Rate | ≥95% | Single-Byzantine fault injection |
-| Multi-layer Improvement | ≥30% FP reduction | Compare single vs multi-layer |
-| CRASH detection | ≥95% | Crash fault injection |
-| DELAY detection | ≥95% | Delay fault injection |
-| EQUIVOCATION detection | ≥99% | Equivocation fault injection |
-
-## Validation Test Suite
-
-The `WeightTuningValidationTest` class provides automated validation:
-
-```java
-// Validates FPR ≤ 10%
-@Test void falsePositiveRateBelowThreshold()
-
-// Validates detection rate ≥ 95%
-@Test void byzantineDetectionRateAboveThreshold()
-
-// Validates multi-layer improvement ≥ 30%
-@Test void multiLayerCorrelationReducesFalsePositives()
-
-// Per-fault-type validation
-@Test void tuningValidatedOnCrashFaults()
-@Test void tuningValidatedOnDelayFaults()
-@Test void tuningValidatedOnEquivocationFaults()
-```
-
-Run validation after any configuration changes:
+## What the test shows
 
 ```bash
 ./mvnw test -pl memberships -Dtest=WeightTuningValidationTest
 ```
 
-## Troubleshooting
+It uses thresholds of its own, 0.15 and 0.6. It gives members made-up scores, 0.2 for a delay, 0.3 for a crash and 0.9 for
+equivocation, and checks that they cross the lower threshold, and that members without any score do not. It shows that the
+arithmetic is right. It says nothing about how many faults are found, or healthy members accused, in a real group.
 
-### Low Detection Rate
+To learn that, record what the layers report in a group without faults, and in one with a fault that you know of, and
+compare.
 
-1. Check if warning threshold is too high for fault type scores
-2. Verify layer injectors are producing expected anomaly scores
-3. Review weighted averaging calculation
-
-### High False Positive Rate
-
-1. Check for noisy layers generating spurious signals
-2. Verify normal members have score 0.0 (no active faults)
-3. Review decay rate - scores should decay between evaluations
-
-### Inconsistent Results
-
-1. Use deterministic testing (fixed clock, seeded entropy)
-2. Verify test harness configuration matches production config
-3. Check for race conditions in multi-threaded scenarios
-
-## Related Documentation
-
-- [Byzantine Intelligence Coordinator](../../memberships/src/main/java/com/hellblazer/delos/membership/byzantine/ByzantineIntelligenceCoordinator.java)
-- [Intelligence Config](../../memberships/src/main/java/com/hellblazer/delos/membership/byzantine/IntelligenceConfig.java)
-- [Validation Tests](../../memberships/src/test/java/com/hellblazer/delos/membership/byzantine/testing/WeightTuningValidationTest.java)
+See [Byzantine detection](byzantine-detection-operations.md) and
+[ADR-0007](../adr/0007-cross-layer-byzantine-detection.md).

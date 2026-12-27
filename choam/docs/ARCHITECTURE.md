@@ -2,8 +2,8 @@
 
 Comprehensive architectural overview of CHOAM: Committee-based replicated state machines on linear distributed logs with Byzantine fault tolerance.
 
-**Version**: 0.0.6-SNAPSHOT
-**Last Updated**: 2026-02-08
+**An early description of the design.** The code in it is a sketch and not that of the module, and parts of it were never built or
+work differently today. The [README](../README.md), the [decision records](../../docs/adr/) and the Javadoc are current.
 
 ---
 
@@ -17,7 +17,6 @@ Comprehensive architectural overview of CHOAM: Committee-based replicated state 
 - [Threading Model](#threading-model)
 - [Integration Points](#integration-points)
 - [Byzantine Fault Tolerance](#byzantine-fault-tolerance)
-- [Performance Characteristics](#performance-characteristics)
 - [Design Trade-offs](#design-trade-offs)
 
 ---
@@ -62,7 +61,7 @@ CHOAM sits at the heart of the Delos distributed systems framework, providing By
 ### Design Goals
 
 1. **Byzantine Fault Tolerance**: Tolerate arbitrary malicious behavior (n ≥ 3f+1)
-2. **Horizontal Scalability**: Multiple committees process different key ranges
+2. **Bounded committees**: One committee at a time makes the blocks, whatever the size of the group
 3. **Asynchronous Operation**: No timing assumptions for safety
 4. **Deterministic Execution**: All replicas reach identical state
 5. **Efficient Reconfiguration**: Seamless committee rotation without downtime
@@ -937,63 +936,6 @@ public class CrownCircuitBreaker {
 
 ---
 
-## Performance Characteristics
-
-### Throughput
-
-**Transaction throughput** (production benchmarks):
-- **Single committee**: 10,000-50,000 tx/sec (depends on transaction complexity)
-- **10 committees**: 100,000-500,000 tx/sec (horizontal scaling)
-
-**Limiting factors**:
-1. Ethereal consensus latency (p50: ~100ms)
-2. State machine execution time (application-specific)
-3. Network bandwidth (gossip dissemination)
-
-### Latency
-
-**Transaction commit latency** (p95):
-- **Normal operation**: < 1 second
-- **View change**: < 30 seconds
-- **Bootstrap from checkpoint**: < 60 seconds
-
-**Latency breakdown**:
-```
-Client → Session:           1-5ms    (GRPC call)
-Session → Producer:         1-10ms   (batching delay)
-Producer → Ethereal:        50-200ms (consensus)
-Ethereal → CHOAM:          1-5ms    (callback)
-CHOAM → State Application: 10-100ms (depends on state)
-Total:                      ~100-300ms (p50)
-```
-
-### Memory Footprint
-
-**Per-node memory** (production sizing):
-- **Minimum**: 2 GB heap (small state, 4-node committee)
-- **Recommended**: 8 GB heap (typical state, 7-node committee)
-- **Large deployment**: 16 GB+ heap (large state, 10+ committees)
-
-**Memory breakdown**:
-- **Block cache**: ~100 MB (5,000 blocks × 20 KB avg)
-- **Checkpoint cache**: ~500 MB (3 checkpoints × ~150 MB avg)
-- **State holder**: Variable (application-specific)
-- **Gossip buffers**: ~50 MB (bounded epidemic gossip)
-
-### Scalability
-
-**Horizontal scaling**:
-- Each committee is independent
-- Total throughput = committee count × per-committee throughput
-- Limited by Fireflies membership overlay (tested up to 10,000 nodes)
-
-**Vertical scaling**:
-- Single-threaded FSM limits vertical scaling
-- CPU-bound: State machine execution
-- Memory-bound: State size and checkpoint count
-
----
-
 ## Design Trade-offs
 
 ### 1. Single-threaded FSM vs Multi-threaded
@@ -1007,7 +949,6 @@ Total:                      ~100-300ms (p50)
 - ❌ **Throughput**: Cannot utilize multiple cores for state transitions
 - ❌ **Latency**: State transitions serialized, head-of-line blocking
 
-**Mitigation**: Horizontal scaling via multiple committees
 
 ### 2. Immutable Snapshots vs Lock-free Structures
 
@@ -1100,8 +1041,5 @@ Dynamically adjust view change frequency based on:
 **Benefit**: Balance security and efficiency
 
 ---
-
-**Last Updated**: 2026-02-08
-**CHOAM Version**: 0.0.6-SNAPSHOT
 
 For terminology reference, see [GLOSSARY.md](GLOSSARY.md).

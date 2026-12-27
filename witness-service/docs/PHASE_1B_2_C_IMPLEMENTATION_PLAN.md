@@ -1,5 +1,7 @@
 # Phase 1B-2-C Implementation Plan: Compatibility Layer & Service Integration
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. The [README](../README.md) of the module says what is there today.
+
 ## Executive Summary
 
 Phase 1B-2-C delivers the compatibility layer enabling graceful Ed25519-to-BLS signature migration in the Delos witness service. This phase builds on completed work (SignatureAccumulator, BLSReceiptAggregator, AggregateValidator, AggregateWitnessReceipt) to provide:
