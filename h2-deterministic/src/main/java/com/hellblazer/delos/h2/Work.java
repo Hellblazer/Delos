@@ -157,6 +157,11 @@ public final class Work {
         }
     }
 
+    /** What it costs to execute a text of this length once. There can be an operation in every four characters of it */
+    public static long textSteps(long length) {
+        return length >> 7;
+    }
+
     /** A row was looked at. That takes longer the longer the statement is, since it says what is done with the row */
     public static void row() {
         var work = counting();
@@ -375,7 +380,7 @@ public final class Work {
         }
         enter();
         var outer = work.weight;
-        work.weight = 1 + (text + memory(parameters) >> 9);
+        work.weight = 1 + textSteps(text + memory(parameters));
         return outer;
     }
 

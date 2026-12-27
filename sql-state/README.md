@@ -215,7 +215,8 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
   stored, and not taken apart, can have more
 - a transaction of more than 10 million steps. A step is about the work of looking at a row; a longer value, a sort, an
   index, a table in the schema that is changed and the like count for more, and so does a row of a statement of more than
-  512 characters. That takes most statements a few seconds. The slowest that we know take about 15 on a busy laptop
+  128 characters. That takes most statements a few seconds. The slowest that we know are long calculations for each row:
+  up to 6 seconds on a laptop, and several times that on a slow machine
 - a transaction that collects more than 128 MB: rows of results and groups, written values, and text and bytes that
   functions make. What is let go of again counts too
 - a value of more than 1 MB (1,048,576 characters or bytes) that a transaction makes, an array or result as a value of more

@@ -501,6 +501,25 @@ public class WorkTest {
         return failure + " " + member.getLastWork().getSteps() + "/" + member.getLastWork().getBytes();
     }
 
+    /** A condition of 60,000 terms takes milliseconds for each row, whether a statement has it or a table */
+    @Test
+    public void aRowCostsWhatIsDoneWithIt() throws Exception {
+        var state = state(false, 0, 0, TABLE);
+        var terms = IntStream.range(0, 60_000).mapToObj(i -> "id + " + i).collect(Collectors.joining(", "));
+        execute(state, batch("create table w(id int)", "create table c(id int)", "insert into w select x from system_range(1, 100)",
+                             "alter table c add check (greatest(" + terms + ") >= 0)"));
+        execute(state, batch("delete from w where greatest(" + terms + ") < 0"));
+        assertTrue(state.getLastWork().getSteps() > 400_000, "steps: " + state.getLastWork().getSteps());
+        execute(state, batch("insert into c select id from w"));
+        assertTrue(state.getLastWork().getSteps() > 400_000, "steps: " + state.getLastWork().getSteps());
+
+        // the rows that a statement brings along do not make each other dearer
+        execute(state, batch("insert into w values " + IntStream.range(0, 20_000)
+                                                                .mapToObj(i -> "(" + (1_000_000 + i) + ")")
+                                                                .collect(Collectors.joining(", "))));
+        assertTrue(state.getLastWork().getSteps() < 400_000, "steps: " + state.getLastWork().getSteps());
+    }
+
     private void refused(SqlStateMachine state, String why, String... sql) throws Exception {
         var before = System.nanoTime();
         var failure = assertThrows(ExecutionException.class, () -> execute(state, batch(sql)), sql[sql.length - 1]);
@@ -615,9 +634,10 @@ public class WorkTest {
     @Test
     public void whatIsOverStaysOver() throws Exception {
         var state = state(0, 0, TABLE);
-        var half = "update t set n = 1 where id = 1 and (select count(*) from t a, t b, (select 1 from t limit 2) c) > 0";
-        execute(state, batch(half));
-        assertThrows(ExecutionException.class, () -> execute(state, batch(half, half, half, half, half)));
+        var part = "update t set n = 1 where id = 1 and (select count(*) from t a, t b) > 0";
+        execute(state, batch(part));
+        assertThrows(ExecutionException.class,
+                     () -> execute(state, batch(Collections.nCopies(12, part).toArray(String[]::new))));
 
         var script = Txn.newBuilder().setScript(state.getMutator(null).callScript("test.Again", "call", """
             package test;
@@ -686,7 +706,7 @@ public class WorkTest {
     @Test
     public void whatTakesLongToPlanIsRefused() throws Exception {
         var state = state(0, 0, TABLE);
-        for (int tables : new int[] { 30, 60, 200, 1500 }) {
+        for (int tables : new int[] { 30, 60, 100, 1500 }) {
             var from = new StringJoiner(", ");
             var where = new StringJoiner(" and ");
             for (int i = 0; i < tables; i++) {

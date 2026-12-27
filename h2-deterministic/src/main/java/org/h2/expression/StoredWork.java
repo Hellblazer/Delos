@@ -27,7 +27,7 @@ public final class StoredWork {
         }
         var present = session.getDatabase().getModificationMetaId();
         if (measured != present) {
-            steps = 1 + (expression.getSQL(HasSQL.DEFAULT_SQL_FLAGS).length() >> 9);
+            steps = 1 + Work.textSteps(expression.getSQL(HasSQL.DEFAULT_SQL_FLAGS).length());
             measured = present;
         }
         Work.steps(steps);
