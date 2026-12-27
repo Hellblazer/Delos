@@ -88,6 +88,9 @@ public class WitnessReceiptManager {
     // Phase 1A-3-C.1: Runtime Byzantine quorum enforcement (nullable)
     private volatile RuntimeByzantineValidator byzantineValidator;
 
+    /** Null if whoever brings the signatures has verified them */
+    private volatile SignatureCheck signatureCheck;
+
     // Phase 1A: Fireflies gossip broadcaster for receipt propagation (nullable)
     private volatile com.hellblazer.delos.witness.gossip.ReceiptGossipBroadcaster gossipBroadcaster;
 
@@ -208,6 +211,32 @@ public class WitnessReceiptManager {
     }
 
     /**
+     * Count only the BLS signatures that pass the check. Without one the caller has to have verified them: a receipt with
+     * one wrong signature never verifies, and it is stored
+     */
+    public void setSignatureCheck(SignatureCheck check) {
+        this.signatureCheck = check;
+    }
+
+    /**
+     * @return the check of BLS signatures, or null if there is none
+     */
+    public SignatureCheck getSignatureCheck() {
+        return signatureCheck;
+    }
+
+    private Optional<String> refusal(EventCoordinates event, Identifier member, int committeeIndex,
+                                     BLSSignature signature) {
+        var check = signatureCheck;
+        var refusal = check == null ? Optional.<String>empty()
+                                    : check.refusal(event, member, committeeIndex, signature);
+        if (refusal.isPresent() && metrics != null) {
+            metrics.incrementRejectedInvalidSignature();
+        }
+        return refusal;
+    }
+
+    /**
      * Get the RuntimeByzantineValidator.
      *
      * @return The validator or null if not configured
@@ -285,8 +314,8 @@ public class WitnessReceiptManager {
     /**
      * Add BLS signature for an event.
      * <p>
-     * Used during DUAL and BLS_ONLY phases for signature aggregation. The caller has verified the signature: a receipt is
-     * made and stored of what is given here.
+     * Used during DUAL and BLS_ONLY phases for signature aggregation. See
+     * {@link #setSignatureCheck(SignatureCheck)} for who verifies the signature.
      * </p>
      *
      * @param event Event coordinates being witnessed
@@ -295,7 +324,7 @@ public class WitnessReceiptManager {
      * @param signature BLS signature from member
      * @throws IllegalStateException if BLS is not supported in current migration phase
      * @throws NullPointerException if any required parameter is null
-     * @throws IllegalArgumentException if committeeIndex < 0
+     * @throws IllegalArgumentException if committeeIndex < 0, or the signature does not pass the check
      */
     public void addBLSSignature(
         EventCoordinates event,
@@ -314,6 +343,11 @@ public class WitnessReceiptManager {
 
         if (committeeIndex < 0) {
             throw new IllegalArgumentException("committeeIndex must be >= 0, got: " + committeeIndex);
+        }
+
+        var refusal = refusal(event, member, committeeIndex, signature);
+        if (refusal.isPresent()) {
+            throw new IllegalArgumentException("Invalid signature from " + member + ": " + refusal.get());
         }
 
         // Start latency measurement
@@ -494,6 +528,12 @@ public class WitnessReceiptManager {
 
                 return validationResult.status();
             }
+        }
+
+        var refusal = refusal(event, member, committeeIndex, signature);
+        if (refusal.isPresent()) {
+            log.warn("Invalid signature from {} for event {}: {}", member, event, refusal.get());
+            return ValidationStatus.REJECTED_INVALID_SIGNATURE;
         }
 
         // Start latency measurement

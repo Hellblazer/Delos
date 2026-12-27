@@ -117,7 +117,7 @@ class BLSIntegrationFlowTest {
         var committeeSize = 7;
         committeeKeys = new ArrayList<>();
         committeePublicKeys = new ArrayList<>();
-        committeeMembers = new HashSet<>();
+        committeeMembers = new LinkedHashSet<>();
 
         for (int i = 0; i < committeeSize; i++) {
             var keyPair = BLSKeyPair.generate(entropy, blsProvider);
@@ -158,7 +158,8 @@ class BLSIntegrationFlowTest {
         when(mockWitnessContext.getCommitteeBLSKeys()).thenReturn(mockKeyStore);
 
         // Configure the key store to return committee public keys
-        when(mockKeyStore.getPublicKeys(any())).thenReturn(committeePublicKeys);
+        when(mockKeyStore.getPublicKey(any())).thenAnswer(
+            call -> Optional.of(committeePublicKeys.get(List.copyOf(committeeMembers).indexOf(call.getArgument(0)))));
 
         // Create compatibility layer with real validator
         compatibilityLayer = new ReceiptCompatibilityLayer(

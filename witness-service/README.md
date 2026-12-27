@@ -257,9 +257,14 @@ the newest 10,000 are kept in memory. An event whose receipt is gone counts as n
 Ed25519 signatures, all that the service takes unless told otherwise, stay in memory and are never stored. Nothing is
 written to the CHOAM log, so a collection under way is lost.
 
-The service does not gather signatures itself. The program around it verifies them and gives them to
-`bootstrap.getReceiptManager().addBLSSignature`. A program that makes its own `WitnessReceiptManager` and starts the
-service with it gives the stores to that one: the configuration and the data source of the bootstrap are not used then.
+The service does not gather signatures itself. The program around it gives them to
+`bootstrap.getReceiptManager().addBLSSignature`. The signature is of the bytes of the event's digest. It counts only if the
+member has the seat given in the committee of the event, its key is registered, and the signature verifies. The keys are in
+`bootstrap.getCommitteeKeys()`, or in the store given to `withCommitteeKeys`: register them with a
+`KeyRegistrationService`, which checks the proof of possession. They are in memory, so register them again after a restart.
+A `WitnessReceiptManager` used without the service checks nothing unless it is given `setSignatureCheck`.
+
+A program that makes its own `WitnessReceiptManager` and starts the service with it gives the stores to that one: the configuration and the data source of the bootstrap are not used then.
 
 ## Performance
 

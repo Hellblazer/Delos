@@ -14,6 +14,8 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.witness.aggregation.storage.config.WitnessReceiptConfiguration;
 import com.hellblazer.delos.witness.aggregation.storage.factory.ReceiptStoreFactory;
+import com.hellblazer.delos.witness.committee.CommitteeBLSKeyStore;
+import com.hellblazer.delos.witness.committee.InMemoryCommitteeBLSKeyStore;
 import com.hellblazer.delos.witness.detection.*;
 import com.hellblazer.delos.witness.migration.MigrationPhase;
 import com.hellblazer.delos.witness.aggregation.SignatureFormat;
@@ -74,6 +76,7 @@ public class WitnessBootstrap implements AutoCloseable {
     private WitnessReceiptConfiguration receiptConfig;
     private DataSource dataSource;
     private MigrationPhase migrationPhase = MigrationPhase.INIT;
+    private CommitteeBLSKeyStore committeeKeys = new InMemoryCommitteeBLSKeyStore();
 
     // Phase 1C-3-A: Key rotation and Byzantine detection
     private KeyRotationOrchestrator keyRotationOrchestrator;
@@ -149,6 +152,24 @@ public class WitnessBootstrap implements AutoCloseable {
     public WitnessBootstrap withMigrationPhase(MigrationPhase phase) {
         this.migrationPhase = Objects.requireNonNull(phase, "phase cannot be null");
         return this;
+    }
+
+    /**
+     * Where the BLS keys of the witnesses are. The store takes a key as it is given, so register them with a
+     * {@link com.hellblazer.delos.witness.committee.KeyRegistrationService}, which checks that the member has the secret
+     * key. A signature of a member without a key here is refused. Without this there is a store in memory, see
+     * {@link #getCommitteeKeys()}. Must be called before start() to take effect.
+     *
+     * @return This bootstrap instance for fluent configuration
+     */
+    public WitnessBootstrap withCommitteeKeys(CommitteeBLSKeyStore keys) {
+        this.committeeKeys = Objects.requireNonNull(keys, "keys cannot be null");
+        return this;
+    }
+
+    /** The BLS keys of the witnesses, see {@link #withCommitteeKeys(CommitteeBLSKeyStore)} */
+    public CommitteeBLSKeyStore getCommitteeKeys() {
+        return committeeKeys;
     }
 
     private WitnessParameters parameters() {
@@ -274,8 +295,12 @@ public class WitnessBootstrap implements AutoCloseable {
         var witnessContext = new WitnessContext(
             firefliesContext,
             parameters(),
-            config.digestAlgorithm()
+            config.digestAlgorithm(),
+            committeeKeys
         );
+        if (witnessReceiptManager.getSignatureCheck() == null) {
+            witnessReceiptManager.setSignatureCheck(witnessContext::refusal);
+        }
 
         // Initialize state machine for receipt tracking
         var stateMachine = new WitnessStateMachine(
@@ -700,8 +725,8 @@ public class WitnessBootstrap implements AutoCloseable {
     }
 
     /**
-     * Where the program around the service brings the signatures of the witnesses, once it has verified them. Available
-     * after start().
+     * Where the program around the service brings the signatures of the witnesses. Those that do not verify are refused.
+     * Available after start().
      */
     public WitnessReceiptManager getReceiptManager() {
         return receiptManager;

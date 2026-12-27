@@ -16,6 +16,8 @@ import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.bls.BLSOperations;
+import com.hellblazer.delos.cryptography.bls.BLSSignature;
 import com.hellblazer.delos.cryptography.bls.impl.TekuBLSProvider;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
@@ -33,6 +35,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.SequencedSet;
 import java.util.Set;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -247,6 +250,30 @@ public class WitnessContext {
     public boolean isCommitteeMember(Identifier witness, EventCoordinates eventCoordinates) {
         var committee = selectCommittee(eventCoordinates);
         return committee.contains(witness);
+    }
+
+    /**
+     * Whether the signature of a witness counts for the event: the member has the seat in the event's committee, its key is
+     * registered, and the signature is of the event's digest. A receipt is checked in the same way
+     *
+     * @return why it does not count, or empty if it does
+     */
+    public Optional<String> refusal(EventCoordinates event, Identifier member, int seat, BLSSignature signature) {
+        var committee = List.copyOf(selectCommittee(event));
+        if (seat < 0 || seat >= committee.size() || !committee.get(seat).equals(member)) {
+            return Optional.of("the member does not have seat " + seat + " in the committee");
+        }
+        var key = committeeBLSKeyStore.getPublicKey(member);
+        if (key.isEmpty()) {
+            return Optional.of("the member has no registered key");
+        }
+        try {
+            return BLSOperations.verify(key.get(), event.getDigest().getBytes(), signature) ? Optional.empty()
+                                                                                            : Optional.of(
+                                                                                            "it does not verify");
+        } catch (RuntimeException e) {
+            return Optional.of("it cannot be verified: " + e.getMessage());
+        }
     }
 
     /**
