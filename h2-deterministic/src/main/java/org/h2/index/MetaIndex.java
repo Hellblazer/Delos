@@ -5,6 +5,7 @@
  */
 package org.h2.index;
 
+import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import com.hellblazer.delos.h2.SenderSql;
 
@@ -52,6 +53,7 @@ public class MetaIndex extends Index {
     public Cursor find(SessionLocal session, SearchRow first, SearchRow last) {
         SenderSql.readsCatalogue(meta);
         ArrayList<Row> rows = meta.generateRows(session, first, last);
+        Work.steps(100 + rows.size()); // they are made for each search
         return new MetaCursor(rows);
     }
 

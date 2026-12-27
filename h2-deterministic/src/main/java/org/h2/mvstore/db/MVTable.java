@@ -5,6 +5,7 @@
  */
 package org.h2.mvstore.db;
 
+import com.hellblazer.delos.h2.Work;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -493,6 +494,7 @@ public class MVTable extends TableBase {
         ArrayList<String> bufferNames = Utils.newSmallArrayList();
         while (cursor.next()) {
             Row row = cursor.get();
+            Work.write(2, row.getValueList()); // Delos: read, and added to the index
             buffer.add(row);
             database.setProgress(DatabaseEventListener.STATE_CREATE_INDEX, n, i++, total);
             if (buffer.size() >= bufferSize) {
@@ -530,6 +532,7 @@ public class MVTable extends TableBase {
         String n = getName() + ':' + index.getName();
         while (cursor.next()) {
             Row row = cursor.get();
+            Work.write(2, row.getValueList()); // Delos: read, and added to the index
             buffer.add(row);
             database.setProgress(DatabaseEventListener.STATE_CREATE_INDEX, n, i++, total);
             if (buffer.size() >= bufferSize) {
@@ -543,8 +546,20 @@ public class MVTable extends TableBase {
         }
     }
 
+    /** Delos: count what takes away a row */
+    private void writesOver(Row row) {
+        if (getId() == 0) {
+            // metadata. That of a sequence has a value that was drawn in advance, which is another one on a member that has
+            // restored a checkpoint, and can be longer
+            Work.write(indexes.size());
+        } else {
+            Work.write(indexes.size(), row.getValueList());
+        }
+    }
+
     @Override
     public void removeRow(SessionLocal session, Row row) {
+        writesOver(row); // Delos
         syncLastModificationIdWithDatabase();
         Transaction t = session.getTransaction();
         long savepoint = t.setSavepoint();
@@ -580,6 +595,7 @@ public class MVTable extends TableBase {
 
     @Override
     public void addRow(SessionLocal session, Row row) {
+        Work.write(indexes.size(), row.getValueList()); // Delos
         syncLastModificationIdWithDatabase();
         Transaction t = session.getTransaction();
         long savepoint = t.setSavepoint();
@@ -601,6 +617,8 @@ public class MVTable extends TableBase {
     @Override
     public void updateRow(SessionLocal session, Row oldRow, Row newRow) {
         newRow.setKey(oldRow.getKey());
+        writesOver(oldRow); // Delos
+        Work.write(indexes.size(), newRow.getValueList()); // Delos
         syncLastModificationIdWithDatabase();
         Transaction t = session.getTransaction();
         long savepoint = t.setSavepoint();

@@ -5,6 +5,7 @@
  */
 package org.h2.index;
 
+import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -119,7 +120,7 @@ public class QueryExpressionIndex extends Index implements SpatialIndex {
     public boolean isExpired() {
         assert evaluatedAt != Long.MIN_VALUE : "must not be called for main index of TableView";
         // Delos: the plan of a statement may not depend on how long it takes to find. A statement starts with none of these
-        return !recursive && table.getTopQuery() == null && SenderSql.CURRENT.get() == null
+        return !recursive && table.getTopQuery() == null && SenderSql.CURRENT.get() == null && !Work.isLimited()
                 && System.nanoTime() - evaluatedAt > MAX_AGE_NANOS;
     }
 

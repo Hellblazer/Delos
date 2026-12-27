@@ -154,8 +154,9 @@ public class BegTest {
             this.memberId = memberId;
         }
 
+        /** One at a time: two that add the last two sources together would both see more than are waited for */
         @Override
-        public void message(Digest context, List<Msg> messages) {
+        public synchronized void message(Digest context, List<Msg> messages) {
             messages.forEach(m -> {
                 assert m.source() != null : "null member";
                 ByteBuffer buf;
@@ -180,7 +181,7 @@ public class BegTest {
             });
         }
 
-        void reset() {
+        synchronized void reset() {
             counted.clear();
         }
     }

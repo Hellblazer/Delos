@@ -59,10 +59,38 @@ public class AlterTableAddConstraint extends AlterTable {
     /** Delos: what the database has written down of the constraint, null if the constraint is a new one */
     private ConstraintMark mark;
 
+    /** Delos: what the check calls the table, if it is made on the copy that is to replace the table */
+    private String alias;
+
     public AlterTableAddConstraint(SessionLocal session, Schema schema, int type, boolean ifNotExists) {
         super(session, schema);
         this.ifNotExists = ifNotExists;
         this.type = type;
+    }
+
+    /**
+     * Delos: make the constraint on a copy that is to replace the table. It gets the name that it would have on the table,
+     * with that of the copy before it, as the constraints that are copied have.
+     *
+     * @return the name it would have on the table, which is reserved, or null if there is nothing to free
+     */
+    String setCopy(Table table, String copy) {
+        Schema schema = getSchema();
+        if (constraintName != null && schema.findConstraint(session, constraintName) != null) {
+            if (ifNotExists) {
+                return null; // as there is one
+            }
+            throw DbException.get(ErrorCode.CONSTRAINT_ALREADY_EXISTS_1, constraintName);
+        }
+        String reserved = constraintName == null ? schema.getUniqueConstraintName(session, table) : null;
+        constraintName = copy + "_" + (reserved == null ? constraintName : reserved);
+        alias = table.getName();
+        if (refSchema != null && refSchema.resolveTableOrView(session, refTableName) == table) {
+            refSchema = table.getSchema();
+            refTableName = copy;
+        }
+        setTableName(copy);
+        return reserved;
     }
 
     private String generateConstraintName(Table table) {
@@ -201,7 +229,13 @@ public class AlterTableAddConstraint extends AlterTable {
             int id = getObjectId();
             String name = generateConstraintName(table);
             ConstraintCheck check = new ConstraintCheck(getSchema(), id, name, table);
-            TableFilter filter = new TableFilter(session, table, null, false, null, 0, null);
+            TableFilter filter = alias == null ? new TableFilter(session, table, null, false, null, 0, null)
+                    : new TableFilter(session, table, alias, false, null, 0, null) {
+                        @Override
+                        public String getSchemaName() { // there is none for an alias
+                            return table.getSchema().getName();
+                        }
+                    };
             checkExpression.mapColumns(filter, 0, Expression.MAP_INITIAL);
             checkExpression = checkExpression.optimize(session);
             check.setExpression(checkExpression);

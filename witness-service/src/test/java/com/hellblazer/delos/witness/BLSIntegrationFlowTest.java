@@ -117,7 +117,7 @@ class BLSIntegrationFlowTest {
         var committeeSize = 7;
         committeeKeys = new ArrayList<>();
         committeePublicKeys = new ArrayList<>();
-        committeeMembers = new HashSet<>();
+        committeeMembers = new LinkedHashSet<>();
 
         for (int i = 0; i < committeeSize; i++) {
             var keyPair = BLSKeyPair.generate(entropy, blsProvider);
@@ -150,15 +150,16 @@ class BLSIntegrationFlowTest {
         mockReceiptManager = mock(WitnessReceiptManager.class);
 
         // Configure mock witness context to return committee and BLS keys
-        when(mockWitnessContext.selectCommittee(any(EventCoordinates.class)))
-            .thenReturn(committeeMembers);
+        when(mockWitnessContext.committee(any(EventCoordinates.class)))
+            .thenAnswer(_ -> List.copyOf(committeeMembers));
 
         // Mock the committee BLS key store to return public keys
         var mockKeyStore = mock(com.hellblazer.delos.witness.committee.CommitteeBLSKeyStore.class);
         when(mockWitnessContext.getCommitteeBLSKeys()).thenReturn(mockKeyStore);
 
         // Configure the key store to return committee public keys
-        when(mockKeyStore.getPublicKeys(any())).thenReturn(committeePublicKeys);
+        when(mockKeyStore.getPublicKey(any())).thenAnswer(
+            call -> Optional.of(committeePublicKeys.get(List.copyOf(committeeMembers).indexOf(call.getArgument(0)))));
 
         // Create compatibility layer with real validator
         compatibilityLayer = new ReceiptCompatibilityLayer(
@@ -540,10 +541,7 @@ class BLSIntegrationFlowTest {
         // Create individual signatures from each signer
         var signatures = new ArrayList<com.hellblazer.delos.cryptography.bls.BLSSignature>();
 
-        // IMPORTANT: Sign the digest bytes, not testMessage!
-        // The receipt stores eventDigest = digest(testMessage), so signatures must be of the digest bytes
-        var eventDigest = digestAlgorithm.digest(testMessage);
-        byte[] messageToSign = eventDigest.getBytes();
+        byte[] messageToSign = WitnessContext.signedBy(testEvent);
 
         for (var index : signers) {
             var keyPair = committeeKeys.get(index);

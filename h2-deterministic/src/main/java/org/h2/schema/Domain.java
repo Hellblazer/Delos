@@ -5,6 +5,7 @@
  */
 package org.h2.schema;
 
+import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import org.h2.constraint.Constraint;
 import org.h2.constraint.ConstraintDomain;
@@ -207,13 +208,18 @@ public final class Domain extends SchemaObject implements ColumnTemplate {
      * @param value the value
      */
     public void checkConstraints(SessionLocal session, Value value) {
-        if (constraints != null) {
-            for (ConstraintDomain constraint : constraints) {
-                constraint.check(session, value);
+        Work.enter(); // Delos: a constraint can convert to a domain with another one
+        try {
+            if (constraints != null) {
+                for (ConstraintDomain constraint : constraints) {
+                    constraint.check(session, value);
+                }
             }
-        }
-        if (domain != null) {
-            domain.checkConstraints(session, value);
+            if (domain != null) {
+                domain.checkConstraints(session, value);
+            }
+        } finally {
+            Work.leave();
         }
     }
 

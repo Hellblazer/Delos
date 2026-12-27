@@ -5,6 +5,7 @@
  */
 package org.h2.expression.function;
 
+import com.hellblazer.delos.h2.Work;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.DateFormatSymbols;
@@ -448,6 +449,8 @@ public final class ToCharFunction extends FunctionN {
     }
 
     private static String toRomanNumeral(int number) {
+        Work.length(number / 1000); // Delos: an M for each thousand
+        Work.steps(number / 1000 >> 5);
         StringBuilder result = new StringBuilder();
         for (int i = 0; i < ROMAN_VALUES.length; i++) {
             int value = ROMAN_VALUES[i];
@@ -1085,6 +1088,7 @@ public final class ToCharFunction extends FunctionN {
 
     @Override
     public Value getValue(SessionLocal session, Value v1, Value v2, Value v3) {
+        Work.format(v2 == null ? null : v2.getString()); // Delos
         switch (v1.getValueType()) {
         case Value.DATE:
         case Value.TIME:

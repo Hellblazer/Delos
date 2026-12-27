@@ -1,0 +1,538 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand.
+ * All rights reserved.
+ * GNU Affero General Public License
+ * For full license text, see the LICENSE file in the repo root or http://www.gnu.org/licenses/
+ * This file is part of the Delos Distributed Systems Framework.
+ */
+package com.hellblazer.delos.state;
+
+import com.hellblazer.delos.choam.proto.Transaction;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.state.proto.Txn;
+import org.joou.ULong;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.nio.file.Files;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Random;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.stream.Stream;
+import java.util.zip.GZIPInputStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * Random transactions count the same on a member that ran all of them and on members that restored a checkpoint somewhere
+ * on the way
+ *
+ * @author hal.hildebrand
+ */
+public class SameWorkTest {
+    private static final DigestAlgorithm DIGEST       = DigestAlgorithm.DEFAULT;
+    private static final int             TRANSACTIONS = Boolean.getBoolean("large_tests") ? 2_000 : 300;
+
+    private static final String[] SCHEMA = {
+    "create table t(id bigint generated always as identity primary key, n int, s varchar, d decimal(30, 5))",
+    "create index tn on t(n)", "create index ts on t(s, n)",
+    "create table u(id int primary key, c clob, b blob, j json, a int array, g geometry, ci varchar_ignorecase, "
+    + "l int generated always as (id * 2))",
+    "create table f(id int auto_increment(100, 7) primary key, t bigint, foreign key (t) references t(id) on delete cascade)",
+    "create sequence q", "create sequence qn no cache", "create sequence qc cache 5 increment by -3",
+    "create sequence qy minvalue 1 maxvalue 50 cycle", "create view v as select n, count(*) k, max(s) m from t group by n",
+    "create view w as select u.id, u.ci, t.s from u join t on t.n = u.id",
+    "create domain dm as varchar(100) check (length(value) < 90)", "create table e(x dm, y numeric(20, 2))",
+    "create table o(id uuid default random_uuid() primary key, at timestamp default current_timestamp, k int, r double default rand(), "
+    + "m enum('a', 'b', 'c'), unique(k))", "create schema z", "create table z.t(id int primary key, h varchar(5000))" };
+
+    /** # is a random number up to 60, and % one up to 5 */
+    private static final String[] STATEMENTS = {
+    "insert into t(n, s, d) values(#, 'row #', #.#)", "insert into t(n, s) select x, 'r' || x from system_range(#, 60)",
+    "update t set n = #, s = s || '.' where id = #", "update t set d = d * 1.# where n < %", "delete from t where id = #",
+    "delete from t where n = % and id > #", "merge into u(id, ci) key(id) values(#, 'Mixed #')",
+    "update u set c = repeat('c', # * 300), b = cast(repeat('b', # * 200) as varbinary) where id < #",
+    "update u set j = json '{\"a\": [#, #, {\"b\": #}], \"c\": \"#\"}' where id = #",
+    "update u set a = array[#, #, #], g = 'POLYGON ((0 0, # 0, 9 9, 0 0))' where id > #",
+    "update u set g = 'GEOMETRYCOLLECTION (POINT (# #), GEOMETRYCOLLECTION (POINT (1 #)))' where id = #",
+    "insert into f(t) select id from t where n = #", "insert into f(t) values(#)", "delete from f where id > #0",
+    "insert into e values(repeat('x', #), next value for q)", "insert into e select 'y', next value for qn from system_range(1, #)",
+    "insert into e select 'z', next value for qc from system_range(1, #)", "insert into e values('c', next value for qy)",
+    "update e set y = y + next value for q where y < #", "delete from e where y > #", "alter sequence q restart with #",
+    "alter table t alter column id restart with #000", "alter sequence qc cache #", "create index if not exists i% on t(d, n)",
+    "drop index if exists i%", "create table if not exists x%(id int primary key, r row(a int, b varchar))",
+    "insert into x% select x, row(x, 'x' || x) from system_range(#, 60) where x not in (select id from x%)",
+    "drop table if exists x%", "alter table x% add column if not exists z% int default #", "alter table e add column if not exists k% int",
+    "alter table e drop column if exists k%", "alter table e add column if not exists g% bigint auto_increment unique",
+    "alter table e add column if not exists g% int default # check (g% < 55)", "alter table e drop column if exists g%",
+    "alter table e add column if not exists g% bigint default # references t on delete set null",
+    "alter table t add column if not exists h% int default 7 constraint th% unique",
+    "alter table t drop column if exists h%", "alter table f alter column id set data type int",
+    "alter table f alter column id set data type bigint", "alter table o alter column k set data type decimal(9, %)",
+    "alter table o alter column k set data type int", "create sequence if not exists s% start with #",
+    "drop sequence if exists s%", "create table if not exists i%(id int auto_increment primary key, n int unique)",
+    "insert into i%(n) values(#)", "drop table if exists i%", "truncate table e", "truncate table e restart identity", "analyze", "analyze table t",
+    "comment on table t is 'comment #'", "create or replace view y as select * from v where n > #",
+    "alter table e rename to e2; alter table e2 rename to e", "alter table t alter column n rename to n2; alter table t alter column n2 rename to n",
+    "alter table u alter column ci set data type varchar(200); alter table u alter column ci set data type varchar_ignorecase", "alter table o add constraint if not exists oc% check (k < 900)",
+    "alter table o drop constraint if exists oc%", "alter table t alter column s selectivity #", "alter table f drop constraint if exists fk",
+    "alter table f add constraint if not exists fk foreign key (t) references t(id) on delete set null",
+    "insert into o(k) values(#)", "insert into o(k, m) select x * 10, 'b' from system_range(#, 60)", "delete from o where k > #",
+    "update o set r = rand(), id = random_uuid(), at = current_timestamp where k < #0",
+    "merge into z.t using t on z.t.id = t.n when matched then update set h = h || t.s when not matched then insert values(t.n, 'z')",
+    "merge into z.t a using (select n, count(*) k from t group by n) b on a.id = b.n when matched and b.k > % then delete "
+    + "when not matched then insert values(b.n, repeat('h', b.k))",
+    "insert into z.t values(#, repeat('h', #0))", "create or replace view z.v as select id, length(h) l from z.t where id < #",
+    "drop view if exists z.v", "drop view if exists y", "set @v = #", "update t set n = coalesce(@v, 1) where id = #",
+    "execute immediate 'insert into z.t values(#, ''i'')'", "alter schema z rename to z2; alter schema z2 rename to z",
+    "create local temporary table if not exists lt(a int)", "insert into lt values(#)", "drop table if exists lt",
+    "create table if not exists p(a int, b int, primary key(a, b)) as select x, mod(x, %) from system_range(1, #)",
+    "drop table if exists p", "insert into p select a + #, b from p", "create unique index if not exists up on p(b, a desc)",
+    "create domain if not exists d% as int default #", "drop domain if exists d% cascade", "alter domain dm rename to dm2; alter domain dm2 rename to dm",
+     "savepoint sp", "commit", "rollback", "set schema z; set schema public",
+    "select * from z.v", "select k, m, count(*) over (order by k) from o", "select id from o", "select max(r) from o",
+    "select * from p where b = %", "select @v", "select * from lt", "select x, avg(y) from e group by x having count(*) > %",
+    "select * from t where id in (select t from f) and n not in (select k from o where k is not null)",
+    "select * from t natural join (select n, max(id) id from t group by n) order by n desc limit % offset %",
+    "select column_name, selectivity from information_schema.columns where table_name = 'T' and selectivity > 0",
+    "explain select * from t join u on t.n = u.id join o on o.k = t.n", "select regexp_replace(s, '[0-9]+', '#') from t",
+    "select count(*), sum(d) from t", "select * from v order by m", "select * from w where ci = 'mixed #'",
+    "select n, listagg(s, ',') within group (order by id) from t group by n", "select (j).a, (j).c from u where id = #",
+    "select id from u where g && cast('POINT (# #)' as geometry)", "select a[1], cardinality(a) from u order by a desc",
+    "select x, y from e union select s, n from t order by 1, 2", "select distinct s from t where s like '%#%' order by s",
+    "select t.id, f.id from t left join f on f.t = t.id where t.n between % and #", "select next value for q",
+    "select sum(length(c)), max(b) from u", "select id, rank() over (partition by n order by d) from t",
+    "with recursive r(i) as (select 1 union all select i + 1 from r where i < #) select sum(i) from r",
+    "select table_name from information_schema.tables where table_schema = 'PUBLIC'",
+    "select sequence_name from information_schema.sequences", "select l from u where l > # order by l" };
+
+    private final List<SqlStateMachine>        states = new ArrayList<>();
+    private final Map<SqlStateMachine, String> urls   = new HashMap<>();
+
+    @TempDir
+    private File directory;
+
+    @AfterEach
+    public void stop() {
+        states.forEach(SqlStateMachine::close);
+    }
+
+    /** A sender may do 10 million steps, and with the odd seeds so few that some transactions are refused halfway */
+    @ParameterizedTest
+    @ValueSource(longs = { 1, 2, 3, 4 })
+    public void membersInMemoryCountTheSame(long seed) throws Exception {
+        run(seed, false);
+    }
+
+    /** The members have their database on disk. One of them is closed and started again now and then */
+    @ParameterizedTest
+    @ValueSource(longs = { 5, 6 })
+    public void membersOnDiskCountTheSame(long seed) throws Exception {
+        run(seed, true);
+    }
+
+    /** A schema, and changes of it that take several steps. Some of them fail for the data */
+    private static final String[] TABLES = {
+    "create sequence q", "create table p(id int primary key, u int constraint pu unique)",
+    "create table c(id int generated by default as identity, pid int references p, n int default 3, "
+    + "s varchar default 'x' not null, k int on update 4, constraint ck check (k < 100), constraint cu unique(s, id))",
+    "create index ci on c(n, s)", "create table a(a int, b int default next value for q)", "create synonym syn for p",
+    "insert into p values(1, 1), (2, 2)", "insert into c(pid, k) values(1, 1), (2, 2)", "insert into a(a) values(5), (6)",
+    "create view v as select id, n from c" };
+
+    private static final String[] CHANGES = {
+    "create sequence q2", "analyze", "alter table c alter column id set data type bigint",
+    "alter table c alter column id set data type smallint", "alter table c alter column id set data type date",
+    "alter table c alter column s set data type char(5)", "alter table c alter column s set data type int",
+    "alter table c alter column s int invisible", "alter table a alter column b set data type varchar",
+    "alter table a alter column a bigint auto_increment", "alter table c alter column id drop identity",
+    "alter table c drop column k", "alter table c drop column pid", "alter table c drop column id", "alter table p drop column u",
+    "alter table a add column c int auto_increment", "alter table a add column c bigint auto_increment unique",
+    "alter table a add column c int generated always as identity primary key", "alter table a add column c int default 5 unique",
+    "alter table a add column c int default 5 primary key", "alter table a add column c int references p",
+    "alter table a add column c int default 5 references p", "alter table a add column c int default 1 check (a.c > 0)",
+    "alter table a add column (c int default 1, d int default 5 unique)", "alter table p add column up int references p",
+    "alter table p add column up int constraint pk references syn(u) on delete set null",
+    "alter table a add column c int constraint ck unique",
+    "create table n(a int generated always as identity primary key, b int references p, c int unique check (c > 0))",
+    "create table n as select 1 / (n - 3) x from c" };
+
+    /**
+     * A change of the schema is refused at each point, or fails. A member that goes on then has the same schema as one that
+     * is started again, which has it from its store
+     */
+    @ParameterizedTest
+    @MethodSource("changes")
+    public void aChangeRefusedLeavesTheSchemaAsItIsStored(String change) throws Exception {
+        final int limit = 20_000;
+        var member = machine(true);
+        member.getExecutor()
+              .genesis(DIGEST.getOrigin(), List.of(transaction(Mutator.senderRules(true, limit, 0))));
+        for (int i = 0; i < TABLES.length; i++) {
+            assertTrue(execute(member, i + 1, List.of(TABLES[i])).endsWith("done"), TABLES[i]);
+        }
+        int refused = 0;
+        for (int left = 50, height = TABLES.length + 1; left < limit; left += change.equals("analyze") ? 7 : 97, height++) {
+            // the steps before the change. The sequence is drawn so that it is to be stored when the member stops
+            var did = execute(member, height, List.of("set @v = (select sum(x) from system_range(1, " + (limit - left) + "))"
+                                                      + " + next value for q", change));
+            var after = schema(member, height);
+            member = startedAgain(member);
+            assertEquals(after, schema(member, height), change + ", with " + left + " steps left: " + did);
+            if (!did.contains("More than")) {
+                assertTrue(refused > 0, "Not refused: " + change);
+                return;
+            }
+            refused++;
+        }
+        fail("Always refused: " + change);
+    }
+
+    /** What a refused transaction did with sequences is taken back in the store, and in memory as well */
+    @Test
+    public void aSequenceOfARefusedTransactionIsGone() throws Exception {
+        var member = machine(true);
+        member.getExecutor()
+              .genesis(DIGEST.getOrigin(), List.of(transaction(batch(List.of("create sequence a", "create table t(v bigint)",
+                                                                             "create table i(id int generated by default as identity, n int)")))));
+        assertTrue(execute(member, 1, List.of("create sequence s start with 5", "insert into t values(next value for s)",
+                                              "insert into t values('not a number')")).contains("refused"));
+        assertTrue(execute(member, 2, List.of("alter table i alter column id set generated always",
+                                              "insert into t values('not a number')")).contains("refused"));
+        assertTrue(execute(member, 3, List.of("insert into t values(next value for s)")).contains("\"S\" not found"));
+        assertTrue(execute(member, 4, List.of("create sequence s2", "savepoint sp", "create sequence s3", "rollback to savepoint sp",
+                                              "insert into t values(next value for s2)")).endsWith("done"));
+        assertTrue(execute(member, 5, List.of("insert into t values(next value for s3)")).contains("\"S3\" not found"));
+        var before = schema(member, 5);
+        member = startedAgain(member);
+        assertEquals(before, schema(member, 5));
+        assertTrue(execute(member, 6, List.of("insert into i(id) values(7)", "create sequence s start with 9",
+                                              "insert into t values(next value for s)", "insert into t values(next value for s2)"))
+                   .endsWith("done"));
+        try (var connection = member.newConnection(); var query = connection.createStatement();
+             var results = query.executeQuery("select listagg(v, ',') within group (order by v) from t")) {
+            assertTrue(results.next());
+            assertEquals("1,2,9", results.getString(1));
+        }
+    }
+
+    private static Stream<String> changes() {
+        return Stream.of(CHANGES);
+    }
+
+    /** Without what is written for each block */
+    private static List<String> tables(SqlStateMachine member, int height) throws Exception {
+        var tables = new ArrayList<String>();
+        boolean internal = false;
+        for (var line : schema(member, height)) {
+            internal |= line.contains("DELOS_INTERNAL");
+            if (!internal) {
+                tables.add(line.replaceAll(" RESTART WITH \\d+", "").strip()); // a value that is drawn stays drawn
+            }
+            internal &= !line.stripTrailing().endsWith(";");
+        }
+        return tables;
+    }
+
+    /** Each fails for the data, at another point */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table d alter column s varchar(20) not null", "alter table d alter column s int not null",
+                             "alter table d alter column n bigint auto_increment not null",
+                             "alter table d alter column n int sequence q not null", "alter table d alter column n int sequence q",
+                             "alter table d add column (c int sequence q, e int default 5 unique)",
+                             "alter table d add column (c int auto_increment, e int default 5 unique)",
+                             "alter table p add column e int default 5 unique", "alter table p alter column u set data type date" })
+    public void aChangeThatFailsForTheDataChangesNothing(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create sequence q start with 40", "create table p(id int primary key, u int constraint pu unique)",
+                "create table d(id int primary key, s varchar(10) default 'x', n date, pid int references p, pu int references p(u))",
+                "insert into p values(1, 1), (2, 2)",
+                "insert into d values(1, null, null, 1, 1), (2, 'a', date '2026-01-01', 2, 2)");
+        var before = tables(member, 1);
+        assertTrue(execute(member, 2, List.of(change)).contains("refused"));
+        assertEquals(before, tables(member, 2));
+        member = startedAgain(member);
+        assertEquals(before, tables(member, 2));
+        assertTrue(execute(member, 3, List.of("insert into p values(next value for q, 7)")).endsWith("done"));
+    }
+
+    /** A member that restored a checkpoint goes on with the same sequence for all columns that name it */
+    @Test
+    public void aSharedSequenceIsSharedAfterARestore() throws Exception {
+        var member = machine(true);
+        genesis(member, "create schema a", "create sequence a.q start with 10", "create table d(id int sequence a.q, s int)",
+                "create table e(id bigint sequence a.q not null primary key, s int)", "create table f(id int auto_increment, s int)",
+                "insert into d(s) values(1)", "insert into e(s) values(1)");
+        assertTrue(execute(member, 2, List.of("alter table d alter column id set generated always", "insert into d(s) values(2)"))
+                   .endsWith("done"));
+        var restored = restored(member, 2, true);
+        for (int height = 3; height < 5; height++) {
+            var sql = List.of("insert into e(s) values(3)", "insert into d(s) values(3)", "insert into f(s) values(next value for a.q)");
+            var did = execute(member, height, sql);
+            assertTrue(did.endsWith("done"), did);
+            assertEquals(did, execute(restored, height, sql));
+            assertEquals(schema(member, height), schema(restored, height));
+            restored = restored(restored, height, height == 3);
+        }
+    }
+
+    /** A sequence that a column only names is of the schema, and can be of other columns too */
+    @Test
+    public void aSequenceThatIsNotOfTheColumnStays() throws Exception {
+        var member = machine(true);
+        genesis(member, "create sequence q", "create table t(v int)", "create table d(id int sequence q, o int sequence q, s int)",
+                "create table e(id int sequence q)", "insert into d(s) values(1)");
+        int height = 2;
+        for (var sql : List.of("alter table d alter column id int", "alter table d alter column id bigint",
+                               "alter table d add column n int default 1 unique", "insert into e values(default)",
+                               "insert into t values(next value for q)")) {
+            var did = execute(member, height, List.of(sql));
+            assertTrue(did.endsWith("done"), sql + ": " + did);
+        }
+        var before = schema(member, 2);
+        member = startedAgain(member);
+        assertEquals(before, schema(member, 2));
+        assertTrue(execute(member, 3, List.of("alter table d drop column o", "insert into t values(next value for q)"))
+                   .endsWith("done"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "c", "a.c", "public.a.c", "\"PUBLIC\".\"A\".\"C\"" })
+    public void theCheckOfANewColumnCanNameTheTable(String column) throws Exception {
+        var member = machine(true);
+        genesis(member, "create table a(a int)", "insert into a values(1)");
+        assertTrue(execute(member, 2, List.of("alter table a add column c int default 3 check (" + column + " > 0)")).endsWith("done"));
+        member = startedAgain(member);
+        assertTrue(execute(member, 3, List.of("insert into a values(1, 1)")).endsWith("done"));
+        assertTrue(execute(member, 4, List.of("insert into a values(1, 0)")).contains("Check constraint violation"));
+    }
+
+    /** What is counted after the change can be refused, and must not take the change back in the store alone */
+    @ParameterizedTest
+    @ValueSource(strings = { "create view w as select id from c", "create index ca on a(a)", "alter table a rename to b",
+                             "comment on table a is 'a'", "alter table a alter column a set default 1", "drop view v" })
+    public void aSmallChangeIsMadeInFullOrNotAtAll(String change) throws Exception {
+        final int limit = 5_000;
+        var member = machine(true);
+        member.getExecutor()
+              .genesis(DIGEST.getOrigin(), List.of(transaction(Mutator.senderRules(true, limit, 0))));
+        for (int i = 0; i < TABLES.length; i++) {
+            assertTrue(execute(member, i + 1, List.of(TABLES[i])).endsWith("done"), TABLES[i]);
+        }
+        boolean refused = false;
+        for (int left = 1, height = TABLES.length + 1; left < 600; left++, height++) {
+            var before = tables(member, height - 1);
+            var did = execute(member, height, List.of("set @v = (select sum(x) from system_range(1, " + (limit - left) + "))", change));
+            var after = tables(member, height);
+            if (!before.equals(after) || did.endsWith("done")) {
+                assertTrue(refused, "Not refused: " + change);
+                member = startedAgain(member);
+                assertEquals(after, tables(member, height), change + ", with " + left + " steps left: " + did);
+                return;
+            }
+            refused = true;
+        }
+        fail("Always refused: " + change);
+    }
+
+    private static void genesis(SqlStateMachine member, String... sql) throws Exception {
+        member.getExecutor().genesis(DIGEST.getOrigin(), List.of(transaction(batch(List.of(sql)))));
+    }
+
+    /** What a checkpoint has, and the statistics, which it does not have */
+    private static List<String> schema(SqlStateMachine member, int height) throws Exception {
+        var schema = new ArrayList<String>();
+        try (var reader = new BufferedReader(new InputStreamReader(new GZIPInputStream(
+        new FileInputStream(member.getCheckpointer().apply(ULong.valueOf(height))))))) {
+            reader.lines().forEach(schema::add);
+        }
+        try (var connection = member.newConnection(); var query = connection.createStatement();
+             var results = query.executeQuery("select table_name, column_name, selectivity from information_schema.columns "
+                                              + "where table_schema = 'PUBLIC' order by 1, 2")) {
+            while (results.next()) {
+                schema.add(results.getString(1) + "." + results.getString(2) + " " + results.getInt(3));
+            }
+        }
+        return schema;
+    }
+
+    /** A sequence is written when the member stops, also when all values that it had drawn in advance are used */
+    @Test
+    public void sequencesGoOnWhereTheyWere() throws Exception {
+        for (int used = 28; used < 36; used++) {
+            var member = machine(true);
+            member.getExecutor()
+                  .genesis(DIGEST.getOrigin(),
+                           List.of(transaction(batch(List.of("create schema a", "create sequence a.q", "create table t(v bigint)")))));
+            assertTrue(execute(member, 1, List.of("insert into t values(next value for a.q)")).endsWith("done"));
+            // this stores the sequence as it is now
+            assertTrue(execute(member, 2, List.of("alter schema a rename to b")).endsWith("done"));
+            assertTrue(execute(member, 3, List.of("insert into t select next value for b.q from system_range(1, " + used + ")"))
+                       .endsWith("done"));
+            member = startedAgain(member);
+            assertTrue(execute(member, 4, List.of("insert into t values(next value for b.q)")).endsWith("done"));
+            try (var connection = member.newConnection(); var query = connection.createStatement();
+                 var results = query.executeQuery("select max(v), count(distinct v) from t")) {
+                assertTrue(results.next());
+                assertEquals(used + 2, results.getLong(1));
+                assertEquals(used + 2, results.getLong(2));
+            }
+        }
+    }
+
+    private void run(long seed, boolean onDisk) throws Exception {
+        var random = new Random(seed);
+        var first = machine(onDisk);
+        first.getExecutor()
+             .genesis(DIGEST.getOrigin(),
+                      List.of(transaction(Mutator.senderRules(true, seed % 2 == 0 ? 0 : 4_000, 0)),
+                              transaction(batch(List.of(SCHEMA)))));
+        var members = new ArrayList<>(List.of(first));
+        var done = new HashMap<String, Integer>();
+
+        for (int height = 1; height <= TRANSACTIONS; height++) {
+            var sql = new ArrayList<String>();
+            var kind = random.nextInt(STATEMENTS.length);
+            sql.addAll(List.of(statement(kind, random).split("; ")));
+            while (!isQuery(sql.getFirst()) && random.nextInt(3) == 0) {
+                var next = statement(random.nextInt(STATEMENTS.length), random);
+                if (!isQuery(next)) {
+                    sql.addAll(List.of(next.split("; ")));
+                }
+            }
+
+            String expected = null;
+            for (int i = 0; i < members.size(); i++) {
+                var did = execute(members.get(i), height, sql);
+                if (i == 0) {
+                    expected = did;
+                    if (did.endsWith("done")) {
+                        done.merge(STATEMENTS[kind], 1, Integer::sum);
+                    }
+                }
+                assertEquals(expected, did, "transaction " + height + ", member " + i + ": " + sql);
+            }
+
+            // what one of them is asked locally must not change what it counts either
+            var asked = statement(random.nextInt(STATEMENTS.length), random);
+            if (isQuery(asked) && !asked.contains("next value")) {
+                try (var connection = members.getLast().newConnection(); var query = connection.createStatement();
+                     var results = query.executeQuery(asked)) {
+                    while (results.next()) {
+                        results.getObject(1);
+                    }
+                } catch (SQLException e) {
+                    // what it reads is not there now
+                }
+            }
+            if (height % (TRANSACTIONS / 6) == 0) {
+                if (members.size() > 3) {
+                    members.remove(1 + random.nextInt(3));
+                }
+                members.add(restored(members.get(random.nextInt(members.size())), height, onDisk));
+            }
+            if (onDisk && height % (TRANSACTIONS / 10) == 0) {
+                members.replaceAll(member -> random.nextBoolean() ? startedAgain(member) : member);
+            }
+        }
+        assertTrue(done.size() > STATEMENTS.length * 0.6, "Only " + done.size() + " of " + STATEMENTS.length + " were executed: " + done.keySet());
+    }
+
+    private static boolean isQuery(String sql) {
+        return sql.startsWith("select") || sql.startsWith("with") || sql.startsWith("explain");
+    }
+
+    private static String statement(int kind, Random random) {
+        var sql = new StringBuilder();
+        for (var c : STATEMENTS[kind].replace("'%#%'", "'\u0000#\u0000'").toCharArray()) {
+            switch (c) {
+            case '#' -> sql.append(1 + random.nextInt(60));
+            case '%' -> sql.append(1 + random.nextInt(5));
+            case '\u0000' -> sql.append('%');
+            default -> sql.append(c);
+            }
+        }
+        return sql.toString();
+    }
+
+    private static Txn batch(List<String> sql) {
+        return Txn.newBuilder().setBatch(Mutator.batch(sql.toArray(String[]::new))).build();
+    }
+
+    private static Transaction transaction(Txn txn) {
+        return Transaction.newBuilder().setContent(txn.toByteString()).build();
+    }
+
+    private SqlStateMachine machine(boolean onDisk) {
+        return machine("jdbc:h2:" + (onDisk ? new File(directory, "db-" + states.size()) : "mem:" + System.nanoTime()));
+    }
+
+    private SqlStateMachine machine(String url) {
+        var state = new SqlStateMachine(DIGEST.getOrigin(), url, new Properties(),
+                                        new File(directory, "checkpoints-" + states.size()));
+        states.add(state);
+        urls.put(state, url);
+        return state;
+    }
+
+    private SqlStateMachine startedAgain(SqlStateMachine member) {
+        member.close();
+        states.remove(member);
+        return machine(urls.get(member));
+    }
+
+    private SqlStateMachine restored(SqlStateMachine from, int height, boolean onDisk) throws Exception {
+        var file = from.getCheckpointer().apply(ULong.valueOf(height));
+        var state = machine(onDisk);
+        state.getBootstrapper()
+             .accept(CheckpointRestoreTest.block(height),
+                     CheckpointRestoreTest.checkpoint(Files.readAllBytes(file.toPath())));
+        return state;
+    }
+
+    /** @return what it did and counted */
+    private static String execute(SqlStateMachine state, int height, List<String> sql) throws Exception {
+        var result = new CompletableFuture<Object>();
+        var executor = state.getExecutor();
+        var hash = DIGEST.digest("" + height);
+        Txn txn;
+        try {
+            txn = isQuery(sql.getFirst())
+                  ? Txn.newBuilder().setStatement(state.getMutator(null).statement(sql.getFirst())).build() : batch(sql);
+        } catch (Exception e) {
+            return "not valid: " + firstLine(e);
+        }
+        executor.beginBlock(ULong.valueOf(height), hash);
+        executor.execute(0, DIGEST.getOrigin(), transaction(txn), result);
+        executor.endBlock(ULong.valueOf(height), hash);
+        String outcome;
+        try {
+            result.get();
+            outcome = "done";
+        } catch (ExecutionException e) {
+            outcome = "refused: " + firstLine(e.getCause());
+        }
+        var work = state.getLastWork();
+        return work.getSteps() + " steps, " + work.getBytes() + " bytes, " + outcome;
+    }
+
+    private static String firstLine(Throwable e) {
+        return String.valueOf(e.getMessage()).lines().findFirst().orElse("");
+    }
+}

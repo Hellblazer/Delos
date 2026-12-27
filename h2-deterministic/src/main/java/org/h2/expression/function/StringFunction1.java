@@ -5,6 +5,7 @@
  */
 package org.h2.expression.function;
 
+import com.hellblazer.delos.h2.Work;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Arrays;
@@ -112,6 +113,7 @@ public final class StringFunction1 extends Function1 {
         if (v == ValueNull.INSTANCE) {
             return ValueNull.INSTANCE;
         }
+        Work.steps(1); // Delos
         switch (function) {
         case UPPER:
             // TODO this is locale specific, need to document or provide a way
@@ -150,6 +152,7 @@ public final class StringFunction1 extends Function1 {
             v = ValueVarchar.get(rawToHex(v, session.getMode()), session);
             break;
         case SPACE: {
+            Work.length(v.getInt()); // Delos
             byte[] chars = new byte[Math.max(0, v.getInt())];
             Arrays.fill(chars, (byte) ' ');
             v = ValueVarchar.get(new String(chars, StandardCharsets.ISO_8859_1), session);

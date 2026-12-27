@@ -8,6 +8,7 @@
 package org.h2.engine;
 
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
@@ -80,6 +81,9 @@ import static com.hellblazer.delos.h2.SessionServices.NO_SERVICES;
 public final class SessionLocal extends Session implements TransactionStore.RollbackListener {
 
     public enum State { INIT, RUNNING, BLOCKED, SLEEP, THROTTLED, SUSPENDED, CLOSED }
+
+    private record Undo(long savepoint, Runnable action) {
+    }
 
     private static final class SequenceAndPrepared {
 
@@ -189,6 +193,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     private int modificationId;
     private int objectId;
     private final int queryCacheSize;
+    private final ArrayDeque<Undo> undos = new ArrayDeque<>();
     private SmallLRUCache<String, Command> queryCache;
     private long modificationMetaID = -1;
     private int createViewLevel;
@@ -340,6 +345,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
                 queryCache.clear();
             }
         }
+        cancelAtNs = 0L; // the time limit of a statement that is over
         database.unsetExclusiveSession(this);
         if (variables != null && !variables.isEmpty()) {
             for (var name : getVariableNames()) {
@@ -798,6 +804,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      */
     public void commit(boolean ddl) {
         beforeCommitOrRollback();
+        undos.clear();
         if (hasTransaction()) {
             try {
                 markUsedTablesAsUpdated();
@@ -944,6 +951,7 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
      */
     public void rollbackTo(Savepoint savepoint) {
         int index = savepoint == null ? 0 : savepoint.logIndex;
+        undoInMemory(savepoint == null ? Long.MIN_VALUE : savepoint.transactionSavepoint);
         if (hasTransaction()) {
             markUsedTablesAsUpdated();
             if (savepoint == null) {
@@ -975,6 +983,21 @@ public final class SessionLocal extends Session implements TransactionStore.Roll
     @Override
     public boolean hasPendingTransaction() {
         return hasTransaction() && transaction.hasChanges() && transaction.getStatus() != Transaction.STATUS_PREPARED;
+    }
+
+    /**
+     * Delos: what to change back in memory when the transaction is rolled back to before this point
+     *
+     * @param undo changes it back
+     */
+    public void whenRolledBack(Runnable undo) {
+        undos.addLast(new Undo(getStatementSavepoint(), undo));
+    }
+
+    private void undoInMemory(long savepoint) {
+        while (!undos.isEmpty() && undos.getLast().savepoint() >= savepoint) {
+            undos.removeLast().action().run();
+        }
     }
 
     /**

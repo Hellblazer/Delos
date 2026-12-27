@@ -58,6 +58,7 @@ import org.h2.table.PlanItem;
 import org.h2.table.Table;
 import org.h2.table.TableSynonym;
 import org.h2.table.TableType;
+import org.h2.table.TableView;
 import org.h2.table.ViewOrder;
 import org.h2.util.HasSQL;
 import org.h2.util.IOUtils;
@@ -315,7 +316,7 @@ public class ScriptCommand extends ScriptBase {
                 }
                 table.lock(session, Table.READ_LOCK);
                 String createTableSql = table.getCreateSQL();
-                if (createTableSql == null) {
+                if (createTableSql == null || isInvalid(table)) {
                     // null for metadata tables
                     continue;
                 }
@@ -376,6 +377,12 @@ public class ScriptCommand extends ScriptBase {
             for (Constraint constraint : constraints) {
                 add(constraint.getCreateSQLWithoutIndexes(), false);
             }
+            // Delos: a view that is invalid because of a constraint would be valid before that is there, and stay so
+            for (Table table : tables) {
+                if (isInvalid(table) && !excludeSchema(table.getSchema()) && !excludeTable(table)) {
+                    add(withoutKind(table, table.getCreateSQL()), false);
+                }
+            }
             // Delos: H2 leaves the synonyms out
             for (Schema schema : schemas) {
                 for (TableSynonym synonym : sorted(schema.getAllSynonyms(), TableSynonym.class)) {
@@ -420,6 +427,10 @@ public class ScriptCommand extends ScriptBase {
         LocalResult r = result;
         reset();
         return r;
+    }
+
+    private static boolean isInvalid(Table table) {
+        return table instanceof TableView view && view.isInvalid();
     }
 
     /** Delos: whether a table is CACHED or MEMORY follows from whether this member's database is on disk */

@@ -184,12 +184,54 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `ALTER USER` and `DROP USER`, as the members connect with the one user there is
 - `ABORT_SESSION` and `CANCEL_SESSION`, as the members execute everything in one session
 - `SET ALLOW_LITERALS`, `SET CLUSTER` and `SET EXCLUSIVE`, after which the members cannot go on
+- `ALTER TABLE ... SET REFERENTIAL_INTEGRITY`, which the database does not write down, so a member that restores a checkpoint
+  would not have it. `SET REFERENTIAL_INTEGRITY` is for all tables, and can be used
 - a query in a default, `ON UPDATE`, generated value or check. After a table or view that it reads was renamed or replaced,
   the database could not be opened again
 - `_ROWID_` of a table whose primary key is not an integer, or was added after rows. A member that restores a checkpoint
   numbers the rows of such a table again. Where the row id is the primary key, it can be used
+- `PREPARE`, whose statement would be compiled once and executed uncounted
 - dropping a primary key while a unique or foreign key constraint of the same table uses its index. Drop that constraint
   first, and add it again after
+
+**Refused as too much**, in the genesis too, so that a statement cannot use up the stack of a member or keep it planning:
+
+- a statement nested more than 200 levels, where a query in a query counts for 3
+- a statement of more than 1000 levels with its chains (`a + b + c` is 2, `UNION` counts for 3) and the views it reads
+- views and derived tables that are planned more than 2000 times. One in the query of another is planned twice each time
+  that the other is, so 10 levels of one table in each pass
+- joins and conditions that take too much work to plan, which grows with the tables, their indexes and the conditions. A
+  join of two hundred tables is possible, thousands are not
+- views nested deeper, or taking more to plan, than a statement may. A view is kept as text with a pair of parentheses
+  for each operator, so a chain of more than about 100 operators such as `+` is refused in one. A view that exceeds the
+  limits because one below it was replaced is invalid until that is changed
+- a view whose constant expressions take more than 2 million steps or 32 MB. These are the same in each group, as every member
+  compiles the views when it is started. With `FORCE` such a view is made, and is invalid
+- a view replaced by one that reads itself, also through others
+- statements that execute each other to more than 200 levels: the actions of foreign keys (`ON DELETE CASCADE` along a
+  chain of rows), triggers, functions and `EXECUTE IMMEDIATE`. The checks of domains that convert to each other and the `%`
+  of a `LIKE` pattern count as levels too
+- arrays, rows, JSON and geometry collections inside of each other to more than 100 levels, and as long a chain of domains. JSON that is only
+  stored, and not taken apart, can have more
+- a transaction of more than 10 million steps. A step is about the work of looking at a row. More is counted for a sort, an
+  index, a table in the schema that is changed, and for each 128 characters of a text that a function makes. A row costs one
+  more for each 128 characters of the statement, with the views it reads, and for each 512 bytes of its parameters. So a
+  report of 400 characters can look at some 2.5 million rows, and one `MERGE` can bring some 4,000 short rows as text; a
+  batch of prepared statements has no such limit. The slowest statement we know ends after some 15 seconds on a laptop,
+  most within 5, and it takes several times that on a slow machine
+- a transaction that collects more than 128 MB: rows of results and groups, written values, and text and bytes that
+  functions make. What is let go of again counts too
+- a value of more than 1 MB (1,048,576 characters or bytes) that a transaction makes, an array or result as a value of more
+  than 16 MB, a number of more than 1,000 digits or zeros, and a format of more than 1,024 characters
+
+All members count the same, also one that has restored a checkpoint, so all refuse the transaction at the same place. What
+is over stays over: a script that catches the exception fails nevertheless. The group can have other limits, in its
+genesis: `Mutator.senderRules(codeAllowed, steps, bytes)`. The genesis itself may do ten times as much. A change of the
+schema that has begun is completed, and refused after it. Each member needs the memory for all this to spare: with 128 MB, all
+statements that we know end with a heap of 1 GB. A member that runs out of memory nevertheless stops, and
+does not fail the transaction, as the others may have executed it.
+
+What Java code does, in a script, a trigger or an alias, is counted only where it uses the database.
 
 **Refused after the genesis**, unless the group allows it, as this is Java code that runs in the process of every member,
 or reaches what is outside of the database and not the same on all members:
@@ -208,7 +250,13 @@ or reaches what is outside of the database and not the same on all members:
   `CURRENT_CATALOG`, `DATABASE`, `DATABASE_PATH`, `MEMORY_FREE`, `MEMORY_USED`, `SESSION_ID`, `TRANSACTION_ID`, `LOCK_MODE`,
   `LOCK_TIMEOUT`, `AUTOCOMMIT`, `READONLY`, `DISK_SPACE_USED`, `ESTIMATED_ENVELOPE`, `DB_OBJECT_ID` and `DB_OBJECT_SQL`, and
   in the modes of other databases `FROM_UNIXTIME` and `PG_GET_INDEXDEF` and its kind
-- `SET AUTHENTICATOR`, whose settings each member reads from its own files
+- `SET` of anything but variables and `BUILTIN_ALIAS_OVERRIDE`, `COLLATION`, `DEFAULT_NULL_ORDERING`,
+  `IGNORECASE`, `IGNORE_CATALOGS`, `MAX_LENGTH_INPLACE_LOB`, `MODE`, `NON_KEYWORDS`, `REFERENTIAL_INTEGRITY`, `SCHEMA`,
+  `SCHEMA_SEARCH_PATH`, `TIME ZONE`, `TRUNCATE_LARGE_LENGTH` and `VARIABLE_BINARY`. The others are of the process, its time
+  or its memory
+- regular expressions: `REGEXP`, `~` and `!~`, `REGEXP_LIKE`, `REGEXP_REPLACE` and
+  `REGEXP_SUBSTR`. One can take for ever, or all of the stack, and cannot be counted. A group that allows them takes that
+  risk, and its members must run the same version of Java
 - files: `FILE_READ`, `FILE_WRITE`, `CSVREAD`, `CSVWRITE`, `BACKUP TO`, `SCRIPT TO` and `RUNSCRIPT`
 
 Aliases and triggers that the genesis made can be called and dropped by anyone later. A group that needs code after the

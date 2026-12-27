@@ -16,11 +16,12 @@ import java.util.Objects;
 
 /**
  * Validates Proof of Possession and registration signature for BLS key registration.
- * Implements two-step validation: key ownership proof + member authorization.
+ * Both are made with the key that is registered. They show that whoever sends it has its secret, and not that this is the
+ * member named: the caller has to know that.
  * <p>
  * AUDIT FIX (Issue #2): Separated concerns between:
  * - Step 1: Standard BLS PoP (signs public key itself) - proves key ownership
- * - Step 2: Registration signature (signs member ID) - proves member authorization
+ * - Step 2: Registration signature (signs member ID) - names the member the key is for
  * <p>
  * Thread-safe: This validator is stateless and can be safely used across virtual threads.
  *
@@ -47,11 +48,8 @@ public final class ProofOfPossessionValidator {
      * <p>
      * Two-step validation:
      * 1. PoP proves the registrant possesses the private key (key ownership).
-     * 2. Registration signature proves the member ID authorizes this key (member authorization).
-     * <p>
-     * This design prevents unauthorized key registration by requiring both:
-     * - Possession of the BLS secret key (via PoP)
-     * - Authorization from the committee member (via registration signature)
+     * 2. Registration signature shows that the registrant means this member ID. It is made with the key registered, so it
+     * says nothing about the member.
      *
      * @param registration Key registration to validate
      * @return ValidationResult indicating success or failure reason
@@ -73,8 +71,7 @@ public final class ProofOfPossessionValidator {
                 return new ValidationResult.Invalid("Proof of Possession signature verification failed");
             }
 
-            // Step 2: Verify registration signature (member authorization)
-            // Registration signature signs the member identifier, proving authorization
+            // Step 2: Verify registration signature, over the member identifier and with the key registered
             var memberMessage = registration.memberId().getDigest(null).getBytes();
             var authValid = BLSOperations.verify(
                 registration.publicKey(),

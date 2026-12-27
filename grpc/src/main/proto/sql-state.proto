@@ -101,6 +101,12 @@ message SenderRules {
   // Scripts, migrations, and SQL that brings Java code with it, such as CREATE ALIAS and CREATE TRIGGER. The code runs
   // in the process of every member. Without this transaction they are refused after the genesis.
   bool codeAllowed = 1;
+  // How much one transaction may do, so that none holds the members or takes all their memory. All members refuse it at
+  // the same place. A step is about the work of looking at a row. 0 means the default, 10 million.
+  int64 steps = 2;
+  // The bytes that a transaction may collect in memory: results, groups, large values. The members must have this much to
+  // spare. 0 means the default, 128 MB.
+  int64 bytes = 3;
 }
 
 // The first application's result of a keyed transaction, as kept in the replicated state. Result sets are not kept.
