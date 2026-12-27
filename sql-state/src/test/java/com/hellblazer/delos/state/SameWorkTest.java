@@ -346,7 +346,6 @@ public class SameWorkTest {
     @ParameterizedTest
     @ValueSource(strings = { "create table d(id int sequence a.q)", "create table d(id int default next value for a.q)",
                              "create table d(id a.dm)", "create domain dd as a.dm", "create domain dd as int default next value for a.q",
-                             "create domain dd as int check (cast(value as a.dm) > 0)",
                              "create table d(id int, check (cast(id as a.dm) > 0))",
                              "create table d(id int, o int generated always as (cast(id as a.dm)))" })
     public void whatIsUsedIsNotDropped(String user) throws Exception {
@@ -377,9 +376,10 @@ public class SameWorkTest {
         genesis(member, "create table d(id int)");
         var before = tables(member, 1);
         var did = execute(member, 2, List.of("create schema a", "create sequence a.q", "create domain a.dm as int default next value for a.q",
-                                             "create domain a.dd as a.dm check (cast(value as a.dm) > 0)", "create table a.t(id int sequence a.q, w a.dd)",
+                                             "create domain a.dmm as a.dm", "create domain a.d as a.dm check (value > 0)", "create domain a.dd as a.dmm check (value > 0)", "create table a.t(id int sequence a.q, w a.dd)",
                                              "create table a.u(x int default next value for a.q)",
-                                             "create view v as select * from a.t", "drop schema a cascade"));
+                                             "create view v as select * from a.t", "create synonym a.s for d", "create synonym a.s2 for a.t", "create synonym s3 for a.t",
+                                             "drop schema a cascade"));
         assertTrue(did.endsWith("done"), did);
         assertEquals(before, tables(member, 2));
         assertEquals(before, tables(startedAgain(member), 2));
@@ -401,13 +401,35 @@ public class SameWorkTest {
         assertEquals(schema(member, 3), schema(restored, 3));
     }
 
-    /** Its check converts to the domain itself */
-    @Test
-    public void aDomainThatNamesItselfCanGo() throws Exception {
+    /** The domains of a checkpoint are in the order of their parents, whatever else they name */
+    @ParameterizedTest
+    @ValueSource(strings = { "create domain dm as int default cast(next value for q as p)", "create domain dm as int on update cast(next value for q as p)",
+                             "create domain dm as int check (cast(value as p) > 0)", "alter domain p add constraint c check (cast(value as p) is not null)",
+                             "alter domain p set default cast(next value for q as p)", "alter domain p set on update 1 + cast(next value for q as \"PUBLIC\".\"P\")",
+                             "create domain dm as int default cast(coalesce(cast(next value for q as p), 1) as bigint)" })
+    public void aDomainConvertsToNoDomain(String change) throws Exception {
         var member = machine(true);
-        genesis(member, "create domain dm as int", "alter domain dm add constraint c check (cast(value as dm) is not null or value is null)");
-        var did = execute(member, 2, List.of("drop domain dm"));
+        genesis(member, "create sequence q", "create domain p as int", "create table t(x p)");
+        var before = tables(member, 1);
+        var did = execute(member, 2, List.of(change));
+        assertTrue(did.contains("onversion to a domain"), did);
+        assertEquals(before, tables(member, 2));
+        did = execute(member, 3, List.of("create domain dm as varchar default 'as \"' || cast(next value for q as varchar)", "insert into t values(cast(3 as p))"));
         assertTrue(did.endsWith("done"), did);
+        assertEquals(tables(member, 3), tables(restored(member, 3, true), 3));
+    }
+
+    /** The members have other numbers for what is in the database, also those that take Java code */
+    @Test
+    public void aSenderDoesNotSeeTheNumbersOfTheObjects() throws Exception {
+        for (var code : List.of(true, false)) {
+            var member = machine(code);
+            genesis(member, "create sequence q", "create table t(x varchar)");
+            for (var function : List.of("db_object_id('SEQUENCE','PUBLIC','Q')", "db_object_sql('TABLE','PUBLIC','T')")) {
+                var did = execute(member, 2, List.of("insert into t values(" + function + ")"));
+                assertTrue(did.contains("refused"), did);
+            }
+        }
     }
 
     /** It has another name on a member that has restored a checkpoint */

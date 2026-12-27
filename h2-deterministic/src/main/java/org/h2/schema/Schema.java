@@ -143,6 +143,7 @@ public class Schema extends DbObject {
     @Override
     public void removeChildrenAndResources(SessionLocal session) {
         goes = true; // Delos
+        removeChildrenFromMap(session, synonyms); // Delos: H2 leaves them, and can't open the database then
         removeChildrenFromMap(session, triggers);
         removeChildrenFromMap(session, constraints);
         // There can be dependencies between tables e.g. using computed columns,

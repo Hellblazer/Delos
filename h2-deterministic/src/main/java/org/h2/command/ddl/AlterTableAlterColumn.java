@@ -825,16 +825,17 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     }
 
     private void execute(String sql) {
+        long parsed = Work.parsed();
+        Prepared command;
         boolean own = SenderSql.ownStatement(true); // Delos: the copy names the sequences of the columns
         try {
-            long parsed = Work.parsed();
-            Prepared command = session.prepare(sql);
-            CommandContainer commandContainer = new CommandContainer(session, sql, command);
-            commandContainer.setText(Work.parsed() - parsed); // Delos
-            commandContainer.executeUpdate(null);
+            command = session.prepare(sql);
         } finally {
-            SenderSql.ownStatement(own);
+            SenderSql.ownStatement(own); // what a sender wrote is evaluated when it is executed
         }
+        CommandContainer commandContainer = new CommandContainer(session, sql, command);
+        commandContainer.setText(Work.parsed() - parsed); // Delos
+        commandContainer.executeUpdate(null);
     }
 
     private void checkNullable(Table table) {

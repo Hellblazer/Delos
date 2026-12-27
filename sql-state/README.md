@@ -194,6 +194,9 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
 - `CREATE SEQUENCE ... BELONGS_TO_TABLE`, which the database writes for itself. A checkpoint does not keep the clause
 - a statement that names the sequence the database made for an identity column (`SYSTEM_SEQUENCE_...`), or makes one with
   such a name. The sequence has another name on a member that has restored a checkpoint, so it is not found
+- a default, `ON UPDATE` or check of a domain that converts to a domain, the same or another. The domains of a checkpoint
+  are in the order of their parents only
+- `DB_OBJECT_ID` and `DB_OBJECT_SQL`, also in the genesis. The members number what is in the database differently
 - dropping a primary key while a unique or foreign key constraint of the same table uses its index. Drop that constraint
   first, and add it again after
 
