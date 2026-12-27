@@ -35,7 +35,6 @@ import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
@@ -53,6 +52,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -381,22 +381,22 @@ public class ViewAgreementTest {
     }
 
     /**
-     * Two of four observers were out of reach for a while and are shunned. They are back, with new notes, and have not
-     * missed a view. The change of the view waits for them
+     * Two of four observers were out of reach for a while and are shunned. They are back, and have not missed a view. The
+     * change of the view waits for them
      */
     @Test
-    @Disabled("Delos-w89u: a shunned member cannot come back before the next view, the rule for it is being decided")
     public void observersThatComeBackLetTheViewChange() {
         var views = formed(8, 0.1);
         var o = observers(views);
         var back = o.subList(0, 2);
         var rest = views.stream().filter(v -> !back.contains(v)).toList();
-        rest.forEach(v -> back.forEach(b -> assertTrue(v.shun(b.getNode().getId()).join())));
+        rest.forEach(v -> back.forEach(b -> giveUp(v, b.getNode())));
         assertEquals(o, observers(rest, views), "other observers in their place");
         var join = joinOf(member(), views.getFirst()).getNote();
         views.forEach(v -> assertTrue(v.addJoin(join)));
 
-        back.forEach(b -> b.getNode().nextNote());
+        views.forEach(View::scheduleViewChange); // as whoever joins a view does
+        rest.forEach(v -> back.forEach(b -> reconcile(v, b)));
         var refused = new ArrayList<String>();
         for (int i = 0; i < 3_000; i++) {
             views.forEach(View::tick);
@@ -1814,7 +1814,7 @@ public class ViewAgreementTest {
         var slow = views.stream().filter(v -> v != alone).findFirst().orElseThrow().getNode();
         giveUp(alone, slow);
         gossipNote(slow, alone);
-        assertFalse(alone.getContext().isActive(slow.getId()), "that is final in this view");
+        assertFalse(alone.getContext().isActive(slow.getId()), "that is the note that it did not answer for");
 
         oneJoins(views);
         assertFalse(alone.getContext().isActive(slow.getId()), "it has not said anything since");
@@ -1822,11 +1822,6 @@ public class ViewAgreementTest {
         gossipNote(slow, alone);
         assertTrue(alone.getContext().isActive(slow.getId()));
         assertEquals(Set.of(), alone.getShunnedMembers());
-
-        giveUp(alone, slow);
-        slow.nextNote();
-        gossipNote(slow, alone);
-        assertFalse(alone.getContext().isActive(slow.getId()), "given up on again, in this view");
     }
 
     /** It is reported for what it did as its note for the view that keeps it comes in */
@@ -1834,7 +1829,6 @@ public class ViewAgreementTest {
     public void whoeverIsShunnedAsItsNoteComesIsNotActive() throws Exception {
         var views = formed(8, 0.1);
         var view = views.getFirst();
-        var before = view.currentView();
         oneJoins(views);
         var node = views.get(1).getNode();
         var id = node.getId();
@@ -1843,7 +1837,7 @@ public class ViewAgreementTest {
         field.setAccessible(true);
         @SuppressWarnings("unchecked") var banned = (Set<Digest>) field.get(view);
         for (int i = 0; i < 6_000; i++) {
-            view.stable(() -> view.gc(member, before));
+            view.stable(() -> view.gc(member));
             node.nextNote();
             var start = new CountDownLatch(1);
             var note = CompletableFuture.runAsync(() -> {
@@ -1965,7 +1959,7 @@ public class ViewAgreementTest {
 
     /** As when the member has not answered an accusation in time */
     private void giveUp(View on, View.Node of) {
-        on.stable(() -> on.gc(on.getContext().getMember(of.getId()), on.currentView()));
+        on.stable(() -> on.gc(on.getContext().getMember(of.getId())));
     }
 
     private void oneJoins(List<View> views) {
@@ -2467,6 +2461,276 @@ public class ViewAgreementTest {
         gossipNote(hostile, view);
         assertEquals(Set.of(hostile.getId()), view.getShunnedMembers());
         assertFalse(view.getContext().isActive(hostile.getId()));
+    }
+
+    /** The member has not heard of it. It answers with a note that comes after the one held */
+    @Test
+    public void aMemberThatIsAskedComesBack() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var other = views.getLast();
+        giveUp(view, other.getNode());
+        var before = other.getNode().getNote();
+        reconcile(view, other);
+        assertTrue(takesPart(view, other));
+        assertNotEquals(before.getHash(), other.getNode().getNote().getHash());
+        assertEquals(before.currentView(), other.getNode().getNote().currentView());
+    }
+
+    /** As after a partition that has healed */
+    @Test
+    public void bothComeBackIfOneOfThemAsks() {
+        var views = formed(8, 0.1);
+        var one = views.getFirst();
+        var two = views.getLast();
+        giveUp(one, two.getNode());
+        giveUp(two, one.getNode());
+        reconcile(one, two);
+        assertTrue(takesPart(one, two));
+        assertTrue(takesPart(two, one));
+    }
+
+    /** Nobody else has to be asked for a note that is there already */
+    @Test
+    public void aLaterNoteThatIsThereWillDo() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var other = views.getLast();
+        giveUp(view, other.getNode());
+        other.getNode().nextNote();
+        var present = other.getNode().getNote();
+        reconcile(view, other);
+        assertTrue(takesPart(view, other));
+        assertSame(present, other.getNode().getNote());
+    }
+
+    @Test
+    public void whoeverIsShunnedForWhatItDidIsNotAskedNorAnswered() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var hostile = views.getLast();
+        assertTrue(view.shun(hostile.getNode().getId()).join());
+        var held = view.getContext().getMember(hostile.getNode().getId()).getNote();
+        hostile.getNode().nextNote();
+        var refused = assertThrows(StatusRuntimeException.class, () -> reconcile(hostile, view));
+        assertEquals(Status.Code.UNKNOWN, refused.getStatus().getCode());
+        reconcile(view, hostile); // not that it would
+        assertFalse(view.getContext().isActive(hostile.getNode().getId()));
+        assertSame(held, view.getContext().getMember(hostile.getNode().getId()).getNote());
+    }
+
+    @Test
+    public void nothingIsTakenOfAnotherView() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var other = views.getLast();
+        giveUp(view, other.getNode());
+        other.getNode().nextNote();
+        var refused = assertThrows(StatusRuntimeException.class, () -> other.reconcile(view.getNode().getId(), said ->
+        view.new Service().reconcile(said.toBuilder().setView(ALGO.digest("another").toDigeste()).build(),
+                                     other.getNode().getId())));
+        assertEquals(Status.Code.FAILED_PRECONDITION, refused.getStatus().getCode());
+        assertFalse(view.getContext().isActive(other.getNode().getId()));
+    }
+
+    /** Else one that has the note of another member could say that this one is back */
+    @Test
+    public void onlyTheMemberItselfSaysThatItIsBack() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var lost = views.getLast();
+        var liar = views.get(1);
+        giveUp(view, lost.getNode());
+        lost.getNode().nextNote();
+        liar.reconcile(view.getNode().getId(), said ->
+        view.new Service().reconcile(said.toBuilder().setNote(lost.getNode().getNote().getWrapped()).build(),
+                                     liar.getNode().getId()));
+        assertFalse(view.getContext().isActive(lost.getNode().getId()));
+    }
+
+    /** One note is enough for all that ask at about the same time */
+    @Test
+    public void aMemberThatManyAskMakesOneNote() {
+        var views = formed(8, 0.1);
+        var lost = views.getLast();
+        var others = views.subList(0, 7);
+        others.forEach(v -> giveUp(v, lost.getNode()));
+        var before = lost.getNode().getNote().getEpoch();
+        others.forEach(v -> reconcile(v, lost));
+        assertEquals(before + 1, lost.getNode().getNote().getEpoch());
+        assertTrue(others.stream().allMatch(v -> takesPart(v, lost)));
+    }
+
+    /** It could have a member make notes without end, or choose their epoch */
+    @Test
+    public void aFaultyMemberCannotHaveNotesMade() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var liar = views.getLast();
+        var from = liar.getNode().getId();
+        var service = view.new Service();
+        UnaryOperator<SignedNote> forged = note -> note.toBuilder()
+                                                       .setNote(note.getNote().toBuilder().setEpoch(1_000_000))
+                                                       .build();
+        var own = view.getNode().getNote();
+        liar.reconcile(view.getNode().getId(), said -> service.reconcile(
+        said.toBuilder().setShunned(true).setHeld(forged.apply(own.getWrapped())).build(), from));
+        assertSame(own, view.getNode().getNote(), "that is not its signature");
+        liar.reconcile(view.getNode().getId(), said -> service.reconcile(
+        said.toBuilder().setShunned(true).setHeld(liar.getNode().getNote().getWrapped()).build(), from));
+        assertSame(own, view.getNode().getNote(), "that is not its note");
+
+        for (int i = 0; i < 100; i++) {
+            liar.reconcile(view.getNode().getId(), said -> service.reconcile(
+            said.toBuilder().setShunned(true).setHeld(view.getNode().getNote().getWrapped()).build(), from));
+            view.tick();
+        }
+        var made = view.getNode().getNote().getEpoch() - own.getEpoch();
+        assertTrue(made > 0 && made <= 100 / View.RECONCILE_ROUNDS + 1, "notes made: " + made);
+    }
+
+    /** It is given up on as its later note comes in. Whichever is first, it is not left inactive without being shunned */
+    @Test
+    public void whoeverIsGivenUpOnAsItsNoteComesIsOneOrTheOther() throws Exception {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var node = views.get(1).getNode();
+        var id = node.getId();
+        var member = view.getContext().getMember(id);
+        for (int i = 0; i < 6_000; i++) {
+            node.nextNote();
+            var start = new CountDownLatch(1);
+            var note = CompletableFuture.runAsync(() -> {
+                start.countDown();
+                gossipNote(node, view);
+            });
+            start.await();
+            for (var at = System.nanoTime() + i % 300 * 2_000L; System.nanoTime() < at; ) {
+                Thread.onSpinWait();
+            }
+            view.stable(() -> view.gc(member));
+            note.join();
+            assertEquals(view.getContext().isActive(id), view.getShunnedMembers().isEmpty(), "in round " + i);
+        }
+    }
+
+    /** Its process has started again before the others gave up on it, or after. It joins the view that it is in */
+    @Test
+    public void aSilentMemberThatJoinsAgainIsBack() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var again = views.stream().filter(v -> !o.contains(v)).findFirst().orElseThrow().getNode().getId();
+        o.forEach(v -> giveUp(v, nodeOf(views, again)));
+        for (var observer : o) {
+            var asked = new Joining();
+            observer.viewManagement.join(joinOf(members.get(again), observer), again, asked, 0);
+            assertNotNull(asked.gateway);
+            assertEquals(Set.of(), observer.getShunnedMembers());
+            assertTrue(observer.getContext().isActive(again));
+        }
+    }
+
+    /** Its note is of an earlier view, or of one before the note held. The accusations go all the same */
+    @Test
+    public void aSilentMemberThatJoinsAgainWithAnOldNoteCanBeAccusedAnew() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var observer = o.getFirst();
+        var node = views.stream().filter(v -> !o.contains(v)).findFirst().orElseThrow().getNode();
+        silence(views, observer, node);
+        var member = observer.getContext().getMember(node.getId());
+        var asked = new Joining();
+        var join = Join.newBuilder()
+                       .setView(observer.currentView().toDigeste())
+                       .setNote(note(members.get(node.getId()), ALGO.digest("an earlier view"), observer))
+                       .build();
+        observer.viewManagement.join(join, node.getId(), asked, 0);
+        assertNotNull(asked.gateway);
+        assertTrue(observer.getContext().isActive(node.getId()));
+        assertFalse(member.isAccused());
+        silence(views, observer, node);
+    }
+
+    /** One that joins again and again without getting in would hold up the vote for ever */
+    @Test
+    public void joiningEndsTheShunningOnceInAView() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var observer = o.getFirst();
+        var node = views.stream().filter(v -> !o.contains(v)).findFirst().orElseThrow().getNode();
+        var join = joinOf(members.get(node.getId()), observer);
+        observer.viewManagement.join(join, node.getId(), new Joining(), 0);
+        giveUp(observer, node);
+        var second = new Joining();
+        observer.viewManagement.join(join, node.getId(), second, 0);
+        assertNotNull(second.gateway);
+        assertEquals(Set.of(node.getId()), observer.getShunnedMembers());
+
+        for (int i = 0; i < View.REJOIN_ROUNDS; i++) {
+            observer.tick();
+        }
+        var third = new Joining();
+        observer.viewManagement.join(join, node.getId(), third, 0);
+        assertNull(third.gateway, "it waits for the next view");
+        assertNull(third.failure);
+    }
+
+    /** The others can install the view without it at any time. It must not go on in this one */
+    @Test
+    public void aMemberThatIsVotedAgainstWaitsForTheNextView() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var out = views.stream().filter(v -> !o.contains(v)).findFirst().orElseThrow();
+        var id = out.getNode().getId();
+        o.forEach(v -> giveUp(v, out.getNode()));
+        o.forEach(v -> assertTrue(vote(v).getChange().getLeavesList().contains(id.toDigeste())));
+        var calls = o.stream().map(v -> {
+            var asked = new Joining();
+            v.viewManagement.join(joinOf(members.get(id), v), id, asked, 0);
+            assertNull(asked.gateway);
+            assertNull(asked.failure);
+            assertEquals(Set.of(id), v.getShunnedMembers());
+            return asked;
+        }).toList();
+        deliver(o, o);
+        finish(o, o);
+        assertEquals(7, onlyView(o));
+        calls.forEach(asked -> {
+            assertNull(asked.gateway);
+            assertEquals(Status.Code.OUT_OF_RANGE, Status.fromThrowable(asked.failure).getCode());
+        });
+    }
+
+    /** Whatever it did, it hears that this view has ended */
+    @Test
+    public void aBannedMemberThatJoinsAgainWaitsForTheNextView() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var observer = o.getFirst();
+        var id = views.stream().filter(v -> !o.contains(v)).findFirst().orElseThrow().getNode().getId();
+        assertTrue(observer.shun(id).join());
+        var asked = new Joining();
+        observer.viewManagement.join(joinOf(members.get(id), observer), id, asked, 0);
+        assertNull(asked.gateway);
+        assertNull(asked.failure);
+        assertEquals(Set.of(id), observer.getBannedMembers());
+        observer.stop();
+        assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(asked.failure).getCode());
+    }
+
+    private static Node nodeOf(List<View> views, Digest id) {
+        return views.stream().map(View::getNode).filter(n -> n.getId().equals(id)).findFirst().orElseThrow();
+    }
+
+    /** One asks the other, as every so many rounds */
+    private static void reconcile(View asks, View asked) {
+        asks.reconcile(asked.getNode().getId(),
+                       said -> asked.new Service().reconcile(said, asks.getNode().getId()));
+    }
+
+    private static boolean takesPart(View in, View of) {
+        var id = of.getNode().getId();
+        return in.getContext().isActive(id) && in.getShunnedMembers().isEmpty();
     }
 
     /** Have the view shun the member as it does not answer an accusation in time */

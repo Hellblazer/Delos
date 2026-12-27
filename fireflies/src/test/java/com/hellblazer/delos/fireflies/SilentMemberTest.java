@@ -490,20 +490,9 @@ public class SilentMemberTest {
     }
 
     /** As after a rebuttal that did not come in time */
-    private static void giveUp(List<View> on, List<View> of) throws Exception {
-        var gc = View.class.getDeclaredMethod("gc", Participant.class);
-        gc.setAccessible(true);
-        for (var view : on) {
-            view.stable(() -> {
-                for (var lost : of) {
-                    try {
-                        gc.invoke(view, view.getContext().getMember(lost.getNode().getId()));
-                    } catch (ReflectiveOperationException e) {
-                        throw new IllegalStateException(e);
-                    }
-                }
-            });
-        }
+    private static void giveUp(List<View> on, List<View> of) {
+        on.forEach(view -> view.stable(() -> of.forEach(
+        lost -> view.gc(view.getContext().getMember(lost.getNode().getId())))));
     }
 
     /** Start as many members, all in one view */

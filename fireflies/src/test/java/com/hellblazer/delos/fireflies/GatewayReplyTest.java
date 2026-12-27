@@ -65,6 +65,8 @@ public class GatewayReplyTest {
     private final CompletableFuture<Binding.Bound>    gateway  = new CompletableFuture<>();
     private final CompletableFuture<Boolean>          complete = new CompletableFuture<>();
     private final Binding                             binding  = binding();
+    private int present = 2;
+    private Digest askedFor = VIEW;
     private       GatewayLogs                         logs     = new GatewayLogs(Verifiers.NONE, 2, ALGO);
 
     @Test
@@ -413,6 +415,30 @@ public class GatewayReplyTest {
         }
     }
 
+    /** Fewer may not know that the others are about to leave this member out of the view that it is in */
+    @Test
+    public void theViewThatWasAskedForNeedsMoreAnswers() {
+        present = 3;
+        var same = linked(VIEW);
+        askedFor = Binding.Chained.of(same.getTrust()).link();
+        var remaining = new AtomicInteger(4);
+        reply(same, remaining);
+        reply(same, remaining);
+        assertFalse(gateway.isDone(), "two are enough for a new view only");
+        reply(same, remaining);
+        assertTrue(gateway.isDone());
+    }
+
+    @Test
+    public void aNewViewNeedsNoMoreAnswersThanBefore() {
+        present = 3;
+        var next = linked(ALGO.digest("the next one"));
+        var remaining = new AtomicInteger(4);
+        reply(next, remaining);
+        reply(next, remaining);
+        assertTrue(gateway.isDone());
+    }
+
     private static Gateway withKeys(Gateway gateway, KERL_... keys) {
         return gateway.toBuilder().addAllKeys(List.of(keys)).build();
     }
@@ -423,7 +449,7 @@ public class GatewayReplyTest {
 
     private void reply(ListenableFuture<Gateway> reply, AtomicInteger remaining) {
         binding.complete(new MockMember(ALGO.digest("gateway")),
-                         new Binding.Round(VIEW, 2, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
+                         new Binding.Round(askedFor, 2, present, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
                                            logs), reply);
     }
 

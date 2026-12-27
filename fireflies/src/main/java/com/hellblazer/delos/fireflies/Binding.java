@@ -280,7 +280,7 @@ class Binding {
     private boolean decide(Round round, boolean last) {
         var trust = round.trusts.entrySet()
                                 .stream()
-                                .filter(e -> e.getCount() >= round.majority)
+                                .filter(e -> e.getCount() >= round.needed(e.getElement()))
                                 .map(Multiset.Entry::getElement)
                                 .filter(e -> round.logs.agreeOn(e.diadem)
                                 || last && round.logs.areOfUse(e.diadem))
@@ -444,6 +444,9 @@ class Binding {
         // A bootstrap view may have fewer members to introduce than a quorum needs: then more than half of them. The seed
         // says bootstrap however large its view has since grown, so that flag alone does not lower the quorum.
         var majority = redirect.getBootstrap() ? Math.min(quorum, sample.size() / 2 + 1) : quorum;
+        // An answer with the view that was asked for says that this is a member of it already. The others may be about to
+        // leave it out all the same, but not once so many have taken it back. Those that are not introduced cannot answer
+        var present = Math.max(majority, Math.min(View.viewMajority(redirect.getRings(), quorum - 1), sample.size()));
         final var join = join(v);
         regate.set(() -> {
             log.info("Round: {} formally joining view: {} on: {}", rounds.get(), v, node.getId());
@@ -451,7 +454,7 @@ class Binding {
                 return;
             }
             // Of this round only: an answer to an earlier one may still arrive
-            final var attempt = new Round(v, majority, sample.size(), gateway, view.gatewayLogs(majority));
+            final var attempt = new Round(v, majority, present, sample.size(), gateway, view.gatewayLogs(majority));
             final var trusts = attempt.trusts;
             final var complete = attempt.complete;
             final var abandon = attempt.abandon;
@@ -632,16 +635,22 @@ class Binding {
     /**
      * What the gateways have answered in one round. Also the lock for it, as each answer is handled on a thread of its own
      *
+     * @param majority  - how many have to answer with the same new view
+     * @param present   - and with the view that was asked for
      * @param remaining - how many have not answered yet
      * @param abandon   - how many said that they are not to be asked
      */
-    record Round(Digest view, int majority, AtomicInteger remaining, AtomicInteger abandon,
+    record Round(Digest view, int majority, int present, AtomicInteger remaining, AtomicInteger abandon,
                  CompletableFuture<Bound> gateway, CompletableFuture<Boolean> complete,
                  HashMultiset<Bootstrapping> trusts, Set<SignedNote> seeds,
                  GatewayLogs logs) {
-        Round(Digest view, int majority, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
-            this(view, majority, new AtomicInteger(asked), new AtomicInteger(), gateway, new CompletableFuture<>(),
+        Round(Digest view, int majority, int present, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
+            this(view, majority, present, new AtomicInteger(asked), new AtomicInteger(), gateway, new CompletableFuture<>(),
                  HashMultiset.create(), new HashSet<>(), logs);
+        }
+
+        int needed(Bootstrapping offered) {
+            return offered.chained.link().equals(view) ? present : majority;
         }
     }
 

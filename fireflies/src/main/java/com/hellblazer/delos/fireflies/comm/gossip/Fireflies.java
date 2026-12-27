@@ -51,6 +51,11 @@ public interface Fireflies extends Link {
             }
 
             @Override
+            public Estranged reconcile(Estranged request) {
+                return Estranged.getDefaultInstance();
+            }
+
+            @Override
             public void rotated(Rotated notice) {
             }
 
@@ -72,6 +77,8 @@ public interface Fireflies extends Link {
     Gossip gossip(SayWhat sw);
 
     KERL_ keyEvents(KeyEventsAfter request);
+
+    Estranged reconcile(Estranged request);
 
     void rotated(Rotated notice);
 

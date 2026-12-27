@@ -19,6 +19,7 @@ service Fireflies {
   rpc ping (Ping) returns (google.protobuf.Empty) {}
   rpc keyEvents (KeyEventsAfter) returns (stereotomy.KERL_) {}
   rpc rotated (Rotated) returns (google.protobuf.Empty) {}
+  rpc reconcile (Estranged) returns (Estranged) {}
 }
 
 message Ping {
@@ -35,6 +36,17 @@ message KeyEventsAfter {
 message Rotated {
   stereotomy.Ident identifier = 1;
   EstablishedBy establishment = 2;
+}
+
+// Between two members of which one at least has given up on the other as it was silent. Both the question and the answer
+message Estranged {
+  crypto.Digeste view = 1;
+  // Of the sender
+  SignedNote note = 2;
+  // The one that the sender has of the receiver. Not set if there is none
+  SignedNote held = 3;
+  // Whether the sender has given up on the receiver, and takes nothing of it but a note after that one
+  bool shunned = 4;
 }
 
 // Here and below, but for the first view that a Registration names: the place of the view. That is a digest of the views of

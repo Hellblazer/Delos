@@ -117,13 +117,21 @@ consensus on the membership.
 #### Shunning
 
 Delos Fireflies also differs from the original Fireflies by enforcing the _shunning_ of members that have failed. In
-the original protocol, members can come back to life after failing to rebut accusations if they issue a new note. In
 Delos Fireflies, like Rapid, the failing member is shunned after failing to rebut, and once a view
 has left it out it must rejoin the system again.
 
-Members give up on a silent one at different times. If only a few have when the view changes, the vote may keep it. Then
-those few take it back with its first note for the new view. One that was shunned with `shun(Digest)`, for what it did,
-stays shunned until a view leaves it out. Only these are reported to the `ByzantineIntelligenceCoordinator`.
+Until then a member that was only silent can come back, as in the original protocol: whoever has shunned it takes it back
+with a note for the present view that comes after the one held. Every ten rounds a member asks one of those it has shunned
+for silence, in turn, with the `reconcile` call. The two tell each other their notes, and one that hears that the other
+has given up on it makes a later note. So the two sides of a partition find each other again once it has healed, if no
+view has changed meanwhile. A vote that was cast stands, whoever comes back.
+
+A member whose process has started again joins the view that it is still in. That ends the shunning too, once in a view.
+An observer that has already said that the member is to leave does not answer until the next view, which the member then
+joins. The member goes on in the old view only if as many observers take it back as install a view.
+
+One that was shunned with `shun(Digest)`, for what it did, stays shunned until a view leaves it out. Only these are
+reported to the `ByzantineIntelligenceCoordinator`.
 
 #### Amplification
 
@@ -222,8 +230,8 @@ runs the vote that installs the next view. Applications call neither.
 
 There is no separate failure detector. On each gossip round a View gossips with its successor on each ring, through
 the RPC interface `com.hellblazer.delos.fireflies.comm.gossip.Fireflies`. A partner that cannot be reached is accused
-on that ring. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is removed and
-shunned. The next view leaves it out if enough of the observers have shunned it.
+on that ring. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is shunned, until
+it is back with a later note. The next view leaves it out if enough of the observers have shunned it.
 
 ### `Context<Member>`
 
