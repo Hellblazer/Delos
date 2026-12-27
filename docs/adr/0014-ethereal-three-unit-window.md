@@ -68,7 +68,7 @@ The rule rests on the number of distinct members, one of which is honest, and no
 
 ### Making units of the next epoch
 
-To hold an epoch and to make units of it are not the same. A member makes units of epoch `e` only once it has wholly ordered epoch `e - epochsHeld + 1` (`Ethereal.mayEnter`). Until then it stays in the epoch it is in: it takes, votes on, orders and gossips the units of the later ones, and keeps the proof that lets it into them (`Creator.enter`). When it has ordered enough it goes on with the newest it may enter (`Creator.resume`). A halted member orders nothing more, so it enters no further epoch.
+To hold an epoch and to make units of it are not the same. A member makes units of epoch `e` only once it has wholly ordered epoch `e - epochsHeld + 1` (`Ethereal.mayEnter`). Until then it stays in the epoch it is in, where it goes on as before. Of a later epoch it takes and gossips the units, and votes on the first two of each creator only, as its round there does not move. It keeps the proof that lets it into them (`Creator.enter`). When it has ordered enough it goes on with the newest it may enter (`Creator.resume`). A halted member orders nothing more, so it enters no further epoch.
 
 An epoch ends by a quorum of members that have made units of it. By this rule none of those halts when the epoch after it opens. So no more than f members which keep to the rules halt in one view, however long the others are away. Without the rule a halted member still helped to end epochs. With it the others could go on until another member that was away had halted too. Too few were then left to certify a block, also the one that begins the next view, and a restart of all members did not help.
 
@@ -88,7 +88,7 @@ logs an error (`HaltWatch`, in `choam`). If an epoch closed before it was ordere
 
 answers new transactions with `UNAVAILABLE` (`Producer.submit`), so the session of the submitter offers the transaction to another member, or its content in the next view;
 
-keeps taking part in gossip and voting, but makes no units of an epoch it had not entered.
+keeps taking part in gossip, and in the epochs it had entered in voting. It enters no other, so there it makes no units and votes on the first two of each creator only.
 
 The next view builds a new `Producer` and a new `Ethereal`, which take the member back. Resynchronisation inside a view is not built, and the member gets the blocks it lacks some other way.
 
