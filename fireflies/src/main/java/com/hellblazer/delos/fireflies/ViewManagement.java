@@ -696,6 +696,9 @@ public class ViewManagement {
         node.keep(listed == null ? null : listed.seal());
         silent = !knows();
         attempt.set(0);
+        if (view.streamShunned().findAny().isPresent()) {
+            lastShunnedRound.set(view.currentRound()); // this view keeps them, and their notes for it take a while
+        }
         // After the view is set, as this makes the note of this member for it. The others ignore a note for another view,
         // and accuse the epoch of the last one they took. This member would not know that epoch, and could not rebut
         view.reset();
@@ -1000,7 +1003,7 @@ public class ViewManagement {
             // - Need enough time for gossip to propagate ALL concurrent joins across observers
             // - 100 rounds at 5ms gossipDuration = 500ms minimum for join propagation
             // - Multiple gossip exchanges ensure Bloom filter reconciliation of joins map
-            // - Must match JOIN_QUIESCENCE_ROUNDS in initiateViewChange()
+            // - Must match JOIN_QUIESCENCE_ROUNDS in roundsToWait()
             final int JOIN_STABILIZATION_ROUNDS = 100;
 
             var enjoining = new SliceIterator<>("Enjoining[%s:%s]".formatted(currentView(), from), node,

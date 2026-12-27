@@ -527,7 +527,8 @@ public class View {
             pendingRebuttals.computeIfAbsent(accused.getId(), _ -> {
                 var own = new AtomicReference<RoundScheduler.Timer>();
                 var since = System.nanoTime();
-                own.set(roundTimers.schedule(() -> notRebut(accused, own, since), context.timeToLive()));
+                var in = currentView();
+                own.set(roundTimers.schedule(() -> notRebut(accused, own, since, in), context.timeToLive()));
                 return own.get();
             });
             return true;
@@ -674,8 +675,9 @@ public class View {
      *
      * @param timer - the one that ran out, set under the monitor of the member
      * @param since - when its time began
+     * @param in    - the view that this was in. It may have changed since
      */
-    private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer, long since) {
+    private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer, long since, Digest in) {
         stable(() -> {
             if (context.getMember(accused.getId()) != accused) {
                 return;
@@ -685,7 +687,7 @@ public class View {
                     return;
                 }
                 if (System.nanoTime() - since < params.rebuttalTime().toNanos()) {
-                    timer.set(roundTimers.schedule(() -> notRebut(accused, timer, since), 1));
+                    timer.set(roundTimers.schedule(() -> notRebut(accused, timer, since, in), 1));
                     pendingRebuttals.put(accused.getId(), timer.get());
                     return;
                 }
@@ -701,7 +703,7 @@ public class View {
                     return;
                 }
             }
-            gc(accused);
+            gc(accused, in);
         });
     }
 
@@ -1145,7 +1147,7 @@ public class View {
                 silent = shunned.containsKey(memberId);
             }
             if (!silent) {
-                gc(member);
+                gc(member, currentView());
             }
             log.info("Shunned member: {} on: {}", memberId, node.getId());
             return true;
@@ -1776,8 +1778,14 @@ public class View {
                 return false;
             }
         } else {
-            if (shunned.containsKey(accused.getId())) {
-                accused.addAccusation(accusation);
+            boolean had;
+            synchronized (accused) { // or its note takes it back, and this has no timer
+                had = shunned.containsKey(accused.getId());
+                if (had) {
+                    accused.addAccusation(accusation);
+                }
+            }
+            if (had) {
                 if (metrics != null) {
                     metrics.recordAccusation();
                 }
@@ -2266,14 +2274,15 @@ public class View {
      * Garbage collects the member. Member is now shunned and cannot recover, unless a later view keeps it
      *
      * @param member
+     * @param in     - the view that it was silent in. Its first note for a later one takes it back
      */
-    void gc(Participant member) {
+    void gc(Participant member, Digest in) {
         if (context.isActive(member)) {
             amplify(member);
         }
         log.debug("Garbage collecting: {} view: {} on: {}", member.getId(), viewManagement.currentView(), node.getId());
         // In this order, see recover()
-        shunned.putIfAbsent(member.getId(), currentView());
+        shunned.putIfAbsent(member.getId(), in);
         context.offline(member);
         // Only now, as this member's own accusation above gives it time as well, and the vote would wait for that
         synchronized (member) {

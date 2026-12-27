@@ -8,7 +8,6 @@
 package com.hellblazer.delos.fireflies;
 
 import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.membership.byzantine.ByzantineStateProvider;
 import com.hellblazer.delos.membership.byzantine.IntelligenceConfig;
 import com.hellblazer.delos.membership.byzantine.LayerAnomalyState;

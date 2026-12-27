@@ -190,11 +190,10 @@ public final class FirefliesStateInvariants {
     public static InvariantCheckResult checkShunnedNotActiveInvariant(View view) {
         var invariantName = "SHUNNED_NOT_ACTIVE";
         try {
-            var shunned = getPrivateField(view, "shunned", Set.class);
             var context = view.getContext();
 
             var activeShunned = new ArrayList<Digest>();
-            for (var id : (Set<Digest>) shunned) {
+            for (var id : view.getShunnedMembers()) {
                 if (context.isActive(id)) {
                     activeShunned.add(id);
                 }

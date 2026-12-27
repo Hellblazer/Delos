@@ -45,8 +45,8 @@ class FireflyByzantineStateProviderTest {
         when(view.getContext()).thenReturn(context);
         when(context.getRingCount()).thenReturn(RING_COUNT);
         when(view.getShunnedMembers()).thenReturn(Set.of());
-        // Return fresh stream each time (streams can only be consumed once)
         when(view.getBannedMembers()).thenReturn(Set.of());
+        // Return fresh stream each time (streams can only be consumed once)
         when(view.getAccusedMembers()).thenAnswer(inv -> Stream.empty());
 
         provider = new FireflyByzantineStateProvider(view);

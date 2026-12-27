@@ -118,7 +118,8 @@ consensus on the membership.
 
 Delos Fireflies also differs from the original Fireflies by enforcing the _shunning_ of members that have failed. In
 the original protocol, members can come back to life after failing to rebut accusations if they issue a new note. In
-Delos Fireflies, like Rapid, the failing member is shunned after failing to rebut and must rejoin the system again.
+Delos Fireflies, like Rapid, the failing member is shunned after failing to rebut, and once a view
+has left it out it must rejoin the system again.
 
 Members give up on a silent one at different times. If only a few have when the view changes, the vote may keep it. Then
 those few take it back with its first note for the new view. One that was shunned with `shun(Digest)`, for what it did,
@@ -222,7 +223,7 @@ runs the vote that installs the next view. Applications call neither.
 There is no separate failure detector. On each gossip round a View gossips with its successor on each ring, through
 the RPC interface `com.hellblazer.delos.fireflies.comm.gossip.Fireflies`. A partner that cannot be reached is accused
 on that ring. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is removed and
-shunned, and the next view change records its departure.
+shunned. The next view leaves it out if enough of the observers have shunned it.
 
 ### `Context<Member>`
 
