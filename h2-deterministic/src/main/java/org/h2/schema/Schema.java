@@ -5,6 +5,7 @@
  */
 package org.h2.schema;
 
+import com.hellblazer.delos.h2.SenderSql;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -40,6 +41,7 @@ import org.h2.util.Utils;
 public class Schema extends DbObject {
 
     private RightOwner owner;
+    private boolean goes; // Delos
     private final boolean system;
     private ArrayList<String> tableEngineParams;
 
@@ -133,8 +135,15 @@ public class Schema extends DbObject {
         return children;
     }
 
+    /** Delos: whether it is being dropped, with all that is in it */
+    public boolean goes() {
+        return goes;
+    }
+
     @Override
     public void removeChildrenAndResources(SessionLocal session) {
+        goes = true; // Delos
+        removeChildrenFromMap(session, synonyms); // Delos: H2 leaves them, and can't open the database then
         removeChildrenFromMap(session, triggers);
         removeChildrenFromMap(session, constraints);
         // There can be dependencies between tables e.g. using computed columns,
@@ -416,6 +425,12 @@ public class Schema extends DbObject {
      * @return the object or null
      */
     public Sequence findSequence(String sequenceName) {
+        Sequence sequence = sequences.get(sequenceName);
+        return sequence == null || SenderSql.hides(sequence) ? null : sequence; // Delos
+    }
+
+    /** Delos: as {@link #findSequence(String)}, also if it was made for a column. For the database itself */
+    public Sequence findAnySequence(String sequenceName) {
         return sequences.get(sequenceName);
     }
 
@@ -676,7 +691,7 @@ public class Schema extends DbObject {
      * @throws DbException if no such object exists
      */
     public Sequence getSequence(String sequenceName) {
-        Sequence sequence = sequences.get(sequenceName);
+        Sequence sequence = findSequence(sequenceName);
         if (sequence == null) {
             throw DbException.get(ErrorCode.SEQUENCE_NOT_FOUND_1, sequenceName);
         }

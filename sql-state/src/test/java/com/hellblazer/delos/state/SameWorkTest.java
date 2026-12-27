@@ -36,6 +36,7 @@ import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -310,6 +311,192 @@ public class SameWorkTest {
         assertEquals(before, schema(member, 2));
         assertTrue(execute(member, 3, List.of("alter table d drop column o", "insert into t values(next value for q)"))
                    .endsWith("done"));
+    }
+
+    /** Whoever made it for itself keeps it, also when no column names it any more */
+    @ParameterizedTest
+    @ValueSource(strings = { "drop table d", "alter table d alter column id int; alter table d add column z int",
+                             "alter table d alter column id int; alter table d alter column o int; alter table d add column z int",
+                             "alter table d alter column id int; alter table d drop column o", "alter table d drop column id",
+                             "alter table d alter column id int; alter table d alter column o int; drop sequence q; create sequence q",
+                             "alter table d add column z int; drop table d", "truncate table d restart identity",
+                             "drop table d; drop sequence q; create sequence q start with 50", "drop schema public cascade" })
+    public void aSequenceOfTheSchemaOutlivesItsColumns(String changes) throws Exception {
+        var member = machine(true);
+        genesis(member, "create sequence q", "create table d(id int sequence q, o int sequence q, own int auto_increment, s int)",
+                "insert into d(s) values(1)");
+        var did = execute(member, 2, List.of(changes.split("; ")));
+        var restored = restored(member, 2, true);
+        assertEquals(tables(member, 2), tables(restored, 2));
+        var before = schema(member, 2);
+        member = startedAgain(member);
+        assertEquals(before, schema(member, 2), did);
+        if (changes.contains("schema")) {
+            return;
+        }
+        assertTrue(did.endsWith("done"), did);
+        var next = List.of("create table n(v int)", "insert into n values(next value for q)");
+        did = execute(member, 3, next);
+        assertTrue(did.endsWith("done"), did);
+        assertEquals(did, execute(restored, 3, next));
+        assertEquals(schema(member, 3), schema(restored, 3));
+    }
+
+    /** It is refused before anything is gone. H2 finds out on its way, or when the database is opened again */
+    @ParameterizedTest
+    @ValueSource(strings = { "create table d(id int sequence a.q)", "create table d(id int default next value for a.q)",
+                             "create table d(id a.dm)", "create domain dd as a.dm", "create domain dd as int default next value for a.q",
+                             "create table d(id int, check (cast(id as a.dm) > 0))",
+                             "create table d(id int, o int generated always as (cast(id as a.dm)))" })
+    public void whatIsUsedIsNotDropped(String user) throws Exception {
+        for (var drop : List.of("drop schema a cascade", "drop sequence a.q", "drop domain a.dm", "drop domain a.dm cascade")) {
+            var member = machine(true);
+            genesis(member, "create schema a", "create sequence a.q", "create domain a.dm as int default 3 check (value > -5)",
+                    "create table a.t(v int, w a.dm)", "insert into a.t values(7, 7)", "comment on sequence a.q is 'q'",
+                    "comment on domain a.dm is 'dm'", "comment on schema a is 'a'", user);
+            var before = tables(member, 1);
+            var did = execute(member, 2, List.of(drop));
+            if (drop.startsWith("drop schema")) {
+                assertTrue(did.contains("Cannot drop"), did);
+            }
+            var after = tables(member, 2);
+            if (!did.endsWith("done")) {
+                assertEquals(before, after, drop);
+            }
+            var restored = restored(member, 2, true);
+            member = startedAgain(member);
+            assertEquals(after, tables(member, 2), drop + ": " + did);
+            assertEquals(after, tables(restored, 2), drop + ": " + did);
+        }
+    }
+
+    @Test
+    public void aSchemaThatNobodyUsesGoes() throws Exception {
+        var member = machine(true);
+        genesis(member, "create table d(id int)");
+        var before = tables(member, 1);
+        var did = execute(member, 2, List.of("create schema a", "create sequence a.q", "create domain a.dm as int default next value for a.q",
+                                             "create domain a.dmm as a.dm", "create domain a.d as a.dm check (value > 0)", "create domain a.dd as a.dmm check (value > 0)", "create table a.t(id int sequence a.q, w a.dd)",
+                                             "create table a.u(x int default next value for a.q)",
+                                             "create view v as select * from a.t", "create synonym a.s for d", "create synonym a.s2 for a.t", "create synonym s3 for a.t",
+                                             "drop schema a cascade"));
+        assertTrue(did.endsWith("done"), did);
+        assertEquals(before, tables(member, 2));
+        assertEquals(before, tables(startedAgain(member), 2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table d alter column id drop identity", "alter table d alter column id set default 5",
+                             "alter table d alter column id drop default", "alter table d alter column id bigint" })
+    public void aSequenceThatAColumnOnlyNamedStays(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create sequence q", "create table d(id int sequence q, s int)");
+        var did = execute(member, 2, List.of(change, "create table e(n int)", "insert into e values(next value for q)", "drop table d",
+                                             "insert into e values(next value for q)"));
+        assertTrue(did.endsWith("done"), did);
+        var restored = restored(member, 2, true);
+        assertEquals(tables(member, 2), tables(restored, 2));
+        var next = List.of("insert into e values(next value for q)", "drop sequence q");
+        assertEquals(execute(member, 3, next), execute(restored, 3, next));
+        assertEquals(schema(member, 3), schema(restored, 3));
+    }
+
+    /** The domains of a checkpoint are in the order of their parents, whatever else they name */
+    @ParameterizedTest
+    @ValueSource(strings = { "create domain dm as int default cast(next value for q as p)", "create domain dm as int on update cast(next value for q as p)",
+                             "create domain dm as int check (cast(value as p) > 0)", "alter domain p add constraint c check (cast(value as p) is not null)",
+                             "alter domain p set default cast(next value for q as p)", "alter domain p set on update 1 + cast(next value for q as \"PUBLIC\".\"P\")",
+                             "create domain dm as int default cast(coalesce(cast(next value for q as p), 1) as bigint)" })
+    public void aDomainConvertsToNoDomain(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create sequence q", "create domain p as int", "create table t(x p)");
+        var before = tables(member, 1);
+        var did = execute(member, 2, List.of(change));
+        assertTrue(did.contains("onversion to a domain"), did);
+        assertEquals(before, tables(member, 2));
+        did = execute(member, 3, List.of("create domain dm as varchar default 'as \"' || cast(next value for q as varchar)", "insert into t values(cast(3 as p))"));
+        assertTrue(did.endsWith("done"), did);
+        assertEquals(tables(member, 3), tables(restored(member, 3, true), 3));
+    }
+
+    /** The members have other numbers for what is in the database, also those that take Java code */
+    @Test
+    public void aSenderDoesNotSeeTheNumbersOfTheObjects() throws Exception {
+        for (var code : List.of(true, false)) {
+            var member = machine(code);
+            genesis(member, "create sequence q", "create table t(x varchar)");
+            for (var function : List.of("db_object_id('SEQUENCE','PUBLIC','Q')", "db_object_sql('TABLE','PUBLIC','T')")) {
+                var did = execute(member, 2, List.of("insert into t values(" + function + ")"));
+                assertTrue(did.contains("refused"), did);
+            }
+        }
+    }
+
+    /** It has another name on a member that has restored a checkpoint */
+    @Test
+    public void theSequenceMadeForAColumnIsOfNoUseToOthers() throws Exception {
+        var member = machine(true);
+        genesis(member, "create table d(id int auto_increment, s int)", "insert into d(s) values(1)");
+        var other = restored(member, 1, true);
+        var name = owned(member);
+        assertNotEquals(name, owned(other));
+        int height = 2;
+        for (var sql : List.of("create table e(o int sequence @, s int)", "alter table d add column o int sequence @",
+                               "alter table d alter column s int sequence @", "insert into d(s) values(next value for @)",
+                               "create table e(o int default next value for @)", "alter sequence @ restart with 50",
+                               "drop sequence @", "drop sequence if exists @", "alter sequence if exists @ restart with 50",
+                               "comment on sequence @ is 'mine'", "create sequence @", "create sequence if not exists @",
+                               "create sequence \"SYSTEM_SEQUENCE_1\"", "alter table d add column z int", "insert into d(s) values(2)",
+                               "alter table d alter column id restart with 90", "insert into d(s) values(3)")) {
+            var change = List.of(sql.replace("@", '"' + name + '"'));
+            var did = execute(member, height, change);
+            assertEquals(did, execute(other, height, change), sql);
+            assertEquals(schema(member, height), schema(other, height), sql);
+            assertEquals(!sql.contains("SYSTEM_SEQ") && !sql.contains("@") || sql.contains("if exists"), did.endsWith("done"), did);
+            height++;
+        }
+    }
+
+    private static String owned(SqlStateMachine member) {
+        return member.getSession().getDatabase().getSchema("PUBLIC").getAllSequences().iterator().next().getName();
+    }
+
+    @Test
+    public void aSenderDoesNotSayWhoseASequenceIs() throws Exception {
+        var member = machine(true);
+        genesis(member, "create table t(v int)");
+        var did = execute(member, 2, List.of("create sequence q belongs_to_table"));
+        assertTrue(did.contains("BELONGS_TO_TABLE"), did);
+        assertTrue(execute(member, 3, List.of("create table d(id int auto_increment)", "insert into d values(default)")).endsWith("done"));
+        assertTrue(execute(startedAgain(member), 4, List.of("insert into d values(default)")).endsWith("done"));
+    }
+
+    /** What a check calls its table is not kept, as the table and the schema can get another name */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table z.a add column c int default 3 check (z.a.c > 0)",
+                             "alter table z.a add column c int default 3 check (a.c > 0 and z.a.a > 0)",
+                             "alter table z.a add constraint k check (z.a.a > 0)", "alter table z.a add constraint k check (a.a > 0)",
+                             "alter table z.a add constraint k check (case when a.a in (1, 2) then z.a.a else a.a end > 0)" })
+    public void aCheckOutlivesTheNameOfItsTable(String check) throws Exception {
+        for (var renames : List.of(List.of("alter table z.a rename to b"), List.of("alter schema z rename to y"),
+                                   List.of("alter table z.a rename to b", "alter schema z rename to y"))) {
+            var member = machine(true);
+            genesis(member, "create schema z", "create table z.a(a int)", "insert into z.a values(1)");
+            assertTrue(execute(member, 2, List.of(check)).endsWith("done"));
+            var did = execute(member, 3, renames);
+            assertTrue(did.endsWith("done"), did);
+            var before = schema(member, 3);
+            var restored = restored(member, 3, true);
+            assertEquals(tables(member, 3), tables(restored, 3));
+            member = startedAgain(member);
+            assertEquals(before, schema(member, 3));
+            var table = (renames.toString().contains("rename to y") ? "y." : "z.") + (renames.toString().contains("rename to b") ? "b" : "a");
+            for (var state : List.of(member, restored)) {
+                assertTrue(execute(state, 4, List.of("update " + table + " set a = 2")).endsWith("done"));
+                var refused = execute(state, 5, List.of("insert into " + table + "(a) values(-1)")).contains("onstraint");
+                assertEquals(check.contains("a.a"), refused);
+            }
+        }
     }
 
     @ParameterizedTest

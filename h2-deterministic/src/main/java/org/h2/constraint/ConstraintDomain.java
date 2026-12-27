@@ -69,6 +69,7 @@ public class ConstraintDomain extends Constraint {
      */
     public void setExpression(SessionLocal session, Expression expr) {
         StoredExpressions.refuseQuery(expr); // Delos
+        StoredExpressions.refuseDomain(expr); // Delos
         expr.mapColumns(resolver, 0, Expression.MAP_INITIAL);
         expr = expr.optimize(session);
         // check if the column is mapped
