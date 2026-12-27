@@ -139,6 +139,7 @@ class CommitteeProcess implements AutoCloseable {
                     case "genesis" -> committee.genesis();
                     case "heights" -> committee.choams.stream().map(CHOAM::currentHeight).toList().toString();
                     case "dropped" -> committee.dropped(Integer.parseInt(words[1]));
+                    case "seated" -> committee.seated(Integer.parseInt(words[1]));
                     case "behind" -> committee.choams.stream().map(CHOAM::behindTheStores).map(
                     kept -> kept.map(ULong::toString).orElse("no")).toList().toString();
                     case "execute" -> committee.execute(words[1]);
@@ -343,9 +344,23 @@ class CommitteeProcess implements AutoCloseable {
             return results.toString();
         }
 
-        // whether no running member keeps the block after the last one in the store of this member
+        // the class of a member with a seat is not public
+        private String seated(int member) {
+            var committee = choams.get(member).committeeState().getCommittee();
+            return String.valueOf(committee != null && committee.getClass().getSimpleName().equals("Associate"));
+        }
+
+        // whether no running member keeps the block that this member will stop at. All keep those that begin a view
         private String dropped(int member) {
             var needed = choams.get(member).getBlockStore().getLastBlock().height().add(1);
+            var store = choams.get(started.iterator().next()).getBlockStore();
+            for (var block = store.getBlock(needed); block != null && block.block.hasReconfigure(); block = store.getBlock(needed)) {
+                needed = needed.add(1);
+            }
+            return dropped(needed);
+        }
+
+        private String dropped(ULong needed) {
             return String.valueOf(started.stream()
                                          .map(choams::get)
                                          .allMatch(c -> c.currentHeight() != null

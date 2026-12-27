@@ -1328,12 +1328,15 @@ public class CHOAM implements ConsensusEngine {
         }
         var last = view.block.hasGenesis() ? view : stored(ULong.valueOf(view.block.getHeader().getLastCheckpoint()));
         try {
-            return new Associate(this, view, validators, seat.get(),
+            var associate = new Associate(this, view, validators, seat.get(),
                                  last == null ? checkpointManager.currentCheckpoint() : last,
                                  () -> {
                                      var next = stored(view.height().add(1));
                                      return next != null && next.block.hasCheckpoint() ? next : null;
                                  });
+            log.info("Seated in the committee of view: {} height: {} on: {}", view.hash, view.height(),
+                     params.member().getId());
+            return associate;
         } catch (Throwable t) {
             seat.get().journal().close();
             throw t;

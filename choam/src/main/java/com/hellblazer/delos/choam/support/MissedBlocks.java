@@ -50,9 +50,9 @@ import java.util.function.Supplier;
  * is refused, the rest is dropped and the members are asked again.
  * <p>
  * Members keep the blocks since their last checkpoint but one. A node that is further behind finds nothing here. When a
- * member says that it has dropped the block after the head, all others are asked in one round. If nobody has the block and
- * more than can be faulty have dropped it, {@link #lowestKept()} tells so. A member that is down may still have it, so
- * the node goes on asking.
+ * member says that it has dropped the block after the head, and none of those asked has it, all others are asked in one
+ * round. If nobody has the block and more than can be faulty have dropped it, {@link #lowestKept()} tells so. A member
+ * that is down may still have it, so the node goes on asking.
  *
  * @author hal.hildebrand
  */

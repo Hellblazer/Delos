@@ -172,6 +172,7 @@ public class RestartFromStoreTest {
             assertTrue(Utils.waitForCondition(30_000, 100, () -> answers(committee, "query select count(*) from t where id = -4", "[1, 1, 1, 1]")));
             assertEquals("ok", committee.ask("chains"));
             assertEquals("[no, no, no, no]", committee.ask("behind"));
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> answers(committee, "seated 3", "true")), "no seat");
         }
     }
 
