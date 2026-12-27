@@ -1237,7 +1237,7 @@ public class ViewManagement {
     /**
      * The next view is without this member. It does not install that, as the view would have this member in it here and not
      * at the others. It stays in the view it is in and says nothing more, as if it had not heard of the votes. To come
-     * back it has to join with a new {@link View}.
+     * back it has to join with a new {@link View}, and its application is told so.
      */
     void leave() {
         if (out) {
@@ -1254,6 +1254,7 @@ public class ViewManagement {
                 refuse(waiting, new StatusRuntimeException(Status.OUT_OF_RANGE.withDescription("No member any more")));
             }
         });
+        view.tellVotedOut();
     }
 
     /** @return whether this member has joined, and has not been voted out since */
