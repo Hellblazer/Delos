@@ -363,7 +363,6 @@ class CommitteeProcess implements AutoCloseable {
             return String.valueOf(committee != null && committee.getClass().getSimpleName().equals("Associate"));
         }
 
-        // whether no running member keeps the block that this member will stop at. All keep those that begin a view
         // cut these members off from the others, and nobody else
         private String cut(String numbers) {
             cutOff = Arrays.stream(numbers.split(","))
@@ -371,7 +370,9 @@ class CommitteeProcess implements AutoCloseable {
                            .map(number -> members.get(Integer.parseInt(number)).getId())
                            .collect(Collectors.toSet());
             return "ok";
-        // whether no running member keeps the block after the last one in the store of this member
+        }
+
+        // whether no running member keeps the block that this member will stop at. All keep those that begin a view
         private String dropped(int member) {
             var needed = choams.get(member).getBlockStore().getLastBlock().height().add(1);
             var store = choams.get(started.iterator().next()).getBlockStore();
