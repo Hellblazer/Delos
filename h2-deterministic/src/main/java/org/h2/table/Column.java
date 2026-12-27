@@ -519,9 +519,11 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         if (!visible) {
             builder.append(" INVISIBLE ");
         }
+        // Delos: a sequence that is not of the table can have other users, which go on with the same one after a restore
+        boolean namesSequence = sequence != null && (forMeta || !sequence.getBelongsToTable());
         if (sequence != null) {
             builder.append(" GENERATED ").append(isGeneratedAlways ? "ALWAYS" : "BY DEFAULT").append(" AS IDENTITY");
-            if (!forMeta) {
+            if (!namesSequence) {
                 sequence.getSequenceOptionsSQL(builder.append('(')).append(')');
             }
         } else if (defaultExpression != null) {
@@ -537,7 +539,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         if (defaultOnNull) {
             builder.append(" DEFAULT ON NULL");
         }
-        if (forMeta && sequence != null) {
+        if (namesSequence) {
             sequence.getSQL(builder.append(" SEQUENCE "), DEFAULT_SQL_FLAGS);
         }
         if (selectivity != 0) {

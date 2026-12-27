@@ -272,6 +272,26 @@ public class SameWorkTest {
         assertTrue(execute(member, 3, List.of("insert into p values(next value for q, 7)")).endsWith("done"));
     }
 
+    /** A member that restored a checkpoint goes on with the same sequence for all columns that name it */
+    @Test
+    public void aSharedSequenceIsSharedAfterARestore() throws Exception {
+        var member = machine(true);
+        genesis(member, "create schema a", "create sequence a.q start with 10", "create table d(id int sequence a.q, s int)",
+                "create table e(id bigint sequence a.q not null primary key, s int)", "create table f(id int auto_increment, s int)",
+                "insert into d(s) values(1)", "insert into e(s) values(1)");
+        assertTrue(execute(member, 2, List.of("alter table d alter column id set generated always", "insert into d(s) values(2)"))
+                   .endsWith("done"));
+        var restored = restored(member, 2, true);
+        for (int height = 3; height < 5; height++) {
+            var sql = List.of("insert into e(s) values(3)", "insert into d(s) values(3)", "insert into f(s) values(next value for a.q)");
+            var did = execute(member, height, sql);
+            assertTrue(did.endsWith("done"), did);
+            assertEquals(did, execute(restored, height, sql));
+            assertEquals(schema(member, height), schema(restored, height));
+            restored = restored(restored, height, height == 3);
+        }
+    }
+
     /** A sequence that a column only names is of the schema, and can be of other columns too */
     @Test
     public void aSequenceThatIsNotOfTheColumnStays() throws Exception {
