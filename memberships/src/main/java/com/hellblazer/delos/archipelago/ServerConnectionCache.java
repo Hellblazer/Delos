@@ -63,6 +63,8 @@ public class ServerConnectionCache {
     private final Duration                                         connectionTimeout;
     /** Not used again, but still lent. Closed when the last call on them is over. Guarded by the lock */
     private final Set<ReleasableManagedChannel>                    retired = new HashSet<>();
+    /** Shut down when this was closed, but calls on them can still be under way. Guarded by the lock */
+    private final List<ManagedChannel>                             closed = new ArrayList<>();
     /** What this member shows, and what it showed before. Guarded by the lock */
     private       Object                                           shown;
     private       Object                                           shownBefore;
@@ -409,6 +411,7 @@ public class ServerConnectionCache {
         lock(() -> {
             log.info("Closing connection cache on: {}", member);
             for (ReleasableManagedChannel conn : new ArrayList<>(cache.values())) {
+                closed.add(conn.channel);
                 try {
                     conn.channel.shutdown();
                     if (metrics != null) {
@@ -420,10 +423,22 @@ public class ServerConnectionCache {
                     log.debug("Error closing connection to: {} on: {}", conn.member.getId(), member);
                 }
             }
-            retired.forEach(connection -> connection.channel.shutdown());
+            retired.forEach(connection -> {
+                closed.add(connection.channel);
+                connection.channel.shutdown();
+            });
             retired.clear();
             cache.clear();
             queue.clear();
+            return null;
+        });
+    }
+
+    /** End the calls that were under way when this was closed. Closing leaves them until they are answered */
+    void cutOff() {
+        lock(() -> {
+            closed.forEach(ManagedChannel::shutdownNow);
+            closed.clear();
             return null;
         });
     }

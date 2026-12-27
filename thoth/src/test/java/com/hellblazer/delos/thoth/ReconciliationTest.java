@@ -7,14 +7,11 @@
  */
 package com.hellblazer.delos.thoth;
 
-import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.cryptography.SignatureAlgorithm;
 import com.hellblazer.delos.cryptography.Signer;
-import com.hellblazer.delos.membership.Member;
-import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.stereotomy.event.Seal;
 import com.hellblazer.delos.stereotomy.event.Seal.EventSeal;
 import com.hellblazer.delos.stereotomy.KeyCoordinates;
@@ -47,7 +44,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentSkipListMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -272,16 +268,5 @@ public class ReconciliationTest extends AbstractDhtTest {
     @Override
     protected int getCardinality() {
         return 7;
-    }
-
-    /**
-     * Every member is built knowing the whole view, as one is after a view change: a member refuses those that it does
-     * not know
-     */
-    @Override
-    protected void instantiate(SigningMember member, DynamicContext<Member> context,
-                               ConcurrentSkipListMap<Digest, Member> serverMembers) {
-        identities.keySet().forEach(context::activate);
-        super.instantiate(member, context, serverMembers);
     }
 }

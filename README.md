@@ -44,7 +44,7 @@ Delos includes production-scale simulation and testing infrastructure:
 
 - [**Local Demo**](examples/local-demo/README.md) — Single-machine multi-node cluster with Docker Compose
 - [**Simulation Framework**](examples/local-demo/README-SIMULATION.md) — 168-hour production stability testing with chaos engineering, heap dump analysis, state verification, and metric collection
-- **CI/CD Pipelines**: Automated short (1h), medium (24h), and full-scale (168h) testing via GitHub Actions
+- **CI/CD Pipelines**: Short (1h) and medium (5h) simulations via GitHub Actions, longer ones (24h, 168h) by hand
 
 Quick start: See [Local Demo Setup](examples/local-demo/README.md) for running a 10-node cluster locally.
 

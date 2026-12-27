@@ -143,6 +143,6 @@ public class BootstrappingTest extends AbstractDhtTest {
     @Override
     protected BiFunction<KerlDHT, KERL.AppendKERL, KERL.AppendKERL> wrap() {
         // This allows us to have the core member keys trusted for this test, as we're testing the bootstrapping of the client, not the entire system
-        return (t, k) -> gate.get() ? new Maat(context, k, k) : k;
+        return (t, k) -> gate.get() ? new Maat(context, k, t.asKERL()) : k;
     }
 }

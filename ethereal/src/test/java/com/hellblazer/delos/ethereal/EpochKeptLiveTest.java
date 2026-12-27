@@ -416,6 +416,19 @@ public class EpochKeptLiveTest {
     /** What a member had to say in an epoch is either output, by every member the same, or it is told that it is lost */
     @Test
     public void tellsWhatAnEpochEndedWithout() throws Exception {
+        // which units come too late differs from run to run: now and then none does, and nobody has to be told anything
+        for (var i = 0; i < 5; i++) {
+            if (toldWhatAnEpochEndedWithout()) {
+                return;
+            }
+            after();
+            started.clear();
+        }
+        fail("setup: nothing was lost");
+    }
+
+    /** @return if anything was lost */
+    private boolean toldWhatAnEpochEndedWithout() throws Exception {
         var all = new ArrayList<Member>();
         for (var pid = 0; pid < 4; pid++) {
             all.add(new Member(pid));
@@ -437,7 +450,7 @@ public class EpochKeptLiveTest {
             }
             assertEquals(new HashSet<>(m.lost).size(), m.lost.size(), "told twice");
         }
-        assertTrue(all.stream().anyMatch(m -> !m.lost.isEmpty()), "setup: nothing was lost");
+        return all.stream().anyMatch(m -> !m.lost.isEmpty());
     }
 
     /** Full mesh exchanges, the one given getting nothing of epoch 0 */
