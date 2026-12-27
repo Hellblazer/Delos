@@ -124,6 +124,19 @@ class WitnessReceiptDeliveryTest {
         assertTrue(all.completed);
     }
 
+    /** The service kept each finished collection for good, to answer who polls */
+    @Test
+    void aFinishedCollectionIsForgottenAndItsReceiptIsNot() throws Exception {
+        var event = event("finished long ago");
+        var future = sign(event);
+        witness(event, 0, THRESHOLD);
+        Thread.sleep(600); // longer than the drain period
+        service.cleanupExpired(Duration.ZERO);
+
+        assertEquals(ValidationStatus.THRESHOLD_MET, poll(future).getStatus());
+        assertEquals(ValidationStatus.INVALID, poll(future.toBuilder().clearEventCoordinates().build()).getStatus());
+    }
+
     /** An event that never gets its signatures was kept for good, and so was who asked for it */
     @Test
     void anEventThatDoesNotGetItsSignaturesIsForgotten() {

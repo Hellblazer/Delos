@@ -153,15 +153,15 @@ public class CachingKEL<K extends KEL.AppendKEL> implements KEL.AppendKEL {
     }
 
     /**
-     * A batch with a rotation can put events in the place of others, and those that followed them are gone too. So can one
-     * rotation of a delegated identifier.
+     * A rotation removes the interactions in its place and after it, and the events that come with it can replace others.
+     * One of a delegated identifier can take the place of another rotation too.
      */
     private void forget(List<KeyEvent> events) {
-        if (events.size() > 1 || events.stream().anyMatch(DelegatedRotationEvent.class::isInstance)) {
-            var rotated = events.stream()
-                                .filter(RotationEvent.class::isInstance)
-                                .map(KeyEvent::getIdentifier)
-                                .collect(Collectors.toSet());
+        var rotated = events.stream()
+                            .filter(RotationEvent.class::isInstance)
+                            .map(KeyEvent::getIdentifier)
+                            .collect(Collectors.toSet());
+        if (!rotated.isEmpty()) {
             keyCoords.asMap().keySet().removeIf(c -> rotated.contains(c.getIdentifier()));
             ksCoords.asMap().keySet().removeIf(c -> rotated.contains(c.getIdentifier()));
         }

@@ -15,6 +15,7 @@ import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.ethereal.Processor;
 import com.hellblazer.delos.ethereal.memberships.comm.EtherealMetrics;
 import com.hellblazer.delos.ethereal.memberships.comm.Gossiper;
+import com.hellblazer.delos.ethereal.memberships.comm.GossiperClient;
 import com.hellblazer.delos.ethereal.memberships.comm.GossiperServer;
 import com.hellblazer.delos.ethereal.memberships.comm.GossiperService;
 import com.hellblazer.delos.ethereal.proto.ContextUpdate;
@@ -92,7 +93,8 @@ public class ChRbcGossip {
     public ChRbcGossip(Digest id, SigningMember member, Collection<Member> membership, Processor processor,
                        Router communications, EtherealMetrics m, ScheduledExecutorService scheduler, Config config) {
         this(id, member, membership, processor, communications, m, scheduler, config.gossipRetryLimit(),
-             config.gossipBaseBackoffMs(), config.gossipMaxBackoffMs());
+             config.gossipBaseBackoffMs(), config.gossipMaxBackoffMs(), () -> 0, Duration.ofMillis(10),
+             Duration.ofMillis(1000), Duration.ofMillis(config.gossipCallTimeoutMs()));
     }
 
     public ChRbcGossip(Digest id, SigningMember member, Collection<Member> membership, Processor processor,
@@ -106,6 +108,14 @@ public class ChRbcGossip {
                        Router communications, EtherealMetrics m, ScheduledExecutorService scheduler,
                        int retryLimit, long baseBackoffMs, long maxBackoffMs, IntSupplier pendingUnitsSupplier,
                        Duration minGossipInterval, Duration maxGossipInterval) {
+        this(id, member, membership, processor, communications, m, scheduler, retryLimit, baseBackoffMs, maxBackoffMs,
+             pendingUnitsSupplier, minGossipInterval, maxGossipInterval, GossiperClient.DEFAULT_TIMEOUT);
+    }
+
+    private ChRbcGossip(Digest id, SigningMember member, Collection<Member> membership, Processor processor,
+                        Router communications, EtherealMetrics m, ScheduledExecutorService scheduler, int retryLimit,
+                        long baseBackoffMs, long maxBackoffMs, IntSupplier pendingUnitsSupplier,
+                        Duration minGossipInterval, Duration maxGossipInterval, Duration callTimeout) {
         this.processor = processor;
         this.member = member;
         this.metrics = m;
@@ -119,7 +129,7 @@ public class ChRbcGossip {
         this.maxGossipInterval = maxGossipInterval;
         comm = communications.create(member, id, terminal, getClass().getCanonicalName(),
                                      r -> new GossiperServer(communications.getClientIdentityProvider(), metrics, r),
-                                     getCreate(metrics), Gossiper.getLocalLoopback(member));
+                                     getCreate(metrics, callTimeout), Gossiper.getLocalLoopback(member));
         ring = new SliceIterator<>("ChRbcGossip[%s on: %s]".formatted(id, member.getId()), member, membership, comm,
                                    scheduler);
     }

@@ -7,7 +7,10 @@
  */
 package com.hellblazer.delos.witness.aggregation;
 
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.bls.BLSSignature;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -63,6 +66,26 @@ import java.util.Optional;
  * @since 1.0 (Phase 1C-2-A)
  */
 public sealed interface TreeNode permits TreeNode.LeafNode, TreeNode.IntermediateNode {
+
+    /**
+     * The hash of a node with this signature over the nodes with these hashes, none for a leaf. The signature of a node
+     * is the sum of those below, and other signatures can have the same sum, so it does not tell what is below it.
+     */
+    static Digest hash(BLSSignature signature, List<Digest> children) {
+        var hashed = new ArrayList<byte[]>();
+        hashed.add(signature.toBytes());
+        children.forEach(child -> hashed.add(child.getBytes()));
+        return DigestAlgorithm.DEFAULT.digest(hashed.toArray(byte[][]::new));
+    }
+
+    /** What stands for this node and all below it */
+    default Digest hash() {
+        return switch (this) {
+            case LeafNode leaf -> hash(leaf.aggregatedSignature(), List.of());
+            case IntermediateNode node -> hash(node.aggregatedSignature(),
+                                               node.children().stream().map(TreeNode::hash).toList());
+        };
+    }
 
     /**
      * Depth of this node in the tree (1-indexed).

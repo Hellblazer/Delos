@@ -73,6 +73,9 @@ import java.util.function.Supplier;
  * @param minFreeMemoryRatio       free part of the heap below which a reconfiguration logs a warning
  * @param maxCachedCheckpoints     maximum cached checkpoints in memory
  * @param asyncCheckpointCreation  whether to create checkpoints in background thread
+ * @param callTimeout              how long a call for blocks, checkpoints, joins or a submission may take (100 ms to
+ *                                 5 min, default: 10 s). The gossip of the consensus has its own limit, see
+ *                                 {@link Config#gossipCallTimeoutMs}, and that of the blocks ({@code combine}) is fixed
  * @author hal.hildebrand
  */
 public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGossip.Parameters combine,
@@ -83,7 +86,8 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                          Parameters.MvStoreBuilder mvBuilder, Parameters.LimiterBuilder txnLimiterBuilder,
                          ExponentialBackoffPolicy.Builder submitPolicy, int checkpointSegmentSize,
                          Founding founding, boolean foundWithoutStore, int maxPendingBlocks, int maxSyncAttempts,
-                         double minFreeMemoryRatio, int maxCachedCheckpoints, boolean asyncCheckpointCreation) {
+                         double minFreeMemoryRatio, int maxCachedCheckpoints, boolean asyncCheckpointCreation,
+                         Duration callTimeout) {
 
     public static Builder newBuilder() {
         return new Builder();
@@ -808,6 +812,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
         private double                           minFreeMemoryRatio       = 0.15; // 85% used = 15% free threshold
         private int                              maxCachedCheckpoints     = 5;    // Keep last 5 checkpoints in memory
         private boolean                          asyncCheckpointCreation  = false; // Default: synchronous for backward compatibility
+        private Duration                         callTimeout              = Duration.ofSeconds(10);
 
         /**
          * Create a Parameters.Builder initialized from a ConfigurationProfile.
@@ -913,6 +918,9 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 throw new IllegalArgumentException("minFreeMemoryRatio cannot be NaN");
             }
             validateCachedCheckpoints(maxCachedCheckpoints);
+            if (callTimeout.compareTo(Duration.ofMillis(100)) < 0 || callTimeout.compareTo(Duration.ofMinutes(5)) > 0) {
+                throw new IllegalArgumentException("callTimeout must be between 100 ms and 5 min: " + callTimeout);
+            }
             var genesisViewId = this.genesisViewId;
             if (founding != null) {
                 var digest = founding.digest(digestAlgorithm);
@@ -927,7 +935,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                                   synchronizationCycles, regenerationCycles, bootstrap, producer, mvBuilder,
                                   txnLimiterBuilder, submitPolicy, checkpointSegmentSize, founding, foundWithoutStore,
                                   maxPendingBlocks, maxSyncAttempts, minFreeMemoryRatio, maxCachedCheckpoints,
-                                  asyncCheckpointCreation);
+                                  asyncCheckpointCreation, callTimeout);
         }
 
         @Override
@@ -946,6 +954,16 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
             clone.setTxnLimiterBuilder(txnLimiterBuilder.clone());
             clone.setSubmitPolicy(submitPolicy.clone());
             return clone;
+        }
+
+        public Duration getCallTimeout() {
+            return callTimeout;
+        }
+
+        /** @param callTimeout how long a call for blocks, checkpoints, joins or a submission may take, 100 ms to 5 min */
+        public Builder setCallTimeout(Duration callTimeout) {
+            this.callTimeout = callTimeout;
+            return this;
         }
 
         public BootstrapParameters getBootstrap() {

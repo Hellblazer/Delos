@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.file.Files;
@@ -116,6 +117,22 @@ public class CheckpointRestoreTest {
             assertEquals(rows(full), rows(joiner), "after block: " + height);
         }
         assertEquals(8, rows(full).size());
+    }
+
+    /** The members compare the hashes of their checkpoints, and what the JDK compresses to depends on the platform */
+    @Test
+    public void aCheckpointIsCompressedTheSameEverywhere() throws Exception {
+        member.getExecutor().beginBlock(ULong.valueOf(1), block(1).hash);
+        var checkpoint = Files.readAllBytes(member.getCheckpointer().apply(ULong.valueOf(1)).toPath());
+        byte[] script;
+        try (var zip = new GZIPInputStream(new ByteArrayInputStream(checkpoint))) {
+            script = zip.readAllBytes();
+        }
+        var expected = new ByteArrayOutputStream();
+        PortableGzip.compress(new ByteArrayInputStream(script), expected);
+
+        assertTrue(script.length > 0);
+        assertArrayEquals(expected.toByteArray(), checkpoint);
     }
 
     @Test

@@ -131,6 +131,9 @@ public class RouterImpl implements Router {
             server.awaitTermination(await.toNanos(), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            server.shutdownNow();
+            cache.cutOff();
         }
     }
 
