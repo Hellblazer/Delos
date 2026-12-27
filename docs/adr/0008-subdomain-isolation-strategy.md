@@ -1,6 +1,6 @@
 # ADR-0008: DelegatedDomain Isolation Strategy
 
-> **Note, December 2026**: this record keeps the words of its date. "Production-ready" was the judgement of that time: Delos is a hobby project that nobody runs in production. Multi-tenancy does not work yet, see the [known issues](../known-issues.md).
+> **Note, December 2026**: this record keeps the words of its date. "Production-ready" was the judgement of that time: Delos is a hobby project that nobody runs in production. Multi-tenancy is unfinished and work on it has stopped, see the [known issues](../known-issues.md).
 
 **Status**: ACCEPTED
 

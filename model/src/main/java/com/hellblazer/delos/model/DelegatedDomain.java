@@ -65,8 +65,8 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
  * execution environment (GraalVM isolate or in-process via DemesneImpl). Communication with the
  * parent occurs via Unix domain sockets using gRPC.
  * <p>
- * <b>Identity:</b> Each DelegatedDomain receives delegated KERI credentials from its parent, which
- * are propagated to all subdomain members via anti-entropy gossip (see ADR-0010).
+ * <b>Identity:</b> Each DelegatedDomain receives delegated KERI credentials from its parent. The
+ * gossip of ADR-0010 is meant to spread them to the members of the subdomain. It has no route to those of other hosts.
  * <p>
  * <b>Hierarchy:</b>
  * <pre>

@@ -9,7 +9,8 @@ A node made of the other modules, and unfinished child domains (subdomains in th
 - **ProcessContainerDomain**: a `ProcessDomain` that hosts subdomains, for several tenants
 - **SubDomainHandle**: stops a subdomain that was spawned, and tells its status
 - **Portal routing**: Unix domain sockets between a host and its subdomains
-- **Delegation gossip**: spreads the delegations of the subdomains between hosts
+- **Delegation gossip**: meant to spread the delegations of the subdomains between hosts. There is no route between
+  subdomains of different hosts, so it does not
 
 **Subdomains are unfinished, and work on them has stopped.** A subdomain starts, gets its delegated identifier and
 stops. The subdomains of different hosts form no group, so they have no chain and never become active.
