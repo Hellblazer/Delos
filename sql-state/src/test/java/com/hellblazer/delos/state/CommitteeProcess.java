@@ -306,7 +306,7 @@ class CommitteeProcess implements AutoCloseable {
                                                                       .setBatchInterval(Duration.ofMillis(15))
                                                                       .build());
                 if (epochs > 0) {
-                    params.getProducer().ethereal().setNumberOfEpochs(epochs);
+                    params.getProducer().ethereal().setNumberOfEpochs(epochs).setEpochsHeld(5);
                 }
                 var founding = Founding.of(members, params.settings(_ -> List.of()), DigestAlgorithm.DEFAULT.getLast());
                 if (found) {
