@@ -81,6 +81,10 @@ public class Ethereal {
     };
     private volatile     Consumer<List<ByteString>>      lostAction   = null;
     private final        Map<Digest, Unit>               unordered    = new ConcurrentHashMap<>(); // own, with data
+    private final        Map<Digest, Integer>            carrying     = new ConcurrentHashMap<>(); // epochs, not ordered
+    private final        Semaphore                       wake         = new Semaphore(0);
+    private volatile     ThreadFactory                   threads      = Thread.ofVirtual().factory();
+    private volatile     Thread                          pacer;       // null if members do not rest
     private              boolean                         closed       = false; // guarded by epochs
     private volatile     List<Unit>                      restored; // while restoring, the units output so far
     private volatile     boolean                         restoring;
@@ -160,7 +164,11 @@ public class Ethereal {
             assert u.creator() == config.pid();
             log.trace("Sending: {} on: {}", u, config.logLabel());
             insert(u);
-        }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers);
+        }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers,
+                              carrying::containsValue, System::nanoTime);
+        if (config.slowestPaceMs() > 0 && ds != null) {
+            ds.whenFilled(wake::release);
+        }
 
         log.trace("Configured {} processes, {} consumer threads {}", config.nProc(), conf.consumerThreadCount(),
                   config.logLabel());
@@ -448,10 +456,37 @@ public class Ethereal {
         }
         if (restoring) {
             restore();
-            return;
+        } else {
+            newEpoch(0);
+            creator.start();
         }
-        newEpoch(0);
-        creator.start();
+        if (config.slowestPaceMs() > 0) {
+            pacer = threads.newThread(this::pace);
+            pacer.start();
+        }
+    }
+
+    /**
+     * Have the creator look again when there is something to say, and when its last unit gets old. All else that ends a
+     * rest comes with a unit. What is told while the creator looks is seen by the next look.
+     */
+    private void pace() {
+        while (started.get()) {
+            var rest = TimeUnit.MILLISECONDS.toNanos(config.slowestPaceMs());
+            try {
+                rest = creator.wake();
+            } catch (RuntimeException | AssertionError e) {
+                log.error("Error making a unit on: {}", config.logLabel(), e);
+            }
+            try {
+                if (wake.tryAcquire(rest, TimeUnit.NANOSECONDS)) {
+                    wake.drainPermits();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     /**
@@ -506,6 +541,7 @@ public class Ethereal {
     /** To be told before the start: what makes the threads that handle units, so that their owner can wait for them */
     public void startThreadsWith(ThreadFactory factory) {
         consumer.setThreadFactory(factory);
+        threads = factory;
     }
 
     public void stop() {
@@ -535,6 +571,15 @@ public class Ethereal {
             consumer.getQueue().clear();
         }
 
+        final var pacing = pacer;
+        if (pacing != null && pacing != Thread.currentThread()) {
+            wake.release();
+            try {
+                pacing.join(config.shutdownDrainTimeoutMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         creator.stop();
         // Closed under the lock: a message still on its way must not open an epoch which nothing would close
         final List<epoch> open;
@@ -548,6 +593,7 @@ public class Ethereal {
         failed.clear();
         lastTiming.clear();
         unordered.clear();
+        carrying.clear();
         log.trace("Ethereal stopped on: {}", config.logLabel());
     }
 
@@ -567,6 +613,10 @@ public class Ethereal {
                 return;
             }
 
+            // Before the round it may be ordered with
+            if (config.slowestPaceMs() > 0 && !u.dealing() && u.level() < config.lastLevel() && !u.data().isEmpty()) {
+                carrying.put(u.hash(), u.epoch());
+            }
             try {
                 // Synchronize timing round selection to prevent duplicate outputs
                 synchronized (timingLock) {
@@ -610,6 +660,7 @@ public class Ethereal {
      */
     private void handleTimingRound(List<Unit> round) {
         var timingUnit = round.getLast();
+        round.forEach(u -> carrying.remove(u.hash()));
 
         if (timingUnit.level() >= config.lastLevel()) {
             log.trace("Last Timing: {}  on: {}", timingUnit, config.logLabel());
@@ -642,6 +693,9 @@ public class Ethereal {
             // it has published its share of its end
             if (unit.dealing() && unit.epoch() > 0) {
                 noMoreOwnUnitsOf(unit.epoch() - 1);
+            }
+            if (unit.dealing()) {
+                carrying.values().removeIf(epoch -> epoch < unit.epoch());
             }
             if (unit.dealing() && !restoring) {
                 // The creator is in this epoch from now on, and has ignored what was output of it before. Of the next it
