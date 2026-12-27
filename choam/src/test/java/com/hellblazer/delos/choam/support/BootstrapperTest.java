@@ -31,15 +31,19 @@ import org.junit.jupiter.api.Test;
 
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -177,7 +181,17 @@ public class BootstrapperTest {
             return mockClient(to, bootstrapStore, testChain, blocks, views, max);
         });
         var stored = new MVStore.Builder().open();
-        BlockStore store = new MVBlockStore(DigestAlgorithm.DEFAULT, stored);
+        var disorder = new AtomicReference<List<ULong>>();
+        BlockStore store = new MVBlockStore(DigestAlgorithm.DEFAULT, stored) {
+            @Override
+            public void putAll(Collection<HashedCertifiedBlock> several) {
+                var heights = several.stream().map(HashedBlock::height).toList();
+                if (!heights.equals(heights.stream().distinct().sorted(Comparator.reverseOrder()).toList())) {
+                    disorder.set(heights);
+                }
+                super.putAll(several);
+            }
+        };
 
         Bootstrapper boot = new Bootstrapper(testChain.getAnchor(), Parameters.newBuilder()
                                                                               .setGenesisViewId(testChain.founding().digest(DigestAlgorithm.DEFAULT))
@@ -198,6 +212,7 @@ public class BootstrapperTest {
         assertNotNull(state.checkpoint());
         assertNotNull(state.lastCheckpoint());
         assertNotNull(state.lastView());
+        assertNull(disorder.get(), "a crash would leave blocks without the ones above them");
         return stored.getCurrentVersion();
     }
 
