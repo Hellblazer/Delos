@@ -63,7 +63,8 @@ public class WholeChunks extends FilePathWrapper {
 
     /**
      * The URL to open an H2 database with that is whole after the power has failed. What was committed last may be
-     * lost, until something is written after it. The URL of a database which has no file of its own here is returned as it is.
+     * lost, until something is written after it, and also after a CHECKPOINT SYNC, as H2 may not wait for what it still
+     * has to write. The URL of a database which has no file of its own here is returned as it is.
      */
     public static String url(String url) {
         return url(url, SCHEME, "");

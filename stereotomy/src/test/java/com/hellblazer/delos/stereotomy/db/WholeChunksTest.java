@@ -96,6 +96,25 @@ public class WholeChunksTest {
         }
     }
 
+    @Test
+    public void anInterruptedThreadLeavesTheStoreOpen() {
+        var name = WholeChunks.name(directory.resolve("store").toFile());
+        try (var store = new MVStore.Builder().fileName(name).open()) {
+            var map = store.<Integer, String>openMap("values");
+            for (int i = 0; i < 5000; i++) {
+                map.put(i, "value " + i);
+            }
+        }
+        try (var store = new MVStore.Builder().fileName(name).cacheSize(0).open()) {
+            var map = store.<Integer, String>openMap("values");
+            Thread.currentThread().interrupt();
+            for (int i = 0; i < 5000; i += 500) {
+                assertEquals("value " + i, map.get(i));
+            }
+            assertTrue(Thread.interrupted());
+        }
+    }
+
     /** The disk may keep the header, and not what was written before it */
     @Test
     public void whatTheHeaderNamesIsThereBeforeIt() throws Exception {

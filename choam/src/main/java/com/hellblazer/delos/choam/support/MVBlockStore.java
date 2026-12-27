@@ -631,7 +631,7 @@ public class MVBlockStore implements BlockStore {
         if (blocks.store.getFileStore() == null) {
             return; // it is in memory
         }
-        // An interrupted thread does not wait for them, and is no longer interrupted after it. So it is done on another
+        // H2 gives up that wait, and tells no one, when the thread is interrupted. So it waits on a thread of its own
         try {
             CompletableFuture.runAsync(() -> blocks.store.executeFilestoreOperation(blocks.store::sync),
                                        Thread.ofPlatform().daemon().name("Block store sync")::start).join();

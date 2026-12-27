@@ -106,12 +106,13 @@ public class MVBlockStoreTest {
             var kept = new AtomicBoolean();
             file.openMap("values").put(1, 1);
             file.setAutoCommitDelay(20); // the thread in the background commits it
-            assertTrue(writing.await(10, TimeUnit.SECONDS));
-            var syncs = Thread.ofPlatform().start(() -> {
+            var syncs = Thread.ofPlatform().unstarted(() -> {
                 store.sync();
                 kept.set(Thread.currentThread().isInterrupted());
             });
             try {
+                assertTrue(writing.await(10, TimeUnit.SECONDS));
+                syncs.start();
                 while (syncs.getState() != Thread.State.WAITING) {
                     assertTrue(syncs.isAlive());
                     Thread.sleep(1);
