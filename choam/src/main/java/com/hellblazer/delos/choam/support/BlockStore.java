@@ -16,6 +16,7 @@ import org.h2.mvstore.MVMap;
 import org.joou.ULong;
 
 import java.io.File;
+import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -237,6 +238,14 @@ public interface BlockStore {
      * @param cb the hashed certified block to store
      */
     void put(HashedCertifiedBlock cb);
+
+    /**
+     * Stores several blocks, with one commit for all of them. Each commit waits for the disk, so this is the way to store
+     * the blocks of a long chain. After a crash any number of them may be there, each of them whole.
+     *
+     * @param several the hashed certified blocks to store
+     */
+    void putAll(Collection<HashedCertifiedBlock> several);
 
     /**
      * Removes the block at the height, with its certifications, hash and view chain entry. Unlike {@link #gcFrom},

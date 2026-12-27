@@ -284,13 +284,14 @@ public class MVBlockStore implements BlockStore {
 
     @Override
     public void put(HashedCertifiedBlock cb) {
-        transactionally(() -> {
-            Certifications certs = Certifications.newBuilder()
-                                                 .addAllCerts(cb.certifiedBlock.getCertificationsList())
-                                                 .build();
-            certifications.put(cb.height(), certs.toByteArray());
-            put(cb.hash, cb.block);
-        });
+        transactionally(() -> putCertified(cb));
+    }
+
+    @Override
+    public void putAll(Collection<HashedCertifiedBlock> several) {
+        if (!several.isEmpty()) {
+            transactionally(() -> several.forEach(this::putCertified));
+        }
     }
 
     @Override
@@ -620,8 +621,18 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
-    public void close() {
-        blocks.getStore().close();
+    public synchronized void close() {
+        var store = blocks.getStore();
+        if (store.isClosed()) {
+            return;
+        }
+        // H2 asserts on close that no version before the current one is in use, but drops one that is no longer in use
+        // only if no other thread holds the store at that moment. So end the thread in the background, and drop them here
+        store.setAutoCommitDelay(0);
+        if (store.getFileStore() != null) {
+            store.executeFilestoreOperation(() -> store.deregisterVersionUsage(store.registerVersionUsage()));
+        }
+        store.close();
     }
 
     @Override
@@ -638,6 +649,14 @@ public class MVBlockStore implements BlockStore {
         } catch (CompletionException e) {
             throw e.getCause() instanceof RuntimeException cause ? cause : e;
         }
+    }
+
+    private void putCertified(HashedCertifiedBlock cb) {
+        Certifications certs = Certifications.newBuilder()
+                                             .addAllCerts(cb.certifiedBlock.getCertificationsList())
+                                             .build();
+        certifications.put(cb.height(), certs.toByteArray());
+        put(cb.hash, cb.block);
     }
 
     /*

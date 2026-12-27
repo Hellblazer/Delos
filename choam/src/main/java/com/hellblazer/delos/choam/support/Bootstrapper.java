@@ -205,24 +205,29 @@ public class Bootstrapper {
     }
 
     private void linked(Blocks blocks, ULong end) {
+        var linked = new TreeMap<ULong, HashedCertifiedBlock>();
         blocks.getBlocksList()
               .stream()
               .map(this::hashed)
               .filter(b -> b.height().compareTo(end) > 0 && b.height().compareTo(anchor.height()) < 0)
               .sorted(Comparator.<HashedCertifiedBlock, ULong>comparing(HashedBlock::height).reversed())
               .forEach(b -> {
-                  var above = store.getBlock(b.height().add(1));
+                  HashedBlock above = linked.get(b.height().add(1));
+                  if (above == null) {
+                      above = store.getBlock(b.height().add(1));
+                  }
                   if (above != null && above.getPrevious().equals(b.hash)) {
                       var held = store.getBlock(b.height());
                       if (held == null || !held.hash.equals(b.hash)) {
                           anchorAttempts.set(0);
                       }
-                      keep(b);
+                      linked.put(b.height(), b);
                   } else {
                       log.debug("Ignoring block: {} height: {} not in the chain of anchor: {} on: {}", b.hash,
                                 b.height(), anchor.hash, params.member().getId());
                   }
               });
+        keep(linked.values());
     }
 
     /**
@@ -234,20 +239,22 @@ public class Bootstrapper {
                             .stream()
                             .map(this::hashed)
                             .collect(Collectors.toMap(b -> b.hash, b -> b, (a, _) -> a));
+        var chained = new ArrayList<HashedCertifiedBlock>();
         var above = checkpointView.block.getHeader();
         while (above.getLastReconfig() != 0) {
             HashedBlock below = store.getBlock(ULong.valueOf(above.getLastReconfig()));
             if (below == null) {
                 var offer = offered.get(Digest.from(above.getLastReconfigHash()));
                 if (offer == null) {
-                    return;
+                    break;
                 }
                 viewChainAttempts.set(0);
-                keep(offer);
+                chained.add(offer);
                 below = offer;
             }
             above = below.block.getHeader();
         }
+        keep(chained);
     }
 
     /** @return false if this attempt has been abandoned, and no assembly has begun */
@@ -508,10 +515,19 @@ public class Bootstrapper {
         sync.completeExceptionally(t instanceof Unobtainable ? t : new Unobtainable(t));
     }
 
-    private synchronized void keep(HashedCertifiedBlock block) {
+    private void keep(HashedCertifiedBlock block) {
+        keep(List.of(block));
+    }
+
+    private synchronized void keep(Collection<HashedCertifiedBlock> blocks) {
         if (abandoned) {
             return;
         }
+        blocks.forEach(this::remember);
+        store.putAll(blocks);
+    }
+
+    private void remember(HashedCertifiedBlock block) {
         if (!added.containsKey(block.height())) {
             var held = store.getCertifiedBlock(block.height());
             // the same block with other certifications counts as another, since the hash does not cover them
@@ -519,7 +535,6 @@ public class Bootstrapper {
                 added.put(block.height(), held == null ? null : hashed(held));
             }
         }
-        store.put(block);
     }
 
     private Votes votes() {

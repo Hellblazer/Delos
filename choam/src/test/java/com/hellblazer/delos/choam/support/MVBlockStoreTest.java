@@ -139,6 +139,61 @@ public class MVBlockStoreTest {
     }
 
     /** There is no file to sync */
+    /**
+     * H2 drops a version that is no longer in use only if no other thread holds the store at that moment, and asserts on
+     * close that all of them are dropped
+     */
+    @Test
+    public void aStoreClosesWithAVersionThatIsNoLongerInUse(@TempDir File directory) throws Exception {
+        var name = new File(directory, "blocks").getPath();
+        var file = new MVStore.Builder().fileName(name).open();
+        var written = new MVBlockStore(digestAlgorithm, file);
+        written.put(new HashedCertifiedBlock(digestAlgorithm, createCertifiedBlock(1, createBlockBytes(1, 1))));
+        var pinned = file.registerVersionUsage();
+        written.put(new HashedCertifiedBlock(digestAlgorithm, createCertifiedBlock(2, createBlockBytes(2, 2))));
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var holder = Thread.ofPlatform().start(() -> file.executeFilestoreOperation(() -> {
+            held.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+        assertTrue(held.await(30, TimeUnit.SECONDS));
+        file.deregisterVersionUsage(pinned);
+        release.countDown();
+        holder.join();
+
+        written.close();
+        written.close(); // and once more does nothing
+
+        try (var again = new MVStore.Builder().fileName(name).open()) {
+            assertNotNull(new MVBlockStore(digestAlgorithm, again).getBlock(ULong.valueOf(2)));
+        }
+    }
+
+    @Test
+    public void severalBlocksAreStoredWithOneCommit() {
+        var before = mvStore.getCurrentVersion();
+        var several = new ArrayList<HashedCertifiedBlock>();
+        for (int height = 1; height <= 10; height++) {
+            several.add(new HashedCertifiedBlock(digestAlgorithm,
+                                                 createCertifiedBlock(height, createBlockBytes(height, height))));
+        }
+
+        store.putAll(several);
+        assertEquals(before + 1, mvStore.getCurrentVersion());
+        for (var block : several) {
+            assertEquals(block.certifiedBlock, store.getCertifiedBlock(block.height()));
+            assertEquals(block.hash, store.getBlock(block.height()).hash);
+        }
+
+        store.putAll(List.of());
+        assertEquals(before + 1, mvStore.getCurrentVersion());
+    }
+
     @Test
     public void aStoreInMemorySyncs() {
         new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open()).sync();
@@ -191,9 +246,7 @@ public class MVBlockStoreTest {
         } finally {
             stop.set(true);
             writer.join();
-            // waits for the thread that writes in the background, which close does not: that asserts that no version is in use
-            file.setAutoCommitDelay(0);
-            file.close();
+            written.close();
         }
         assertTrue(commits > 100, "commits: " + commits);
     }

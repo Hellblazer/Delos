@@ -211,14 +211,18 @@ public class ChainCertifier {
     }
 
     private void store(Optional<Blocks> reply) {
-        reply.ifPresent(blocks -> blocks.getBlocksList().stream().map(this::hashed).forEach(block -> {
-            var uncertified = lacking.get(block.height());
-            if (uncertified != null && uncertified.block.hash.equals(block.hash) && uncertified.isCertified(block)) {
-                store.put(block);
-                lacking.remove(block.height());
+        reply.ifPresent(blocks -> {
+            var supplied = blocks.getBlocksList().stream().map(this::hashed).filter(block -> {
+                var uncertified = lacking.get(block.height());
+                return uncertified != null && uncertified.block.hash.equals(block.hash) && uncertified.isCertified(
+                block);
+            }).toList();
+            if (!supplied.isEmpty()) {
+                store.putAll(supplied);
+                supplied.forEach(block -> lacking.remove(block.height()));
                 attempts.set(0);
             }
-        }));
+        });
     }
 
     private void retry() {
