@@ -48,8 +48,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
-import java.util.function.Function;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1591,6 +1592,80 @@ public class ViewAgreementTest {
         }
         assertEquals(0, observer.viewManagement.votedIn());
         assertEquals(0, voteOf(observer).getChange().getLeavesCount(), "they have answered");
+    }
+
+    /** One joiner comes after the other. The first ones get in all the same */
+    @Test
+    public void theVoteDoesNotWaitForJoinersForEver() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var joins = new ArrayList<Digest>();
+        var rounds = roundsToVote(observer, i -> {
+            if (i % 90 == 0) {
+                var note = joinOf(member(), observer).getNote();
+                assertTrue(observer.addJoin(note));
+                joins.add(new NoteWrapper(note, ALGO).getId());
+            }
+        });
+        assertWaited(observer, rounds);
+        assertEquals(Set.copyOf(joins), Set.copyOf(voteOf(observer).getChange().getJoinsList().stream().map(Digest::from).toList()));
+    }
+
+    /** One member is given up on again and again. The one that is dead has to go all the same */
+    @Test
+    public void theVoteDoesNotWaitForShunningForEver() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var others = views.stream().filter(v -> v != observer).map(View::getNode).toList();
+        giveUp(observer, others.get(0));
+        var rounds = roundsToVote(observer, i -> {
+            if (i % 150 == 0) {
+                giveUp(observer, others.get(1));
+            }
+        });
+        assertWaited(observer, rounds);
+        assertTrue(voteOf(observer).getChange().getLeavesList().contains(others.get(0).getId().toDigeste()));
+    }
+
+    /** All of it at once has one end, not one after the other */
+    @Test
+    public void allThatTheVoteWaitsForHasOneEnd() {
+        var views = formed(8, 0.1);
+        var observer = observers(views).getFirst();
+        var others = views.stream().filter(v -> v != observer).map(View::getNode).toList();
+        giveUp(observer, others.get(0));
+        var accused = others.get(1);
+        var rounds = roundsToVote(observer, i -> {
+            if (i % 90 == 0) {
+                assertTrue(observer.addJoin(joinOf(member(), observer).getNote()));
+                giveUp(observer, others.get(0));
+            }
+            accused.nextNote();
+            gossipNote(accused, observer);
+            accuse(views, observer, observer.getContext().getMember(accused.getId()));
+        });
+        assertWaited(observer, rounds);
+        assertTrue(observer.hasPendingRebuttals());
+        assertFalse(voteOf(observer).getChange().getLeavesList().contains(accused.getId().toDigeste()), "it may answer");
+    }
+
+    /** @return the rounds until the observer votes, with this before each */
+    private static long roundsToVote(View observer, IntConsumer before) {
+        var began = observer.currentRound();
+        for (int i = 0; i < 5_000 && observer.viewManagement.votedIn() < 0; i++) {
+            before.accept(i);
+            observer.viewManagement.initiateViewChange();
+            observer.tick();
+        }
+        assertEquals(0, observer.viewManagement.votedIn(), "it does not vote");
+        return observer.currentRound() - began;
+    }
+
+    /** As long as it may, and no longer */
+    private static void assertWaited(View observer, long rounds) {
+        var ttl = observer.getContext().timeToLive();
+        var most = 2 * ttl * ttl + 300;
+        assertTrue(rounds >= most && rounds <= most + 2 * ttl, rounds + " rounds, not " + most);
     }
 
     /** It waits for twice the rounds and twice the time that they have, in every attempt */
