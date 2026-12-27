@@ -442,6 +442,43 @@ sleep 10
 
 ---
 
+### S-03a: A Group That Has Lost Too Many Voters
+
+A Fireflies group changes its view only while enough of the observers of the present view agree, and no other member takes the place of one that is gone. If too few are left, nobody joins or leaves any more. The chain can still make blocks as long as a quorum of its committee runs. Nobody inside the group can tell members that are dead from members that are cut off, so a person has to decide.
+
+**Symptoms**:
+- The log says `The view cannot change, for: ... not: [...]` with the ids of the observers that are missing
+- The gauge `ff.view.voters.missing` is above 0, and `View.getMissingVoters()` names them
+
+**If the missing members will come back with their files**, start them and wait. The steps below are for members that are gone for good.
+
+**The rule**: one side at most may run. A member that cannot be reached is not known to be stopped. Go to the machine, or cut its power or network for good. If you cannot, do not go on.
+
+**Steps**:
+1. Turn off automatic starting on all machines, also on those that are to go on.
+2. Stop all members.
+3. Copy each block store together with its `.consensus` directory to a place where no member can start from it. Leave the originals where they are, and the `.votes` file of each member too.
+4. Look at the stores of all members that can be reached, on both sides of a cut:
+   ```bash
+   java -cp "$DELOS_CLASSPATH" com.hellblazer.delos.choam.StoreReport /data/member-*/blocks
+   ```
+   It names the newest committee and the seats that these stores can take, and changes nothing. Then run it with only the stores of the side that is to go on. That side needs a quorum of the newest committee of the first report. If it says that a store cannot be read, a newer committee may be in that one.
+5. Choose one member as the first, and start it with no seeds. Start the others with the first as their only seed. A second member without seeds would be a second group. The chosen side needs four members to form a group. With three, a new fourth has to join at once.
+6. Check that all show the same view id and the same number of members. If the first one stops before that, stop all and begin again at 5.
+7. Check that new blocks come, and that all members have the same hash at the same height.
+8. Give every member other members as its seeds, the first one too. Then turn automatic starting on again, for this side only.
+9. Never start the lost members again with their old files. Their replacements join as new members, one at a time.
+
+If the chosen side is some blocks behind, it does not split the chain. A member never signs another block for a height that it has signed, also after a restart. So the side makes the same blocks again, or it stands still because it lacks a quorum of the committee.
+
+**If the report says that two stores differ at a block**, more members have lied than the group tolerates, and there are two chains. A person has to compare them and decide which blocks count.
+
+**If no side has a quorum of the newest committee**, the chain cannot go on. A new founding begins another chain (see ADR-0020), and taking the old data over is not supported.
+
+`DomainRestartTest` in `model` goes through steps 2 and 4 to 7 with eight members, and `RestartStallTest` in `sql-state` has a side that is behind.
+
+---
+
 ### S-04: Data Corruption
 
 **Symptoms**:

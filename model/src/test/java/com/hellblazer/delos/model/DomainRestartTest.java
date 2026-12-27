@@ -8,6 +8,8 @@
 package com.hellblazer.delos.model;
 
 import com.hellblazer.delos.archipelago.EndpointProvider;
+import com.hellblazer.delos.choam.StoreReport;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
@@ -19,18 +21,20 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-/** Whole members, each in a process of its own, that are killed at work and started again on their files. About eight minutes */
+/** Whole members, each in a process of its own, that are killed at work and started again on their files. About ten minutes */
 @Tag("stress")
 public class DomainRestartTest {
     private static final int CARDINALITY = 5;
@@ -38,9 +42,7 @@ public class DomainRestartTest {
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path directory;
 
-    private final List<String>                    endpoints = IntStream.range(0, CARDINALITY)
-                                                                       .mapToObj(_ -> EndpointProvider.allocatePort())
-                                                                       .toList();
+    private       List<String>                    endpoints = endpoints(CARDINALITY);
     private final TreeMap<Integer, DomainProcess> running   = new TreeMap<>();
     private final Set<String>                     written   = new TreeSet<>();
 
@@ -88,6 +90,63 @@ public class DomainRestartTest {
             written.add("after" + i);
             awaitWritten();
         }
+    }
+
+    /**
+     * So many of those that vote on the next view are gone for good that the view cannot change. The rest name them, and
+     * the chain works on. Then a person follows the steps: all are stopped, their stores are looked at, and the rest is
+     * started as a new group, the first one alone and the others with it as their only seed
+     */
+    @Test
+    public void aGroupThatLostTooManyVotersIsPutTogetherAgain() throws Exception {
+        var members = IntStream.range(0, 8).boxed().toList();
+        endpoints = endpoints(members.size());
+        form(members);
+        var any = running.firstEntry().getValue();
+        var genesis = any.ask("genesis");
+        assertEquals("written", any.ask("write before"));
+        written.add("before");
+        var observers = Arrays.stream(any.ask("observers").split(",")).map(Integer::parseInt).toList();
+        var lost = observers.subList(0, observers.size() - Integer.parseInt(any.ask("majority")) + 1);
+        System.out.println("observers: " + observers + " lost: " + lost);
+        for (var i : lost) {
+            kill(i);
+        }
+
+        awaitAll("missing", lost.stream().map(String::valueOf).collect(Collectors.joining(",")));
+        assertEquals("written", running.firstEntry().getValue().ask("write without"));
+        written.add("without");
+        awaitWritten();
+
+        var rest = List.copyOf(running.keySet());
+        var height = heights().stream().mapToLong(Long::parseLong).max().orElseThrow();
+        for (var i : rest) {
+            kill(i);
+        }
+        assertTrue(canGoOn(rest), "the seats are not enough");
+
+        form(rest.reversed());
+        assertEquals("written", running.get(rest.getFirst()).ask("write after"));
+        written.add("after");
+        awaitWritten();
+        awaitAll("genesis", genesis);
+        awaitAll("missing", "");
+        assertTrue(heights().stream().mapToLong(Long::parseLong).max().orElseThrow() > height, "no more blocks");
+        System.out.println("at the end: " + states());
+    }
+
+    // What the command says of the stores of these members
+    private boolean canGoOn(List<Integer> members) {
+        return StoreReport.report(members.stream().map(i -> home(i).resolve("blocks").toFile()).toList(),
+                                  DigestAlgorithm.DEFAULT, System.out);
+    }
+
+    private static List<String> endpoints(int members) {
+        return IntStream.range(0, members).mapToObj(_ -> EndpointProvider.allocatePort()).toList();
+    }
+
+    private Path home(int member) {
+        return directory.resolve("member-" + member);
     }
 
     private String ask(DomainProcess process, String command) {
@@ -143,7 +202,7 @@ public class DomainRestartTest {
         for (var join : joining) {
             assertEquals("joined", join.get(), this::states);
         }
-        awaitAll("count", String.valueOf(CARDINALITY));
+        awaitAll("count", String.valueOf(order.size()));
         running.values().forEach(p -> assertEquals("started", ask(p, "start")));
         awaitAll("active", "true");
     }
@@ -164,7 +223,7 @@ public class DomainRestartTest {
     }
 
     private void open(int i) throws Exception {
-        var home = Files.createDirectories(directory.resolve("member-" + i));
+        var home = Files.createDirectories(home(i));
         running.put(i, new DomainProcess(home, i, endpoints, new File("target", "domain-" + i + ".log")));
     }
 

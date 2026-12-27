@@ -6,6 +6,8 @@
 package com.hellblazer.delos.state;
 
 import com.hellblazer.delos.state.CommitteeProcess.Ahead;
+import com.hellblazer.delos.choam.StoreReport;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -70,6 +72,31 @@ public class RestartStallTest {
             }
             assertAllReach(committee, whole(members, loss, stopped), stopped);
         }
+    }
+
+    /**
+     * The member that is ahead does not come back, and nobody has asked for its store. The others end the view on their
+     * own, with the same block, as they have signed no other one
+     */
+    @Test
+    public void aSideThatIsBehindMakesTheBlockThatTheOtherSideHas() throws Exception {
+        var stopped = stopWithOneAhead(5, Loss.NOTHING);
+        var side = others(5, stopped.member());
+        assertTrue(report(side));
+        try (var committee = committee("after", 5)) {
+            assertEquals("started", committee.ask("start " + numbers(side)));
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> {
+                var views = views(committee);
+                return side.stream().allMatch(i -> views.get(i) >= stopped.height());
+            }), stopped + " views: " + views(committee));
+        }
+        assertTrue(report(IntStream.range(0, 5).boxed().toList()), "another chain, " + stopped);
+    }
+
+    // whether these stores are of one chain, which can go on with them
+    private boolean report(List<Integer> members) {
+        return StoreReport.report(members.stream().map(i -> new File(directory, "member-" + i + "/blocks")).toList(),
+                                  DigestAlgorithm.DEFAULT, System.out);
     }
 
     private void assertAllReach(CommitteeProcess committee, List<Integer> members, Ahead stopped) throws Exception {
