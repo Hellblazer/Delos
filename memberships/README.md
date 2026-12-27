@@ -60,8 +60,8 @@ functionality as well as functioning as a consistent hashing ring of the active 
 In Delos, communications are tightly bound to the Context and thus the Member. This module defines the common routing
 used within delosto provide support for multiple instances of the protocols supported.
 Router is the primary communications abstraction used by the system. Local, in process communication emulation is
-provided by the LocalRouter. Interprocess communication is through the MtlsRouter, to provide
-foundational identity guarantees upper layers require. The LocalRouter provides the same identity management provided by
+provided by the Router of a LocalServer. Interprocess communication is through the Router of an MtlsServer, to provide
+foundational identity guarantees upper layers require. The LocalServer provides the same identity management provided by
 MTLS, making this a clean GRPC routable abstraction.
 
 As connections are a thing, this package provides a ServerConnectionCache for managing system-wide connections between

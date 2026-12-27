@@ -27,8 +27,9 @@ The `install` goal is required as modules depend on each other via local Maven r
 
 **Build single module with dependencies:**
 ```bash
-./mvnw install -amd -pl <module-name>
+./mvnw install -am -pl <module-name>
 ```
+`-am` builds the modules that it needs, `-amd` those that need it.
 
 **Run tests:**
 ```bash
@@ -51,7 +52,8 @@ The `install` goal is required as modules depend on each other via local Maven r
 
 ## Architecture Overview
 
-Delos is a multi-tenant distributed system platform with Byzantine fault tolerance. Key architectural layers:
+Delos is a set of libraries for Byzantine fault-tolerant distributed systems. It is a hobby project: nobody runs it in production,
+and versions are not compatible with each other. Key architectural layers:
 
 ### Core Infrastructure
 - **cryptography** - Self-describing digests, signatures, identifiers; Bloom filters
@@ -72,38 +74,24 @@ Delos is a multi-tenant distributed system platform with Byzantine fault toleran
 - **sql-state** - JDBC-accessible SQL state machines on CHOAM logs
 
 ### Application Layer
-- **model** - Process domains and multi-tenant sharding
+- **model** - A node made of the other modules; multi-tenant domains (not working yet)
 - **delphinius** - Google Zanzibar-style Relation Based Access Control
 - **tron** - Finite State Machine framework using Java Enums
 
 ### Platform Support
 - **protocols** - gRPC MTLS service fundamentals with Unix domain socket support (via Netty NIO JEP 380)
 - **leyden** - Additional platform features
-- **isolates** - GraalVM isolate-based multi-tenant enclaves (requires `-Pisolates`)
+- **isolates** - Subdomains in GraalVM isolates (requires `-Pisolates`)
 
-## Production Readiness
+## What Works
 
-### Model Module (Multi-Tenancy)
+- **Domain** and **ProcessDomain**, and the modules below them, work in the tests of single-tenant groups.
+- **ProcessContainerDomain** and **DelegatedDomain** (multi-tenancy) don't work yet: subdomains start, and those of different
+  hosts form no group.
+- **witness-service** is experimental. Nothing in the other modules uses it.
 
-| Component | Status | Safe for Production? | Caveats |
-|-----------|--------|---------------------|---------|
-| **Domain** | ✅ Production-ready | Yes | None |
-| **ProcessDomain** | ✅ Production-ready | Yes | None |
-| **ProcessContainerDomain (single-tenant)** | ⚠️ Caution | Yes, with monitoring | Thread safety fixed (Delos-ae0f), resource leaks fixed (Delos-c3k3, Delos-we2d), event loop logging cosmetic (Delos-773l P2) |
-| **ProcessContainerDomain (multi-tenant)** | ⚠️ Caution | Yes, single-tenant only | Portal routing implemented (RDR-002 P1-P2), E2E validation pending (Delos-i9f). Lifecycle API missing (Delos-mj8z). |
-| **DelegatedDomain** | ⚠️ Caution | Yes, single-tenant only | Scheduler leak fixed (Delos-c3k3), delegation gossip implemented but untested in multi-tenant |
-
-### Thoth Module (KERI DHT)
-
-| Component | Status | Safe for Production? | Caveats |
-|-----------|--------|---------------------|---------|
-| **KerlDHT** | ✅ Production-ready | Yes | Phase 5 BFT integration complete. Health monitoring, pool monitoring, configurable shutdown. 276 tests, 99.6% passing. |
-| **ThothByzantineStateProvider** | ✅ Production-ready | Yes | Coordinator integration, five signal types, thread-safe. |
-| **DhtValidationPipeline** | ✅ Production-ready | Yes | Post-quorum validation with Byzantine signal recording. |
-
-**Legend**: ✅ Production-ready | ⚠️ Use with caution | ❌ Not production-ready
-
-**See**: [docs/known-issues.md](docs/known-issues.md) for detailed issue tracking, workarounds, and fix timelines.
+See [docs/known-issues.md](docs/known-issues.md). In documentation, describe what the code does and what is missing. Don't call
+anything production-ready, and leave out numbers that no test has measured.
 
 ## Architecture Decision Records
 
@@ -139,51 +127,14 @@ See also:
 The `h2-deterministic` and `liquibase-modified` modules provide deterministic SQL execution for replicated state machines. The `h2-deterministic` module uses package shading, while `liquibase-modified` uses forked source files. Both must NOT be imported into IDEs.
 
 ## Technology Stack
-- Java 25+ (configured in pom.xml) - **Required for production**
+- Java 25+ (configured in pom.xml)
 - Maven 3.9.3+ with Maven Wrapper
-- gRPC 1.68.0 / Protobuf 4.28.2
+- gRPC 1.77.0 / Protobuf 4.28.2
 - H2 Database, JOOQ, Liquibase
 - Netty 4.1.x for networking
 - Bouncy Castle for cryptography
-- Dropwizard Metrics
+- Micrometer
 - SLF4J/Logback logging
-
-## Knowledge Consolidation & ChromaDB (2026-01-26)
-
-The Delos project maintains a consolidated semantic knowledge base in ChromaDB with 264+ indexed documents across 5 specialized collections.
-
-### Collections
-
-| Collection | Focus | Examples |
-|-----------|-------|----------|
-| `delos_consensus-architecture` | Byzantine, Ethereal, CHOAM, test infrastructure | CHOAM replication patterns, Ethereal reliability |
-| `delos_cryptography-signatures` | BLS, aggregation, key rotation, performance | BLS-12-381 optimization, Crown aggregation |
-| `delos_system-architecture` | Witness network, KERI, monitoring, protocols | FIREFLIES-KERI mapping, witness design |
-| `delos_operational-decisions` | Audits, design reviews, risk assessment | Phase audits, design decisions, risk analysis |
-| `delos_operational-roadmap` | Future work, phases, priorities, strategy | Future work backlog (50 items), phase plans |
-
-### Search Tips
-
-```bash
-# Find consensus patterns
-mgrep search "Byzantine detection framework" --store delos -a
-
-# Find cryptographic design decisions
-mgrep search "BLS signature aggregation" --store delos -a
-
-# Find system integration patterns
-mgrep search "KERI integration witness network" --store delos -a
-
-# Find operational strategy
-mgrep search "implementation roadmap phases" --store delos -a
-
-# Cross-domain search
-mgrep search "performance SLA Byzantine tolerance" --store delos -a
-```
-
-### Archive Reference
-
-Historical documentation archived in `.pm-archives/Consolidation-20260126/` with manifest guide.
 
 ## Module Dependencies
 Modules depend on each other through the local Maven repository. Always run `install` (not just `compile`) when building. The parent POM enforces dependency convergence.
@@ -239,20 +190,16 @@ WitnessContext witnessCtx = WitnessContext.createWithAdapter(
 | 5 | 4 | 4 | Higher security 3f+1 |
 | 7 | 5 | 3 | Larger committee |
 
-**Production monitoring:**
+**Metrics:**
 ```java
-// With metrics (recommended for production)
 var metrics = new MicrometerWitnessAdapterMetrics(meterRegistry);
 var adapter = new FirefliesWitnessAdapter(DigestAlgorithm.DEFAULT, metrics);
 
 // Health check
 if (!adapter.isHealthy()) {
-    // Check metrics snapshot for SLA violations
     var snapshot = adapter.getMetricsSnapshot();
 }
 ```
-
-**SLA targets:** p95 latency ≤ 100ms, failure rate < 1%, circuit breaker closed
 
 ### Byzantine Intelligence Coordinator (Cross-Layer Detection)
 
@@ -355,10 +302,10 @@ assertThat(profile.getAggregatedScore()).isGreaterThan(0.5);
 For comprehensive testing guidance, see **[docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md)** which covers:
 - All test categories (unit, integration, cluster, Byzantine, stress, performance)
 - Deterministic testing patterns (seeded randomness, frozen clocks, controlled parameters)
-- Byzantine FT testing framework (fault injection, detection validation, recovery)
+- Tests with faulty members
 - Resource management (lifecycle, ports, memory, timeouts)
 - Enforcement checklist and common pitfalls
-- Concrete examples and performance baselines
+- Concrete examples
 
 ### Test Categories
 
@@ -367,7 +314,7 @@ For comprehensive testing guidance, see **[docs/TESTING_GUIDE.md](docs/TESTING_G
 - **Cluster tests**: Multi-node distributed system tests with gossip/consensus
 - **Byzantine tests**: Byzantine fault tolerance with injected failures (3f+1 nodes)
 - **Stress tests**: High load tests (requires `-Dlarge_tests=true`, 8+ GB RAM)
-- **Performance tests**: Throughput and latency measurement with SLA validation
+- **Performance tests**: Throughput and latency measurement
 
 ### Test Execution
 
@@ -399,19 +346,19 @@ For comprehensive testing guidance, see **[docs/TESTING_GUIDE.md](docs/TESTING_G
 ### Core Patterns
 
 - **Dynamic port allocation**: Tests use port 0, OS assigns available port (no conflicts)
-- **Deterministic execution**: SeededSecureRandom, Clock.fixed() for reproducibility
+- **Deterministic execution**: seeded SecureRandom, Clock.fixed() for reproducibility
 - **JUnit 5**: AssertJ fluent assertions, Mockito mocking
 - **Independent tests**: Each test is isolation, no shared state, can run in any order
 - **Cluster formation**: Real multi-node coordination with gossip protocols
-- **Byzantine injection**: GorgoneionBftTestHelpers for fault injection and detection
 
 ### Deterministic Testing
 
 Tests must be deterministic to enable debugging, CI reproducibility, and debugging:
 
 ```java
-// Use SeededSecureRandom instead of Random
-var random = new SeededSecureRandom("test-seed");
+// Seed the random numbers before their first use
+var random = SecureRandom.getInstance("SHA1PRNG");
+random.setSeed(new byte[] { 6, 6, 6 });
 
 // Use Clock.fixed() for time-dependent operations
 var clock = Clock.fixed(Instant.parse("2026-01-27T10:00:00Z"), ZoneId.of("UTC"));
@@ -421,21 +368,15 @@ static final boolean largeTests = Boolean.parseBoolean(System.getProperty("large
 var clusterSize = largeTests ? 100 : 10;  // Adapts to fast/thorough mode
 ```
 
-### Byzantine Testing Infrastructure
+### Byzantine Testing
 
-Delos includes comprehensive Byzantine fault testing support:
+Each module has its own tests with faulty members; there is no common harness that all of them use. Start a new one from the nearest:
 
-- **GorgoneionBftTestHelpers**: Fault injection (crashes, delays, equivocation)
-- **ByzantineDetector**: Multi-signal detection (signatures, timing, rate, state anomalies)
-- **TestContext**: Cluster management with member lifecycle and failure handling
-- **Fault categories**: Equivocation, signature forgery, timing anomaly, fork detection, threshold bypass
+- `gorgoneion`: `GorgoneionBftTestHelpers`, `TestContext`, `GorgoneionCluster`
+- `choam`: `ByzantineFaultInjectionTest`
+- `memberships`: `ByzantineTestHarness`, `ByzantineFaultInjector`
 
-Example: Test with 3f+1 nodes (3 honest + 1 Byzantine, f=1 tolerance):
-```java
-var cluster = TestCluster.create(4);
-cluster.setByzantine(3);  // Node 3 is Byzantine
-cluster.execute(transaction);  // Consensus continues despite Byzantine member
-```
+Use 3f+1 members to tolerate f faulty ones.
 
 ### Running Specific Tests
 
@@ -456,203 +397,28 @@ cluster.execute(transaction);  // Consensus continues despite Byzantine member
 
 ## CI Configuration
 
-Delos uses a sophisticated batched CI strategy to provide fast feedback while ensuring comprehensive test coverage. Tests are organized into parallel jobs that balance execution time, resource requirements, and failure isolation.
+**`maven.yml`** runs on every push, except those that change only decision records, research papers or formal models. After `compile`, four
+jobs run at the same time: `test-units`, `test-choam` (choam, sql-state), `test-consensus` (fireflies, ethereal) and
+`test-identity` (the identity modules, delphinius, witness-service, model, examples). `build-status` fails if one of them does. All of
+them have to pass before a merge.
 
-### CI Batching Strategy
+- Tests tagged `stress` or `performance` are left out there, with `-DexcludedTestGroups='stress,performance'`.
+- `CI=true` is set, and some tests use smaller groups or other time limits with it.
 
-**Why Batching?**
-- **Fast feedback**: Standard CI completes in ~10-15 minutes with parallel execution
-- **Resource efficiency**: Different modules have different memory requirements (2-8 GB)
-- **Failure isolation**: One module's test failures don't block other modules
-- **Comprehensive coverage**: Nightly builds run full test suite including stress tests
-
-**Two-Tier Approach**:
-1. **Standard CI** (every push): Fast regression tests, excludes stress/performance tests
-2. **Comprehensive CI** (nightly at 2 AM UTC): Full test suite with `-Dlarge_tests=true`
-
-### Standard CI Pipeline (maven.yml)
-
-Runs on every push (except beads-sync branches) with 5 parallel jobs after compilation:
-
-**Job: compile** (~3-5 min)
-- Installs `h2-deterministic` shaded dependency
-- Compiles all modules with `clean install -DskipTests`
-- Caches Maven artifacts (`~/.m2/repository` and `target/`) for subsequent jobs
-- Cache key: `delos-maven-${{ github.sha }}` (commit-specific, fast restoration)
-
-**Job: test-units** (~2-3 min)
-- **Modules**: cryptography, java-noise, protocols, memberships, grpc, tron, schemas, vm-socket, leyden
-- **Focus**: Infrastructure and platform components (no distributed consensus)
-- **Rationale**: These modules have fast, deterministic unit tests with minimal I/O
-
-**Job: test-choam** (~5-7 min)
-- **Modules**: choam (selected tests), sql-state
-- **Focus**: CHOAM core regression tests only
-- **Excluded**: Stress tests (ZeroDowntimeUpgradeTest) and concurrency tests
-- **Tests run**: DynamicTest, SessionTest, PendingQueueBoundsTest, TransactionSignatureTest, VersionCompatibilityTest, CHOAMCheckpointTest, SynchronizationCircuitBreakerTest, CheckpointValidationRaceTest, CHOAMBlockValidationTest, GenesisAssemblyTest, ByzantineFaultInjectionTest, DeterminismVerificationTest, ViewStateContractTest, NestedLockDetectionTest
-- **Rationale**: CHOAM is the consensus layer; critical path for correctness but can be slow
-
-**Job: test-consensus** (~4-6 min)
-- **Modules**: fireflies, ethereal
-- **Focus**: Byzantine membership and consensus protocols
-- **Excluded**: Stress tests (ChurnTest, LargeGossipPropagationTest)
-- **Rationale**: Consensus tests involve multi-node clusters and can be timing-sensitive
-
-**Job: test-identity** (~5-8 min)
-- **Modules**: stereotomy, thoth, gorgoneion, gorgoneion-client, stereotomy-services, delphinius, witness-service, model, examples
-- **Focus**: KERI identity stack and application layer
-- **Excluded**: Performance tests (Phase1CProductionSimulationTest, FullPathPerformanceTest, WitnessConsensusPerformanceTest, RateAnomalyDetectorTest, BLSPerformanceBenchmarkTest, ByzantineDetectionPerformanceTest) and stress tests (FireFliesTest)
-- **Rationale**: Largest test surface area; includes integration tests with real cryptography
-
-**Job: build-status** (always runs)
-- Aggregates results from all test jobs
-- Fails if any test job failed
-- Provides clear status summary
-
-### Comprehensive CI Pipeline (comprehensive-tests.yml)
-
-Runs nightly at 2 AM UTC or on manual trigger (`workflow_dispatch`):
-
-**Job: test-stress** (~15-20 min)
-- **Module**: choam
-- **Tests**: ZeroDowntimeUpgradeTest
-- **Flags**: `-Dlarge_tests=true`
-- **Purpose**: Validates zero-downtime upgrades with full-scale clusters
-
-**Job: test-comprehensive-choam** (~20-30 min)
-- **Module**: choam
-- **Tests**: All tests (no exclusions)
-- **Purpose**: Complete CHOAM test suite including slow integration tests
-
-**Job: test-witness-performance** (~10-15 min)
-- **Module**: witness-service
-- **Tests**: Phase1CProductionSimulationTest, FullPathPerformanceTest, WitnessConsensusPerformanceTest, RateAnomalyDetectorTest, BLSPerformanceBenchmarkTest, ByzantineDetectionPerformanceTest
-- **Purpose**: Performance benchmarks and SLA validation
-
-**Job: test-canaries** (~10-15 min)
-- **Modules**: fireflies, model
-- **Tests**: ChurnTest, LargeGossipPropagationTest, FireFliesTest
-- **Purpose**: Stress tests for membership churn and large-scale gossip
-
-### Simulation Pipelines
-
-Long-running distributed system simulations (separate workflows):
-- **simulation-short.yml**: 1h simulation with 10 nodes, weekly on main if it has new commits, or by hand (validates simulation framework)
-- **simulation-24h.yml**: 24h production-scale simulation
-- **simulation-168h.yml**: 7-day Byzantine resilience simulation
-
-### Test Modes and Resource Requirements
-
-**Standard Mode** (`./mvnw test`):
-- Reduced cluster sizes (e.g., 10 nodes instead of 100)
-- Shorter timeouts (e.g., 30s instead of 5min)
-- Memory: 2-4 GB heap sufficient
-- Duration: ~10-15 min for full suite
-- **When to use**: Pre-commit validation, fast feedback during development
-
-**Large Mode** (`./mvnw clean install -Dlarge_tests=true`):
-- Production-scale cluster sizes (e.g., 100 nodes)
-- Realistic timeouts (e.g., 5min for consensus)
-- Memory: 8+ GB heap required (use `-DargLine="-Xmx12G -Xms6G"`)
-- Duration: ~45-60 min for full suite
-- **When to use**: Final validation before merge, reproducing production issues
-
-### Failure Handling
-
-**Interpreting CI Failures**:
-1. Check which job failed (units, choam, consensus, or identity)
-2. Click into failed job to see specific test failures
-3. Module isolation means other jobs may still pass
-
-**Reproducing Failures Locally**:
+To repeat a job locally, use its command from the workflow file, for example:
 ```bash
-# Reproduce test-units failure
-./mvnw test -pl cryptography,java-noise,protocols,memberships,grpc,tron,schemas,vm-socket,leyden
-
-# Reproduce test-choam failure (specific tests)
-./mvnw test -pl choam -Dtest='DynamicTest,SessionTest,...'
-./mvnw test -pl sql-state
-
-# Reproduce test-consensus failure
-./mvnw test -pl fireflies -Dtest='!ChurnTest,!LargeGossipPropagationTest'
-./mvnw test -pl ethereal
-
-# Reproduce test-identity failure
-./mvnw test -pl stereotomy,thoth,gorgoneion,gorgoneion-client,stereotomy-services,delphinius
-./mvnw test -pl witness-service -Dtest='!Phase1CProductionSimulationTest,!FullPathPerformanceTest,...'
-./mvnw test -pl model -Dtest='!FireFliesTest'
-./mvnw test -pl examples/simple-kv-store,examples/local-demo,examples/multi-tenant-demo,examples/fsm-workflow
+CI=true ./mvnw test -pl choam -DexcludedTestGroups='stress,performance'
 ```
 
-**Debugging Flaky Tests**:
-- CI uses `CI=true` environment variable (tests can check this for CI-specific behavior)
-- Deterministic tests use seeded randomness and fixed clocks (see [TESTING_GUIDE.md](docs/TESTING_GUIDE.md))
-- Retry locally with same seed: `./mvnw test -Dtest=FlakyTest -Dseed=<seed-from-failure>`
+The others:
 
-**Module Isolation Benefits**:
-- Parallel execution reduces wall-clock time by ~4x
-- Failures in one module don't block progress on others
-- Can merge PRs that fix issues in one module while another has unrelated failures (with justification)
+- **`comprehensive-tests.yml`**: the stress and performance tests. By hand only
+- **`simulation-short.yml`**: the Docker demo for an hour with 10 nodes. Weekly on main if it has new commits, or by hand
+- **`simulation-5h.yml`**, **`simulation-168h.yml`**: longer ones, by hand. The second needs a runner of one's own
+- **`formal.yml`**: checks the TLA+ models
+- **`release.yml`**: publishes a release. It edits the `**Current version**` line of the README, so keep its form
 
-### Developer Workflow
-
-**Pre-Push Checklist**:
-```bash
-# 1. Run tests for modules you modified
-./mvnw test -pl <module>
-
-# 2. If you changed multiple modules, run affected tests
-./mvnw test -pl module1,module2,module3
-
-# 3. For consensus/Byzantine changes, run standard mode locally
-./mvnw test
-
-# 4. Push and wait for CI (fast feedback in ~10-15 min)
-git push origin <branch>
-```
-
-**When to Run Large Tests Locally**:
-- Before merging consensus or Byzantine changes
-- When reproducing CI failures that only occur with large clusters
-- Performance regression investigation
-- Final validation before release
-
-**CI Expectations (Merge Criteria)**:
-- All 4 test jobs (units, choam, consensus, identity) must pass
-- Build-status job shows green checkmark
-- Comprehensive tests run nightly; failures are investigated but don't block PRs
-- Simulation tests are for long-term validation; failures require analysis but don't block
-
-### Configuration Details
-
-**Timeout Strategies**:
-- Job-level timeout: 2 hours (prevents hung tests from blocking CI)
-- Test-level timeouts: Vary by test type (unit: 30s, integration: 5min, cluster: 15min)
-- CI environment detected via `CI=true` (tests can use shorter timeouts in CI)
-
-**Resource Limits** (GitHub Actions):
-- CPU: 2 cores per job
-- Memory: 7 GB available per job
-- Disk: 14 GB SSD
-- Standard tests fit within 4 GB heap (room for OS and Maven overhead)
-
-**Retry Policies**:
-- No automatic retries (tests must be deterministic)
-- Flaky tests are fixed, not masked with retries
-- Manual re-run available for transient infrastructure failures
-
-**Cache Strategy**:
-- Primary key: `delos-maven-${{ github.sha }}` (commit-specific, exact match)
-- Fallback keys: `delos-maven-${{ github.ref }}-` (branch-level), `delos-maven-` (global)
-- Cache includes compiled classes (`target/`) for faster test startup
-- Comprehensive tests use separate cache key to avoid conflicts
-
-### Cross-References
-
-- **Testing patterns and best practices**: [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md)
-- **Byzantine fault testing framework**: [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md#byzantine-testing-infrastructure)
-- **Module dependencies and build order**: See "Build Commands" and "Module Dependencies" sections above
-- **Memory requirements for large tests**: See "Memory Requirements" section above
+**Before a push**, run the tests of the modules that changed, and of those that depend on them for changes in the lower layers.
 
 ## Common Development Tasks
 
@@ -723,10 +489,10 @@ This builds the deterministic SQL module which must be installed in your local M
 
 Always use `install` not `compile`:
 ```bash
-./mvnw install -amd -pl <module>
+./mvnw install -am -pl <module>
 ```
 
-The `-amd` (also-make-dependents) flag ensures dependencies are built.
+The `-am` (also make) flag builds the modules that it needs.
 
 **"dependencyConvergence" error**
 
@@ -754,12 +520,9 @@ Increase heap size for large tests:
 ./mvnw test -DargLine="-Xmx12G -Xms6G"
 ```
 
-**Flaky Tests in CI**
+**Tests That Fail Now and Then**
 
-Some distributed consensus tests may be timing-sensitive. Retry flaky tests:
-```bash
-./mvnw test -Dsurefire.rerunFailingTestsCount=2
-```
+Some tests of groups depend on timing. Find the cause, rather than running them again until they pass.
 
 ### IDE Issues
 

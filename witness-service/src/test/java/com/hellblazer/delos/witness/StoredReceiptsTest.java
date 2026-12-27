@@ -306,6 +306,7 @@ class StoredReceiptsTest {
                        .start(new StaticContext<>(ALGORITHM.digest("context"), 0.1, List.<Member>of(), 5));
                 var manager = service.getReceiptManager();
                 if (start == 0) {
+                    manager.setSignatureCheck(null); // the signers are in no committee, see CheckedReceiptsTest
                     witness(manager, event, 0, THRESHOLD);
                     receipt = manager.getAggregateReceipt(event).orElseThrow();
                 } else {

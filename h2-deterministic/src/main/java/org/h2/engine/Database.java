@@ -5,6 +5,7 @@
  */
 package org.h2.engine;
 
+import com.hellblazer.delos.h2.Work;
 import com.hellblazer.delos.h2.SenderSql;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -12,15 +13,16 @@ import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.h2.api.DatabaseEventListener;
 import org.h2.api.ErrorCode;
 import org.h2.api.JavaObjectSerializer;
@@ -67,6 +69,7 @@ import org.h2.table.TableLinkConnection;
 import org.h2.table.TableSynonym;
 import org.h2.table.TableType;
 import org.h2.table.TableView;
+import org.h2.table.ViewOrder;
 import org.h2.tools.DeleteDbFiles;
 import org.h2.tools.Server;
 import org.h2.util.JdbcUtils;
@@ -151,7 +154,6 @@ public final class Database implements DataHandler, CastDataProvider {
     private final Schema infoSchema;
     private final Schema pgCatalogSchema;
     private int nextSessionId;
-    private final AtomicInteger nextTempTableId = new AtomicInteger();
     private final User systemUser;
     private SessionLocal systemSession;
     private SessionLocal lobSession;
@@ -368,6 +370,7 @@ public final class Database implements DataHandler, CastDataProvider {
             recompileInvalidViews();
             openedMode = mode;
             starting = false;
+            settleViews();
             if (!readOnly) {
                 // set CREATE_BUILD in a new database
                 String settingName = SetTypes.getTypeName(SetTypes.CREATE_BUILD);
@@ -724,23 +727,43 @@ public final class Database implements DataHandler, CastDataProvider {
                 }
             }
         }
+        views.forEach(TableView::forgetMeasure);
         if (views.isEmpty() || !lost && views.stream().noneMatch(TableView::isInvalid)) {
             return;
         }
+        aside(session -> {
+            if (lost) {
+                for (TableView view : views) {
+                    if (!view.isInvalid() && !view.compiles(session)) {
+                        view.recompile(session, true, false);
+                    }
+                }
+            }
+            recompileInvalidViews();
+        });
+    }
+
+    /** Delos: count again what each view takes, when that is asked for */
+    public void forgetMeasures() {
+        for (Schema schema : schemas.values()) {
+            for (Table table : schema.getAllTablesAndViews(null)) {
+                if (table instanceof TableView view) {
+                    view.forgetMeasure();
+                }
+            }
+        }
+    }
+
+    /** Delos: do what is of the database, and not of the statement that brings it about, nor of the rules for its sender */
+    public void aside(Consumer<SessionLocal> action) {
         SenderSql rules = SenderSql.CURRENT.get();
         Mode sender = mode;
         SenderSql.CURRENT.remove();
         systemSession.lock();
         mode = openedMode;
         try {
-            if (lost) {
-                for (TableView view : views) {
-                    if (!view.isInvalid() && !view.compiles(systemSession)) {
-                        view.recompile(systemSession, true, false);
-                    }
-                }
-            }
-            recompileInvalidViews();
+            systemSession.clearViewIndexCache(); // what is counted must not depend on what was compiled before
+            action.accept(systemSession);
         } finally {
             mode = sender;
             systemSession.unlock();
@@ -748,6 +771,51 @@ public final class Database implements DataHandler, CastDataProvider {
                 SenderSql.CURRENT.set(rules);
             }
         }
+    }
+
+    /**
+     * Delos: the steps that a change of the schema takes beside the change itself. It goes through all tables, and compiles
+     * all views, each with those that it reads
+     */
+    public long costOfSchemaChange() {
+        long cost = 100;
+        IdentityHashMap<TableView, Long> known = new IdentityHashMap<>();
+        for (Schema schema : schemas.values()) {
+            for (Table table : schema.getAllTablesAndViews(null)) {
+                cost += 2 + (table instanceof TableView view ? costOf(view, known) : 0);
+            }
+        }
+        return cost;
+    }
+
+    private static long costOf(TableView view, IdentityHashMap<TableView, Long> known) {
+        Long before = known.get(view);
+        if (before != null) {
+            return before;
+        }
+        long cost = 1 + (view.getQuerySQL().length() >> 6) + Work.stepsOfPlanning(view.getPlanning());
+        known.put(view, cost); // one can read itself
+        if (!view.isInvalid()) {
+            for (Table table : view.getTables()) {
+                if (table instanceof TableView read && cost < Work.DEFAULT_STEPS) {
+                    cost += costOf(read, known);
+                }
+            }
+        }
+        known.put(view, cost);
+        return cost;
+    }
+
+    /** Delos: compile the views that seem valid once more, as they were compiled before the constraints were there */
+    private void settleViews() {
+        ArrayList<Table> tables = getAllTablesAndViews();
+        ViewOrder.sort(tables);
+        for (Table table : tables) {
+            if (table instanceof TableView view && !view.isTemporary() && !view.isInvalid()) {
+                view.settle(systemSession);
+            }
+        }
+        recompileInvalidViews();
     }
 
     private void recompileInvalidViews() {
@@ -772,6 +840,15 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     private void addMeta(SessionLocal session, DbObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            writeMeta(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private void writeMeta(SessionLocal session, DbObject obj) {
         assert Thread.holdsLock(this);
         int id = obj.getId();
         if (id > 0 && !obj.isTemporary()) {
@@ -1280,7 +1357,12 @@ public final class Database implements DataHandler, CastDataProvider {
                         }
                         for (Schema schema : schemas.values()) {
                             for (Sequence sequence : schema.getAllSequences()) {
-                                sequence.close();
+                                try {
+                                    sequence.close();
+                                } catch (DbException | MVStoreException e) {
+                                    // Delos: the others, and the files, are closed all the same
+                                    trace.error(e, "close");
+                                }
                             }
                         }
                     }
@@ -1534,6 +1616,15 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param obj the database object
      */
     public void updateMeta(SessionLocal session, DbObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            rewriteMeta(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private void rewriteMeta(SessionLocal session, DbObject obj) {
         int id = obj.getId();
         if (id > 0) {
             if (!starting && !obj.isTemporary()) {
@@ -1566,6 +1657,15 @@ public final class Database implements DataHandler, CastDataProvider {
     }
 
     private synchronized void updateMetaAndFirstLevelChildren(SessionLocal session, DbObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            rewriteMetaAndFirstLevelChildren(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private synchronized void rewriteMetaAndFirstLevelChildren(SessionLocal session, DbObject obj) {
         ArrayList<DbObject> list = obj.getChildren();
         Comment comment = findComment(obj);
         if (comment != null) {
@@ -1664,6 +1764,15 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param obj the object to remove
      */
     public synchronized void removeDatabaseObject(SessionLocal session, DbObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            dropDatabaseObject(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private synchronized void dropDatabaseObject(SessionLocal session, DbObject obj) {
         checkWritingAllowed();
         String objName = obj.getName();
         int type = obj.getType();
@@ -1723,6 +1832,16 @@ public final class Database implements DataHandler, CastDataProvider {
      * @param obj the object to be removed
      */
     public void removeSchemaObject(SessionLocal session,
+            SchemaObject obj) {
+        Work work = Work.completing(); // Delos
+        try {
+            dropSchemaObject(session, obj);
+        } finally {
+            Work.completed(work);
+        }
+    }
+
+    private void dropSchemaObject(SessionLocal session,
             SchemaObject obj) {
         int type = obj.getType();
         if (type == DbObject.TABLE_OR_VIEW) {
@@ -1812,11 +1931,14 @@ public final class Database implements DataHandler, CastDataProvider {
         if (baseName.length() > maxBaseLength) {
             baseName = baseName.substring(0, maxBaseLength);
         }
-        String tempName;
-        do {
-            tempName = baseName + "_COPY_" + session.getId() + '_' + nextTempTableId.getAndIncrement();
-        } while (mainSchema.findTableOrView(session, tempName) != null);
-        return tempName;
+        // Delos: the first number that is free in all schemas. A count since the database was opened, and the id of the
+        // session, are longer on some members than on others, and writing the name takes more bytes there
+        for (int number = 1;; number++) {
+            String tempName = baseName + "_COPY_" + number;
+            if (schemas.values().stream().allMatch(s -> s.findTableOrView(session, tempName) == null)) {
+                return tempName;
+            }
+        }
     }
 
     public void setCompareMode(CompareMode compareMode) {

@@ -1,5 +1,7 @@
 # Background Checkpoint Creation Feature
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. The [README](README.md) of the module says what is there today.
+
 **Bead**: Delos-tv1o (P3 feature)
 **Completed**: 2026-02-08
 **Author**: java-developer agent

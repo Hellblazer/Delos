@@ -12,10 +12,13 @@
  */
 package com.hellblazer.delos.witness;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.cryptography.bls.BLSOperations;
+import com.hellblazer.delos.cryptography.bls.BLSSignature;
 import com.hellblazer.delos.cryptography.bls.impl.TekuBLSProvider;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
@@ -56,7 +59,9 @@ import java.util.stream.Collectors;
  * The cache is populated during the 500ms drain period, eliminating per-receipt parsing overhead.
  * </p>
  */
-public class WitnessContext {
+public class WitnessContext implements SignatureCheck {
+    /** So that the signature is of no use for anything else that is signed with the key */
+    private static final ByteString SIGNED_FOR = ByteString.copyFromUtf8("delos.witness.receipt.1:");
 
     private static final Logger log = LoggerFactory.getLogger(WitnessContext.class);
 
@@ -247,6 +252,34 @@ public class WitnessContext {
     public boolean isCommitteeMember(Identifier witness, EventCoordinates eventCoordinates) {
         var committee = selectCommittee(eventCoordinates);
         return committee.contains(witness);
+    }
+
+    /**
+     * What a witness signs with its BLS key: all the coordinates of the event. Its digest alone would do as well for another
+     * place in another log
+     */
+    public static byte[] signedBy(EventCoordinates event) {
+        return SIGNED_FOR.concat(event.toEventCoords().toByteString()).toByteArray();
+    }
+
+    @Override
+    public List<Identifier> committee(EventCoordinates event) {
+        return List.copyOf(selectCommittee(event));
+    }
+
+    @Override
+    public boolean verify(EventCoordinates event, Identifier member, BLSSignature signature) {
+        var key = committeeBLSKeyStore.getPublicKey(member);
+        if (key.isEmpty()) {
+            log.debug("No key is registered for witness: {}", member);
+            return false;
+        }
+        try {
+            return BLSOperations.verify(key.get(), signedBy(event), signature);
+        } catch (RuntimeException e) {
+            log.debug("Cannot verify the signature of witness: {}", member, e);
+            return false;
+        }
     }
 
     /**

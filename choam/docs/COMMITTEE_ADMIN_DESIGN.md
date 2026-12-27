@@ -1,5 +1,7 @@
 # Committee Administration Extraction - Design Decision
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. The [README](../README.md) of the module says what is there today.
+
 **Bead**: Delos-mdrh
 **Date**: 2026-02-06
 **Status**: PROPOSED

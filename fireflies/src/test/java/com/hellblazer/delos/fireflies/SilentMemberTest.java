@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Timeout;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -48,6 +49,7 @@ import java.util.stream.Stream;
 import static com.hellblazer.delos.cryptography.QualifiedBase64.digest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -178,10 +180,13 @@ public class SilentMemberTest {
         var stalled = members.getLast().getId();
         awaitOnlyTheLastShunned(Duration.ofSeconds(60),
                                 () -> others().stream().allMatch(v -> v.getShunnedMembers().contains(stalled)));
-        // it is back by the end of this
+        var before = views.getFirst().currentView();
+        // it is back by the end of this, long before they would vote for a view without it
         var settled = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         awaitOnlyTheLastShunned(Duration.ofSeconds(30), () -> System.nanoTime() > settled);
-        assertTrue(others().stream().allMatch(v -> v.getContext().activeCount() == 11), "members are missing");
+        assertTrue(views.stream().allMatch(v -> v.getShunnedMembers().isEmpty() && v.getContext().activeCount() == 12),
+                   "members are missing");
+        assertTrue(views.stream().allMatch(v -> v.currentView().equals(before)), "the view has changed");
     }
 
     /** Every member can rebut once the view has changed: the others know the epoch of its note, and it is for the view */
@@ -415,6 +420,66 @@ public class SilentMemberTest {
         }
     }
 
+    /** The rounds alone are enough. No view can do without any of the three, so it has to get in again */
+    @Test
+    public void aMemberOfThreeStartsAgain() throws Exception {
+        rebuttalTimes = List.of(Duration.ZERO);
+        var gossip = Duration.ofMillis(10);
+        start(4, gossip);
+        dieAndBeDropped(members.getLast());
+        var before = views.getFirst().currentView();
+        assertTrue(startAgain(views.getLast(), 4, gossip).await(30, TimeUnit.SECONDS), "did not come back");
+        assertEquals(before, views.getLast().currentView());
+    }
+
+    /**
+     * Two of the four observers do not take it back. The other two know of nothing, and are enough for a new view only: the
+     * member does not go on in this one
+     */
+    @Test
+    public void aMemberThatTwoHoldDoesNotGoOnInTheView() throws Exception {
+        var before = startsAgainAndIsHeldBy(2, false);
+        assertNotEquals(before, views.getLast().currentView());
+    }
+
+    /** Else a faulty one could keep an observer out alone */
+    @Test
+    public void anObserverThatOneHoldsGoesOnInTheView() throws Exception {
+        var before = startsAgainAndIsHeldBy(1, true);
+        assertEquals(before, views.getLast().currentView());
+    }
+
+    /** @return the place of the view that it was in. One with the same members has the same id */
+    private Digest startsAgainAndIsHeldBy(int holding, boolean observer) throws Exception {
+        var gossip = Duration.ofMillis(10);
+        start(8, gossip);
+        var observers = views.getFirst().viewManagement.observers();
+        assertEquals(4, observers.size());
+        var again = views.stream()
+                         .skip(1) // the seed
+                         .filter(v -> observers.contains(v.getNode().getId()) == observer)
+                         .findFirst()
+                         .orElseThrow();
+        var id = again.getNode().getId();
+        var before = again.currentView();
+        views.stream()
+             .filter(v -> v != again && observers.contains(v.getNode().getId()))
+             .limit(holding)
+             .forEach(v -> assertTrue(v.shun(id).join()));
+        assertTrue(startAgain(again, 8, gossip).await(90, TimeUnit.SECONDS), "did not come back");
+        return before;
+    }
+
+    /** The process of the member ends, and another one starts. Its view is the last one */
+    private CountDownLatch startAgain(View view, int cardinality, Duration gossip) {
+        var i = views.indexOf(view);
+        var member = members.remove(i);
+        views.remove(i);
+        closing.remove(i).run();
+        var seeds = List.of(new Seed(members.getFirst().getIdentifier().getIdentifier(), "0"));
+        return add(member, cardinality, new AtomicBoolean(), gossip, seeds);
+    }
+
     /** Stop the last member, and wait until the others have a view without it */
     private void dieAndBeDropped(ControlledIdentifierMember member) {
         closing.removeLast().run();
@@ -487,6 +552,52 @@ public class SilentMemberTest {
                 Thread.currentThread().interrupt();
             }
         }));
+    }
+
+    /**
+     * Both sides have shunned the other for silence, and can reach each other again. Neither has enough observers for
+     * another view, so nobody is put out, and all are to have each other back
+     */
+    @Test
+    public void bothSidesOfAHealedPartitionAreWholeAgain() throws Exception {
+        start(8, Duration.ofMillis(10));
+        var observers = views.getFirst().viewManagement.observers();
+        assertEquals(4, observers.size());
+        var one = new ArrayList<View>();
+        var two = new ArrayList<View>();
+        Stream.concat(views.stream().filter(v -> observers.contains(v.getNode().getId())),
+                      views.stream().filter(v -> !observers.contains(v.getNode().getId())))
+              .forEach(v -> (one.size() > two.size() ? two : one).add(v));
+        var shunned = new ArrayList<Integer>();
+        together(views, () -> { // or the first are back before the last are given up on
+            giveUp(one, two);
+            giveUp(two, one);
+            views.forEach(v -> shunned.add(v.getShunnedMembers().size()));
+        });
+        assertEquals(Collections.nCopies(8, 4), shunned);
+
+        assertTrue(Utils.waitForCondition(60_000, () -> views.stream().allMatch(
+        v -> v.getShunnedMembers().isEmpty() && v.getContext().activeCount() == 8)),
+                   () -> "shunned, members, view: " + views.stream()
+                                                               .map(v -> v.getShunnedMembers().size() + ", "
+                                                               + v.getContext().size() + ", " + v.getCurrentViewId())
+                                                               .toList());
+        assertEquals(1, views.stream().map(View::getCurrentViewId).distinct().count());
+    }
+
+    /** Do it while none of them takes anything of another */
+    private static void together(List<View> views, Runnable what) {
+        if (views.isEmpty()) {
+            what.run();
+        } else {
+            views.getFirst().viewChange(() -> together(views.subList(1, views.size()), what));
+        }
+    }
+
+    /** As after a rebuttal that did not come in time */
+    private static void giveUp(List<View> on, List<View> of) {
+        on.forEach(view -> view.stable(() -> of.forEach(
+        lost -> view.gc(view.getContext().getMember(lost.getNode().getId())))));
     }
 
     /** Start as many members, all in one view */

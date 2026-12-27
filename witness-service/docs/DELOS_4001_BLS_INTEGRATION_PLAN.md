@@ -1,5 +1,7 @@
 # Delos-4001: RecursiveProofValidator BLS Integration
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. The [README](../README.md) of the module says what is there today.
+
 **Epic**: Delos-3992 (Recursive Epoch Aggregation)
 **Phase**: 3.1 - BLS Cryptographic Verification
 **Status**: Implementation Plan

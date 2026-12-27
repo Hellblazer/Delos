@@ -108,6 +108,9 @@ public class ViewManagement {
      * Excluded from introductions to prevent circular dependencies during batch joins.
      */
     final            Set<Digest>                                   recentJoins  = ConcurrentHashMap.newKeySet();
+    /** When the present view was installed, and in which round. Under the view change lock */
+    private          long                                          installedAt;
+    private          int                                           installedIn;
     /**
      * Members that joined in the previous view (from the second-most-recent ballot).
      * Deterministically derived from previous ballot to ensure consistency across nodes.
@@ -343,6 +346,16 @@ public class ViewManagement {
             return note != null && note.currentView().equals(currentView()) && !runOf(listed.id()).isEmpty()
             && !runOf(listed.id()).equals(listed.run());
         }).map(Observing::id);
+    }
+
+    /** @return the ballot that this member votes for next, or null if it is free to choose */
+    Ballot nextBallot() {
+        return nextBallot.get();
+    }
+
+    /** @return whether enough observers are left to vote for a view without the member */
+    boolean canChangeWithout(Digest member) {
+        return observers().stream().filter(id -> !id.equals(member)).count() >= view.viewMajority();
     }
 
     /** @return the attempt that the present vote of this member is in, or -1 if it has none */
@@ -700,6 +713,8 @@ public class ViewManagement {
         final var installedView = installed.compactWrapped();
         final var installedAs = previous.next(installedView, ballot.observers());
         chained = installedAs;
+        installedAt = System.nanoTime();
+        installedIn = view.currentRound();
         setDiadem(installed);
         listedAnew.keySet().removeIf(id -> installedAs.listed(id) == null);
         anew.stream().filter(id -> installedAs.listed(id) != null).forEach(id -> listedAnew.put(id, view.currentRound()));
@@ -881,6 +896,29 @@ public class ViewManagement {
                 log.info("ViewManagement.join() inside stable() from: {} thisView: {} joinView: {} contains: {} isObserver: {} on: {}",
                          from, thisView, joinView, contains(from), observers.contains(node.getId()), node.getId());
 
+                final var member = contains(from);
+                if (member && !thisView.equals(joinView)
+                && (!recentJoins.contains(from) || view.hasPassed(2, installedAt, installedIn))) {
+                    // To the member, an answer for another view than the one it asked for says that it was let in there.
+                    // Later on some may have said that it is to leave that one, and it has to ask for it
+                    responseObserver.onError(new StatusRuntimeException(
+                    Status.OUT_OF_RANGE.withDescription("View: " + joinView + " does not match: " + thisView)));
+                    return;
+                }
+                if (member && observers.contains(node.getId()) && !mayVote() && canChangeWithout(from)) {
+                    // It may have said that the member is to leave
+                    responseObserver.onError(new StatusRuntimeException(
+                    Status.FAILED_PRECONDITION.withDescription("Does not know what it has voted for")));
+                    return;
+                }
+                if (member && !view.takesBack(note)) {
+                    // Not one of the joins: a ballot would let it in and leave it out. The next view refuses the call, and
+                    // then the member asks to join that one
+                    log.info("ViewManagement.join() IS TO LEAVE - waits for the next view from: {} on: {}", from,
+                             node.getId());
+                    await(from, thisView, responseObserver, startNanos);
+                    return;
+                }
                 if (contains(from)) {
                     log.info("ViewManagement.join() ALREADY MEMBER - returning current view from: {} on: {}", from, node.getId());
 
@@ -948,52 +986,7 @@ public class ViewManagement {
                     new StatusRuntimeException(Status.INVALID_ARGUMENT.withDescription("Invalid mask")));
                     return;
                 }
-            if (pendingJoins.size() >= params.maxPending()) {
-                log.warn("ViewManagement.join() QUEUE FULL - pendingJoins: {} max: {} from: {} on: {}",
-                         pendingJoins.size(), params.maxPending(), from, node.getId());
-                responseObserver.onError(
-                new StatusRuntimeException(Status.RESOURCE_EXHAUSTED.withDescription("No room at the inn")));
-                return;
-            }
-
-            // Phase 1: Send immediate acknowledgment (best-effort, not critical)
-            var ack = JoinAcknowledgment.newBuilder()
-                                        .setView(thisView.toDigeste())
-                                        .setEstimatedWaitTimeMs(estimateViewChangeTime())
-                                        .setJoinSequenceNumber(pendingJoins.size())
-                                        .build();
-            try {
-                log.info("ViewManagement.join() sending acknowledgment to: {} on: {}", from, node.getId());
-                responseObserver.onNext(JoinResponse.newBuilder().setAck(ack).build());
-                log.info("ViewManagement.join() acknowledgment sent to: {} queue position: {} on: {}",
-                         from, ack.getJoinSequenceNumber(), node.getId());
-            } catch (Throwable t) {
-                // Log but don't abort - acknowledgment is optional, Gateway delivery is critical
-                log.warn("ViewManagement.join() could not send acknowledgment to: {} on: {} (continuing)", from, node.getId(), t);
-            }
-
-            // Phase 2: Register Gateway callback
-            log.info("ViewManagement.join() registering Gateway callback for: {} on: {}", from, node.getId());
-            // The last call is the one that the member still waits for
-            var pending = new PendingJoin() {
-                @Override
-                public void joined(HexBloom installedDiadem, Chained chained, Collection<SignedNote> seeds) {
-                    log.info("Gateway established for: {} view: {}  context: {} cardinality: {} on: {}", from,
-                             installedDiadem.compactWrapped(), context.getId(), cardinality(), node.getId());
-                    ViewManagement.this.joined(installedDiadem, chained, seeds, from, responseObserver, startNanos);
-                }
-
-                @Override
-                public void refused(StatusRuntimeException reason) {
-                    responseObserver.onError(reason);
-                }
-            };
-            var before = pendingJoins.put(from, pending);
-            if (before != null) {
-                refuse(before, new StatusRuntimeException(Status.ABORTED.withDescription("The member has asked again")));
-            }
-            if (!view.started.get() && pendingJoins.remove(from, pending)) {
-                refuse(pending, new StatusRuntimeException(Status.UNAVAILABLE.withDescription("The view is stopped")));
+            if (!await(from, thisView, responseObserver, startNanos)) {
                 return;
             }
             addJoin(note);
@@ -1055,6 +1048,63 @@ public class ViewManagement {
             log.error("ViewManagement.join() EXCEPTION in stable() from: {} on: {}", from, node.getId(), t);
             throw t;
         }
+    }
+
+    /**
+     * Keep the call until the next view answers or refuses it
+     *
+     * @return false if it was refused at once
+     */
+    private boolean await(Digest from, Digest thisView, StreamObserver<JoinResponse> responseObserver, long startNanos) {
+        if (pendingJoins.size() >= params.maxPending()) {
+            log.warn("ViewManagement.join() QUEUE FULL - pendingJoins: {} max: {} from: {} on: {}",
+                     pendingJoins.size(), params.maxPending(), from, node.getId());
+            responseObserver.onError(
+            new StatusRuntimeException(Status.RESOURCE_EXHAUSTED.withDescription("No room at the inn")));
+            return false;
+        }
+
+        // Phase 1: Send immediate acknowledgment (best-effort, not critical)
+        var ack = JoinAcknowledgment.newBuilder()
+                                    .setView(thisView.toDigeste())
+                                    .setEstimatedWaitTimeMs(estimateViewChangeTime())
+                                    .setJoinSequenceNumber(pendingJoins.size())
+                                    .build();
+        try {
+            log.info("ViewManagement.join() sending acknowledgment to: {} on: {}", from, node.getId());
+            responseObserver.onNext(JoinResponse.newBuilder().setAck(ack).build());
+            log.info("ViewManagement.join() acknowledgment sent to: {} queue position: {} on: {}",
+                     from, ack.getJoinSequenceNumber(), node.getId());
+        } catch (Throwable t) {
+            // Log but don't abort - acknowledgment is optional, Gateway delivery is critical
+            log.warn("ViewManagement.join() could not send acknowledgment to: {} on: {} (continuing)", from, node.getId(), t);
+        }
+
+        // Phase 2: Register Gateway callback
+        log.info("ViewManagement.join() registering Gateway callback for: {} on: {}", from, node.getId());
+        // The last call is the one that the member still waits for
+        var pending = new PendingJoin() {
+            @Override
+            public void joined(HexBloom installedDiadem, Chained chained, Collection<SignedNote> seeds) {
+                log.info("Gateway established for: {} view: {}  context: {} cardinality: {} on: {}", from,
+                         installedDiadem.compactWrapped(), context.getId(), cardinality(), node.getId());
+                ViewManagement.this.joined(installedDiadem, chained, seeds, from, responseObserver, startNanos);
+            }
+
+            @Override
+            public void refused(StatusRuntimeException reason) {
+                responseObserver.onError(reason);
+            }
+        };
+        var before = pendingJoins.put(from, pending);
+        if (before != null) {
+            refuse(before, new StatusRuntimeException(Status.ABORTED.withDescription("The member has asked again")));
+        }
+        if (!view.started.get() && pendingJoins.remove(from, pending)) {
+            refuse(pending, new StatusRuntimeException(Status.UNAVAILABLE.withDescription("The view is stopped")));
+            return false;
+        }
+        return true;
     }
 
     BiConsumer<? super Bound, ? super Throwable> join(Duration duration, long startNanos) {
@@ -1272,7 +1322,7 @@ public class ViewManagement {
     }
 
     /** @return whether this member has joined, and has not been voted out since */
-    private boolean takesPart() {
+    boolean takesPart() {
         return joined() && !out;
     }
 
@@ -1434,8 +1484,10 @@ public class ViewManagement {
                                               .filter(id -> !id.equals(newMember.getId()))
                                               .filter(id -> {
                                                   var observer = context.getMember(id);
+                                                  // A member has to hear also from those that may want it to leave
                                                   return observer != null && observer.getNote() != null
-                                                  && context.isActive(observer);
+                                                  && (context.isActive(observer)
+                                                  || context.isMember(from) && view.isSilent(id));
                                               })
                                               .collect(Collectors.toList());
             // Not the same few each time: a joiner that asks again is to be introduced to others

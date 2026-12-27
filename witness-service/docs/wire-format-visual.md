@@ -1,5 +1,7 @@
 # Wire Format Visual Guide
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. The [README](../README.md) of the module says what is there today.
+
 ## Segment Table Structure
 
 ```

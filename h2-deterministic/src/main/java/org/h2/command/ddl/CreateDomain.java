@@ -5,6 +5,7 @@
  */
 package org.h2.command.ddl;
 
+import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import org.h2.api.ErrorCode;
 import org.h2.command.CommandInterface;
@@ -95,6 +96,11 @@ public class CreateDomain extends SchemaOwnerCommand {
                 }
             }
         }
+        int nested = 1;
+        for (Domain parent = parentDomain; parent != null; parent = parent.getDomain()) {
+            nested++;
+        }
+        Work.nested(nested); // Delos
         int id = getObjectId();
         Domain domain = new Domain(schema, id, typeName);
         domain.setDataType(dataType != null ? dataType : parentDomain.getDataType());

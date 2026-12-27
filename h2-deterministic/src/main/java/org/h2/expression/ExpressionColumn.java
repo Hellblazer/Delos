@@ -5,6 +5,7 @@
  */
 package org.h2.expression;
 
+import com.hellblazer.delos.h2.Work;
 import com.hellblazer.delos.h2.SenderSql;
 import org.h2.api.ErrorCode;
 import org.h2.command.query.Select;
@@ -294,6 +295,7 @@ public final class ExpressionColumn extends Expression {
                 throw DbException.get(ErrorCode.MUST_GROUP_BY_COLUMN_1, getTraceSQL());
             }
         }
+        Work.read(value); // Delos
         return value;
     }
 

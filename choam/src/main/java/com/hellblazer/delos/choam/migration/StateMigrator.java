@@ -13,10 +13,9 @@ import java.io.OutputStream;
 /**
  * Interface for state schema migrations across CHOAM versions.
  * <p>
- * State migrations enable zero-downtime upgrades by providing backward
- * and forward compatibility between versions. Migrations are applied
- * when loading checkpoints from previous versions or creating checkpoints
- * compatible with previous versions.
+ * A migration turns the state of one version into that of another. Nothing in
+ * CHOAM applies one: versions of Delos are not compatible with each other, and
+ * all members of a group are upgraded together, with new stores.
  * <p>
  * <b>Migration Contract</b>:
  * - <b>Idempotent</b>: Applying migration multiple times produces same result

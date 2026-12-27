@@ -17,6 +17,7 @@ import org.h2.engine.SessionLocal;
 import org.h2.engine.StoredExpressions;
 import org.h2.expression.Expression;
 import org.h2.expression.ExpressionVisitor;
+import org.h2.expression.StoredWork;
 import org.h2.expression.ValueExpression;
 import org.h2.message.DbException;
 import org.h2.result.Row;
@@ -66,6 +67,8 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
     private int columnId;
     private boolean nullable = true;
     private Expression defaultExpression;
+    private final StoredWork work = new StoredWork();
+    private final StoredWork workOnUpdate = new StoredWork();
     private Expression onUpdateExpression;
     private SequenceOptions identityOptions;
     private boolean defaultOnNull;
@@ -392,6 +395,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         if (localDefaultExpression == null) {
             value = ValueNull.INSTANCE;
         } else {
+            work.count(session, localDefaultExpression); // Delos
             if (isGeneratedAlways) {
                 synchronized (this) {
                     generatedTableFilter.set(row);
@@ -515,9 +519,11 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         if (!visible) {
             builder.append(" INVISIBLE ");
         }
+        // Delos: a sequence that is not of the table can have other users, which go on with the same one after a restore
+        boolean namesSequence = sequence != null && (forMeta || !sequence.getBelongsToTable());
         if (sequence != null) {
             builder.append(" GENERATED ").append(isGeneratedAlways ? "ALWAYS" : "BY DEFAULT").append(" AS IDENTITY");
-            if (!forMeta) {
+            if (!namesSequence) {
                 sequence.getSequenceOptionsSQL(builder.append('(')).append(')');
             }
         } else if (defaultExpression != null) {
@@ -533,7 +539,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         if (defaultOnNull) {
             builder.append(" DEFAULT ON NULL");
         }
-        if (forMeta && sequence != null) {
+        if (namesSequence) {
             sequence.getSQL(builder.append(" SEQUENCE "), DEFAULT_SQL_FLAGS);
         }
         if (selectivity != 0) {
@@ -588,6 +594,13 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         }
         return onUpdateExpression != null ? onUpdateExpression
                 : domain != null ? domain.getEffectiveOnUpdateExpression() : null;
+    }
+
+    /** Delos: the value that it gets when another column is updated */
+    public Value getOnUpdateValue(SessionLocal session) {
+        Expression expression = getEffectiveOnUpdateExpression();
+        workOnUpdate.count(session, expression);
+        return expression.getValue(session);
     }
 
     /**

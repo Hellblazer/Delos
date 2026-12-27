@@ -233,8 +233,17 @@ public class MtlsPeerIdentityTest {
         return new Service(member);
     }
 
-    private Router router(Member member, CertificateWithPrivateKey cert) {
+    /** A port is free again until its router starts, so the system can name the same one twice */
+    private InetSocketAddress freeAddress() {
         var address = new InetSocketAddress("localhost", Utils.allocatePort());
+        while (addresses.containsValue(address)) {
+            address = new InetSocketAddress("localhost", Utils.allocatePort());
+        }
+        return address;
+    }
+
+    private Router router(Member member, CertificateWithPrivateKey cert) {
+        var address = freeAddress();
         addresses.put(member.getId(), address);
         var endpoints = new EndpointProvider() {
             @Override

@@ -1,5 +1,7 @@
 # ADR-0004: Consensus Design - Committee-based State Machine Replication
 
+> **Note, December 2026**: this record keeps the words of its date. "Production-ready" was the judgement of that time: Delos is a hobby project that nobody runs in production. The metrics under "Metrics" and their ranges were planned: today's are Micrometer, with other names.
+
 **Status**: ACCEPTED
 
 **Date**: 2026-01-06
@@ -221,8 +223,6 @@ CHOAM exposes operational metrics for monitoring consensus health via Dropwizard
 
 **Related Guides**
 
-- [MONITORING_GUIDE.md](../../docs/MONITORING_GUIDE.md): Comprehensive metrics monitoring
-- [TROUBLESHOOTING_GUIDE.md](../../docs/TROUBLESHOOTING_GUIDE.md): Consensus troubleshooting
 - [ADR-0005: Deterministic SQL State](0005-deterministic-sql-state.md): State machine execution metrics
 
 **References**

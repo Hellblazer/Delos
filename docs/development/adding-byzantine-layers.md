@@ -36,7 +36,7 @@ public interface ByzantineStateProvider {
 
     /**
      * Reset all tracking state.
-     * Called on view changes.
+     * The coordinator calls it in its own reset().
      */
     void reset();
 }
@@ -50,19 +50,20 @@ Each member's anomaly state is represented by:
 public record LayerAnomalyState(
     String layerName,           // Layer that produced this state
     double anomalyScore,        // Score in range [0.0, 1.0]
-    Instant detectedAt,         // When anomaly was detected
+    Instant lastUpdated,        // When this state was last updated
     List<String> activeSignals, // Signal types contributing to score
-    String summary              // Human-readable description
+    String evidenceSummary      // Human-readable description
 ) {
     public boolean hasActiveSignals() {
-        return activeSignals != null && !activeSignals.isEmpty();
+        return !activeSignals.isEmpty();
     }
 }
 ```
 
 ### Example Implementation
 
-Here's a complete example for a hypothetical "Consensus" layer:
+An example for a made-up layer "CONSENSUS". There is no such class in Delos. The real ones are
+`FireflyByzantineStateProvider`, `ThothByzantineStateProvider` and `GorgoneionByzantineStateProvider`.
 
 ```java
 public class ConsensusStateProvider implements ByzantineStateProvider {
@@ -185,6 +186,8 @@ public class ConsensusStateProvider implements ByzantineStateProvider {
 
 ## Scoring Guidelines
 
+These ranges are a convention. Nobody has compared them with real faults.
+
 ### Score Ranges
 
 | Score Range | Meaning | Example Signals |
@@ -223,19 +226,9 @@ double score = switch (violationType) {
 // Create your provider
 var consensusProvider = new ConsensusStateProvider(Clock.systemUTC());
 
-// Create coordinator with all providers
-var coordinator = new ByzantineIntelligenceCoordinator(
-    config,
-    List.of(
-        firefliesProvider,
-        thothProvider,
-        gorgoneionProvider,
-        consensusProvider  // Your new provider
-    ),
-    responseHandler,
-    metrics,
-    scheduler
-);
+var coordinator = new ByzantineIntelligenceCoordinator(config, responseHandler, metrics);
+coordinator.registerProvider(consensusProvider);
+coordinator.start();
 ```
 
 ### Configure Layer Weight
@@ -353,7 +346,7 @@ for (var entry : memberStates.entrySet()) {
 
 ## Checklist
 
-Before deploying your new layer:
+Before a new layer goes in:
 
 - [ ] Implements all `ByzantineStateProvider` methods
 - [ ] Returns scores in valid range [0.0, 1.0]
@@ -366,6 +359,6 @@ Before deploying your new layer:
 
 ## Related Documentation
 
-- [ADR-007: Cross-Layer Byzantine Detection](../adr/007-cross-layer-byzantine-detection.md)
+- [ADR-0007: Cross-Layer Byzantine Detection](../adr/0007-cross-layer-byzantine-detection.md)
 - [Operations Guide](../operations/byzantine-detection-operations.md)
 - [Weight Tuning Methodology](../operations/weight-tuning-methodology.md)

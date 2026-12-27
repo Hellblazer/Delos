@@ -1,5 +1,7 @@
 # CHOAM Baseline Documentation (CHOAMStateManager Extraction)
 
+**Measurements of their date, kept as history.** They come from single runs of tests on one machine. The limits and service levels beside them were aims of the work, and not promises. The [README](README.md) of the module says what is there today.
+
 **Created**: 2026-02-04
 **Purpose**: Establish baseline metrics before CHOAMStateManager extraction
 **Bead**: Delos-sm0v (Pre-Phase: Baseline Establishment)

@@ -83,8 +83,7 @@ public final class ByzantineIntelligenceCoordinatorFactory {
      * Create coordinator with default configuration and system clock.
      * <p>
      * Uses {@link IntelligenceConfig#defaults()} for layer weights, poll intervals,
-     * and thresholds. Suitable for production use with standard Byzantine detection
-     * requirements.
+     * and thresholds.
      * </p>
      *
      * @param responseHandler Handler for warning and critical responses (non-null)

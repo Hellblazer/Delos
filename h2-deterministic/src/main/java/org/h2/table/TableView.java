@@ -5,11 +5,13 @@
  */
 package org.h2.table;
 
+import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 import org.h2.api.ErrorCode;
+import org.h2.command.Parser;
 import org.h2.command.Prepared;
 import org.h2.command.ddl.CreateTableData;
 import org.h2.command.query.AllColumnsForPlan;
@@ -41,6 +43,16 @@ public final class TableView extends QueryExpressionTable {
     private ResultInterface recursiveResult;
     private boolean isRecursiveQueryDetected;
     private boolean isTableExpression;
+    /** Delos: how high the tree of the query is, with the views that it reads */
+    private int height;
+    /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
+    private int plans;
+    private long planning;
+    /** Delos: the version of the schema that these three are of */
+    private long measured = -1;
+    /** Delos: its query is being compiled, and was asked for again meanwhile */
+    private boolean compiling;
+    private boolean leadsBack;
 
     public TableView(Schema schema, int id, String name, String querySQL,
             ArrayList<Parameter> params, Column[] columnTemplates, SessionLocal session,
@@ -63,6 +75,9 @@ public final class TableView extends QueryExpressionTable {
      */
     public void replace(String querySQL,  Column[] newColumnTemplates, SessionLocal session,
             boolean recursive, boolean force, boolean literalsChecked) {
+        if (leadsBack(querySQL)) {
+            throw DbException.getUnsupportedException("the view " + getTraceSQL() + " reading itself");
+        }
         String oldQuerySQL = this.querySQL;
         Column[] oldColumnTemplates = this.columnTemplates;
         boolean oldRecursive = this.allowRecursive;
@@ -88,11 +103,66 @@ public final class TableView extends QueryExpressionTable {
         initColumnsAndTables(session, literalsChecked);
     }
 
+    /**
+     * Delos: whether what this query reads, or what that reads, is this view. Compiling such a view does not end, nor does
+     * compiling those that read it
+     */
+    private boolean leadsBack(String sql) {
+        leadsBack = false;
+        database.forgetMeasures();
+        database.aside(session -> {
+            try {
+                compileViewQuery(session, sql, false);
+            } catch (DbException e) {
+                // then the view will be invalid, and those that read it
+            }
+        });
+        database.forgetMeasures();
+        return leadsBack;
+    }
+
+    /** Delos: count again what the view takes, when that is asked for */
+    public void forgetMeasure() {
+        measured = -1;
+    }
+
     private Query compileViewQuery(SessionLocal session, String sql, boolean literalsChecked) {
+        if (compiling && !isTemporary()) {
+            leadsBack = true;
+            throw DbException.get(ErrorCode.VIEW_IS_INVALID_2, getTraceSQL(), "it reads itself");
+        }
+        boolean outer = compiling;
+        compiling = true;
+        try {
+            if (isTemporary() || isTableExpression) {
+                return compileQuery(session, sql, literalsChecked);
+            }
+            Query[] compiled = { null };
+            long steps = Work.apart(false, () -> compiled[0] = compileQuery(session, sql, literalsChecked));
+            // what its constants take is taken again for each plan of it
+            planning += Math.max(0, steps - Work.stepsOfPlanning(planning)) << 8;
+            return compiled[0];
+        } finally {
+            compiling = outer;
+        }
+    }
+
+    private Query compileQuery(SessionLocal session, String sql, boolean literalsChecked) {
         Prepared p;
+        boolean inView = session.isParsingCreateView();
         session.setParsingCreateView(true);
         try {
-            p = session.prepare(sql, false, literalsChecked);
+            Parser parser = new Parser(session);
+            if (inView || !isTemporary()) {
+                parser.limitNesting();
+            }
+            parser.setRightsChecked(false);
+            parser.setLiteralsChecked(literalsChecked);
+            p = parser.prepare(sql);
+            height = parser.getHeight();
+            plans = parser.getPlans();
+            planning = parser.getPlanning();
+            measured = database.getModificationMetaId();
         } finally {
             session.setParsingCreateView(false);
         }
@@ -145,7 +215,18 @@ public final class TableView extends QueryExpressionTable {
         setTableExpression(isTableExpression);
         try {
             Query compiledQuery = compileViewQuery(session, querySQL, literalsChecked);
-            this.querySQL = compiledQuery.getPlanSQL(DEFAULT_SQL_FLAGS);
+            String plan = compiledQuery.getPlanSQL(DEFAULT_SQL_FLAGS);
+            if (!database.isStarting()) {
+                // Delos: the plan has the values of constant expressions. While the database is opened a domain may not
+                // have its checks yet, and what is invalid would stay valid. See settle
+                boolean changed = !plan.equals(this.querySQL);
+                this.querySQL = plan;
+                if (changed && !isTemporary() && !isTableExpression) {
+                    // it was invalid before. What reads it takes what the text takes that a checkpoint has
+                    forgetMeasure();
+                    index = new QueryExpressionIndex(this, plan, null, allowRecursive);
+                }
+            }
             tables = new ArrayList<>(compiledQuery.getTables());
             cols = initColumns(session, columnTemplates, compiledQuery, false);
             createException = null;
@@ -188,6 +269,11 @@ public final class TableView extends QueryExpressionTable {
         }
     }
 
+    /** Delos: compile this view, and not those that read it, when all that it can read is there */
+    public synchronized void settle(SessionLocal session) {
+        initColumnsAndTables(session, false);
+    }
+
     /**
      * Delos: whether what the view reads is there, which it need not be after a statement that renames or drops it
      */
@@ -198,6 +284,44 @@ public final class TableView extends QueryExpressionTable {
         } catch (DbException e) {
             return false;
         }
+    }
+
+    /**
+     * Delos: a member that has restored a checkpoint has compiled the views in another order than one that has seen each
+     * change of the schema. So what is counted is of the present schema, not of the one when the view was compiled
+     */
+    private void measure() {
+        if (isTemporary() || measured == database.getModificationMetaId()) {
+            return;
+        }
+        boolean[] compiles = { false };
+        if (!isInvalid()) {
+            database.aside(session -> compiles[0] = compiles(session));
+        }
+        if (!compiles[0]) {
+            height = 0;
+            plans = 0;
+            planning = 0;
+            measured = database.getModificationMetaId();
+        }
+    }
+
+    /** Delos: how high the tree of the query is, with the views that it reads */
+    public int getHeight() {
+        measure();
+        return height;
+    }
+
+    /** Delos: how often the views and derived tables that it reads are planned for one plan of its query */
+    public int getPlans() {
+        measure();
+        return plans;
+    }
+
+    /** Delos: the work of planning its query, with the views and derived tables that it reads */
+    public long getPlanning() {
+        measure();
+        return planning;
     }
 
     /**

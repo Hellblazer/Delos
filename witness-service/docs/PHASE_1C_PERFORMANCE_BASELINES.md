@@ -1,6 +1,8 @@
 # Phase 1C Performance Baselines
 
-**Status**: Phase 1C Production Ready
+**Measurements of their date, kept as history.** They come from single runs of tests on one machine. The limits and service levels beside them were aims of the work, and not promises. The [README](../README.md) of the module says what is there today.
+
+**Status**: Measured on one machine, in January 2026
 **Last Updated**: 2026-01-22
 **Measured Against**: BLSPerformanceBenchmarkTest.java, Phase 1C implementations
 **Measurement Environment**: Oracle JDK 24, x86_64, Single-socket 8-core processor
@@ -376,6 +378,5 @@ These baselines are validated through:
 
 ## See Also
 
-- [PERFORMANCE_TUNING.md](../../docs/PERFORMANCE_TUNING.md) - Tuning guidance
-- [BLS Benchmark README](./src/test/java/com/hellblazer/delos/witness/benchmark/README.md) - Test methodology
-- [DEPLOYMENT_GUIDE.md](../../docs/DEPLOYMENT_GUIDE.md) - Phase 1C deployment configuration
+- [BLS Benchmark README](../src/test/java/com/hellblazer/delos/witness/benchmark/README.md) - Test methodology
+

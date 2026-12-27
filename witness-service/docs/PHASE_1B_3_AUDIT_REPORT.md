@@ -1,5 +1,7 @@
 # Phase 1B-3 Genesis Migration Boundary - Plan Audit Report
 
+**A report of its date, kept as history.** It is not kept up to date. Its verdicts are those of the work at the time: nobody runs Delos in production, and nothing in it is a release for that. The [README](../README.md) of the module says what is there today.
+
 **Audit Date**: 2026-01-19
 **Auditor**: plan-auditor (Sonnet)
 **Plan**: `/Users/hal.hildebrand/git/Delos/witness-service/docs/PHASE_1B_3_GENESIS_MIGRATION_PLAN.md`

@@ -1,5 +1,7 @@
 # Thoth Module Context Protocol
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. The [README](../README.md) of the module says what is there today.
+
 ## Overview
 This document defines how Claude Code agents interact with the Thoth module project management infrastructure. All agents working on Thoth must follow this protocol to maintain consistency and enable seamless handoffs.
 

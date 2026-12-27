@@ -1,5 +1,7 @@
 # Version Compatibility Cluster Testing
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. **There is no rolling upgrade**: all members change version together. The test is now `VersionCompatibilityMetadataTest`, which changes a number and restarts nothing. The [README](../../../../../../../../README.md) of the module says what is there today.
+
 ## Overview
 
 `VersionCompatibilityClusterTest` validates zero-downtime upgrades with mixed-version cluster operation in CHOAM.
@@ -181,4 +183,4 @@ For production upgrade validation:
 - **CHOAM Design**: `docs/ARCHITECTURE.md`
 - **Migration Framework**: `choam/src/main/java/com/hellblazer/delos/choam/migration/`
 - **Testing Guide**: `docs/TESTING_GUIDE.md`
-- **Upgrade Guide**: `docs/UPGRADE_GUIDE.md`
+- **Changing the version**: `docs/UPGRADE_PROCEDURES.md`

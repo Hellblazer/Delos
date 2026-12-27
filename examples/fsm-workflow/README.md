@@ -1,15 +1,13 @@
 # FSM Workflow Demo
 
-Demonstrates event-driven state machines using the Tron FSM framework for implementing order processing workflows with consensus-backed state persistence.
+An order that goes through its states, as a state machine made of a Java enum. It runs in memory: nothing in it goes
+through consensus. The part on Delos below is a sketch of how one could connect them.
 
 ## Overview
 
-This example shows how to build event-driven applications using Delos and the Tron FSM framework:
-- State machines defined as Java Enums implementing `Fsm<T>`
-- Type-safe state transitions with compile-time validation
-- Event-driven state changes
-- Integration with consensus for distributed state persistence
-- Terminal states to prevent invalid transitions
+- `OrderState` is an enum with a method for each event, which gives the next state
+- `Order` holds the state and the times of its changes
+- An event that a state does not have throws at run time
 
 ### Architecture
 
@@ -87,11 +85,7 @@ public enum OrderState implements Fsm<OrderState> {
 }
 ```
 
-Benefits:
-- **Type safety**: Compiler enforces valid transitions
-- **Exhaustiveness**: All states must be handled
-- **Performance**: No runtime state lookups, JVM optimizations
-- **Simplicity**: Plain Java enums, no external DSLs
+The compiler knows the events and the states. It does not know which event a state allows.
 
 ### 2. Transition Validation
 
@@ -126,7 +120,7 @@ public boolean isTerminal() {
 }
 ```
 
-Terminal states prevent invalid operations:
+`Order` refuses to cancel one of them:
 
 ```java
 if (state.isTerminal()) {
@@ -225,20 +219,20 @@ PENDING → CONFIRMED → SHIPPED → CANCELLED
 
 | From State | To State | Allowed |
 |-----------|----------|---------|
-| PENDING | CONFIRMED | ✅ Yes |
-| PENDING | CANCELLED | ✅ Yes |
-| CONFIRMED | SHIPPED | ✅ Yes |
-| CONFIRMED | CANCELLED | ✅ Yes |
-| SHIPPED | DELIVERED | ✅ Yes |
-| SHIPPED | CANCELLED | ✅ Yes |
-| DELIVERED | * | ❌ No (terminal) |
-| CANCELLED | * | ❌ No (terminal) |
+| PENDING | CONFIRMED | yes |
+| PENDING | CANCELLED | yes |
+| CONFIRMED | SHIPPED | yes |
+| CONFIRMED | CANCELLED | yes |
+| SHIPPED | DELIVERED | yes |
+| SHIPPED | CANCELLED | yes |
+| DELIVERED | * | no |
+| CANCELLED | * | no |
 
 ## Integration with Delos
 
 ### State Persistence via CHOAM
 
-For distributed order tracking, integrate with CHOAM:
+`loadOrderFromDatabase` and `submitTransaction` are the application's:
 
 ```java
 public class OrderProcessor {
@@ -262,11 +256,13 @@ public class OrderProcessor {
                         List.of(List.of(order.getState().name(), orderId))))
                     .build();
 
-        // Committed to all replicas via consensus
         submitTransaction(txn);
     }
 }
 ```
+
+This reads the state before the transaction and writes it after, so two members that handle events of the same order at once can
+overwrite each other. An update that names the old state as well (`WHERE order_id = ? AND state = ?`) does not.
 
 ### Event Sourcing Pattern
 
@@ -287,23 +283,6 @@ public Order rebuildOrderFromEvents(String orderId, List<String> events) {
 
     return order;
 }
-```
-
-### Consensus-Backed State
-
-All replicas maintain identical order states:
-
-```
-Replica 1: Order in SHIPPED state
-Replica 2: Order in SHIPPED state
-Replica 3: Order in SHIPPED state
-
-Event: deliver() →
-deliver event goes through CHOAM consensus ↓
-
-Replica 1: Order in DELIVERED state
-Replica 2: Order in DELIVERED state
-Replica 3: Order in DELIVERED state
 ```
 
 ## Testing
@@ -363,51 +342,8 @@ public List<OrderStateChange> getHistory() {
 }
 ```
 
-### 4. Parallel Workflows
-
-```java
-// Multiple independent orders, each with own FSM
-List<Order> orders = fetchOrders();
-orders.parallelStream()
-      .forEach(order -> order.confirm());
-
-// Each transitions independently
-// Consensus orders writes across all orders
-```
-
-## Performance Characteristics
-
-| Operation | Latency | Notes |
-|-----------|---------|-------|
-| State transition | < 1ms | In-memory enum operation |
-| Invalid transition check | < 0.1ms | Compile-time checked |
-| CHOAM persistence | 50-100ms | Network + consensus |
-| Event sourcing rebuild | O(n) | Linear in event count |
-
 ## Related Documentation
 
-- **Tron Module**: See `tron/README.md` for FSM framework details
-- **Transaction Flow**: See `docs/TRANSACTION_FLOW_GUIDE.md` for understanding consensus integration
-- **API Reference**: See `docs/API_REFERENCE.md` for SqlStateMachine APIs
-- **Integration Patterns**: See `docs/INTEGRATION_PATTERNS.md` for other workflow patterns
-- **CHOAM Module**: See `choam/README.md` for consensus details
-
-## Files
-
-- **OrderState.java** (110 lines): FSM enum with 5 states and transitions
-- **Order.java** (150 lines): Order container managing state and transitions
-- **OrderStateTest.java** (210 lines): Comprehensive test suite
-- **README.md** (this file): Usage guide and patterns
-
-## Summary
-
-This example demonstrates:
-✅ State machines using Java Enums implementing `Fsm<T>`
-✅ Type-safe state transitions with compile-time validation
-✅ Event-driven state changes
-✅ Terminal states preventing invalid operations
-✅ Integration with consensus for distributed state
-✅ Event sourcing patterns
-✅ Comprehensive testing strategies
-
-This FSM pattern scales from simple 2-state toggles to complex multi-state workflows, and integrates seamlessly with Delos consensus for distributed coordination. For more advanced patterns, see `docs/INTEGRATION_PATTERNS.md`.
+- [Tron](../../tron/README.md), the framework for state machines
+- [API reference](../../docs/API_REFERENCE.md)
+- [CHOAM](../../choam/README.md)

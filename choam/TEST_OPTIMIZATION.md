@@ -1,5 +1,7 @@
 # CHOAM Test Suite Optimization
 
+**A report of its date, kept as history.** It is not kept up to date. Its verdicts are those of the work at the time: nobody runs Delos in production, and nothing in it is a release for that. The [README](README.md) of the module says what is there today.
+
 **See Also**: [docs/TESTING_GUIDE.md](../docs/TESTING_GUIDE.md) - Comprehensive testing guide with deterministic patterns, Byzantine testing, and best practices.
 
 ## Summary

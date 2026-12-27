@@ -1,5 +1,7 @@
 # ADR-0006: Quality Initiative Execution Strategy
 
+> **Note, December 2026**: this record keeps the words of its date. "Production-ready" was the judgement of that time: Delos is a hobby project that nobody runs in production.
+
 **Status**: ACCEPTED
 
 **Date**: 2026-01-06

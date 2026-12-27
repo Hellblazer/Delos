@@ -1,5 +1,7 @@
 # KerlDHT Decomposition Implementation Plan
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. What is true today is in the [documentation](../INDEX.md).
+
 **Bead**: Delos-izm.3.1 (KerlDHT Decomposition)
 **RDR**: RDR-001 (accepted), Phase 3, Item 3.1
 **Design**: docs/plans/2026-03-13-kerldht-decomposition-design.md

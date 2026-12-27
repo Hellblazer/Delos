@@ -522,9 +522,14 @@ public class DynamicContextImpl<T extends Member> implements DynamicContext<T> {
     }
 
     @Override
+    public int ringsOf(int cardinality) {
+        return ringsOf.applyAsInt(Math.max(bias + 1, cardinality));
+    }
+
+    @Override
     public void rebalance(int newCardinality) {
         this.cardinality = Math.max(bias + 1, newCardinality);
-        final var ringCount = ringsOf.applyAsInt(cardinality);
+        final var ringCount = ringsOf(newCardinality);
         members.values().forEach(t -> t.rebalance(ringCount, this));
         final var currentCount = rings.size();
         if (ringCount < currentCount) {

@@ -91,7 +91,7 @@ public class SenderSqlTest {
                              "drop all objects delete files", "drop table delos_internal.current",
                              "drop schema delos_internal cascade", "alter schema delos_internal rename to x",
                              "truncate table delos_internal.current", "delete from delos_internal.current",
-                             "update delos_internal.current set height = 7", "insert into delos_internal.sender_rules values (1, true)",
+                             "update delos_internal.current set height = 7", "insert into delos_internal.sender_rules values (1, true, 0, 0)",
                              "merge into delos_internal.sender_rules(_u, code_allowed) key(_u) values (1, true)",
                              "alter table delos_internal.trampoline rename to y",
                              "alter table delos_internal.current add column more int",

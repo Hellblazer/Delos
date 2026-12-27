@@ -276,7 +276,7 @@ Before applying a changelog, validate:
 
 ### Runtime Testing
 
-Use `MigrationDeterminismTest` to validate:
+Use `LiquibaseMigrationDeterminismTest` to validate:
 
 1. Run same changelog on 4 independent H2 databases
 2. Compare schema hashes (all must match)
@@ -312,7 +312,7 @@ If a migration is non-deterministic:
 ## Best Practices
 
 1. **Review all changesets**: Manually inspect for forbidden operations
-2. **Run determinism tests**: Always run `MigrationDeterminismTest` before deployment
+2. **Run determinism tests**: Always run `LiquibaseMigrationDeterminismTest` before deployment
 3. **Use sequential IDs**: Never use timestamps, UUIDs, or random IDs
 4. **Explicit naming**: Name all database objects explicitly
 5. **Inline SQL**: Never reference external files
@@ -384,4 +384,4 @@ If a migration is non-deterministic:
 
 **Golden Rule**: If a migration uses any wall-clock time, random values, external files, or auto-generated names, it is **NON-DETERMINISTIC** and will cause consensus failure.
 
-Always ask: "Will this produce identical results on all replicas?" If unsure, consult this document and run `MigrationDeterminismTest`.
+Always ask: "Will this produce identical results on all replicas?" If unsure, consult this document and run `LiquibaseMigrationDeterminismTest`.

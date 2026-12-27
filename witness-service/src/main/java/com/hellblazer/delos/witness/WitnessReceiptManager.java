@@ -88,6 +88,9 @@ public class WitnessReceiptManager {
     // Phase 1A-3-C.1: Runtime Byzantine quorum enforcement (nullable)
     private volatile RuntimeByzantineValidator byzantineValidator;
 
+    /** Null if whoever brings the signatures has verified them */
+    private volatile SignatureCheck signatureCheck;
+
     // Phase 1A: Fireflies gossip broadcaster for receipt propagation (nullable)
     private volatile com.hellblazer.delos.witness.gossip.ReceiptGossipBroadcaster gossipBroadcaster;
 
@@ -208,6 +211,87 @@ public class WitnessReceiptManager {
     }
 
     /**
+     * Count only the BLS signatures that pass the check. Without one the caller has to have verified them: a receipt with
+     * one wrong signature never verifies, and it is stored. A collection that was begun without the check begins again,
+     * unless it is complete
+     */
+    public void setSignatureCheck(SignatureCheck check) {
+        this.signatureCheck = check;
+    }
+
+    /**
+     * @return the check of BLS signatures, or null if there is none
+     */
+    public SignatureCheck getSignatureCheck() {
+        return signatureCheck;
+    }
+
+    /** Whether the signature may count: ACCEPTED, or why not. Asked again for the seat when it is counted */
+    private ValidationStatus check(EventCoordinates event, Identifier member, int seat, BLSSignature signature) {
+        var check = signatureCheck;
+        var status = check == null ? ValidationStatus.ACCEPTED
+                                   : !hasSeat(check.committee(event), member, seat)
+                                     ? ValidationStatus.REJECTED_NOT_IN_COMMITTEE
+                                     : check.verify(event, member, signature) ? ValidationStatus.ACCEPTED
+                                                                              : ValidationStatus.REJECTED_INVALID_SIGNATURE;
+        if (metrics != null) {
+            switch (status) {
+            case REJECTED_NOT_IN_COMMITTEE -> metrics.incrementRejectedNotInCommittee();
+            case REJECTED_INVALID_SIGNATURE -> metrics.incrementRejectedInvalidSignature();
+            default -> {
+            }
+            }
+        }
+        return status;
+    }
+
+    private static boolean hasSeat(List<Identifier> committee, Identifier member, int seat) {
+        return seat < committee.size() && committee.get(seat).equals(member);
+    }
+
+    /**
+     * The committee that the signatures of the event have to be of, null if they are not checked. The signatures that were
+     * collected from another one are dropped, unless there were enough: one receipt cannot be of two committees. With the
+     * lock
+     */
+    private List<Identifier> presentCommittee(EventCoordinates event) {
+        var check = signatureCheck;
+        if (check == null) {
+            return null;
+        }
+        var committee = check.committee(event);
+        var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
+        var state = collections.get(key);
+        if (state != null && !state.isThresholdAchieved() && !committee.equals(state.committee)) {
+            log.info("Collecting the signatures of event: {} again, its committee has changed", event);
+            collections.remove(key);
+            blsAggregator.removeAccumulation(event);
+            forgetValidation(event);
+        }
+        return committee;
+    }
+
+    private void dropThoseOfAnotherCommittee(EventCoordinates event) {
+        if (signatureCheck == null) {
+            return;
+        }
+        lock.writeLock().lock();
+        try {
+            presentCommittee(event);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    private CollectionState collection(EventCoordinates event, List<Identifier> committee) {
+        return collections.computeIfAbsent(new CollectionKey(event, SignatureFormat.BLS_12_381), _ -> {
+            var state = new CollectionState(SignatureFormat.BLS_12_381, parameters.threshold());
+            state.committee = committee;
+            return state;
+        });
+    }
+
+    /**
      * Get the RuntimeByzantineValidator.
      *
      * @return The validator or null if not configured
@@ -246,6 +330,7 @@ public class WitnessReceiptManager {
      * Add witness Ed25519 signature to receipt collection for event.
      * <p>
      * Signatures are deduplicated by member - each member can contribute one signature.
+     * Nothing is verified here, neither the signature nor who the member is: the caller has done that.
      * They stay in memory: there is no aggregate receipt of them to store. An event takes none any more once its BLS
      * signatures are dropped and its receipt is in the store.
      * </p>
@@ -285,8 +370,9 @@ public class WitnessReceiptManager {
     /**
      * Add BLS signature for an event.
      * <p>
-     * Used during DUAL and BLS_ONLY phases for signature aggregation. The caller has verified the signature: a receipt is
-     * made and stored of what is given here.
+     * Used during DUAL and BLS_ONLY phases for signature aggregation. See
+     * {@link #setSignatureCheck(SignatureCheck)} for who verifies the signature. If the committee of the event has changed
+     * since the last one, the signatures so far are dropped, and the members have to be asked again.
      * </p>
      *
      * @param event Event coordinates being witnessed
@@ -295,7 +381,7 @@ public class WitnessReceiptManager {
      * @param signature BLS signature from member
      * @throws IllegalStateException if BLS is not supported in current migration phase
      * @throws NullPointerException if any required parameter is null
-     * @throws IllegalArgumentException if committeeIndex < 0
+     * @throws IllegalArgumentException if committeeIndex < 0, or the signature does not pass the check
      */
     public void addBLSSignature(
         EventCoordinates event,
@@ -316,6 +402,12 @@ public class WitnessReceiptManager {
             throw new IllegalArgumentException("committeeIndex must be >= 0, got: " + committeeIndex);
         }
 
+        var asked = signatureCheck;
+        var status = check(event, member, committeeIndex, signature);
+        if (status != ValidationStatus.ACCEPTED) {
+            throw new IllegalArgumentException("Signature from " + member + ": " + status);
+        }
+
         // Start latency measurement
         var startNanos = System.nanoTime();
         var thresholdMet = false;
@@ -329,10 +421,18 @@ public class WitnessReceiptManager {
                 return;
             }
             // Get or create collection state for this event
-            var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
-            var state = collections.computeIfAbsent(key, k ->
-                new CollectionState(SignatureFormat.BLS_12_381, parameters.threshold())
-            );
+            var committee = presentCommittee(event);
+            // the view or the check may have changed just now
+            if (committee != null && !hasSeat(committee, member, committeeIndex)) {
+                throw new IllegalArgumentException("Signature from " + member + ": the committee has changed");
+            }
+            if (asked != signatureCheck) {
+                status = check(event, member, committeeIndex, signature);
+                if (status != ValidationStatus.ACCEPTED) {
+                    throw new IllegalArgumentException("Signature from " + member + ": " + status);
+                }
+            }
+            var state = collection(event, committee);
 
             // Accumulate in BLS aggregator
             var result = blsAggregator.accumulate(
@@ -474,6 +574,9 @@ public class WitnessReceiptManager {
             throw new IllegalArgumentException("committeeIndex must be >= 0, got: " + committeeIndex);
         }
 
+        // before the validator is asked, as it remembers who has signed
+        dropThoseOfAnotherCommittee(event);
+
         // Phase 1A-3-C.1: Pre-validation if validator configured
         if (byzantineValidator != null) {
             var validationResult = byzantineValidator.validate(event, member);
@@ -496,6 +599,13 @@ public class WitnessReceiptManager {
             }
         }
 
+        var asked = signatureCheck;
+        var status = check(event, member, committeeIndex, signature);
+        if (status != ValidationStatus.ACCEPTED) {
+            log.warn("Signature from {} for event {}: {}", member, event, status);
+            return status;
+        }
+
         // Start latency measurement
         var startNanos = System.nanoTime();
         var thresholdMet = false;
@@ -510,10 +620,18 @@ public class WitnessReceiptManager {
                 return ValidationStatus.REJECTED_QUORUM_MET;
             }
             // Get or create collection state for this event
-            var key = new CollectionKey(event, SignatureFormat.BLS_12_381);
-            var state = collections.computeIfAbsent(key, k ->
-                new CollectionState(SignatureFormat.BLS_12_381, parameters.threshold())
-            );
+            var committee = presentCommittee(event);
+            // the view or the check may have changed just now
+            if (committee != null && !hasSeat(committee, member, committeeIndex)) {
+                return ValidationStatus.REJECTED_NOT_IN_COMMITTEE;
+            }
+            if (asked != signatureCheck) {
+                status = check(event, member, committeeIndex, signature);
+                if (status != ValidationStatus.ACCEPTED) {
+                    return status;
+                }
+            }
+            var state = collection(event, committee);
 
             // Accumulate in BLS aggregator
             var result = blsAggregator.accumulate(
@@ -1110,6 +1228,14 @@ public class WitnessReceiptManager {
                     continue;
                 }
 
+                var committee = presentCommittee(event);
+                if (check(event, member, committeeIndex, signature) != ValidationStatus.ACCEPTED) {
+                    log.warn("Skipping buffered signature from member {} for event {}: it does not count", member, event);
+                    committeeIndexMap.remove(bufferKey);
+                    skippedCount++;
+                    continue;
+                }
+
                 // Replay the buffered signature by re-accumulating
                 try {
                     var result = blsAggregator.accumulate(
@@ -1125,16 +1251,12 @@ public class WitnessReceiptManager {
                     switch (result) {
                         case AccumulationResult.Accumulated acc -> {
                             replayedCount++;
-                            var state = collections.computeIfAbsent(new CollectionKey(event, SignatureFormat.BLS_12_381), k ->
-                                new CollectionState(SignatureFormat.BLS_12_381, parameters.threshold())
-                            );
+                            var state = collection(event, committee);
                             state.recordSignature(member);
                         }
                         case AccumulationResult.ThresholdMet tm -> {
                             replayedCount++;
-                            var state = collections.computeIfAbsent(new CollectionKey(event, SignatureFormat.BLS_12_381), k ->
-                                new CollectionState(SignatureFormat.BLS_12_381, parameters.threshold())
-                            );
+                            var state = collection(event, committee);
                             state.recordSignature(member);
                             state.markThresholdMet(tm.snapshot());
                             completed.add(event);
@@ -1202,6 +1324,7 @@ public class WitnessReceiptManager {
         private volatile boolean thresholdAchieved = false;
         private volatile long finishedAt;
         private volatile Instant storedAt;
+        private volatile List<Identifier> committee; // the signatures are of, null if they are not checked
 
         /**
          * Create collection state for given format.

@@ -1,397 +1,63 @@
-# Byzantine Exception Handling Strategy
+# Exceptions and Faulty Members
 
-**Status**: Production Standard
-**Last Updated**: 2026-02-08
-**Applies To**: All Delos modules (CHOAM, Ethereal, Fireflies, SQL-State, Gorgoneion)
+How to treat a failure that another member can bring about. The code follows this in the places named here. It has not been
+checked line by line.
 
-## Overview
+## A message from another member: refuse it, and go on
 
-This document defines the canonical Byzantine exception handling strategy for Delos distributed systems. Byzantine faults require special exception handling to maintain consensus, detect malicious actors, and ensure system safety.
+Any member can send anything. If handling a message can end a loop, a timer or a stream of ours, then a faulty member can
+stop a healthy one. So a message that is refused is logged and dropped, and what serves the other members goes on.
 
-## Core Principles
-
-### 1. **Graceful Degradation** (Primary Strategy)
-**When to use**: RPC failures, gossip protocol, message processing
-
-**Pattern**:
 ```java
 try {
-    processMessage(msg);
-} catch (IllegalStateException e) {
-    // Byzantine behavior detected (equivocation, invalid signature, etc.)
-    log.warn("Byzantine behavior detected from {}: {}", memberId, e.getMessage());
-    // Continue processing - do NOT propagate exception up
-    // RPC continues, gossip continues, cluster remains operational
-}
-```
-
-**Rationale**:
-- Byzantine nodes may intentionally throw exceptions to DoS honest nodes
-- Propagating exceptions up allows Byzantine nodes to halt honest nodes
-- Logging provides observability without compromising availability
-- 3f+1 honest nodes maintain consensus despite f Byzantine nodes
-
-**Examples**:
-- `ChRbcGossip.Terminal.update()` - equivocation detection (lines 153-165)
-- Gossip anti-entropy - continue despite bad messages
-- Membership protocol - isolate Byzantine members without halting
-
----
-
-### 2. **Deterministic Normalization** (Consensus Safety)
-**When to use**: Exceptions that become part of transaction results or replicated state
-
-**Pattern**:
-```java
-try {
-    result = executeTransaction(txn);
-} catch (Exception e) {
-    // CRITICAL: Normalize exception before storing in transaction result
-    Throwable normalized = ExceptionNormalizer.normalize(e);
-    return TransactionResult.failure(normalized);
-}
-```
-
-**Rationale**:
-- Non-deterministic exceptions cause state divergence across replicas
-- Thread IDs, timestamps, memory addresses vary per replica
-- State divergence breaks consensus and causes Byzantine failure
-- Normalization ensures identical exception strings on all replicas
-
-**Sources of Non-Determinism**:
-| Source | Example | Normalized To |
-|--------|---------|---------------|
-| Thread IDs | `Thread-12` | `Thread-*` |
-| Memory addresses | `@3e25a5` | `@*` |
-| Timestamps (ISO 8601) | `2024-01-01T10:00:00.123Z` | `[timestamp]` |
-| Epoch milliseconds | `1704067200000` | `[timestamp]` |
-| Absolute paths | `/home/user/data` | `[path]` |
-
-**Implementation**: `sql-state/ExceptionNormalizer.java`
-
-**Examples**:
-- `SqlStateMachine.execute()` - SQL execution errors
-- `CHOAM` transaction results - business logic exceptions
-- State machine checkpoints - error recovery
-
----
-
-### 3. **Violation Classification and Tracking**
-**When to use**: Byzantine fault detection, monitoring, diagnostics
-
-**Pattern**:
-```java
-ValidationResult result = validator.validate(block);
-if (!result.isValid()) {
-    ByzantineViolation violation = bftValidator.mapViolation(result);
-    if (violation != null) {
-        log.error("Byzantine violation detected: type={}, member={}, details={}",
-                  violation.getType(), violation.getMemberId(), violation.getDetails());
-        // Take action based on violation type
-        switch (violation.getType()) {
-            case SIGNATURE_FORGERY -> isolateMember(violation.getMemberId());
-            case EQUIVOCATION -> recordDoubleVote(violation.getMemberId());
-            case TIMING_ANOMALY -> adjustTimeout(violation.getMemberId());
-        }
-    }
-}
-```
-
-**Violation Types** (`ByzantineViolationType`):
-- `SIGNATURE_FORGERY` - Invalid cryptographic signature
-- `EQUIVOCATION` - Conflicting messages (double voting, forking)
-- `TIMING_ANOMALY` - Message timing violations (early heartbeat, late precommit)
-- `THRESHOLD_BYPASS` - Attempting to bypass T-of-N signature requirements
-- `STATE_FORK` - Conflicting state claims
-- `REPLAY_ATTACK` - Message replay detected
-
-**Thread Safety**: All violation tracking must be thread-safe (concurrent block validation)
-
-**Implementation**: `choam/BFTValidator.java`, `choam/DefaultBFTValidator.java`
-
-**Examples**:
-- `CHOAM` block validation - classify validation failures
-- Witness service - BLS signature validation
-- Fireflies - membership protocol violations
-
----
-
-### 4. **Fail-Fast** (Safety Critical Paths)
-**When to use**: Cryptographic failures, state corruption, invariant violations
-
-**Pattern**:
-```java
-if (!signature.verify(publicKey, message)) {
-    throw new SecurityException("Signature verification failed for member: " + memberId);
-}
-
-if (state.getEpoch() > currentEpoch + 1) {
-    throw new IllegalStateException("State epoch violation: state=" + state.getEpoch() +
-                                    ", current=" + currentEpoch);
-}
-```
-
-**Rationale**:
-- Some failures indicate fundamental safety violations
-- Fail-fast prevents silent corruption
-- Allows detection and remediation at higher layers
-
-**When NOT to use**:
-- RPC failures (use graceful degradation)
-- Gossip protocol (use graceful degradation)
-- User input validation (use domain-specific error handling)
-
-**Examples**:
-- Cryptographic signature verification failures
-- State machine invariant violations
-- Configuration validation (startup time)
-
----
-
-## Decision Tree
-
-```
-┌─────────────────────────────────────┐
-│ Exception Occurs                    │
-└──────────────┬──────────────────────┘
-               │
-               ▼
-    ┌──────────────────────┐
-    │ Is it part of        │ YES ──► Use Deterministic Normalization
-    │ transaction result?  │         (ExceptionNormalizer.normalize)
-    └──────────┬───────────┘
-               │ NO
-               ▼
-    ┌──────────────────────┐
-    │ Is it RPC/gossip/    │ YES ──► Use Graceful Degradation
-    │ message processing?  │         (log WARN, continue)
-    └──────────┬───────────┘
-               │ NO
-               ▼
-    ┌──────────────────────┐
-    │ Is it Byzantine      │ YES ──► Use Violation Classification
-    │ validation failure?  │         (BFTValidator.mapViolation)
-    └──────────┬───────────┘
-               │ NO
-               ▼
-    ┌──────────────────────┐
-    │ Is it safety-        │ YES ──► Use Fail-Fast
-    │ critical failure?    │         (throw exception)
-    └──────────┬───────────┘
-               │ NO
-               ▼
-    ┌──────────────────────┐
-    │ Use standard Java    │
-    │ exception handling   │
-    └──────────────────────┘
-```
-
----
-
-## Anti-Patterns
-
-### ❌ **Anti-Pattern 1: Propagating RPC Exceptions**
-```java
-// WRONG - Byzantine node can DoS honest nodes
-try {
-    remoteNode.processMessage(msg);
-} catch (StatusRuntimeException e) {
-    throw e;  // ❌ Byzantine node causes honest node to fail
-}
-```
-
-```java
-// CORRECT - Log and continue
-try {
-    remoteNode.processMessage(msg);
-} catch (StatusRuntimeException e) {
-    log.warn("RPC failed for {}: {}", memberId, e.getMessage());
-    // Continue - 3f+1 honest nodes maintain consensus
-}
-```
-
----
-
-### ❌ **Anti-Pattern 2: Non-Deterministic Exception Messages**
-```java
-// WRONG - State divergence across replicas
-catch (SQLException e) {
-    String msg = "Error at " + System.currentTimeMillis() + ": " + e.getMessage();
-    return TransactionResult.failure(new SQLException(msg));
-}
-```
-
-```java
-// CORRECT - Deterministic normalization
-catch (SQLException e) {
-    Throwable normalized = ExceptionNormalizer.normalize(e);
-    return TransactionResult.failure(normalized);
-}
-```
-
----
-
-### ❌ **Anti-Pattern 3: Silent Byzantine Failures**
-```java
-// WRONG - Byzantine violation not logged or tracked
-if (!signature.verify()) {
-    return null;  // ❌ Silent failure, no observability
-}
-```
-
-```java
-// CORRECT - Classify and track violation
-ValidationResult result = validator.validate(block);
-if (!result.isValid()) {
-    ByzantineViolation violation = bftValidator.mapViolation(result);
-    log.error("Byzantine violation: {}", violation);
-    metrics.recordViolation(violation.getType());
-}
-```
-
----
-
-### ❌ **Anti-Pattern 4: Overly Aggressive Fail-Fast**
-```java
-// WRONG - Fail-fast in RPC processing
-try {
-    process(gossipMessage);
+    process(message);
 } catch (IllegalArgumentException e) {
-    throw new RuntimeException(e);  // ❌ Byzantine DoS vector
+    log.warn("Refused message from: {}: {} on: {}", from, e.getMessage(), member.getId());
 }
 ```
 
-```java
-// CORRECT - Graceful degradation for message processing
-try {
-    process(gossipMessage);
-} catch (IllegalArgumentException e) {
-    log.warn("Invalid gossip message from {}: {}", sender, e.getMessage());
-    // Continue - don't let Byzantine nodes halt us
-}
-```
+`ChRbcGossip` in `ethereal` is an example. The same holds for a call to another member that fails: `StatusRuntimeException` says
+nothing about us.
 
----
+Answer a request that is refused with a gRPC status. Don't return something that looks like a result.
 
-## Module-Specific Guidance
+## The execution of a transaction: the same failure everywhere
 
-### CHOAM (State Machine Replication)
-- **Transaction execution**: Deterministic normalization (ExceptionNormalizer)
-- **Block validation**: Violation classification (BFTValidator)
-- **RPC errors**: Graceful degradation
-- **State invariant violations**: Fail-fast
+All members execute a transaction, and it has to fail on all of them alike and leave the same state. `SqlStateMachine` rolls the
+transaction back, and hands on the failure after `ExceptionNormalizer` has taken out of it what differs between members:
 
-### Ethereal (Consensus Protocol)
-- **Gossip processing**: Graceful degradation (ChRbcGossip pattern)
-- **Equivocation**: Log WARN, continue RPC
-- **Signature verification**: Fail-fast
-- **Timing anomalies**: Violation classification + continue
+| What | Becomes |
+|------|---------|
+| `Thread-12` | `Thread-*` |
+| `@3e25a5` | `@*` |
+| Timestamps | `[timestamp]` |
+| Absolute paths | `[path]` |
 
-### Fireflies (Membership Protocol)
-- **Anti-entropy**: Graceful degradation
-- **Invalid notes**: Log WARN, continue gossip
-- **Fireflies shunning**: Violation classification
-- **Cryptographic failures**: Fail-fast
+In code that a transaction runs, don't put such things into a message, and don't decide by them.
 
-### SQL-State (Replicated SQL)
-- **SQL execution errors**: Deterministic normalization (CRITICAL)
-- **Constraint violations**: Normalize + store in transaction result
-- **JVM validation**: Fail-fast (startup time)
+A failure of the member itself, such as running out of memory or losing the database, is not a failure of the transaction. That
+member has to stop, rather than go on with another state than the others.
 
-### Gorgoneion (Identity Bootstrapping)
-- **Phase-aware recovery**: Graceful degradation with BootstrapResult variants
-- **Signature validation**: Fail-fast
-- **Timeout failures**: Graceful degradation (PartialSuccess)
+## Signatures and certificates: refuse, never fall back
 
----
+What cannot be verified doesn't count. There is no other path that takes it all the same. Check before the first effect, so that there
+is nothing to undo.
 
-## Testing Requirements
+## A fault of ours: say so early
 
-### 1. **Byzantine Fault Injection**
-Every module MUST have tests that inject Byzantine faults and validate exception handling:
+A wrong parameter or a broken invariant is an error in the configuration or the code. Throw where it is found, at the start
+if possible.
 
-```java
-@Test
-public void testEquivocationDetection() {
-    // Inject equivocating message
-    faultInjector.injectEquivocation(byzantineNode);
+## Telling the detection
 
-    // Verify graceful degradation
-    cluster.execute(transaction);
-    assertThat(cluster.consensusAchieved()).isTrue();
+`ByzantineIntelligenceCoordinator` collects what the layers report about members. A layer reports through its
+`ByzantineStateProvider`, for example `ThothByzantineStateProvider.recordValidationFailure`. That is optional and changes nothing about
+how the message is treated. See [Adding a layer](development/adding-byzantine-layers.md).
 
-    // Verify violation tracking
-    assertThat(bftValidator.getViolationCount(EQUIVOCATION)).isEqualTo(1);
-}
-```
+Be careful with what you hold against a member. A call that fails can be the network, and a message passed on by a member may have been
+made by another.
 
-### 2. **Determinism Validation**
-Transaction result exceptions MUST be validated for determinism:
+## Tests
 
-```java
-@Test
-public void testExceptionDeterminism() {
-    // Execute same transaction on 4 replicas
-    List<TransactionResult> results = replicas.stream()
-        .map(r -> r.execute(transaction))
-        .collect(toList());
-
-    // All exception messages must be identical
-    Set<String> exceptionMessages = results.stream()
-        .map(r -> r.getError().getMessage())
-        .collect(toSet());
-
-    assertThat(exceptionMessages).hasSize(1)  // All identical
-        .as("Exception messages must be deterministic across replicas");
-}
-```
-
-### 3. **Graceful Degradation Validation**
-RPC failures MUST NOT halt honest nodes:
-
-```java
-@Test
-public void testByzantineNodeDoesNotHaltCluster() {
-    // One Byzantine node throws exceptions
-    cluster.setByzantine(node3, () -> {
-        throw new IllegalStateException("Byzantine fault");
-    });
-
-    // Cluster continues operating
-    for (int i = 0; i < 100; i++) {
-        cluster.execute(transaction);
-    }
-
-    // 3 of 4 nodes maintain consensus
-    assertThat(cluster.getSuccessRate()).isGreaterThan(0.75);
-}
-```
-
----
-
-## References
-
-### Implementation Files
-- `sql-state/src/main/java/com/hellblazer/delos/state/ExceptionNormalizer.java`
-- `choam/src/main/java/com/hellblazer/delos/choam/validation/BFTValidator.java`
-- `ethereal/src/main/java/com/hellblazer/delos/ethereal/memberships/ChRbcGossip.java`
-- `gorgoneion-client/src/main/java/com/hellblazer/delos/gorgoneion/client/BootstrapResult.java`
-
-### Test Files
-- `ethereal/src/test/java/com/hellblazer/delos/ethereal/ByzantineAttackTest.java`
-- `witness-service/src/test/java/com/hellblazer/delos/witness/validation/*`
-- `gorgoneion/src/test/java/com/hellblazer/delos/gorgoneion/GorgoneionBftConsensusFailureTest.java`
-
-### Documentation
-- `docs/TESTING_GUIDE.md` - Byzantine fault testing
-- `docs/CODE_QUALITY_STANDARDS.md` - Exception handling standards
-- `choam/docs/ARCHITECTURE.md` - BFT validator architecture
-
----
-
-## Revision History
-
-| Date | Version | Author | Changes |
-|------|---------|--------|---------|
-| 2026-02-08 | 1.0 | Initial | Created comprehensive Byzantine exception handling strategy |
-
+A test of code that takes messages should have a member that sends wrong ones, and show that the others go on. See
+[Tests with faulty members](TESTING_GUIDE.md).

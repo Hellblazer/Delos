@@ -10,7 +10,7 @@ This glossary defines key terms and concepts used throughout Delos documentation
 A set of Delos nodes (physical or virtual machines) deployed together to provide distributed system services. Typically 3-7 nodes (odd numbers for Byzantine fault tolerance).
 - *Context*: Deployment and infrastructure
 - *Related*: Node, Member, View
-- *Example*: "The production cluster has 7 nodes"
+- *Example*: "The cluster has 7 nodes"
 
 **Node**
 A physical or virtual machine instance running the Delos software. Nodes are the infrastructure-level units of a Delos cluster.
@@ -84,13 +84,13 @@ A transition from one membership view to another, triggered by joins or leaves. 
 The peer-to-peer communication protocol used by Fireflies to propagate state and membership information. Gossip is asynchronous, probabilistic, and Byzantine fault-tolerant.
 - *Context*: Communication protocol
 - *Related*: Peer, Fireflies, Ring
-- *Example*: "Gossip latency p95 < 200ms"
+- *Example*: "A new note reaches all members in a few rounds of gossip"
 
 **Gossip Latency**
 The time required for information to propagate to all members via gossip. Lower latency = faster consensus.
 - *Context*: Performance
 - *Related*: Gossip, Network
-- *Example*: "Gossip latency p95: 45ms (excellent)"
+- *Example*: "With twice the members, it takes about one round more"
 
 **Ring Structure**
 The deterministic ordering of members in a Fireflies view, used for:
@@ -160,7 +160,7 @@ A temporary rejection of a member's gossip messages, typically due to Byzantine 
 Agreement among a BFT quorum of members on a decision (block commitment, view change, checkpoint). Asynchronous Byzantine consensus via CHOAM layer.
 - *Context*: Agreement
 - *Related*: Quorum, CHOAM, Block
-- *Example*: "Consensus latency p95: 320ms"
+- *Example*: "The committee agrees on the next block"
 
 **CHOAM**
 The consensus layer providing committee-based state machine replication. Combines ideas from two papers: BFT consensus transformation and blockchain fundamentals.
@@ -187,10 +187,10 @@ A unit of ordered transactions committed to the Delos ledger via consensus. Type
 - *Example*: "Block 12345: 87 transactions, hash: def456..."
 
 **Consensus Latency**
-Time from transaction proposal to block commitment. Metric: choam_consensus_latency. Healthy: p95 < 500ms.
+Time from transaction proposal to block commitment.
 - *Context*: Performance
 - *Related*: CHOAM, Block
-- *Example*: "Consensus latency p95: 234ms"
+- *Example*: "The time from `Session.submit` until its future completes, less the execution"
 
 **Ledger**
 The append-only log of committed blocks. Each block contains transactions ordered by consensus.
@@ -316,13 +316,13 @@ A network failure that splits the cluster into disconnected groups that can't co
 One complete round of gossip where each member exchanges state with selected peers. Gossip cycles are asynchronous and probabilistic.
 - *Context*: Communication
 - *Related*: Gossip, Latency
-- *Example*: "Gossip cycle completes every 100ms"
+- *Example*: "The interval is a parameter, `gossipDuration`"
 
 **Message Round Trip Time (RTT)**
-Latency for a single peer message exchange. Metric: fireflies_message_round_trip_time.
+Latency for a single peer message exchange.
 - *Context*: Network performance
 - *Related*: Gossip, Latency
-- *Example*: "RTT p95: 45ms"
+- *Example*: "The round trip between two members of one data center"
 
 **Throughput**
 The rate at which transactions are committed to the ledger. Measured in blocks/sec or transactions/sec.
@@ -446,12 +446,6 @@ Estimation of time until resource exhaustion. Formula: Free_Resource / Daily_Gro
 - *Context*: Disk capacity planning
 - *Example*: "100GB disk, 1GB/day growth = 100 day runway"
 
-**Committee Scaling**
-In large clusters, dividing members into multiple committees, each handling different key ranges. Reduces consensus complexity.
-- *Context*: Large-scale deployments
-- *Related*: CHOAM, Committee
-- *Example*: "16-node cluster split into 2 committees of 8 members each"
-
 ---
 
 ## Advanced Concepts
@@ -489,52 +483,11 @@ Abstraction where membership appears fully synchronized to applications - all no
 Consensus protocol where nodes propose transactions into a Directed Acyclic Graph (DAG) showing causal relationships. Achieves high throughput without leader.
 - *Context*: Consensus design
 - *Related*: Ethereal, Aleph-BFT
-- *Example*: "DAG units 5000-8000/second, converts to 1-10 blocks/second"
 
 ---
 
-## Appendix: Terms by Domain
+## See Also
 
-### For Operators
-- Cluster, Node, Member, Health Check, Recovery
-- Throughput, Consensus Latency, Gossip Latency
-- Byzantine Fault Tolerance, Quorum, View
-- Scaling (Horizontal/Vertical), Capacity Planning
-
-### For Security Teams
-- Byzantine Member, Byzantine Fault Tolerance, Equivocation
-- Identity, KERI, KERL, Key Rotation
-- MTLS, Witness, Signature
-- Threat Model, Attack Surface
-
-### For Developers
-- Member, Process, Transaction
-- Ledger, Block, State Machine
-- Deterministic Execution, Checkpoint
-- SQL-State, CHOAM, Ethereal
-
-### For Architects
-- 3f+1 formula, Quorum, Quorum Intersection
-- Ring Structure, BFT Subset
-- Totally Ordered, Virtually Synchronous
-- Cascading Failure, Network Partition
-
----
-
-## Cross-References
-
-See related documentation:
-- **FAILURE_MODES.md** - Detailed failure mode descriptions, detection, recovery
-- **CAPACITY_PLANNING.md** - Metrics-driven scaling procedures
-- **ARCHITECTURE.md** - System design and layers
-- **SECURITY_THREAT_MODEL.md** - Threat analysis and mitigations
-- **MONITORING_AND_ALERTING.md** - Metrics and dashboards
-- **DEPLOYMENT_GUIDE.md** - Deployment terminology and procedures
-- **TROUBLESHOOTING_GUIDE.md** - Error scenarios and resolution
-
----
-
-**Last Updated**: 2026-01-27
-**Status**: Production
-**Audience**: Users, Operators, Developers, Security Teams
-**Version**: 1.1 (Enhanced with failure modes and capacity planning terms)
+- [Architecture](ARCHITECTURE.md)
+- [Threat model](SECURITY_THREAT_MODEL.md)
+- [Running Delos](RUNNING.md)

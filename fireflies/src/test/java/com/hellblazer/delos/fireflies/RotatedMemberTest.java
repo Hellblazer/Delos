@@ -44,7 +44,6 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -329,9 +328,11 @@ public class RotatedMemberTest {
         rotated.getIdentifier().rotate();
         var now = EstablishmentSeal.of(rotated.getEvent(), DigestAlgorithm.DEFAULT);
         if (shunned) {
-            var field = View.class.getDeclaredField("shunned");
-            field.setAccessible(true);
-            ((Map<Digest, Digest>) field.get(views.get(1))).put(rotated.getId(), views.get(1).currentView());
+            for (var name : List.of("shunned", "banned")) { // for what it did, or its next note would end it
+                var field = View.class.getDeclaredField(name);
+                field.setAccessible(true);
+                ((Set<Digest>) field.get(views.get(1))).add(rotated.getId());
+            }
         }
         assertTrue(known.get(1).learn(id, rotated.kerl()));
         assertTrue(Utils.waitForCondition(30_000, () -> known.stream()

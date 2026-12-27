@@ -1,5 +1,7 @@
 # Thoth Byzantine Fault Tolerance Remediation - Engineering Methodology
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. The [README](../README.md) of the module says what is there today.
+
 ## Overview
 
 This document defines the engineering discipline and practices for the Thoth module Byzantine fault tolerance remediation project. The goal is to systematically fix critical security gaps while maintaining code quality, test coverage, and operational readiness.

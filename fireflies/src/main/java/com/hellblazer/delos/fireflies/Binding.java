@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 
 /**
@@ -280,7 +281,7 @@ class Binding {
     private boolean decide(Round round, boolean last) {
         var trust = round.trusts.entrySet()
                                 .stream()
-                                .filter(e -> e.getCount() >= round.majority)
+                                .filter(e -> e.getCount() >= round.needed(e.getElement()))
                                 .map(Multiset.Entry::getElement)
                                 .filter(e -> round.logs.agreeOn(e.diadem)
                                 || last && round.logs.areOfUse(e.diadem))
@@ -397,7 +398,7 @@ class Binding {
                     log.debug("Rebalancing to cardinality: {} (validate) for: {} context: {} on: {}",
                               r.getCardinality(), view, context.getId(), node.getId());
                     this.context.rebalance(r.getCardinality());
-                    node.nextNote(view);
+                    node.noteToJoin(view);
 
                     log.debug("Completing redirect to view: {} context: {} introductions: {} on: {}", view,
                               this.context.getId(), r.getIntroductionsCount(), node.getId());
@@ -437,7 +438,7 @@ class Binding {
         log.debug("Rebalancing to cardinality: {} (join) for: {} context: {} on: {}", cardinality, v, context.getId(),
                   node.getId());
         this.context.rebalance(cardinality);
-        node.nextNote(v);
+        node.noteToJoin(v);
 
         final var redirecting = new SliceIterator<>("Gateways", node, sample, approaches, scheduler);
         int quorum = Context.minimalQuorum(redirect.getRings(), this.context.getBias());
@@ -445,13 +446,20 @@ class Binding {
         // says bootstrap however large its view has since grown, so that flag alone does not lower the quorum.
         var majority = redirect.getBootstrap() ? Math.min(quorum, sample.size() / 2 + 1) : quorum;
         final var join = join(v);
+        // So that all are asked in half of the time in which their answers count for a member of the view
+        final var counted = answersCount(params.rebuttalTime(), duration, this.context.timeToLive());
+        final var inTime = counted.dividedBy(2L * Math.max(1, sample.size()));
+        final var spacing = params.retryDelay().compareTo(inTime) < 0 ? params.retryDelay() : inTime;
         regate.set(() -> {
             log.info("Round: {} formally joining view: {} on: {}", rounds.get(), v, node.getId());
             if (!view.isStarted()) {
                 return;
             }
             // Of this round only: an answer to an earlier one may still arrive
-            final var attempt = new Round(v, majority, sample.size(), gateway, view.gatewayLogs(majority));
+            // Those that have taken this member back give up on it again if they do not hear of it in time
+            final var began = System.nanoTime();
+            final ToIntFunction<Bootstrapping> present = in -> present(in, System.nanoTime() - began <= counted.toNanos());
+            final var attempt = new Round(v, majority, present, sample.size(), gateway, view.gatewayLogs(majority));
             final var trusts = attempt.trusts;
             final var complete = attempt.complete;
             final var abandon = attempt.abandon;
@@ -525,9 +533,44 @@ class Binding {
                                     if (abandon.get() >= majority) {
                                         complete.complete(false);
                                     }
-                                }, params.retryDelay());
+                                }, spacing);
         });
         regate.get().run();
+    }
+
+    /**
+     * An observer gives a member that it answers {@link Parameters#rebuttalTime()} and the rounds of a rebuttal to come
+     * back, whichever takes longer, and answers in the first half of that. One that has started again does not hear the
+     * rounds of the others, so it goes by its own.
+     *
+     * @return for how long the answers of a round count: half of what is left then
+     */
+    static Duration answersCount(Duration rebuttalTime, Duration gossip, int timeToLive) {
+        final var rounds = gossip.multipliedBy((long) timeToLive * timeToLive);
+        return (rounds.compareTo(rebuttalTime) > 0 ? rounds : rebuttalTime).dividedBy(4);
+    }
+
+    /** By what the observers agree on. The seed may be lying about the rings */
+    private int present(Bootstrapping in, boolean inTime) {
+        final var rings = context.ringsOf(in.crown.getCardinality());
+        return present(rings, Context.minimalQuorum(rings, context.getBias()) - 1, in.chained.observers().size(),
+                       in.chained.listed(node.getId()) != null, inTime);
+    }
+
+    /**
+     * An answer with the view that was asked for says that this is a member of it already. Others may have voted to leave
+     * it out all the same. The ballot of a vote that failed is taken over by the rest only if its votes and those that are
+     * not seen could install the view, and at least as many are seen as install one.
+     *
+     * @param listed   - how many observers the view has
+     * @param observer - whether this member is one of them. It does not answer itself, nor vote until it is in
+     * @param inTime   - whether they still wait for this member. If no view can do without it they always do
+     * @return how many of the observers have to answer, so that fewer are left than that takes
+     */
+    static int present(int rings, int tolerated, int listed, boolean observer, boolean inTime) {
+        final var others = observer ? listed - 1 : listed;
+        final var majority = View.viewMajority(rings, tolerated);
+        return inTime || others < majority ? others - (2 * majority - listed) + 1 : Integer.MAX_VALUE;
     }
 
     /** The member will not join: stopping the view tells whoever waits for it */
@@ -632,16 +675,23 @@ class Binding {
     /**
      * What the gateways have answered in one round. Also the lock for it, as each answer is handled on a thread of its own
      *
+     * @param majority  - how many have to answer with the same new view
+     * @param present   - and with the view that was asked for, if that takes more
      * @param remaining - how many have not answered yet
      * @param abandon   - how many said that they are not to be asked
      */
-    record Round(Digest view, int majority, AtomicInteger remaining, AtomicInteger abandon,
+    record Round(Digest view, int majority, ToIntFunction<Bootstrapping> present, AtomicInteger remaining, AtomicInteger abandon,
                  CompletableFuture<Bound> gateway, CompletableFuture<Boolean> complete,
                  HashMultiset<Bootstrapping> trusts, Set<SignedNote> seeds,
                  GatewayLogs logs) {
-        Round(Digest view, int majority, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
-            this(view, majority, new AtomicInteger(asked), new AtomicInteger(), gateway, new CompletableFuture<>(),
+        Round(Digest view, int majority, ToIntFunction<Bootstrapping> present, int asked, CompletableFuture<Bound> gateway, GatewayLogs logs) {
+            this(view, majority, present, new AtomicInteger(asked), new AtomicInteger(), gateway, new CompletableFuture<>(),
                  HashMultiset.create(), new HashSet<>(), logs);
+        }
+
+        int needed(Bootstrapping offered) {
+            return offered.chained.link().equals(view) ? Math.max(majority, present.applyAsInt(offered))
+                                                       : majority;
         }
     }
 

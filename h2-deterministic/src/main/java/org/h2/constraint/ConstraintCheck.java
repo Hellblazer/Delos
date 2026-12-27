@@ -5,6 +5,7 @@
  */
 package org.h2.constraint;
 
+import org.h2.expression.StoredWork;
 import java.util.HashSet;
 import org.h2.api.ErrorCode;
 import org.h2.engine.SessionLocal;
@@ -29,6 +30,7 @@ public class ConstraintCheck extends Constraint {
 
     private TableFilter filter;
     private Expression expr;
+    private final StoredWork work = new StoredWork();
 
     public ConstraintCheck(Schema schema, int id, String name, Table table) {
         super(schema, id, name, table);
@@ -96,6 +98,7 @@ public class ConstraintCheck extends Constraint {
         if (newRow == null) {
             return;
         }
+        work.count(session, expr); // Delos
         boolean b;
         try {
             Value v;
