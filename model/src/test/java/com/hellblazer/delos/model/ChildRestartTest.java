@@ -163,7 +163,8 @@ public class ChildRestartTest {
         child.stop();
 
         var other = assertThrows(IllegalStateException.class, () -> domains.get(1).spawn(prototype));
-        assertTrue(other.getMessage().contains("is not delegated by"), other.getMessage());
+        assertTrue(other.getMessage().endsWith("but: " + host.getMember().getIdentifier().getIdentifier()),
+                   other.getMessage());
 
         var again = host.spawn(prototype);
         assertNotSame(child, again);
