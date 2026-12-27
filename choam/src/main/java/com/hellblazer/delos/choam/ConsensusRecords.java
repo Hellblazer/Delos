@@ -84,8 +84,7 @@ public class ConsensusRecords {
             directory = null;
             return;
         }
-        var file = blocks.toPath().toAbsolutePath();
-        directory = file.resolveSibling(file.getFileName() + ".consensus");
+        directory = directoryOf(blocks);
         try {
             var isNew = !Files.exists(directory);
             Files.createDirectories(directory, ownerOnly("rwx------"));
@@ -146,6 +145,61 @@ public class ConsensusRecords {
                           .map(vm -> vm.getConsensusKey())
                           .findFirst()
                           .orElse(null);
+    }
+
+    /**
+     * Whether the member with these files could take the seat it has in the committee, as {@link #take} would find it.
+     * Nothing is changed, and no key is decoded.
+     *
+     * @param blocks - the file of its block store
+     * @throws UncheckedIOException if the files cannot be read, or the member has the log open
+     */
+    static Finding look(File blocks, HashedCertifiedBlock viewChange) {
+        var directory = directoryOf(blocks);
+        try {
+            try {
+                var entries = FileConsensusLog.read(logOf(directory, viewChange.hash));
+                if (!entries.isEmpty()) {
+                    var note = entries.getFirst().getEntryCase() == LogEntry.EntryCase.NOTE
+                               ? ConsensusNotes.parse(entries.getFirst()) : ConsensusNote.getDefaultInstance();
+                    var named = note.hasKey() ? seated(note.getKey(), viewChange) : null;
+                    return named == null ? new Finding(null, Held.OTHERS, 0)
+                                         : new Finding(named, Held.LOG, entries.size());
+                }
+            } catch (DamagedLogException e) {
+                return new Finding(null, Held.DAMAGED, 0);
+            } catch (UncheckedIOException e) {
+                if (!(e.getCause() instanceof NoSuchFileException)) {
+                    throw e;
+                }
+            }
+            for (var key : ConsensusKeys.parseFrom(Files.readAllBytes(directory.resolve(KEYS))).getKeysList()) {
+                var named = seated(key, viewChange);
+                if (named != null) {
+                    return new Finding(named, Held.KEY, 0);
+                }
+            }
+            return new Finding(null, Held.NONE, 0);
+        } catch (NoSuchFileException e) {
+            return new Finding(null, Files.notExists(directory) ? Held.NOTHING : Held.NONE, 0);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read the consensus records in: " + directory, e);
+        }
+    }
+
+    /** @return the member that has the key in the committee, or null */
+    private static Digest seated(ConsensusKey key, HashedCertifiedBlock viewChange) {
+        var member = Digest.from(key.getMember().getId());
+        return key.getMember().getConsensusKey().equals(keyOf(viewChange, member)) ? member : null;
+    }
+
+    private static Path directoryOf(File blocks) {
+        var file = blocks.toPath().toAbsolutePath();
+        return file.resolveSibling(file.getFileName() + ".consensus");
+    }
+
+    private static Path logOf(Path directory, Digest view) {
+        return directory.resolve(java.util.HexFormat.of().formatHex(view.getBytes()) + SUFFIX);
     }
 
     /**
@@ -296,7 +350,7 @@ public class ConsensusRecords {
     }
 
     private Path logOf(Digest view) {
-        return directory.resolve(java.util.HexFormat.of().formatHex(view.getBytes()) + SUFFIX);
+        return logOf(directory, view);
     }
 
     private Path recordOf(Digest founding) {
@@ -352,6 +406,29 @@ public class ConsensusRecords {
             return offered;
         }
         return keys.stream().filter(k -> k.member().getConsensusKey().equals(known)).findFirst().orElse(null);
+    }
+
+    /** What there is for a seat in a committee */
+    enum Held {
+        /** The log of the committee, whole */
+        LOG,
+        /** The key that it knows the member by, which was not used yet */
+        KEY,
+        /** A log, and what had been synced of it is not whole. The member cannot take the seat */
+        DAMAGED,
+        /** A log that is not of a key in this committee. The member cannot take the seat */
+        OTHERS,
+        /** Neither, and the member cannot take the seat */
+        NONE,
+        /** Not even the directory */
+        NOTHING
+    }
+
+    /**
+     * @param member  - whose seat it is, or null if it cannot be taken
+     * @param entries - of the log
+     */
+    record Finding(Digest member, Held held, int entries) {
     }
 
     /**

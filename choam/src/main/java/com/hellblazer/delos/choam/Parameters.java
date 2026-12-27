@@ -30,6 +30,7 @@ import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.SigningMember;
 import com.hellblazer.delos.membership.messaging.beg.BoundedEpidemicGossip;
+import com.hellblazer.delos.stereotomy.db.WholeChunks;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import org.h2.mvstore.MVStore;
 import org.h2.mvstore.OffHeapStore;
@@ -179,7 +180,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                 builder.autoCompactFillRate(autoCompactFillRate);
             }
             if (fileName != null) {
-                builder.fileName(fileName.getAbsolutePath());
+                builder.fileName(WholeChunks.name(fileName));
             }
             if (encryptionKey != null) {
                 builder.encryptionKey(encryptionKey);

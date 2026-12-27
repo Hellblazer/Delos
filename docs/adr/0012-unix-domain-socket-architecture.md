@@ -213,11 +213,14 @@ if (principal.pid() != expectedPid) {
 - JEP 380: Unix-Domain Socket Channels (Java 16 standard library)
 
 **Implementation Status:**
-- ✅ Complete (production use)
-  - ProcessContainerDomain uses Portal with Unix sockets
-  - JniBridge spawns isolates with Unix socket servers
-  - DemesneImpl creates Unix sockets in-process
-  - gRPC services work transparently over Unix transport
+- One transport for all: Netty's NIO channels for Unix sockets (JEP 380), in the JVM of the host and in isolates. The
+  native transports (epoll, kqueue) are not used for Unix sockets, as an isolate cannot load their library a second time
+- An isolate makes its sockets by reflection, so the methods are registered in `NioDomainSocketFeature` of the isolates
+  module
+- The host names its sockets at random (UUID) in its communications directory and tells a subdomain the names. The
+  deterministic paths above were not built, and neither was the check of peer credentials
+- Built: the KERL and registration services of the host, which a subdomain calls. Not built: calls between subdomains
+  of different hosts (Delos-ejzt)
 
 **Future Considerations:**
 - Socket path cleanup watchdog (Delos-zkpg, P2)

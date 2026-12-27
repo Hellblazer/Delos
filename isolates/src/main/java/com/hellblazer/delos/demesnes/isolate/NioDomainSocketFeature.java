@@ -11,6 +11,9 @@ import io.netty.channel.socket.nio.NioServerDomainSocketChannel;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
+import java.net.ProtocolFamily;
+import java.nio.channels.spi.SelectorProvider;
+
 /**
  * GraalVM Feature to register NIO domain socket channels for reflection.
  * This is required because the community metadata repository provides outdated Netty metadata
@@ -50,6 +53,12 @@ public class NioDomainSocketFeature implements Feature {
             System.out.println("[NioDomainSocketFeature] Registered " +
                              nioServerDomainSocketChannelClass.getDeclaredConstructors().length +
                              " constructors for NioServerDomainSocketChannel");
+
+            // The channels open their sockets with these, which Netty looks up as Java 11 does not have them
+            RuntimeReflection.register(SelectorProvider.class);
+            RuntimeReflection.register(SelectorProvider.class.getMethod("openSocketChannel", ProtocolFamily.class),
+                                       SelectorProvider.class.getMethod("openServerSocketChannel",
+                                                                        ProtocolFamily.class));
 
             System.out.println("[NioDomainSocketFeature] Successfully registered NIO domain socket channels for reflection");
         } catch (Exception e) {

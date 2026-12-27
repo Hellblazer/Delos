@@ -24,6 +24,11 @@ interface CallStaticVoidMethod extends CFunctionPointer {
     void call(JNIEnvironment env, JClass cls, JMethodID methodid, JValue args);
 }
 
+interface FindClass extends CFunctionPointer {
+    @InvokeCFunctionPointer
+    JClass call(JNIEnvironment env, CCharPointer name);
+}
+
 interface GetByteArrayElements extends CFunctionPointer {
     @InvokeCFunctionPointer
     CCharPointer call(JNIEnvironment env, JByteArray array, boolean isCopy);
@@ -99,6 +104,9 @@ interface JNINativeInterface extends PointerBase {
     CallStaticVoidMethod getCallStaticVoidMethodA();
 
     @CField
+    FindClass getFindClass();
+
+    @CField
     GetByteArrayElements getGetByteArrayElements();
 
     @CField
@@ -108,7 +116,13 @@ interface JNINativeInterface extends PointerBase {
     NewByteArray getNewByteArray();
 
     @CField
+    ReleaseByteArrayElements getReleaseByteArrayElements();
+
+    @CField
     SetByteArrayRegion getSetByteArrayRegion();
+
+    @CField
+    ThrowNew getThrowNew();
 }
 
 interface JObject extends PointerBase {
@@ -179,7 +193,17 @@ interface NewByteArray extends CFunctionPointer {
     JByteArray call(JNIEnvironment env, int len);
 }
 
+interface ReleaseByteArrayElements extends CFunctionPointer {
+    @InvokeCFunctionPointer
+    void call(JNIEnvironment env, JByteArray array, CCharPointer elements, int mode);
+}
+
 interface SetByteArrayRegion extends CFunctionPointer {
     @InvokeCFunctionPointer
     void call(JNIEnvironment env, JByteArray array, int start, int len, CCharPointer buf);
+}
+
+interface ThrowNew extends CFunctionPointer {
+    @InvokeCFunctionPointer
+    int call(JNIEnvironment env, JClass clazz, CCharPointer message);
 }

@@ -309,6 +309,16 @@ public class StoredChain {
         }
         Reconfigure reconfigure = view.block.hasGenesis() ? view.block.getGenesis().getInitialView()
                                                           : view.block.getReconfigure();
+        var valid = certifications(next, reconfigure, member);
+        var tolerance = Committee.toleranceOf(reconfigure.getJoinsCount());
+        if (valid <= tolerance) {
+            throw failure("block: %s height: %s has: %s valid certifications, more than: %s required", next.hash,
+                          next.height(), valid, tolerance);
+        }
+    }
+
+    /** @return how many members of the committee have certified the block. More than its tolerance are needed */
+    public static int certifications(HashedCertifiedBlock block, Reconfigure reconfigure, Digest member) {
         var validators = new HashMap<Member, Verifier>();
         for (var join : reconfigure.getJoinsList()) {
             var validator = join.getMember().getVm();
@@ -318,13 +328,8 @@ public class StoredChain {
             }
         }
         // Counted as when the block was accepted: it can have been stored with certifications that are malformed
-        var valid = new BatchVerificationHelper().verifyCertifications(
-        next.block.getHeader().toByteString().toByteArray(), next.certifiedBlock.getCertificationsList(), validators,
+        return new BatchVerificationHelper().verifyCertifications(
+        block.block.getHeader().toByteString().toByteArray(), block.certifiedBlock.getCertificationsList(), validators,
         member);
-        var tolerance = Committee.toleranceOf(reconfigure.getJoinsCount());
-        if (valid <= tolerance) {
-            throw failure("block: %s height: %s has: %s valid certifications, more than: %s required", next.hash,
-                          next.height(), valid, tolerance);
-        }
     }
 }

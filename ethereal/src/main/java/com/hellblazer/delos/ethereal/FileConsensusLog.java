@@ -71,24 +71,30 @@ public class FileConsensusLog implements ConsensusLog {
      * @throws DamagedLogException  if entries which had been synced are not whole
      */
     public FileConsensusLog(Path file) {
+        this(file, false);
+    }
+
+    private FileConsensusLog(Path file, boolean toRead) {
         this.file = file;
         try {
-            create(file);
+            if (!toRead) {
+                create(file);
+            }
             real = file.toRealPath();
             if (!OPEN.add(real)) {
                 throw new IOException("The consensus log is open already: " + file);
             }
             var opened = false;
             try {
-                out = new RandomAccessFile(real.toFile(), "rw");
+                out = new RandomAccessFile(real.toFile(), toRead ? "r" : "rw");
                 try {
-                    if (out.getChannel().tryLock() == null) {
+                    if (out.getChannel().tryLock(0, Long.MAX_VALUE, toRead) == null) {
                         throw new IOException("Another process has the consensus log open: " + file);
                     }
                     var read = new ArrayList<LogEntry>();
                     written = read(read);
                     entries = Collections.unmodifiableList(read);
-                    if (out.length() > written) {
+                    if (out.length() > written && !toRead) {
                         log.warn("Cutting off: {} bytes after the last whole entry of: {}", out.length() - written,
                                  file);
                         out.setLength(written);
@@ -109,6 +115,21 @@ public class FileConsensusLog implements ConsensusLog {
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot open the consensus log: " + file, e);
+        }
+    }
+
+    /**
+     * Read the entries of a log that nobody has open, and leave the file as it is
+     *
+     * @throws UncheckedIOException if there is no such file, or it cannot be read or is open
+     * @throws DamagedLogException  if entries which had been synced are not whole
+     */
+    public static List<LogEntry> read(Path file) {
+        var log = new FileConsensusLog(file, true);
+        try {
+            return log.entries();
+        } finally {
+            log.close();
         }
     }
 

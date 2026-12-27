@@ -656,7 +656,7 @@ public final class Fsm<Context, Transitions> {
     private Transitions fireTransition(Method stateTransition, Object[] arguments) {
         if (stateTransition.isAnnotationPresent(Default.class)) {
             if (log.isTraceEnabled()) {
-                log.trace(String.format("[%s] Default transition: %s.%s", prettyPrint(current)), getTransition(), name);
+                log.trace(String.format("[%s] Default transition: %s.%s", name, prettyPrint(current), getTransition()));
             }
             try {
                 return (Transitions) stateTransition.invoke(current, (Object[]) null);
