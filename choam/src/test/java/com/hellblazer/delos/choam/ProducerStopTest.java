@@ -104,6 +104,7 @@ public class ProducerStopTest {
         var router = new LocalServer(UUID.randomUUID().toString(), self).router(ServerConnectionCache.newBuilder(),
                                                                                 executor);
         var params = Parameters.newBuilder()
+                               .setGossipDuration(Duration.ofMillis(50))
                                .setProducer(ProducerParameters.newBuilder()
                                                               .setGossipDuration(Duration.ofMillis(50))
                                                               .setBatchInterval(Duration.ofMillis(10))

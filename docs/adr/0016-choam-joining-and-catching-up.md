@@ -68,7 +68,7 @@ A member answers a block request with at most 100 blocks, the `max` that `CHOAM.
 
 A node with state catches up by `MissedBlocks` only from blocks that members still keep. Members keep the blocks since their last checkpoint but one (`BlockDispatcher`, through `BlockStore.gcFrom`), which is 10 to 20 blocks at the default `checkpointBlockDelta` of 10. A node further behind than that does not catch up by this path.
 
-The default gossip duration is one second. The election waits at least one gossip duration per round.
+The default gossip duration is one second, which is also that of the broadcast of blocks. The ordering has its own, `ProducerParameters.gossipDuration`, of 100 ms. The election waits at least one gossip duration per round.
 
 ## Consequences
 

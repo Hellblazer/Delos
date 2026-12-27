@@ -864,8 +864,7 @@ public class JoinFromCheckpointTest {
     }
 
     private void gossipEvery(Duration duration) {
-        params.setProducer(Parameters.ProducerParameters.newBuilder().setGossipDuration(duration).build());
-        params.getProducer().ethereal().setSigner(members.getLast());
+        params.setGossipDuration(duration);
     }
 
     /** A block is refused while blocks above it wait for it */

@@ -685,7 +685,8 @@ public class CHOAM implements ConsensusEngine {
             controlState.stop();
             throw t;
         }
-        combine.start(params.producer().gossipDuration());
+        // not the interval of the ordering, as the waits for a synchronization or a regeneration count these rounds
+        combine.start(params.gossipDuration());
         transitions.fsm().enterStartState();
         transitions.start();
         if (exchange != null) {

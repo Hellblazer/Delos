@@ -580,6 +580,13 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                                      Duration batchInterval, int maxBatchCount, Duration maxGossipDelay,
                                      int maxPendingBlocks, int maxPendingValidations) {
 
+        /**
+         * A transaction takes about 40 rounds of the gossip of the ordering, until enough members have signed its block.
+         * At one second this was half a minute and more, at this it is 4 to 6 seconds. Shorter ones cost an idle group
+         * more: its units and votes are signed and checked whether there is anything to order or not.
+         */
+        private static final Duration DEFAULT_GOSSIP_DURATION = Duration.ofMillis(100);
+
         public static Builder newBuilder() {
             return new Builder();
         }
@@ -587,7 +594,7 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
         public static class Builder {
             private Duration       batchInterval          = Duration.ofMillis(100);
             private Config.Builder ethereal               = Config.newBuilder();
-            private Duration       gossipDuration         = Duration.ofSeconds(1);
+            private Duration       gossipDuration         = DEFAULT_GOSSIP_DURATION;
             private int            maxBatchByteSize       = 2 * 1024 * 1024;
             private int            maxBatchCount          = 10_000;
             private Duration       maxGossipDelay         = Duration.ofSeconds(10);
@@ -881,7 +888,6 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
 
             // Producer parameters based on profile
             var producerBuilder = ProducerParameters.newBuilder()
-                .setGossipDuration(builder.getGossipDuration())
                 .setBatchInterval(profile.isTest() ? Duration.ofMillis(50) : Duration.ofMillis(100))
                 .setMaxGossipDelay(profile.isTest() ? Duration.ofSeconds(5) : Duration.ofSeconds(10));
             builder.setProducer(producerBuilder.build());
