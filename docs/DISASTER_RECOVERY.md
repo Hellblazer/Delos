@@ -15,8 +15,10 @@ those. Let a new member join in its place, with empty stores and an identifier o
 
 A member that was away for long may find that the others have dropped the next block it needs. They keep those since their
 last checkpoint but one. It then logs `Cannot go on from the store`, and `CHOAM.behindTheStores()` is not empty. If a
-member that is down may still have the block, start that one: the signal ends once the block is found. Otherwise stop the
-member and let a new one join in its place, as above.
+member that is down may still have the blocks, start that one. The signal can end for one block and come again. Otherwise
+stop the member, set its block store, the `.consensus` directory and the SQL state aside, all of them, and start it again
+with its own keys and its `.votes` file. It takes the state of the others and has a seat again in a later view. Do this
+with one member at a time: until then its seat is empty.
 
 Replace one member at a time, and wait until each has joined.
 

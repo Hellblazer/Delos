@@ -221,13 +221,16 @@ public class MissedBlocks {
         }
         asking = true;
         var request = BlockReplication.newBuilder()
-                                      .setFrom(height.longValue() + window)
+                                      .setFrom(height.longValue() + (everyone ? 1 : window))
                                       .setTo(height.longValue() + 1)
                                       .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
                                       .setLowestFirst(true) // the block after the head is of use without the rest
                                       .build();
-        new SliceIterator<>("Missed blocks[%s]".formatted(self), params.member(), sample, comm, scheduler).iterate(
-        link -> link.fetchBlocks(request), (reply, _, link, _) -> !adopt(reply, link), () -> nothingFound(height),
+        var slice = new SliceIterator<>("Missed blocks[%s]".formatted(self), params.member(), sample, comm, scheduler);
+        if (everyone) {
+            slice.atOnce(); // one after another would take so long that those behind have the block by the end
+        }
+        slice.iterate(link -> link.fetchBlocks(request), (reply, _, link, _) -> !adopt(reply, link), () -> nothingFound(height),
         params.gossipDuration());
     }
 
@@ -357,7 +360,7 @@ public class MissedBlocks {
     }
 
     private void isBehind(ULong height) {
-        // one of so many is correct, and does not keep less than it says
+        // One of so many is correct, but which is not known: only a hint
         var kept = dropped.values().stream().sorted().skip(tolerance).findFirst().orElseThrow();
         if (behind == null || !behind.height.equals(height)) {
             log.error("Cannot go on from the store: the block after: {} is dropped by: {}, who keep those from: {} on: {}",
@@ -367,7 +370,7 @@ public class MissedBlocks {
     }
 
     /**
-     * @return the lowest block after the head that others keep, if more of them than can be faulty have dropped the one
+     * @return about the lowest block after the head that others keep, if more of them than can be faulty have dropped the one
      * that this node needs and nobody asked with them had it. Empty again when the head has advanced
      */
     public synchronized Optional<ULong> lowestKept() {

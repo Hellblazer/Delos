@@ -158,6 +158,21 @@ public class RestartFromStoreTest {
             assertTrue(kept > heights(committee).getLast() + 1, behind + " heights: " + heights(committee));
             execute(committee, "merge into t values (-2)");
         }
+
+        // with its keys, and without its stores
+        var home = new File(directory, "member-3");
+        assertTrue(home.renameTo(new File(directory, "aside")));
+        try (var committee = committee(false, "without-its-stores")) {
+            assertEquals("started", committee.ask("start 0,1,2"));
+            goesOn(committee, 3);
+            assertEquals("loading", committee.ask("load 50000"));
+            assertEquals("started", committee.ask("start 3"));
+            awaitActive(committee);
+            execute(committee, "merge into t values (-4)");
+            assertTrue(Utils.waitForCondition(30_000, 100, () -> answers(committee, "query select count(*) from t where id = -4", "[1, 1, 1, 1]")));
+            assertEquals("ok", committee.ask("chains"));
+            assertEquals("[no, no, no, no]", committee.ask("behind"));
+        }
     }
 
     private boolean answers(CommitteeProcess committee, String command, String answer) {

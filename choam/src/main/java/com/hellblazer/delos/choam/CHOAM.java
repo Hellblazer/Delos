@@ -460,10 +460,14 @@ public class CHOAM implements ConsensusEngine {
      * that they have dropped the block after the head, and nobody had it. This node cannot go on from its store then. It
      * goes on asking, and this is empty again as soon as it has the block, from a member that was away.
      * <p>
+     * Members keep the blocks that begin a view. When the next one needed is one of these, the node gets it, and this is
+     * empty until it has asked for the one after.
+     * <p>
      * Nothing is changed in the store, and the node does not stop. What to do is for a person to decide: see S-01 in
      * docs/DISASTER_RECOVERY.md.
      *
-     * @return the height of the lowest block after the head that the others keep, or empty
+     * @return empty, or about the height of the lowest block after the head that the others keep. This is only a hint: a
+     * faulty member may have named it, and it can be of a block that begins a view, which is kept without those after it
      */
     public Optional<ULong> behindTheStores() {
         return missedBlocks.lowestKept();
