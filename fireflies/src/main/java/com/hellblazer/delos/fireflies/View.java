@@ -464,8 +464,8 @@ public class View {
     /**
      * Wait, after {@link #stop()}, until nothing that this View has started is still at work, listeners of view changes
      * included. The keys of this member and the stores that its verifiers read may be closed then. The calls of other
-     * members are answered by the threads of the router: close that first. Not to be called by what this runs, as a
-     * listener.
+     * members are answered by the threads of the router: close that first. A listener that calls this waits for all but
+     * itself.
      *
      * @return false if something is still at work after this time, or this has not been stopped
      */

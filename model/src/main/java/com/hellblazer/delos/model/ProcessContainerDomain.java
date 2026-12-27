@@ -76,6 +76,7 @@ public class ProcessContainerDomain extends ProcessDomain {
     private final        UnixDomainSocketAddress                                   outerContextEndpoint;
     private final        String                                                    outerContextFilename;
     private final        EventLoopGroup                                            contextEventLoopGroup = new NioEventLoopGroup();
+    private final        Map<Digest, Path>                                         directories           = new ConcurrentHashMap<>();
     private final        Map<Digest, Demesne>                                      hostedDomains         = new ConcurrentHashMap<>();
     private final        Portal<Member>                                            portal;
     private final        UnixDomainSocketAddress                                   portalEndpoint;
@@ -130,8 +131,9 @@ public class ProcessContainerDomain extends ProcessDomain {
      * A spawn which fails leaves no subdomain, and can be made again.
      * <p>
      * A prototype with a directory and a secret has a subdomain that keeps its keys, blocks and state there. Spawned
-     * again with the same two, it is the same member as before. Each subdomain needs a directory of its own, outside
-     * the communications directory.
+     * again with the same two, it is the same member as before, as long as the log of its keys is in the DHT of the
+     * hosts. Each subdomain needs a directory of its own, given as an absolute path, outside the communications
+     * directory.
      *
      * @param prototype DemesneParameters builder with subdomain configuration
      * @return SubDomainHandle for managing the spawned subdomain's lifecycle
@@ -161,9 +163,17 @@ public class ProcessContainerDomain extends ProcessDomain {
             if (existing != null) {
                 return existing;
             }
+            // the files of a subdomain are for it alone
+            final var directory = parameters.getDirectory();
+            if (!directory.isEmpty() && directories.containsValue(Path.of(directory).normalize())) {
+                throw new IllegalArgumentException("Another subdomain has the directory: " + directory);
+            }
             final var witness = member.getIdentifier().newEphemeral().get();
             final var demesne = newDemesne(parameters);
             hostedDomains.put(ctxId, demesne);
+            if (!directory.isEmpty()) {
+                directories.put(ctxId, Path.of(directory).normalize());
+            }
             try {
                 return demesne.resume() ? resumed(ctxId, demesne) : establish(ctxId, demesne, witness);
             } catch (Throwable e) {
@@ -174,6 +184,7 @@ public class ProcessContainerDomain extends ProcessDomain {
                 } catch (Throwable stopFailure) {
                     e.addSuppressed(stopFailure);
                 }
+                directories.remove(ctxId);
                 throw e;
             }
         } finally {
@@ -202,6 +213,8 @@ public class ProcessContainerDomain extends ProcessDomain {
                                   .setAttachment(attached.toAttachemente())
                                   .build());
         var coords = member.getIdentifier().seal(builder);
+        // the replicas of the subdomain's log look for the seal in the log of this member
+        dht.append(member.kerl());
 
         // Create handle before commit/start - starts in STARTING status
         var handle = handleOf(ctxId, demesne, (SelfAddressingIdentifier) incp.getIdentifier());
@@ -230,6 +243,7 @@ public class ProcessContainerDomain extends ProcessDomain {
 
     private SubDomainHandleImpl handleOf(Digest ctxId, Demesne demesne, SelfAddressingIdentifier subdomainId) {
         Runnable onTerminal = () -> {
+            directories.remove(ctxId);
             spawnedHandles.remove(ctxId);
             hostedDomains.remove(ctxId);
         };

@@ -8,11 +8,13 @@
 package com.hellblazer.delos.model.demesnes;
 
 import com.hellblazer.delos.archipelago.Enclave;
+import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.demesne.proto.DemesneIdentity;
 import com.hellblazer.delos.demesne.proto.DemesneParameters;
 import com.hellblazer.delos.demesne.proto.SubContext;
 import com.hellblazer.delos.membership.Member;
@@ -100,6 +102,7 @@ public class DemesneImpl implements Demesne {
     private final    Executor               executor = Executors.newVirtualThreadPerTaskExecutor();
     private final    KERL.AppendKERL        kerl;
     private final    OuterContextClient     outer;
+    private final    ManagedChannel         outerChannel;
     private final    DemesneParameters      parameters;
     private final    Path                   directory; // or null: all is in memory
     private final    AtomicBoolean          started  = new AtomicBoolean();
@@ -108,20 +111,20 @@ public class DemesneImpl implements Demesne {
     private final    DynamicContext<Member> context;
     private volatile DelegatedDomain              domain;
     private volatile Enclave                enclave;
+    private volatile Router                 router;
 
     public DemesneImpl(DemesneParameters parameters) throws GeneralSecurityException, IOException {
         assert parameters.hasContext() : "Must define context id";
         this.parameters = parameters;
         context = DynamicContext.newBuilder().setId(Digest.from(parameters.getContext())).build();
-        final var commDirectory = commDirectory();
-        var outerContextAddress = commDirectory.resolve(parameters.getParent()).toFile();
-
-        outer = outerFrom(outerContextAddress);
         final var entropy = SecureRandom.getInstanceStrong();
         directory = parameters.getDirectory().isEmpty() ? null : Path.of(parameters.getDirectory());
         final var keys = directory == null ? keysInMemory(entropy)
                                            : keysOf(directory, parameters.getSecret().toByteArray());
 
+        final var outerContextAddress = commDirectory().resolve(parameters.getParent()).toFile();
+        outerChannel = outerChannel(outerContextAddress);
+        outer = new OuterContextClient(outerChannel, null);
         kerl = kerlFrom(outerContextAddress);
         Stereotomy stereotomy = new StereotomyImpl(keys, kerl, entropy);
 
@@ -142,6 +145,10 @@ public class DemesneImpl implements Demesne {
         if (secret.length == 0) {
             throw new IllegalArgumentException("No secret for the keys in: " + directory);
         }
+        if (!directory.isAbsolute()) {
+            // started from another place, the demesne would find nothing there and become another member
+            throw new IllegalArgumentException("Not an absolute path: " + directory);
+        }
         createPrivate(directory);
         final var file = directory.resolve(KEYS).toFile();
         final var password = Hex.hexChars(secret);
@@ -160,17 +167,21 @@ public class DemesneImpl implements Demesne {
 
     /** Only the owner may look in, where the file system knows owners */
     private static void createPrivate(Path directory) throws IOException {
+        final var owners = directory.getFileSystem().supportedFileAttributeViews().contains("posix");
+        final var mine = PosixFilePermissions.fromString("rwx------");
         if (Files.isDirectory(directory)) {
+            if (owners && !mine.containsAll(Files.getPosixFilePermissions(directory))) {
+                throw new IllegalArgumentException("Others than the owner may use: " + directory);
+            }
             return;
         }
-        final var parent = directory.toAbsolutePath().getParent();
-        Files.createDirectories(parent);
-        if (parent.getFileSystem().supportedFileAttributeViews().contains("posix")) {
-            Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(
-            PosixFilePermissions.fromString("rwx------")));
+        Files.createDirectories(directory.getParent());
+        if (owners) {
+            Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(mine));
         } else {
             Files.createDirectory(directory);
         }
+        sync(directory.getParent());
     }
 
     @Override
@@ -226,11 +237,18 @@ public class DemesneImpl implements Demesne {
         if (!Files.exists(kept)) {
             return false;
         }
+        final DemesneIdentity identity;
         try {
-            thoth.resume((SelfAddressingIdentifier) Identifier.from(Ident.parseFrom(Files.readAllBytes(kept))));
+            identity = DemesneIdentity.parseFrom(Files.readAllBytes(kept));
         } catch (IOException e) {
             throw new IllegalStateException("Cannot read: " + kept, e);
         }
+        final var of = Digest.from(identity.getContext());
+        if (!context.getId().equals(of)) {
+            throw new IllegalStateException(
+            "The directory: " + directory + " is that of context: " + of + " and not of: " + context.getId());
+        }
+        thoth.resume((SelfAddressingIdentifier) Identifier.from(identity.getIdentifier()));
         return true;
     }
 
@@ -243,18 +261,22 @@ public class DemesneImpl implements Demesne {
         final var written = directory.resolve(IDENTITY + ".tmp");
         try {
             try (var file = new FileOutputStream(written.toFile())) {
-                file.write(identifier.toIdent().toByteArray());
+                file.write(DemesneIdentity.newBuilder()
+                                          .setIdentifier(identifier.toIdent())
+                                          .setContext(context.getId().toDigeste())
+                                          .build()
+                                          .toByteArray());
                 file.getFD().sync();
             }
             Files.move(written, kept, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            syncDirectory();
+            sync(directory);
         } catch (IOException e) {
             throw new IllegalStateException("Cannot store: " + kept, e);
         }
     }
 
     /** The new name of a file is on the disk once its directory is. Not every file system can open a directory for it */
-    private void syncDirectory() {
+    private static void sync(Path directory) {
         try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
             channel.force(true);
         } catch (IOException e) {
@@ -291,17 +313,26 @@ public class DemesneImpl implements Demesne {
         if (!stopped.compareAndSet(false, true)) {
             return;
         }
-        final var current = domain;
-        if (current == null) {
-            return;
-        }
-        // Cooperative deregistration: remove routes before stopping domain
         try {
-            outer.deregister(context.getId().toDigeste());
-        } catch (Exception e) {
-            log.warn("Failed to deregister context {} during stop", context.getId(), e);
+            final var current = domain;
+            if (current != null) {
+                // Cooperative deregistration: remove routes before stopping domain
+                try {
+                    outer.deregister(context.getId().toDigeste());
+                } catch (Exception e) {
+                    log.warn("Failed to deregister context {} during stop", context.getId(), e);
+                }
+                current.stop(); // also if it was not started: its files are open
+            }
+        } finally {
+            if (router != null) {
+                router.close(Duration.ofSeconds(1));
+            }
+            if (enclave != null) {
+                enclave.close();
+            }
+            outerChannel.shutdown();
         }
-        current.stop(); // also if it was not started: its files are open
     }
 
     @Override
@@ -353,15 +384,15 @@ public class DemesneImpl implements Demesne {
         });
     }
 
-    private OuterContextClient outerFrom(File address) {
-        return new OuterContextClient(NettyChannelBuilder.forAddress(UnixDomainSocketAddress.of(address.toPath()))
-                                                         .withOption(ChannelOption.TCP_NODELAY, true)
-                                                         .executor(executor)
-                                                         .intercept(clientInterceptor(context.getId()))
-                                                         .eventLoopGroup(eventLoopGroup)
-                                                         .channelFactory(channelFactory)
-                                                         .usePlaintext()
-                                                         .build(), null);
+    private ManagedChannel outerChannel(File address) {
+        return NettyChannelBuilder.forAddress(UnixDomainSocketAddress.of(address.toPath()))
+                                  .withOption(ChannelOption.TCP_NODELAY, true)
+                                  .executor(executor)
+                                  .intercept(clientInterceptor(context.getId()))
+                                  .eventLoopGroup(eventLoopGroup)
+                                  .channelFactory(channelFactory)
+                                  .usePlaintext()
+                                  .build();
     }
 
     private void registerContext(Digest ctxId) {
@@ -398,9 +429,9 @@ public class DemesneImpl implements Demesne {
 
     private RuntimeParameters.Builder runtimeParameters(DemesneParameters parameters, ControlledIdentifierMember member,
                                                         DynamicContext<Member> context) {
-        final var current = enclave;
+        router = enclave.router();
         return RuntimeParameters.newBuilder()
-                                .setCommunications(current.router())
+                                .setCommunications(router)
                                 .setKerl(member::kerl)
                                 .setContext(context)
                                 .setFoundation(parameters.getFoundation());
