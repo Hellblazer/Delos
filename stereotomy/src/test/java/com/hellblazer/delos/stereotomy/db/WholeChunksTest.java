@@ -9,6 +9,7 @@ package com.hellblazer.delos.stereotomy.db;
 
 import org.h2.mvstore.MVStore;
 import org.h2.mvstore.MVStoreException;
+import org.h2.mvstore.RandomAccessStore;
 import org.h2.store.fs.FileBaseDefault;
 import org.h2.store.fs.FilePath;
 import org.h2.store.fs.FilePathWrapper;
@@ -203,6 +204,9 @@ public class WholeChunksTest {
                         if (random.nextInt(3) == 0) {
                             store.sync();
                             System.arraycopy(values, 0, synced, 0, 3);
+                        }
+                        if (seed % 4 > 1 && random.nextInt(6) == 0) {
+                            ((RandomAccessStore) store.getFileStore()).compactMoveChunks(100, 200_000, store);
                         }
                     }
                     if (random.nextBoolean()) {

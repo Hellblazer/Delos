@@ -67,10 +67,6 @@ public class MVBlockStoreTest {
 
     // ============ Commits in the middle of a write ============
 
-    /**
-     * A commit by another thread takes the maps one at a time while a put goes on, so what it holds is not the store as
-     * it was at any one moment
-     */
     @Test
     public void anInterruptedThreadSyncsAndStaysInterrupted(@TempDir Path directory) {
         try (var file = new MVStore.Builder().fileName(directory.resolve("blocks").toString()).open()) {
@@ -81,7 +77,6 @@ public class MVBlockStoreTest {
         }
     }
 
-    /** There is no file to sync */
     /** The file of a store is whole after a loss of power only if it is opened so */
     @Test
     public void theFileOfAStoreHasWholeChunks(@TempDir File directory) {
@@ -90,11 +85,16 @@ public class MVBlockStoreTest {
         }
     }
 
+    /** There is no file to sync */
     @Test
     public void aStoreInMemorySyncs() {
         new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open()).sync();
     }
 
+    /**
+     * A commit by another thread takes the maps one at a time while a put goes on, so what it holds is not the store as
+     * it was at any one moment
+     */
     @Test
     public void aCommitByAnotherThreadHoldsOnlyWholeBlocks(@TempDir File directory) throws Exception {
         var file = new MVStore.Builder().fileName(new File(directory, "blocks").getPath()).open();

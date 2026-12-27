@@ -168,6 +168,7 @@ public class WholeChunks extends FilePathWrapper {
         private       Chunk       newest; // guarded by this
         private       List<Chunk> way = new ArrayList<>(); // from what the header names to the newest. Guarded by this
         private       boolean     wrote; // a chunk. Guarded by this
+        private       boolean     named; // since H2 wrote the header, which may say closed. Guarded by this
         private       boolean     unsynced = true; // a killed process may have left writes. Guarded by this
 
         private Channel(FileChannel file, boolean synced) {
@@ -231,6 +232,9 @@ public class WholeChunks extends FilePathWrapper {
 
         @Override
         protected synchronized void implTruncate(long size) throws IOException {
+            if (way.stream().anyMatch(chunk -> chunk.end() > size)) {
+                nameNewest();
+            }
             sync();
             file.truncate(size);
             unsynced = true;
@@ -262,17 +266,24 @@ public class WholeChunks extends FilePathWrapper {
 
         private void writing(ByteBuffer src, long position) throws IOException {
             if (position < HEADER) {
-                wayIsNewest();
+                var header = checked(page(src));
+                if (position == 0 && header != null) { // it knows which one is the newest, also after it moved some
+                    long block = number(header, "block") * BLOCK;
+                    newest = block < HEADER ? null : Chunk.of(ByteBuffer.wrap(bytes(block, 1024)), block);
+                    wayIsNewest();
+                    named = false;
+                }
                 return;
             }
             var chunk = Chunk.of(src, position);
             if (chunk == null) {
                 return;
             }
-            if (newest != null && (!wrote || way.stream().anyMatch(chunk::overlaps))) {
+            if (newest != null && (!named || way.size() > 100 || way.stream().anyMatch(chunk::overlaps))) {
                 nameNewest();
             }
-            if (!wrote || chunk.version >= newest.version) { // one that is moved is older
+            named = true;
+            if (!wrote || newest == null || chunk.version >= newest.version) { // one that is moved is older
                 newest = chunk;
             }
             way.add(chunk);
@@ -303,6 +314,12 @@ public class WholeChunks extends FilePathWrapper {
             DataUtils.appendMap(text, "fletcher", DataUtils.getFletcher32(bytes, 0, bytes.length));
             bytes = text.append('\n').toString().getBytes(ISO_8859_1);
             writeAll(ByteBuffer.allocate(HEADER).put(0, bytes).put(BLOCK, bytes), 0);
+        }
+
+        private byte[] page(ByteBuffer src) {
+            var page = new byte[Math.min(src.remaining(), BLOCK)];
+            src.get(src.position(), page);
+            return page;
         }
 
         /** What is there, with zeros after the end of the file */
