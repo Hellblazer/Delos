@@ -155,6 +155,7 @@ public class View {
     private          int                                         undecided = 0;
     /** What the change of the view waits for, or null. Under the view change lock */
     private          Awaited                                     awaited;
+    private final    Object                                      missingVotersLock   = new Object();
     private volatile Set<Digest>                                 missingVoters       = Set.of();
     /** Those given up on, with the view that this was in */
     private final    Map<Digest, Digest>                         shunned             = new ConcurrentSkipListMap<>();
@@ -938,16 +939,21 @@ public class View {
         }
     }
 
-    private void setMissingVoters(Set<Digest> missing) {
-        if (missing.isEmpty() && missingVoters.isEmpty()) {
-            return;
-        }
-        if (missing.isEmpty() && !stopped) {
-            log.info("No more observers are missing for a change of the view: {} on: {}", currentView(), node.getId());
-        }
-        missingVoters = Set.copyOf(missing);
-        if (metrics != null) {
-            metrics.recordMissingVoters(missing.size());
+    private void setMissingVoters(Set<Digest> found) {
+        // A stop clears them without the lock of the view change, and none may be set after that
+        synchronized (missingVotersLock) {
+            final Set<Digest> missing = stopped ? Set.of() : Set.copyOf(found);
+            if (missing.isEmpty() && missingVoters.isEmpty()) {
+                return;
+            }
+            if (missing.isEmpty() && !stopped) {
+                log.info("No more observers are missing for a change of the view: {} on: {}", currentView(),
+                         node.getId());
+            }
+            missingVoters = missing;
+            if (metrics != null) {
+                metrics.recordMissingVoters(missing.size());
+            }
         }
     }
 
