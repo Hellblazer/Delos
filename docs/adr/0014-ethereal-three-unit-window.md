@@ -72,7 +72,7 @@ To hold an epoch and to make units of it are not the same. A member makes units 
 
 An epoch ends by a quorum of members that have made units of it. By this rule none of those halts when the epoch after it opens. So no more than f members which keep to the rules lose an epoch, and with it their preblocks, in one view, however long the others are away. This needs a threshold key for which the shares of a quorum are necessary, as the default one is. Without the rule a halted member still helped to end epochs. With its help the others could go on until another member that was away had halted too. Too few were then left to certify a block, also the one that begins the next view, and a restart of all members did not help.
 
-The price is that a group waits. With four members and one of them halted, the other three are the quorum. While one of them is away nothing more is ordered. The group goes on when that member is back.
+The price is that a group waits. With four members and one of them halted by a closed epoch, the other three are the quorum. While one of them is away nothing more is ordered. The group goes on when that member is back.
 
 ### Halted members
 
