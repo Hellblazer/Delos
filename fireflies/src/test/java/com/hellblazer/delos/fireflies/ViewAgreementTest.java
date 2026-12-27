@@ -2420,6 +2420,66 @@ public class ViewAgreementTest {
         }
     }
 
+    /** What shuns a member for silence ends with a later note of it, in the same view */
+    @Test
+    public void aShunnedMemberComesBackWithALaterNote() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var slow = views.getLast().getNode();
+        var before = slow.getNote();
+        silence(views, view, slow);
+
+        view.addToView(before);
+        gossipNote(slow, view);
+        assertEquals(Set.of(slow.getId()), view.getShunnedMembers(), "that note was accused");
+        assertFalse(view.getContext().isActive(slow.getId()), "that note was accused");
+        var observers = view.viewManagement.observers();
+        slow.nextNote();
+        gossipNote(slow, view);
+        assertEquals(observers, view.viewManagement.observers());
+        assertEquals(Set.of(), view.getShunnedMembers());
+        assertTrue(view.getContext().isActive(slow.getId()));
+        assertFalse(view.getContext().getMember(slow.getId()).isAccused());
+    }
+
+    /** That it answers does not undo what it did. Holds today, and has to stay so */
+    @Test
+    public void aMemberShunnedForWhatItDidStaysShunned() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var hostile = views.getLast().getNode();
+        assertTrue(view.shun(hostile.getId()).join());
+        hostile.nextNote();
+        gossipNote(hostile, view);
+        assertEquals(Set.of(hostile.getId()), view.getShunnedMembers());
+        assertFalse(view.getContext().isActive(hostile.getId()));
+    }
+
+    /** It was silent before that, and is back with a later note. The silence must not hide the cause */
+    @Test
+    public void aSilentMemberThatIsShunnedForWhatItDidStaysShunned() {
+        var views = formed(8, 0.1);
+        var view = views.getFirst();
+        var hostile = views.getLast().getNode();
+        silence(views, view, hostile);
+        assertTrue(view.shun(hostile.getId()).join(), "the cause is not recorded");
+        hostile.nextNote();
+        gossipNote(hostile, view);
+        assertEquals(Set.of(hostile.getId()), view.getShunnedMembers());
+        assertFalse(view.getContext().isActive(hostile.getId()));
+    }
+
+    /** Have the view shun the member as it does not answer an accusation in time */
+    private void silence(List<View> views, View view, Node silent) {
+        var member = view.getContext().getMember(silent.getId());
+        accuse(views, view, member);
+        for (int i = 0; i < 5_000 && !view.getShunnedMembers().contains(silent.getId()); i++) {
+            view.tick();
+        }
+        assertEquals(Set.of(silent.getId()), view.getShunnedMembers());
+        assertFalse(view.getContext().isActive(silent.getId()));
+    }
+
     /** Three of the four rings have to agree, whoever is on them */
     @Test
     public void aViewOfThreeChangesOnlyWithAllOfThem() {

@@ -462,6 +462,50 @@ public class SilentMemberTest {
         }));
     }
 
+    /**
+     * Both sides have shunned the other for silence, and can reach each other again. Neither has enough observers for
+     * another view, so nobody is put out, and all are to have each other back
+     */
+    @Test
+    public void bothSidesOfAHealedPartitionAreWholeAgain() throws Exception {
+        start(8, Duration.ofMillis(10));
+        var observers = views.getFirst().viewManagement.observers();
+        assertEquals(4, observers.size());
+        var one = new ArrayList<View>();
+        var two = new ArrayList<View>();
+        Stream.concat(views.stream().filter(v -> observers.contains(v.getNode().getId())),
+                      views.stream().filter(v -> !observers.contains(v.getNode().getId())))
+              .forEach(v -> (one.size() > two.size() ? two : one).add(v));
+        giveUp(one, two);
+        giveUp(two, one);
+        assertTrue(views.stream().allMatch(v -> v.getShunnedMembers().size() == 4));
+
+        assertTrue(Utils.waitForCondition(60_000, () -> views.stream().allMatch(
+        v -> v.getShunnedMembers().isEmpty() && v.getContext().activeCount() == 8)),
+                   () -> "shunned, members, view: " + views.stream()
+                                                               .map(v -> v.getShunnedMembers().size() + ", "
+                                                               + v.getContext().size() + ", " + v.getCurrentViewId())
+                                                               .toList());
+        assertEquals(1, views.stream().map(View::getCurrentViewId).distinct().count());
+    }
+
+    /** As after a rebuttal that did not come in time */
+    private static void giveUp(List<View> on, List<View> of) throws Exception {
+        var gc = View.class.getDeclaredMethod("gc", Participant.class);
+        gc.setAccessible(true);
+        for (var view : on) {
+            view.stable(() -> {
+                for (var lost : of) {
+                    try {
+                        gc.invoke(view, view.getContext().getMember(lost.getNode().getId()));
+                    } catch (ReflectiveOperationException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+            });
+        }
+    }
+
     /** Start as many members, all in one view */
     private void start(int cardinality, Duration gossip) throws Exception {
         var entropy = SecureRandom.getInstance("SHA1PRNG");
