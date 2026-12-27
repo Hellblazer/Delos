@@ -128,4 +128,4 @@ Portal endpoints:
 - Registration (Phase 1): ✅ Complete — Bridge gRPC server with KERL+OuterContext starts in startServices()
 - Deregistration (Phase 2): ✅ Complete — Cooperative deregistration on DemesneImpl.stop(), full map cleanup (routes, hostedDomains, spawnedHandles)
 - getChannel() API: ✅ Complete — Portal routing via METADATA_CONTEXT_KEY with RouterImpl.clientInterceptor()
-- E2E production validation: ⏸️ Pending (Delos-i9f)
+- Routes between the subdomains of different hosts: ⏸️ Not built (Delos-ejzt)

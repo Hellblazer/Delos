@@ -108,7 +108,8 @@ using a clever windowing proxy for stability as Rapid does, Delos reuses the Acc
 protocol. Member  _instability_  is defined as existing  _rebuttal timers_  when the vote is proposed. If there are no
 rebuttal timers, the View is considered to be in a  _stable_  state for the member. As some member may always be
 accused, a member also counts as stable once it has waited for twice the time that an accused member has to answer. Those
-that may still answer stay in the view. When a member is stable, and if
+that may still answer stay in the view. The vote also waits until no join has come for 100 rounds and nobody was shunned
+for 200, but for 300 rounds more in all, whatever comes meanwhile. When a member is stable, and if
 there are non zero joining/leavings, and the member is an Observer (member of the BFT subset), then a  _Vote_  on 
 the new membership view is created and submitted. After the vote is submitted, the member awaits the fast path 
 consensus on the membership.
@@ -117,7 +118,12 @@ consensus on the membership.
 
 Delos Fireflies also differs from the original Fireflies by enforcing the _shunning_ of members that have failed. In
 the original protocol, members can come back to life after failing to rebut accusations if they issue a new note. In
-Delos Fireflies, like Rapid, the failing member is shunned after failing to rebut and must rejoin the system again.
+Delos Fireflies, like Rapid, the failing member is shunned after failing to rebut, and once a view
+has left it out it must rejoin the system again.
+
+Members give up on a silent one at different times. If only a few have when the view changes, the vote may keep it. Then
+those few take it back with its first note for the new view. One that was shunned with `shun(Digest)`, for what it did,
+stays shunned until a view leaves it out. Only these are reported to the `ByzantineIntelligenceCoordinator`.
 
 #### Amplification
 
@@ -196,11 +202,14 @@ class an application builds and starts.
   new cluster if the list is empty, and start gossip. Also `start(Runnable, Duration, List<Seed>)`
 * `stop()` - stop gossip and monitoring. A stopped View does not start again
 * `register(String key, Consumer<ViewChange> listener)` / `deregister(Consumer<ViewChange>)` - be told of view changes
+* `votedOut()` - a future that completes when the others have voted this member out of the view. It comes back only with
+  a new View
 * `getContext()` - the `DynamicContext<View.Participant>` holding the current membership
 * `getNodeId()`, `getNode()` - this member
 * `getCurrentViewId()` - identifier of the current view as last announced to listeners, or the bootstrap identifier
   before the first view
-* `getAccusedMembers()`, `getShunnedMembers()`, `shun(Digest)` - members under accusation or shunned
+* `getAccusedMembers()`, `getShunnedMembers()`, `getBannedMembers()`, `shun(Digest)` - members under accusation, shunned,
+  or shunned for what they did
 
 `View.Seed` is an identifier and an endpoint. `View.Participant` is a member as the View knows it, and `View.Node` is
 the participant that is this node.
@@ -216,7 +225,7 @@ runs the vote that installs the next view. Applications call neither.
 There is no separate failure detector. On each gossip round a View gossips with its successor on each ring, through
 the RPC interface `com.hellblazer.delos.fireflies.comm.gossip.Fireflies`. A partner that cannot be reached is accused
 on that ring. An accused member can rebut; if it does not do so before its rebuttal timer expires, it is removed and
-shunned, and the next view change records its departure.
+shunned. The next view leaves it out if enough of the observers have shunned it.
 
 ### `Context<Member>`
 
@@ -280,6 +289,20 @@ views.forEach(view -> view.register("app", viewChange -> {
                        + viewChange.joining() + ", left " + viewChange.leaving());
 }));
 ```
+
+A member that did not answer in time, or was shunned, is voted out by the others. It then stays in its last view and
+takes no more part, until the application joins with a new View. In a `ProcessDomain` the View is `getFoundation()`,
+and its domain has to be made anew as well.
+
+```java
+views.forEach(view -> view.votedOut().thenAccept(last -> {
+    System.out.println(view.getNodeId() + " was voted out of view " + last);
+    view.stop(); // then join with a new View
+}));
+```
+
+It is told by the others when it gossips with them. If it is away until they have changed the view once more, it does
+not hear of it.
 
 ### 3. Start: bootstrap the first member, join the others
 
@@ -417,6 +440,17 @@ Actual metrics are defined in `FireflyMetrics` interface and tracked via Meters 
 | `viewChanges()` | Total view change events | 0-1 per hour (stable) |
 | `accusations()` | Total accusations (failure detections) | < 1 per 5 minutes |
 | `shunnedGossip()` | Gossip messages from shunned members | ~0 (indicates Byzantine behavior if > 0) |
+
+### A view that cannot change (Gauge)
+
+| Metric | Description | Healthy |
+|--------|-------------|---------|
+| `recordMissingVoters()`, `<context>.ff.view.voters.missing` | Observers that a change of the view waits for in vain | 0 |
+
+A view changes only while enough of its observers take part, and no others take their place. If fewer have been heard
+from for longer than any may put off its vote, each member that waits logs a warning with their ids, sets the gauge, and
+returns them from `View.getMissingVoters()`. Nobody inside the group can tell whether they are dead or cut off, so a person
+has to act: see S-03a in [DISASTER_RECOVERY.md](../docs/DISASTER_RECOVERY.md). Set an alert on this gauge.
 
 ### Message Activity (Histogram - tracks counts/sizes)
 

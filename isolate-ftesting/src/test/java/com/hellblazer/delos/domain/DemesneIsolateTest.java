@@ -28,6 +28,7 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification.Builder;
 import com.hellblazer.delos.stereotomy.identifier.spec.InteractionSpecification;
+import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.stereotomy.services.proto.ProtoKERLAdapter;
@@ -49,11 +50,16 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.List;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -131,6 +137,11 @@ public class DemesneIsolateTest {
         var demesne = new JniBridge(parameters);
         Builder<SelfAddressingIdentifier> specification = IdentifierSpecification.newBuilder();
         LoggerFactory.getLogger(DemesneIsolateTest.class).info("inception");
+        // Nothing is there to rotate yet: the error is ours to catch, it does not end the process
+        var early = assertThrows(IllegalStateException.class,
+                                 () -> demesne.rotate(RotationSpecification.newBuilder()));
+        assertTrue(early.getMessage().contains("Identifier has not been established"), early.getMessage());
+        assertFalse(demesne.active());
         var incp = demesne.inception(identifier.getIdentifier().toIdent(), specification);
 
         var seal = Seal.EventSeal.construct(incp.getIdentifier(), incp.hash(controller.digestAlgorithm()),
@@ -144,6 +155,27 @@ public class DemesneIsolateTest {
         LoggerFactory.getLogger(DemesneIsolateTest.class).info("start");
         demesne.start();
         Thread.sleep(Duration.ofSeconds(2));
+        assertEquals(incp.getIdentifier(), demesne.getId());
+
+        // Any thread may call
+        var joining = controller.newIdentifier();
+        var changed = new AtomicReference<Throwable>();
+        var other = Thread.ofPlatform().start(() -> {
+            try {
+                demesne.active();
+                demesne.viewChange(DigestAlgorithm.DEFAULT.getLast(), List.of(joining.getCoordinates()), List.of());
+                demesne.viewChange(DigestAlgorithm.DEFAULT.getOrigin(), List.of(),
+                                   List.of(((SelfAddressingIdentifier) joining.getIdentifier()).getDigest()));
+            } catch (Throwable e) {
+                changed.set(e);
+            }
+        });
+        other.join();
+        assertNull(changed.get());
+
+        var rotation = demesne.rotate(RotationSpecification.newBuilder());
+        assertEquals(incp.getIdentifier(), rotation.getIdentifier());
+        assertEquals(1, rotation.getSequenceNumber().longValue());
         LoggerFactory.getLogger(DemesneIsolateTest.class).info("stop");
         demesne.stop();
         assertEquals(1, registered.size());

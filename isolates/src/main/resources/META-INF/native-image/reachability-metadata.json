@@ -28,6 +28,163 @@
       ]
     },
     {
+      "type": "boolean[]"
+    },
+    {
+      "type": "byte[]"
+    },
+    {
+      "type": "ch.qos.logback.classic.PatternLayout",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.classic.encoder.PatternLayoutEncoder",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ],
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.classic.filter.ThresholdFilter",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.classic.spi.LogbackServiceProvider"
+    },
+    {
+      "type": "ch.qos.logback.classic.util.DefaultJoranConfigurator",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "ch.qos.logback.core.ConsoleAppender",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ],
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.FileAppender",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.OutputStreamAppender",
+      "methods": [
+        {
+          "name": "setEncoder",
+          "parameterTypes": [
+            "ch.qos.logback.core.encoder.Encoder"
+          ]
+        }
+      ],
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.UnsynchronizedAppenderBase",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.encoder.Encoder"
+    },
+    {
+      "type": "ch.qos.logback.core.encoder.EncoderBase",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.encoder.LayoutWrappingEncoder",
+      "methods": [
+        {
+          "name": "setParent",
+          "parameterTypes": [
+            "ch.qos.logback.core.spi.ContextAware"
+          ]
+        }
+      ],
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.filter.Filter",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.pattern.PatternLayoutEncoderBase",
+      "methods": [
+        {
+          "name": "setPattern",
+          "parameterTypes": [
+            "java.lang.String"
+          ]
+        }
+      ],
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.rolling.RollingFileAppender",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.rolling.RollingPolicyBase",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.rolling.TimeBasedRollingPolicy",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.spi.ContextAware"
+    },
+    {
+      "type": "ch.qos.logback.core.spi.ContextAwareBase",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "ch.qos.logback.core.status.NopStatusListener",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "ch.qos.logback.core.util.FileSize",
+      "allPublicMethods": true,
+      "allPublicConstructors": true
+    },
+    {
+      "type": "char[]"
+    },
+    {
       "type": "com.chiralbehaviors.tron.FsmExecutor",
       "methods": [
         {
@@ -411,7 +568,60 @@
       ]
     },
     {
+      "type": "com.github.benmanes.caffeine.cache.PW",
+      "fields": [
+        {
+          "name": "value"
+        }
+      ],
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "com.github.benmanes.caffeine.cache.SI",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "com.github.benmanes.caffeine.cache.Caffeine",
+            "com.github.benmanes.caffeine.cache.AsyncCacheLoader",
+            "boolean"
+          ]
+        }
+      ]
+    },
+    {
       "type": "com.github.benmanes.caffeine.cache.SSLMSW",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "com.github.benmanes.caffeine.cache.Caffeine",
+            "com.github.benmanes.caffeine.cache.AsyncCacheLoader",
+            "boolean"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "com.github.benmanes.caffeine.cache.SSMSW",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "com.github.benmanes.caffeine.cache.Caffeine",
+            "com.github.benmanes.caffeine.cache.AsyncCacheLoader",
+            "boolean"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "com.github.benmanes.caffeine.cache.SSSMSW",
       "methods": [
         {
           "name": "<init>",
@@ -457,6 +667,15 @@
       ]
     },
     {
+      "type": "com.google.protobuf.DescriptorMessageInfoFactory",
+      "methods": [
+        {
+          "name": "getInstance",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
       "type": "com.google.protobuf.ExtensionRegistry",
       "methods": [
         {
@@ -464,6 +683,12 @@
           "parameterTypes": []
         }
       ]
+    },
+    {
+      "type": "com.hellblazer.delos.choam.FeatureFlagManager"
+    },
+    {
+      "type": "com.hellblazer.delos.choam.FeatureFlagManagerMBean"
     },
     {
       "type": "com.hellblazer.delos.choam.fsm.Combine$Mercantile$3",
@@ -509,6 +734,10 @@
         },
         {
           "name": "synchronizeContext",
+          "parameterTypes": []
+        },
+        {
+          "name": "combine",
           "parameterTypes": []
         }
       ]
@@ -709,6 +938,10 @@
         {
           "name": "completion",
           "parameterTypes": []
+        },
+        {
+          "name": "checkAssembly",
+          "parameterTypes": []
         }
       ]
     },
@@ -799,6 +1032,77 @@
             "java.lang.String",
             "java.lang.String",
             "java.lang.String"
+          ]
+        },
+        {
+          "name": "addAssertion",
+          "parameterTypes": [
+            "java.sql.Connection",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "long"
+          ]
+        },
+        {
+          "name": "deleteAssertion",
+          "parameterTypes": [
+            "java.sql.Connection",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "long"
+          ]
+        },
+        {
+          "name": "deleteSubject",
+          "parameterTypes": [
+            "java.sql.Connection",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "long"
+          ]
+        },
+        {
+          "name": "mapSubject",
+          "parameterTypes": [
+            "java.sql.Connection",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "long"
+          ]
+        },
+        {
+          "name": "removeSubject",
+          "parameterTypes": [
+            "java.sql.Connection",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "long"
           ]
         }
       ]
@@ -906,6 +1210,80 @@
       ]
     },
     {
+      "type": "com.sun.management.GarbageCollectorMXBean"
+    },
+    {
+      "type": "com.sun.management.GcInfo"
+    },
+    {
+      "type": "com.sun.management.HotSpotDiagnosticMXBean"
+    },
+    {
+      "type": "com.sun.management.ThreadMXBean"
+    },
+    {
+      "type": "com.sun.management.UnixOperatingSystemMXBean"
+    },
+    {
+      "type": "com.sun.management.VMOption"
+    },
+    {
+      "type": "com.sun.management.internal.DiagnosticCommandArgumentInfo",
+      "jniAccessible": true,
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "boolean",
+            "boolean",
+            "boolean",
+            "int"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "com.sun.management.internal.DiagnosticCommandArgumentInfo[]"
+    },
+    {
+      "type": "com.sun.management.internal.DiagnosticCommandInfo",
+      "jniAccessible": true,
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.String",
+            "boolean",
+            "java.util.List"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "com.sun.management.internal.DiagnosticCommandInfo[]"
+    },
+    {
+      "type": "com.sun.management.internal.GarbageCollectorExtImpl"
+    },
+    {
+      "type": "com.sun.management.internal.HotSpotDiagnostic"
+    },
+    {
+      "type": "com.sun.management.internal.HotSpotThreadImpl"
+    },
+    {
+      "type": "com.sun.management.internal.OperatingSystemImpl"
+    },
+    {
+      "type": "com.sun.management.internal.VirtualThreadSchedulerImpls$VirtualThreadSchedulerImpl"
+    },
+    {
       "type": "com.sun.org.apache.xerces.internal.impl.dv.xs.ExtendedSchemaDVFactoryImpl",
       "methods": [
         {
@@ -957,6 +1335,36 @@
       "fields": [
         {
           "name": "pos"
+        }
+      ]
+    },
+    {
+      "type": "deterministic.org.h2.schema.Constant[]"
+    },
+    {
+      "type": "deterministic.org.h2.schema.Domain[]"
+    },
+    {
+      "type": "deterministic.org.h2.schema.Sequence[]"
+    },
+    {
+      "type": "deterministic.org.h2.schema.UserDefinedFunction[]"
+    },
+    {
+      "type": "com.hellblazer.delos.stereotomy.db.WholeChunks",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "com.hellblazer.delos.stereotomy.db.WholeChunks$Synced",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
         }
       ]
     },
@@ -1042,6 +1450,21 @@
       ]
     },
     {
+      "type": "deterministic.org.h2.table.TableSynonym[]"
+    },
+    {
+      "type": "double[]"
+    },
+    {
+      "type": "float[]"
+    },
+    {
+      "type": "int[]"
+    },
+    {
+      "type": "io.grpc.binder.internal.IntentNameResolverProvider"
+    },
+    {
       "type": "io.grpc.census.InternalCensusStatsAccessor"
     },
     {
@@ -1084,6 +1507,9 @@
     },
     {
       "type": "io.grpc.netty.ProtocolNegotiators$GrpcNegotiationHandler"
+    },
+    {
+      "type": "io.grpc.netty.ProtocolNegotiators$PlaintextHandler"
     },
     {
       "type": "io.grpc.netty.ProtocolNegotiators$WaitUntilActiveHandler"
@@ -1166,6 +1592,9 @@
     },
     {
       "type": "io.netty.channel.DefaultFileRegion"
+    },
+    {
+      "type": "io.netty.channel.epoll.AbstractEpollChannel"
     },
     {
       "type": "io.netty.channel.epoll.Epoll",
@@ -1365,6 +1794,30 @@
       ]
     },
     {
+      "type": "io.netty.util.internal.shaded.org.jctools.queues.unpadded.MpscUnpaddedArrayQueueConsumerIndexField",
+      "fields": [
+        {
+          "name": "consumerIndex"
+        }
+      ]
+    },
+    {
+      "type": "io.netty.util.internal.shaded.org.jctools.queues.unpadded.MpscUnpaddedArrayQueueProducerIndexField",
+      "fields": [
+        {
+          "name": "producerIndex"
+        }
+      ]
+    },
+    {
+      "type": "io.netty.util.internal.shaded.org.jctools.queues.unpadded.MpscUnpaddedArrayQueueProducerLimitField",
+      "fields": [
+        {
+          "name": "producerLimit"
+        }
+      ]
+    },
+    {
       "type": "io.perfmark.impl.SecretPerfMarkImpl$PerfMarkImpl"
     },
     {
@@ -1377,6 +1830,95 @@
       "type": "java.io.IOException"
     },
     {
+      "type": "java.lang.BaseVirtualThread"
+    },
+    {
+      "type": "java.lang.Boolean",
+      "jniAccessible": true,
+      "fields": [
+        {
+          "name": "TYPE"
+        }
+      ],
+      "methods": [
+        {
+          "name": "getBoolean",
+          "parameterTypes": [
+            "java.lang.String"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "java.lang.Boolean[]"
+    },
+    {
+      "type": "java.lang.Byte",
+      "fields": [
+        {
+          "name": "TYPE"
+        }
+      ]
+    },
+    {
+      "type": "java.lang.Byte[]"
+    },
+    {
+      "type": "java.lang.Character",
+      "fields": [
+        {
+          "name": "TYPE"
+        }
+      ]
+    },
+    {
+      "type": "java.lang.Deprecated"
+    },
+    {
+      "type": "java.lang.Double",
+      "fields": [
+        {
+          "name": "TYPE"
+        }
+      ]
+    },
+    {
+      "type": "java.lang.Double[]"
+    },
+    {
+      "type": "java.lang.Float",
+      "fields": [
+        {
+          "name": "TYPE"
+        }
+      ]
+    },
+    {
+      "type": "java.lang.Float[]"
+    },
+    {
+      "type": "java.lang.Integer",
+      "fields": [
+        {
+          "name": "TYPE"
+        }
+      ]
+    },
+    {
+      "type": "java.lang.Integer[]"
+    },
+    {
+      "type": "java.lang.Long",
+      "fields": [
+        {
+          "name": "TYPE"
+        }
+      ]
+    },
+    {
+      "type": "java.lang.Long[]"
+    },
+    {
       "type": "java.lang.Object"
     },
     {
@@ -1384,6 +1926,9 @@
     },
     {
       "type": "java.lang.ObjectCustomizer"
+    },
+    {
+      "type": "java.lang.Object[]"
     },
     {
       "type": "java.lang.OutOfMemoryError"
@@ -1405,18 +1950,109 @@
       "type": "java.lang.RuntimeException"
     },
     {
+      "type": "java.lang.Short",
+      "fields": [
+        {
+          "name": "TYPE"
+        }
+      ]
+    },
+    {
+      "type": "java.lang.Short[]"
+    },
+    {
+      "type": "java.lang.StackTraceElement"
+    },
+    {
+      "type": "java.lang.String"
+    },
+    {
+      "type": "java.lang.String[]"
+    },
+    {
       "type": "java.lang.Thread",
       "fields": [
         {
           "name": "threadLocalRandomProbe"
         }
+      ],
+      "methods": [
+        {
+          "name": "isVirtual",
+          "parameterTypes": []
+        }
       ]
+    },
+    {
+      "type": "java.lang.Void",
+      "fields": [
+        {
+          "name": "TYPE"
+        }
+      ]
+    },
+    {
+      "type": "java.lang.management.BufferPoolMXBean"
+    },
+    {
+      "type": "java.lang.management.ClassLoadingMXBean"
+    },
+    {
+      "type": "java.lang.management.CompilationMXBean"
+    },
+    {
+      "type": "java.lang.management.LockInfo"
+    },
+    {
+      "type": "java.lang.management.MemoryMXBean"
+    },
+    {
+      "type": "java.lang.management.MemoryManagerMXBean"
+    },
+    {
+      "type": "java.lang.management.MemoryPoolMXBean"
+    },
+    {
+      "type": "java.lang.management.MemoryUsage"
+    },
+    {
+      "type": "java.lang.management.MonitorInfo"
+    },
+    {
+      "type": "java.lang.management.PlatformLoggingMXBean"
+    },
+    {
+      "type": "java.lang.management.RuntimeMXBean"
+    },
+    {
+      "type": "java.lang.management.ThreadInfo"
+    },
+    {
+      "type": "java.math.BigDecimal"
+    },
+    {
+      "type": "java.math.BigDecimal[]"
+    },
+    {
+      "type": "java.math.BigInteger"
+    },
+    {
+      "type": "java.math.BigInteger[]"
     },
     {
       "type": "java.net.InetSocketAddress"
     },
     {
       "type": "java.net.PortUnreachableException"
+    },
+    {
+      "type": "java.net.UnixDomainSocketAddress",
+      "methods": [
+        {
+          "name": "getPath",
+          "parameterTypes": []
+        }
+      ]
     },
     {
       "type": "java.nio.Bits",
@@ -1450,6 +2086,23 @@
       "type": "java.nio.channels.FileChannel"
     },
     {
+      "type": "java.nio.channels.spi.SelectorProvider",
+      "methods": [
+        {
+          "name": "openServerSocketChannel",
+          "parameterTypes": [
+            "java.net.ProtocolFamily"
+          ]
+        },
+        {
+          "name": "openSocketChannel",
+          "parameterTypes": [
+            "java.net.ProtocolFamily"
+          ]
+        }
+      ]
+    },
+    {
       "type": "java.security.AlgorithmParametersSpi"
     },
     {
@@ -1474,6 +2127,28 @@
       "type": "java.security.spec.DSAParameterSpec"
     },
     {
+      "type": "java.sql.Date[]"
+    },
+    {
+      "type": "java.sql.ResultSet",
+      "methods": [
+        {
+          "name": "getMetaData",
+          "parameterTypes": []
+        },
+        {
+          "name": "next",
+          "parameterTypes": []
+        },
+        {
+          "name": "getObject",
+          "parameterTypes": [
+            "int"
+          ]
+        }
+      ]
+    },
+    {
       "type": "java.sql.SQLException",
       "fields": [
         {
@@ -1482,8 +2157,130 @@
       ]
     },
     {
+      "type": "java.sql.Time[]"
+    },
+    {
+      "type": "java.sql.Timestamp[]"
+    },
+    {
       "type": "java.sql.Types",
-      "allPublicFields": true
+      "allPublicFields": true,
+      "fields": [
+        {
+          "name": "BIGINT"
+        },
+        {
+          "name": "BINARY"
+        },
+        {
+          "name": "BIT"
+        },
+        {
+          "name": "CHAR"
+        },
+        {
+          "name": "DATE"
+        },
+        {
+          "name": "DECIMAL"
+        },
+        {
+          "name": "DOUBLE"
+        },
+        {
+          "name": "FLOAT"
+        },
+        {
+          "name": "INTEGER"
+        },
+        {
+          "name": "LONGVARCHAR"
+        },
+        {
+          "name": "NUMERIC"
+        },
+        {
+          "name": "REAL"
+        },
+        {
+          "name": "SMALLINT"
+        },
+        {
+          "name": "TIME"
+        },
+        {
+          "name": "TIMESTAMP"
+        },
+        {
+          "name": "TINYINT"
+        },
+        {
+          "name": "VARBINARY"
+        },
+        {
+          "name": "VARCHAR"
+        },
+        {
+          "name": "ARRAY"
+        },
+        {
+          "name": "BLOB"
+        },
+        {
+          "name": "BOOLEAN"
+        },
+        {
+          "name": "CLOB"
+        },
+        {
+          "name": "DATALINK"
+        },
+        {
+          "name": "DISTINCT"
+        },
+        {
+          "name": "JAVA_OBJECT"
+        },
+        {
+          "name": "LONGVARBINARY"
+        },
+        {
+          "name": "NULL"
+        },
+        {
+          "name": "OTHER"
+        },
+        {
+          "name": "REF"
+        },
+        {
+          "name": "STRUCT"
+        }
+      ]
+    },
+    {
+      "type": "java.time.Instant"
+    },
+    {
+      "type": "java.time.Instant[]"
+    },
+    {
+      "type": "java.time.LocalDateTime[]"
+    },
+    {
+      "type": "java.time.LocalDate[]"
+    },
+    {
+      "type": "java.time.LocalTime[]"
+    },
+    {
+      "type": "java.time.OffsetDateTime[]"
+    },
+    {
+      "type": "java.time.OffsetTime[]"
+    },
+    {
+      "type": "java.time.Year[]"
     },
     {
       "type": "java.util.ArrayList",
@@ -1493,6 +2290,24 @@
           "parameterTypes": []
         }
       ]
+    },
+    {
+      "type": "java.util.Arrays",
+      "jniAccessible": true,
+      "methods": [
+        {
+          "name": "asList",
+          "parameterTypes": [
+            "java.lang.Object[]"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "java.util.Date"
+    },
+    {
+      "type": "java.util.UUID[]"
     },
     {
       "type": "java.util.concurrent.ForkJoinTask",
@@ -1559,6 +2374,36 @@
       ]
     },
     {
+      "type": "javax.management.MBeanOperationInfo"
+    },
+    {
+      "type": "javax.management.MBeanServerBuilder",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "javax.management.ObjectName"
+    },
+    {
+      "type": "javax.management.StandardEmitterMBean"
+    },
+    {
+      "type": "javax.management.openmbean.CompositeData"
+    },
+    {
+      "type": "javax.management.openmbean.CompositeData[]"
+    },
+    {
+      "type": "javax.management.openmbean.OpenMBeanOperationInfoSupport"
+    },
+    {
+      "type": "javax.management.openmbean.TabularData"
+    },
+    {
       "type": "jdk.internal.jrtfs.JrtFileSystemProvider"
     },
     {
@@ -1569,6 +2414,27 @@
           "parameterTypes": []
         }
       ]
+    },
+    {
+      "type": "jdk.management.VirtualThreadSchedulerMXBean"
+    },
+    {
+      "type": "jdk.management.jfr.ConfigurationInfo"
+    },
+    {
+      "type": "jdk.management.jfr.EventTypeInfo"
+    },
+    {
+      "type": "jdk.management.jfr.FlightRecorderMXBean"
+    },
+    {
+      "type": "jdk.management.jfr.FlightRecorderMXBeanImpl"
+    },
+    {
+      "type": "jdk.management.jfr.RecordingInfo"
+    },
+    {
+      "type": "jdk.management.jfr.SettingDescriptorInfo"
     },
     {
       "type": "libcore.io.Memory"
@@ -1631,6 +2497,17 @@
           "name": "<init>",
           "parameterTypes": []
         }
+      ],
+      "fields": [
+        {
+          "name": "afterColumn"
+        },
+        {
+          "name": "beforeColumn"
+        },
+        {
+          "name": "position"
+        }
       ]
     },
     {
@@ -1656,11 +2533,162 @@
           "name": "<init>",
           "parameterTypes": []
         }
+      ],
+      "fields": [
+        {
+          "name": "autoIncrement"
+        },
+        {
+          "name": "computed"
+        },
+        {
+          "name": "constraints"
+        },
+        {
+          "name": "defaultOnNull"
+        },
+        {
+          "name": "defaultValue"
+        },
+        {
+          "name": "defaultValueBoolean"
+        },
+        {
+          "name": "defaultValueComputed"
+        },
+        {
+          "name": "defaultValueConstraintName"
+        },
+        {
+          "name": "defaultValueDate"
+        },
+        {
+          "name": "defaultValueNumeric"
+        },
+        {
+          "name": "defaultValueSequenceNext"
+        },
+        {
+          "name": "descending"
+        },
+        {
+          "name": "encoding"
+        },
+        {
+          "name": "generationType"
+        },
+        {
+          "name": "incrementBy"
+        },
+        {
+          "name": "name"
+        },
+        {
+          "name": "remarks"
+        },
+        {
+          "name": "startWith"
+        },
+        {
+          "name": "type"
+        },
+        {
+          "name": "value"
+        },
+        {
+          "name": "valueBlobFile"
+        },
+        {
+          "name": "valueBoolean"
+        },
+        {
+          "name": "valueClobFile"
+        },
+        {
+          "name": "valueComputed"
+        },
+        {
+          "name": "valueDate"
+        },
+        {
+          "name": "valueNumeric"
+        },
+        {
+          "name": "valueSequenceCurrent"
+        },
+        {
+          "name": "valueSequenceNext"
+        }
       ]
     },
     {
       "type": "liquibase.change.ConstraintsConfig",
-      "allDeclaredFields": true
+      "allDeclaredFields": true,
+      "fields": [
+        {
+          "name": "checkConstraint"
+        },
+        {
+          "name": "deferrable"
+        },
+        {
+          "name": "deleteCascade"
+        },
+        {
+          "name": "foreignKeyName"
+        },
+        {
+          "name": "initiallyDeferred"
+        },
+        {
+          "name": "notNullConstraintName"
+        },
+        {
+          "name": "nullable"
+        },
+        {
+          "name": "primaryKey"
+        },
+        {
+          "name": "primaryKeyName"
+        },
+        {
+          "name": "primaryKeyTablespace"
+        },
+        {
+          "name": "referencedColumnNames"
+        },
+        {
+          "name": "referencedTableCatalogName"
+        },
+        {
+          "name": "referencedTableName"
+        },
+        {
+          "name": "referencedTableSchemaName"
+        },
+        {
+          "name": "references"
+        },
+        {
+          "name": "unique"
+        },
+        {
+          "name": "uniqueConstraintName"
+        },
+        {
+          "name": "validateForeignKey"
+        },
+        {
+          "name": "validateNullable"
+        },
+        {
+          "name": "validatePrimaryKey"
+        },
+        {
+          "name": "validateUnique"
+        }
+      ]
     },
     {
       "type": "liquibase.change.DbmsTargetedChange"
@@ -2985,6 +4013,9 @@
       "type": "liquibase.precondition.core.ViewExistsPrecondition"
     },
     {
+      "type": "liquibase.pro.packaged.bW[]"
+    },
+    {
       "type": "liquibase.pro.packaged.gy",
       "methods": [
         {
@@ -3014,6 +4045,9 @@
     {
       "type": "liquibase.serializer.AbstractLiquibaseSerializable",
       "allDeclaredFields": true
+    },
+    {
+      "type": "liquibase.serializer.LiquibaseSerializable"
     },
     {
       "type": "liquibase.servicelocator.StandardServiceLocator"
@@ -3409,6 +4443,18 @@
       "type": "liquibase.sqlgenerator.core.UpdateGenerator"
     },
     {
+      "type": "long[]"
+    },
+    {
+      "type": "org.apache.logging.log4j.util.EnvironmentPropertySource"
+    },
+    {
+      "type": "org.apache.logging.log4j.util.SystemPropertiesPropertySource"
+    },
+    {
+      "type": "org.apache.logging.slf4j.SLF4JProvider"
+    },
+    {
       "type": "org.h2.Driver"
     },
     {
@@ -3509,7 +4555,52 @@
       ]
     },
     {
+      "type": "org.jooq.Geography[]"
+    },
+    {
+      "type": "org.jooq.Geometry[]"
+    },
+    {
+      "type": "org.jooq.JSONB[]"
+    },
+    {
+      "type": "org.jooq.JSON[]"
+    },
+    {
+      "type": "org.jooq.Record[]"
+    },
+    {
+      "type": "org.jooq.Result[]"
+    },
+    {
+      "type": "org.jooq.RowId[]"
+    },
+    {
+      "type": "org.jooq.XML[]"
+    },
+    {
       "type": "org.jooq.impl.SQLDataType"
+    },
+    {
+      "type": "org.jooq.types.DayToSecond[]"
+    },
+    {
+      "type": "org.jooq.types.UByte[]"
+    },
+    {
+      "type": "org.jooq.types.UInteger[]"
+    },
+    {
+      "type": "org.jooq.types.ULong[]"
+    },
+    {
+      "type": "org.jooq.types.UShort[]"
+    },
+    {
+      "type": "org.jooq.types.YearToMonth[]"
+    },
+    {
+      "type": "org.jooq.types.YearToSecond[]"
     },
     {
       "type": "org.jooq.util.cubrid.CUBRIDDataType"
@@ -3548,10 +4639,73 @@
       "type": "org.locationtech.jts.geom.Geometry"
     },
     {
+      "type": "org.osgi.framework.FrameworkUtil"
+    },
+    {
       "type": "org.robolectric.Robolectric"
     },
     {
+      "type": "org.slf4j.helpers.Log4jLoggerFactory"
+    },
+    {
       "type": "org.slf4j.simple.SimpleServiceProvider"
+    },
+    {
+      "type": "short[]"
+    },
+    {
+      "type": "sun.management.ClassLoadingImpl"
+    },
+    {
+      "type": "sun.management.CompilationImpl"
+    },
+    {
+      "type": "sun.management.ManagementFactoryHelper$1"
+    },
+    {
+      "type": "sun.management.ManagementFactoryHelper$PlatformLoggingImpl"
+    },
+    {
+      "type": "sun.management.MemoryImpl"
+    },
+    {
+      "type": "sun.management.MemoryManagerImpl"
+    },
+    {
+      "type": "sun.management.MemoryPoolImpl"
+    },
+    {
+      "type": "sun.management.RuntimeImpl"
+    },
+    {
+      "type": "sun.management.VMManagementImpl",
+      "jniAccessible": true,
+      "fields": [
+        {
+          "name": "compTimeMonitoringSupport"
+        },
+        {
+          "name": "currentThreadCpuTimeSupport"
+        },
+        {
+          "name": "objectMonitorUsageSupport"
+        },
+        {
+          "name": "otherThreadCpuTimeSupport"
+        },
+        {
+          "name": "remoteDiagnosticCommandsSupport"
+        },
+        {
+          "name": "synchronizerUsageSupport"
+        },
+        {
+          "name": "threadAllocatedMemorySupport"
+        },
+        {
+          "name": "threadContentionMonitoringSupport"
+        }
+      ]
     },
     {
       "type": "sun.misc.Unsafe",
@@ -3576,6 +4730,22 @@
             "long",
             "java.lang.Object"
           ]
+        }
+      ],
+      "fields": [
+        {
+          "name": "theUnsafe"
+        }
+      ]
+    },
+    {
+      "type": "sun.nio.ch.SelectorImpl",
+      "fields": [
+        {
+          "name": "publicSelectedKeys"
+        },
+        {
+          "name": "selectedKeys"
         }
       ]
     },
@@ -3637,6 +4807,17 @@
     },
     {
       "type": "sun.security.provider.NativePRNG$Blocking",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "java.security.SecureRandomParameters"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "sun.security.provider.NativePRNG$NonBlocking",
       "methods": [
         {
           "name": "<init>",
@@ -3830,6 +5011,30 @@
       ]
     },
     {
+      "type": "sun.text.resources.cldr.FormatData"
+    },
+    {
+      "type": "sun.text.resources.cldr.FormatData_en"
+    },
+    {
+      "type": "sun.text.resources.cldr.FormatData_en_US"
+    },
+    {
+      "type": "sun.util.resources.cldr.CalendarData"
+    },
+    {
+      "type": "supranational.blst.blstJNI"
+    },
+    {
+      "type": "tech.pegasys.teku.bls.impl.blst.BlstBLS12381",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
       "type": {
         "proxy": [
           "com.hellblazer.delos.choam.fsm.Combine$Transitions"
@@ -3854,6 +5059,13 @@
       "type": {
         "proxy": [
           "com.hellblazer.delos.choam.fsm.Reconfiguration$Transitions"
+        ]
+      }
+    },
+    {
+      "type": {
+        "proxy": [
+          "java.sql.ResultSet"
         ]
       }
     }
@@ -4102,6 +5314,82 @@
     {
       "module": "java.xml",
       "glob": "jdk/xml/internal/jdkcatalog/JDKCatalog.xml"
+    },
+    {
+      "glob": "META-INF/log4j-provider.properties"
+    },
+    {
+      "glob": "META-INF/services/ch.qos.logback.classic.spi.Configurator"
+    },
+    {
+      "glob": "META-INF/services/org.apache.logging.log4j.spi.Provider"
+    },
+    {
+      "glob": "META-INF/services/org.apache.logging.log4j.util.PropertySource"
+    },
+    {
+      "glob": "com/sun/rowset/RowSetResourceBundle_en_US.properties"
+    },
+    {
+      "glob": "liquibase/i18n/liquibase-core_en_US.properties"
+    },
+    {
+      "glob": "log4j2.StatusLogger.properties"
+    },
+    {
+      "glob": "log4j2.component.properties"
+    },
+    {
+      "glob": "log4j2.system.properties"
+    },
+    {
+      "glob": "supranational/blst/**"
+    },
+    {
+      "module": "java.base",
+      "glob": "jdk/internal/icu/impl/data/icudt76b/nfc.nrm"
+    },
+    {
+      "module": "java.base",
+      "glob": "jdk/internal/icu/impl/data/icudt76b/nfkc.nrm"
+    },
+    {
+      "module": "java.logging",
+      "glob": "sun/util/logging/resources/logging_en.properties"
+    },
+    {
+      "module": "java.logging",
+      "glob": "sun/util/logging/resources/logging_en_US.properties"
+    },
+    {
+      "module": "java.sql.rowset",
+      "glob": "com/sun/rowset/RowSetResourceBundle_en_US.properties"
+    },
+    {
+      "module": "java.xml",
+      "glob": "com/sun/org/apache/xerces/internal/impl/xpath/regex/message_en_US.properties"
+    },
+    {
+      "module": "jdk.jfr",
+      "glob": "jdk/jfr/internal/query/view.ini"
+    },
+    {
+      "bundle": "com.sun.org.apache.xerces.internal.impl.xpath.regex.message"
+    },
+    {
+      "bundle": "com.sun.rowset.RowSetResourceBundle"
+    },
+    {
+      "bundle": "liquibase/i18n/liquibase-core"
+    },
+    {
+      "bundle": "sun.util.logging.resources.logging"
+    },
+    {
+      "glob": "logback.xml"
+    },
+    {
+      "glob": "logback-test.xml"
     }
   ],
   "bundles": [

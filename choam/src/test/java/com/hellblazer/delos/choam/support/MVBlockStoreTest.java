@@ -8,12 +8,16 @@ package com.hellblazer.delos.choam.support;
 
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.bloomFilters.BloomFilter;
+import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.proto.Sig;
 import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVStore;
+import org.h2.store.fs.FileBaseDefault;
+import org.h2.store.fs.FilePath;
+import org.h2.store.fs.FilePathWrapper;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,9 +25,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -64,6 +76,130 @@ public class MVBlockStoreTest {
     }
 
     // ============ Commits in the middle of a write ============
+
+    @Test
+    public void anInterruptedThreadSyncsAndStaysInterrupted(@TempDir Path directory) {
+        try (var file = new MVStore.Builder().fileName(directory.resolve("blocks").toString()).open()) {
+            Thread.currentThread().interrupt();
+            new MVBlockStore(DigestAlgorithm.DEFAULT, file).sync();
+            assertTrue(Thread.interrupted());
+            assertFalse(file.isClosed());
+        }
+    }
+
+    /** What is being written on the thread in the background is on the disk when the sync returns, interrupted or not */
+    @Test
+    public void aSyncWaitsForTheWritesWhenItIsInterrupted(@TempDir Path directory) throws Exception {
+        FilePath.register(new Held());
+        try (var file = new MVStore.Builder().fileName("held:" + directory.resolve("blocks")).open()) {
+            var store = new MVBlockStore(DigestAlgorithm.DEFAULT, file);
+            var writing = new CountDownLatch(1);
+            var go = new CountDownLatch(1);
+            Held.write = () -> {
+                writing.countDown();
+                try {
+                    go.await();
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+            var kept = new AtomicBoolean();
+            file.openMap("values").put(1, 1);
+            file.setAutoCommitDelay(20); // the thread in the background commits it
+            var syncs = Thread.ofPlatform().unstarted(() -> {
+                store.sync();
+                kept.set(Thread.currentThread().isInterrupted());
+            });
+            try {
+                assertTrue(writing.await(10, TimeUnit.SECONDS));
+                syncs.start();
+                while (syncs.getState() != Thread.State.WAITING) {
+                    assertTrue(syncs.isAlive());
+                    Thread.sleep(1);
+                }
+                syncs.interrupt();
+                assertFalse(syncs.join(Duration.ofSeconds(1)), "did not wait");
+            } finally {
+                Held.write = () -> {
+                };
+                go.countDown();
+            }
+            assertTrue(syncs.join(Duration.ofSeconds(10)));
+            assertTrue(kept.get());
+            assertFalse(file.isClosed());
+        }
+    }
+
+    /** The file of a store is whole after a loss of power only if it is opened so */
+    @Test
+    public void theFileOfAStoreHasWholeChunks(@TempDir File directory) {
+        try (var made = new Parameters.MvStoreBuilder().setFileName(new File(directory, "blocks")).build()) {
+            assertTrue(made.getFileStore().getFileName().startsWith("chunks:"));
+        }
+    }
+
+    /**
+     * H2 drops a version that is no longer in use only if no other thread holds the store at that moment, and asserts on
+     * close that all of them are dropped
+     */
+    @Test
+    public void aStoreClosesWithAVersionThatIsNoLongerInUse(@TempDir File directory) throws Exception {
+        var name = new File(directory, "blocks").getPath();
+        var file = new MVStore.Builder().fileName(name).open();
+        var written = new MVBlockStore(digestAlgorithm, file);
+        written.put(new HashedCertifiedBlock(digestAlgorithm, createCertifiedBlock(1, createBlockBytes(1, 1))));
+        var pinned = file.registerVersionUsage();
+        written.put(new HashedCertifiedBlock(digestAlgorithm, createCertifiedBlock(2, createBlockBytes(2, 2))));
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var holder = Thread.ofPlatform().start(() -> file.executeFilestoreOperation(() -> {
+            held.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+        assertTrue(held.await(30, TimeUnit.SECONDS));
+        file.deregisterVersionUsage(pinned);
+        release.countDown();
+        holder.join();
+
+        Thread.currentThread().interrupt();
+        written.close();
+        assertTrue(Thread.interrupted(), "the thread stays interrupted");
+        written.close(); // and once more does nothing
+
+        try (var again = new MVStore.Builder().fileName(name).open()) {
+            assertNotNull(new MVBlockStore(digestAlgorithm, again).getBlock(ULong.valueOf(2)));
+        }
+    }
+
+    @Test
+    public void severalBlocksAreStoredWithOneCommit() {
+        var before = mvStore.getCurrentVersion();
+        var several = new ArrayList<HashedCertifiedBlock>();
+        for (int height = 1; height <= 10; height++) {
+            several.add(new HashedCertifiedBlock(digestAlgorithm,
+                                                 createCertifiedBlock(height, createBlockBytes(height, height))));
+        }
+
+        store.putAll(several);
+        assertEquals(before + 1, mvStore.getCurrentVersion());
+        for (var block : several) {
+            assertEquals(block.certifiedBlock, store.getCertifiedBlock(block.height()));
+            assertEquals(block.hash, store.getBlock(block.height()).hash);
+        }
+
+        store.putAll(List.of());
+        assertEquals(before + 1, mvStore.getCurrentVersion());
+    }
+
+    /** There is no file to sync */
+    @Test
+    public void aStoreInMemorySyncs() {
+        new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open()).sync();
+    }
 
     /**
      * A commit by another thread takes the maps one at a time while a put goes on, so what it holds is not the store as
@@ -112,11 +248,7 @@ public class MVBlockStoreTest {
         } finally {
             stop.set(true);
             writer.join();
-            // waits for the thread that writes in the background, which closing does not
-            file.setAutoCommitDelay(0);
-            // nothing of it is read again. A close that writes asserts that the store holds no older version, and after so
-            // many commits by two threads it now and then does
-            file.closeImmediately();
+            written.close();
         }
         assertTrue(commits > 100, "commits: " + commits);
     }
@@ -412,5 +544,65 @@ public class MVBlockStoreTest {
         var blocks = Blocks.newBuilder();
         store.fetchBlocks(NONE, blocks, 100, ULong.valueOf(from), ULong.valueOf(to), lowestFirst);
         return blocks.getBlocksList().stream().map(b -> b.getBlock().getHeader().getHeight()).toList();
+    }
+
+    /** The disk, with something to do before each write */
+    public static class Held extends FilePathWrapper {
+        private static volatile Runnable write = () -> {
+        };
+
+        @Override
+        public String getScheme() {
+            return "held";
+        }
+
+        @Override
+        public FileChannel open(String mode) throws IOException {
+            return new HeldFile(super.open(mode));
+        }
+
+        private static class HeldFile extends FileBaseDefault {
+            private final FileChannel file;
+
+            private HeldFile(FileChannel file) {
+                this.file = file;
+            }
+
+            @Override
+            public void force(boolean metaData) throws IOException {
+                file.force(metaData);
+            }
+
+            @Override
+            public int read(ByteBuffer dst, long position) throws IOException {
+                return file.read(dst, position);
+            }
+
+            @Override
+            public long size() throws IOException {
+                return file.size();
+            }
+
+            @Override
+            public FileLock tryLock(long position, long size, boolean shared) throws IOException {
+                return file.tryLock(position, size, shared);
+            }
+
+            @Override
+            public int write(ByteBuffer src, long position) throws IOException {
+                write.run();
+                return file.write(src, position);
+            }
+
+            @Override
+            protected void implCloseChannel() throws IOException {
+                file.close();
+            }
+
+            @Override
+            protected void implTruncate(long size) throws IOException {
+                file.truncate(size);
+            }
+        }
     }
 }

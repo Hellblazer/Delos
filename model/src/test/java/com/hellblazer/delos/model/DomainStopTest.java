@@ -34,6 +34,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -63,6 +64,9 @@ public class DomainStopTest {
     private Router          router;
     private ProcessDomain   domain;
 
+    @TempDir
+    private Path directory;
+
     @BeforeEach
     public void before() throws Exception {
         executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -75,11 +79,10 @@ public class DomainStopTest {
         ServerConnectionCache.newBuilder().setTarget(30), executor);
         var pdParams = new ProcessDomain.ProcessDomainParameters(
         "jdbc:h2:mem:sql-%s;DB_CLOSE_DELAY=-1".formatted(UUID.randomUUID()), Duration.ofSeconds(5),
-        "jdbc:h2:mem:%s-state".formatted(UUID.randomUUID()),
+        "jdbc:h2:" + directory.resolve("dht"),
         Path.of("target", "stop-chkpoints-" + Entropy.nextBitsStreamLong()), Duration.ofMillis(10), 0.00125,
         Duration.ofSeconds(5), 3, Duration.ofMillis(100), 10, 0.1,
-                                                                     "jdbc:h2:mem:keys-%s;DB_CLOSE_DELAY=-1".formatted(
-                                                                     UUID.randomUUID()));
+        "jdbc:h2:" + directory.resolve("keys"));
         blocks = Files.createTempDirectory("stop").resolve("blocks").toFile();
         var choam = Parameters.newBuilder()
                               .setMvBuilder(new Parameters.MvStoreBuilder().setFileName(blocks));
@@ -111,6 +114,23 @@ public class DomainStopTest {
 
         assertTrue(connection.isClosed(), "the SQL state is still open");
         domain.stop(); // and stopping again is harmless
+    }
+
+    /** After a loss of power the files open whole, and the one that says who is who has all that was committed */
+    @Test
+    public void theDatabasesHaveWholeFiles() throws Exception {
+        var files = directory.toRealPath(); // H2 names the file without links, and on macOS /var is one
+        assertEquals("chunks:" + files.resolve("dht"), file("connectionPool"));
+        assertEquals("synced:" + files.resolve("keys"), file("keysPool"));
+        domain.stop();
+    }
+
+    private String file(String pool) throws Exception {
+        try (var connection = ((JdbcConnectionPool) get(ProcessDomain.class, pool)).getConnection();
+             var rows = connection.createStatement().executeQuery("call database_path()")) {
+            assertTrue(rows.next());
+            return rows.getString(1);
+        }
     }
 
     /** A store that is still open keeps its file locked, also for the process that has it open */

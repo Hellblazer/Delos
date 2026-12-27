@@ -23,6 +23,7 @@ import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.KnownKeys;
 import com.hellblazer.delos.stereotomy.Verifiers;
+import com.hellblazer.delos.stereotomy.db.WholeChunks;
 import com.hellblazer.delos.stereotomy.services.grpc.StereotomyMetrics;
 import com.hellblazer.delos.thoth.KerlDHT;
 import com.hellblazer.delos.thoth.PooledLogs;
@@ -86,13 +87,13 @@ public class ProcessDomain extends Domain {
         if (params.context().getBias() < 3) {
             throw new IllegalStateException("Logs cannot be compared with a bias of: " + params.context().getBias());
         }
-        this.connectionPool = JdbcConnectionPool.create(parameters.dhtDbUrl, "", "");
+        this.connectionPool = JdbcConnectionPool.create(WholeChunks.url(parameters.dhtDbUrl), "", "");
         this.connectionPool.setMaxConnections(parameters.jdbcMaxConnections());
         dht = new KerlDHT(parameters.dhtOpsFrequency, params.context(), member, this.connectionPool,
                           params.digestAlgorithm(), params.communications(), parameters.dhtOperationsTimeout,
                           parameters.dhtFpr, stereotomyMetrics);
         validations = new EventValidation.DelegatedValidation(EventValidation.NONE);
-        this.keysPool = JdbcConnectionPool.create(parameters.keysDbUrl, "", "");
+        this.keysPool = JdbcConnectionPool.create(WholeChunks.syncedUrl(parameters.keysDbUrl), "", "");
         this.keysPool.setMaxConnections(parameters.jdbcMaxConnections());
         verifiers = new KnownKeys(PooledLogs.open(keysPool, params.digestAlgorithm()),
                                   dht.firstSight(parameters.dhtEventValidTO));

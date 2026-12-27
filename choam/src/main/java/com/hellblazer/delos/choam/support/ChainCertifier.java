@@ -26,6 +26,7 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.LinkedHashMap;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentSkipListMap;
@@ -211,14 +212,21 @@ public class ChainCertifier {
     }
 
     private void store(Optional<Blocks> reply) {
-        reply.ifPresent(blocks -> blocks.getBlocksList().stream().map(this::hashed).forEach(block -> {
-            var uncertified = lacking.get(block.height());
-            if (uncertified != null && uncertified.block.hash.equals(block.hash) && uncertified.isCertified(block)) {
-                store.put(block);
-                lacking.remove(block.height());
+        reply.ifPresent(blocks -> {
+            var supplied = new LinkedHashMap<ULong, HashedCertifiedBlock>();
+            blocks.getBlocksList().stream().map(this::hashed).forEach(block -> {
+                var uncertified = lacking.get(block.height());
+                if (uncertified != null && !supplied.containsKey(block.height()) && uncertified.block.hash.equals(
+                block.hash) && uncertified.isCertified(block)) {
+                    supplied.put(block.height(), block);
+                }
+            });
+            if (!supplied.isEmpty()) {
+                store.putAll(supplied.values());
+                supplied.keySet().forEach(lacking::remove);
                 attempts.set(0);
             }
-        }));
+        });
     }
 
     private void retry() {

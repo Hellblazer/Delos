@@ -17,6 +17,23 @@
         <dependency>
             <groupId>com.hellblazer.delos</groupId>
             <artifactId>model</artifactId>
+            <exclusions>
+                <!-- The BLS library brings it. It cannot start in a native image: what is logged with the API of log4j
+                     goes to SLF4J here -->
+                <exclusion>
+                    <groupId>org.apache.logging.log4j</groupId>
+                    <artifactId>log4j-core</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.apache.logging.log4j</groupId>
+                    <artifactId>log4j-slf4j-impl</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.logging.log4j</groupId>
+            <artifactId>log4j-to-slf4j</artifactId>
+            <version>2.24.2</version>
         </dependency>
         <dependency>
             <groupId>org.graalvm.sdk</groupId>

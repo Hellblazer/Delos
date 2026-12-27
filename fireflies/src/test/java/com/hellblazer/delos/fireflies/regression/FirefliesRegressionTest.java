@@ -239,13 +239,8 @@ public class FirefliesRegressionTest {
                 var view = views.get(i % views.size());
                 // Verify state via context inspection
                 operations.add(() -> {
-                    try {
-                        var ctx = view.getContext();
-                        var count = ctx.activeCount();
-                        assertTrue(count > 0, "Context should have active members");
-                    } catch (Exception e) {
-                        // Expected during chaos testing
-                    }
+                    var count = view.getContext().activeCount();
+                    assertTrue(count > 0, "Context should have active members");
                 });
             }
 
@@ -254,6 +249,9 @@ public class FirefliesRegressionTest {
             // Should complete without invariant violations
             assertTrue(result.violations().isEmpty(),
                 "Scheduling violations: " + result.violations());
+            // the operations run on other threads, which keep what they throw. None is made to fail, only delayed
+            assertEquals(List.of(), result.exceptions());
+            assertEquals(operations.size(), result.operationCount());
         }
 
         @Test

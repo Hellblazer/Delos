@@ -6,12 +6,12 @@
  */
 package com.hellblazer.delos.demesnes.isolate;
 
-import com.google.protobuf.InvalidProtocolBufferException;
+import ch.qos.logback.classic.BasicConfigurator;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.joran.JoranConfigurator;
 import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.demesne.proto.DemesneParameters;
 import com.hellblazer.delos.demesne.proto.ViewChange;
-import com.hellblazer.delos.model.demesnes.Demesne;
 import com.hellblazer.delos.model.demesnes.DemesneImpl;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.event.proto.*;
@@ -20,8 +20,8 @@ import com.hellblazer.delos.stereotomy.identifier.spec.IdentifierSpecification;
 import com.hellblazer.delos.stereotomy.identifier.spec.RotationSpecification;
 import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.c.function.CEntryPoint;
-import org.graalvm.nativeimage.c.type.CCharPointer;
 import org.graalvm.nativeimage.c.type.CTypeConversion;
+import org.graalvm.word.WordFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,7 +29,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.nio.ByteBuffer;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.security.GeneralSecurityException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
@@ -42,52 +43,66 @@ import java.util.logging.LogManager;
  * @author hal.hildebrand
  */
 public class DemesneIsolate {
-    private static final AtomicReference<DemesneImpl> demesne = new AtomicReference<>();
-    private static final Lock                         lock    = new ReentrantLock();
-    private static final Logger                       log     = LoggerFactory.getLogger(DemesneIsolate.class);
-
+    // Before the fields: a logger reads them when it is made
     static {
         // Enable isolate mode to use NIO transport (prevents native library conflicts)
         System.setProperty("delos.isolate.mode", "true");
 
         System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "debug");
         System.setProperty(".level", "FINEST");
-        System.setProperty("logback.configurationFile",
-                           new File(System.getProperty("user.dir"), "logback.xml").getAbsolutePath());
     }
+
+    /** From jni.h: free the elements, and do not copy them back */
+    private static final int                          JNI_ABORT = 2;
+
+    private static final AtomicReference<DemesneImpl> demesne = new AtomicReference<>();
+    private static final Lock                         lock    = new ReentrantLock();
+    private static final Logger                       log     = LoggerFactory.getLogger(DemesneIsolate.class);
 
     @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_createIsolate", builtin = CEntryPoint.Builtin.CREATE_ISOLATE)
     public static native IsolateThread createIsolate();
 
     @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_active")
-    private static boolean active(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId)
-    throws GeneralSecurityException {
-        final Demesne d = demesne.get();
-        return d != null && d.active();
+    private static boolean active(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId) {
+        try {
+            final var d = demesne.get();
+            return d != null && d.active();
+        } catch (Throwable e) {
+            throwInHost(jniEnv, e);
+            return false;
+        }
     }
 
     @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_commit")
     private static void commit(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId,
                                JByteArray eventCoordinates, int eventCoordinatesLen) {
         try {
-            final Demesne d = demesne.get();
-            if (d != null) {
-                var coordBuff = CTypeConversion.asByteBuffer(
-                jniEnv.getFunctions().getGetByteArrayElements().call(jniEnv, eventCoordinates, false),
-                eventCoordinatesLen);
-                EventCoords coords;
-                try {
-                    coords = EventCoords.parseFrom(coordBuff);
-                } catch (InvalidProtocolBufferException e) {
-                    log.error("Unable to parse event coordinates", e);
-                    throw new IllegalStateException("Unable to parse event coordinates", e);
-                }
-                log.info("Committing event: {}", Digest.from(coords.getDigest()));
-                d.commit(coords);
-            }
+            demesne().commit(EventCoords.parseFrom(bytes(jniEnv, eventCoordinates, eventCoordinatesLen)));
         } catch (Throwable e) {
-            log.error("Unable to commit event", e);
-            throw e;
+            throwInHost(jniEnv, e);
+        }
+    }
+
+    /**
+     * The file logback.xml in the working directory, if there is one. Naming it in logback.configurationFile is no way
+     * to do this: logback looks for that name among the resources too, and the image refuses names it doesn't know
+     */
+    private static void configureLogback() {
+        var file = new File(System.getProperty("user.dir"), "logback.xml");
+        if (!file.isFile() || !(LoggerFactory.getILoggerFactory() instanceof LoggerContext context)) {
+            return;
+        }
+        try {
+            context.reset();
+            var configurator = new JoranConfigurator();
+            configurator.setContext(context);
+            configurator.doConfigure(file);
+        } catch (Throwable e) {
+            System.err.println("Cannot use logging configuration: " + file + ": " + e);
+            context.reset();
+            final var basic = new BasicConfigurator();
+            basic.setContext(context);
+            basic.configure(context);
         }
     }
 
@@ -95,7 +110,7 @@ public class DemesneIsolate {
         try {
             final var loggingConfig = parameters.getLoggingConfig();
             File configFile = new File(loggingConfig);
-            if (!loggingConfig.isBlank() || configFile.exists()) {
+            if (!loggingConfig.isBlank()) {
                 System.err.println("Using logging configuration: " + configFile.getAbsolutePath());
                 try {
                     final var config = new FileInputStream(configFile);
@@ -119,80 +134,63 @@ public class DemesneIsolate {
         }
     }
 
-    private static EventCoordinates coords(byte[] coords) {
+    /** The elements are given back, or each call would keep a copy of its argument for ever */
+    private static byte[] bytes(JNIEnvironment jniEnv, JByteArray array, int length) {
+        final var elements = jniEnv.getFunctions().getGetByteArrayElements().call(jniEnv, array, false);
+        if (elements.isNull()) {
+            throw new IllegalStateException("Cannot read the argument");
+        }
         try {
-            return EventCoordinates.from(EventCoords.parseFrom(coords));
-        } catch (InvalidProtocolBufferException e) {
-            log.error("Invalid digest: {}", coords);
-            throw new IllegalArgumentException("Invalid digest: " + coords, e);
+            final var bytes = new byte[length];
+            CTypeConversion.asByteBuffer(elements, length).get(bytes);
+            return bytes;
+        } finally {
+            jniEnv.getFunctions().getReleaseByteArrayElements().call(jniEnv, array, elements, JNI_ABORT);
         }
     }
 
-    private static Digest digest(byte[] digest) {
+    private static DemesneImpl demesne() {
+        final var d = demesne.get();
+        if (d == null) {
+            throw new IllegalStateException("No demesne has been launched");
+        }
+        return d;
+    }
+
+    @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_id")
+    private static JByteArray id(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId) {
         try {
-            return Digest.from(Digeste.parseFrom(digest));
-        } catch (InvalidProtocolBufferException e) {
-            log.error("Invalid digest: {}", digest);
-            throw new IllegalArgumentException("Invalid digest: " + digest, e);
+            return toArray(jniEnv, demesne().getId().toIdent().toByteArray());
+        } catch (Throwable e) {
+            throwInHost(jniEnv, e);
+            return WordFactory.nullPointer();
         }
     }
 
     @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_inception")
-    private static JByteArray inception(JNIEnvironment jniEnv, JClass clazz,
-                                        @CEntryPoint.IsolateThreadContext long isolateId, JByteArray ident,
-                                        int identLen, JByteArray spec, int specLen) {
+    private static JByteArray inception(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId,
+                                        JByteArray ident, int identLen, JByteArray spec, int specLen) {
         try {
-            final Demesne d = demesne.get();
-            if (d != null) {
-                var identBuff = CTypeConversion.asByteBuffer(
-                jniEnv.getFunctions().getGetByteArrayElements().call(jniEnv, ident, false), identLen);
-                var specBuff = CTypeConversion.asByteBuffer(
-                jniEnv.getFunctions().getGetByteArrayElements().call(jniEnv, spec, false), specLen);
-                Ident identifier;
-                try {
-                    identifier = Ident.parseFrom(identBuff);
-                } catch (InvalidProtocolBufferException e) {
-                    log.error("Unable to parse inception specification", e);
-                    return jniEnv.getFunctions().getNewByteArray().call(jniEnv, 0);
-                }
-                IdentifierSpecification.Builder<SelfAddressingIdentifier> specification;
-                try {
-                    specification = IdentifierSpecification.Builder.from(IdentifierSpec.parseFrom(specBuff));
-                } catch (InvalidProtocolBufferException e) {
-                    log.error("Unable to parse inception specification", e);
-                    return jniEnv.getFunctions().getNewByteArray().call(jniEnv, 0);
-                }
-                final var inception = d.inception(identifier, specification);
-                log.info("Inception: {}", inception);
-                final var bytes = inception.getBytes();
-                final var returnArray = jniEnv.getFunctions().getNewByteArray().call(jniEnv, bytes.length);
-                final var buf = CTypeConversion.toCBytes(bytes);
-                jniEnv.getFunctions().getSetByteArrayRegion().call(jniEnv, returnArray, 0, bytes.length, buf.get());
-                return returnArray;
-            }
-            log.error("No Demesne!");
-            return jniEnv.getFunctions().getNewByteArray().call(jniEnv, 0);
-        } catch (RuntimeException e) {
-            log.error("Failed inception", e);
-            throw e;
+            final var identifier = Ident.parseFrom(bytes(jniEnv, ident, identLen));
+            final IdentifierSpecification.Builder<SelfAddressingIdentifier> specification = IdentifierSpecification.Builder.from(
+            IdentifierSpec.parseFrom(bytes(jniEnv, spec, specLen)));
+            final var inception = demesne().inception(identifier, specification);
+            log.info("Inception: {}", inception);
+            return toArray(jniEnv, inception.getBytes());
+        } catch (Throwable e) {
+            throwInHost(jniEnv, e);
+            return WordFactory.nullPointer();
         }
     }
 
-    private static void launch(JNIEnvironment jniEnv, ByteBuffer data, JClass clazz)
-    throws GeneralSecurityException, IOException {
-        final var parameters = DemesneParameters.parseFrom(data);
+    private static void launch(DemesneParameters parameters) throws GeneralSecurityException, IOException {
+        configureLogback();
         configureLogging(parameters);
-        launch(jniEnv, parameters, clazz);
-    }
-
-    private static void launch(JNIEnvironment jniEnv, DemesneParameters parameters, JClass clazz)
-    throws GeneralSecurityException, IOException {
+        lock.lock();
         try {
-            lock.lock();
-            if (demesne.get() != null) {
-                return;
+            if (demesne.get() == null) {
+                demesne.set(new DemesneImpl(parameters));
             }
-            demesne.set(new DemesneImpl(parameters));
         } finally {
             lock.unlock();
         }
@@ -200,75 +198,96 @@ public class DemesneIsolate {
 
     @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_launch")
     private static boolean launch(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId,
-                                  JByteArray parameters, int parametersLen) {
-        var parametersBuff = CTypeConversion.asByteBuffer(
-        jniEnv.getFunctions().getGetByteArrayElements().call(jniEnv, parameters, false), parametersLen);
-        log.trace("Launch Demesne Isolate: {}", isolateId);
+                               JByteArray parameters, int parametersLen) {
         try {
-            launch(jniEnv, parametersBuff, clazz);
+            log.trace("Launch Demesne Isolate: {}", isolateId);
+            launch(DemesneParameters.parseFrom(bytes(jniEnv, parameters, parametersLen)));
             return true;
-        } catch (GeneralSecurityException | IOException e) {
-            log.error("Cannot launch demesne", e);
+        } catch (Throwable e) {
+            throwInHost(jniEnv, e);
             return false;
         }
     }
 
     @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_rotate")
-    private static CCharPointer rotate(JNIEnvironment jniEnv, JClass clazz,
-                                       @CEntryPoint.IsolateThreadContext long isolateId, JByteArray spec, int specLen) {
-        final Demesne d = demesne.get();
-        if (d != null) {
-            var specBuff = CTypeConversion.asByteBuffer(
-            jniEnv.getFunctions().getGetByteArrayElements().call(jniEnv, spec, false), specLen);
-            RotationSpecification.Builder specification;
-            try {
-                specification = RotationSpecification.Builder.from(RotationSpec.parseFrom(specBuff));
-            } catch (InvalidProtocolBufferException e) {
-                throw new IllegalArgumentException("Unable to parse controlling rotation specification", e);
-            }
-            return CTypeConversion.toCBytes(d.rotate(specification).getBytes()).get();
+    private static JByteArray rotate(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId,
+                               JByteArray spec, int specLen) {
+        try {
+            final var specification = RotationSpecification.Builder.from(RotationSpec.parseFrom(bytes(jniEnv, spec, specLen)));
+            return toArray(jniEnv, demesne().rotate(specification).getBytes());
+        } catch (Throwable e) {
+            throwInHost(jniEnv, e);
+            return WordFactory.nullPointer();
         }
-        return CTypeConversion.toCBytes(RotationEvent.getDefaultInstance().toByteArray()).get();
     }
 
     @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_start")
-    private static void start(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId)
-    throws GeneralSecurityException {
-        final Demesne d = demesne.get();
-        if (d != null) {
-            d.start();
+    private static void start(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId) {
+        try {
+            demesne().start();
+        } catch (Throwable e) {
+            throwInHost(jniEnv, e);
         }
     }
 
     @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_stop")
-    private static void stop(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId)
-    throws GeneralSecurityException {
-        final Demesne d = demesne.get();
-        if (d != null) {
-            d.stop();
+    private static void stop(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId) {
+        try {
+            final var d = demesne.get();
+            if (d != null) {
+                d.stop();
+            }
+        } catch (Throwable e) {
+            throwInHost(jniEnv, e);
         }
     }
 
-    @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_viewChange")
-    private static boolean viewChange(JNIEnvironment jniEnv, JClass clazz,
-                                      @CEntryPoint.IsolateThreadContext long isolateId, JByteArray vc, int size) {
-        var buff = CTypeConversion.asByteBuffer(jniEnv.getFunctions().getGetByteArrayElements().call(jniEnv, vc, false),
-                                                size);
-        final Demesne current = demesne.get();
-        if (current == null) {
-            log.warn("No Demesne created");
-            return false;
-        }
-        ViewChange viewChange;
+    /**
+     * Give the error to the caller, as an exception that is thrown there once the entry point has returned. One that left
+     * the entry point would end the process of the host, with all its domains.
+     */
+    private static void throwInHost(JNIEnvironment jniEnv, Throwable error) {
+        String message;
         try {
-            viewChange = ViewChange.parseFrom(buff);
-        } catch (InvalidProtocolBufferException e) {
-            log.error("Unable to parse DemesnesViewChange", e);
+            log.error("Failed in the isolate", error);
+            // The trace too, as the exception of the host has only its own
+            final var trace = new StringWriter();
+            error.printStackTrace(new PrintWriter(trace, true));
+            message = "In the isolate: " + trace;
+        } catch (Throwable e) { // out of memory, perhaps
+            message = "In the isolate, and its error cannot be told";
+        }
+        try (var name = CTypeConversion.toCString("java/lang/IllegalStateException");
+             var text = CTypeConversion.toCString(message)) {
+            final var clazz = jniEnv.getFunctions().getFindClass().call(jniEnv, name.get());
+            if (clazz.isNonNull()) { // or there is another one to throw already
+                jniEnv.getFunctions().getThrowNew().call(jniEnv, clazz, text.get());
+            }
+        }
+    }
+
+    private static JByteArray toArray(JNIEnvironment jniEnv, byte[] bytes) {
+        final var array = jniEnv.getFunctions().getNewByteArray().call(jniEnv, bytes.length);
+        if (array.isNonNull()) { // or the host is out of memory, and throws that
+            try (var buf = CTypeConversion.toCBytes(bytes)) {
+                jniEnv.getFunctions().getSetByteArrayRegion().call(jniEnv, array, 0, bytes.length, buf.get());
+            }
+        }
+        return array;
+    }
+
+    @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_viewChange")
+    private static boolean viewChange(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId,
+                               JByteArray vc, int vcLen) {
+        try {
+            final var viewChange = ViewChange.parseFrom(bytes(jniEnv, vc, vcLen));
+            demesne().viewChange(Digest.from(viewChange.getView()),
+                                 viewChange.getJoiningList().stream().map(EventCoordinates::from).toList(),
+                                 viewChange.getLeavingList().stream().map(Digest::from).toList());
+            return true;
+        } catch (Throwable e) {
+            throwInHost(jniEnv, e);
             return false;
         }
-        current.viewChange(Digest.from(viewChange.getView()),
-                           viewChange.getJoiningList().stream().map(EventCoordinates::from).toList(),
-                           viewChange.getLeavingList().stream().map(Digest::from).toList());
-        return true;
     }
 }

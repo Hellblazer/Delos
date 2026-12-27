@@ -57,15 +57,20 @@ This document tracks known issues across Delos components with their status, wor
   - Cooperative deregistration on DemesneImpl.stop()
   - Full map cleanup (routes, hostedDomains, spawnedHandles) on deregister
   - getChannel() API with Portal routing via METADATA_CONTEXT_KEY
-- **Remaining**: E2E validation in production pending (Delos-i9f)
+- **Remaining**: Routes between the subdomains of different hosts (issue 8)
 - **Details**: See ADR-0009 (Portal Routing Semantics)
 
-**7. Subdomain Lifecycle Management** ⏸️ OPEN (Delos-mj8z) - Priority P1
-- **Issue**: spawn() works but no control API (start, stop, status)
-- **Impact**: Cannot manage spawned subdomains programmatically
-- **Workaround**: Do not use spawn() until API ready
-- **Fix**: Pending (DelegatedDomainHandle API design)
-- **Estimated Fix**: TBD
+**7. Subdomain Lifecycle Management** ✅ FIXED (RDR-003)
+- **Issue**: spawn() had no control API (start, stop, status)
+- **Fix**: spawn() returns a `SubDomainHandle`, which stops the subdomain and tells its status
+
+**8. Subdomains of different hosts form no group** ⏸️ OPEN (Delos-w26i, Delos-ejzt)
+- **Issue**: A subdomain starts, gets its delegated identifier and stops. It is told neither who founds its group nor
+  who the other members are, and calls between subdomains of different hosts are not routed. So it has no chain: it
+  never becomes active. After a restart of its host it has a new identifier
+- **Impact**: Multi-tenant deployments do not work
+- **Workaround**: None. Use ProcessDomain
+- **Fix**: Being designed
 
 ---
 
@@ -161,7 +166,7 @@ This document tracks known issues across Delos components with their status, wor
 | **Domain** | ✅ Production-ready | Yes | None |
 | **ProcessDomain** | ✅ Production-ready | Yes | None |
 | **ProcessContainerDomain (single-tenant)** | ⚠️ Caution | Yes, with monitoring | All critical fixes applied (ae0f, c3k3, we2d). Event loop logging cosmetic (773l). Portal routing implemented (mka0, RDR-002 P1-P2). |
-| **ProcessContainerDomain (multi-tenant)** | ⚠️ Caution | Yes, single-tenant only | Portal routing implemented (RDR-002 P1-P2), E2E validation pending (Delos-i9f). Lifecycle API missing (mj8z), delegation gossip untested. |
+| **ProcessContainerDomain (multi-tenant)** | ⚠️ Caution | Yes, single-tenant only | Subdomains of different hosts form no group yet (issue 8). |
 | **DelegatedDomain** | ⚠️ Caution | Yes, for single-tenant only | Scheduler leak fixed (c3k3). Delegation gossip implemented (4hby) but untested in production. |
 
 ### Thoth Module (KERI DHT)

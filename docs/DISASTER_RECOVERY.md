@@ -442,6 +442,50 @@ sleep 10
 
 ---
 
+### S-03a: A Group That Has Lost Too Many Voters
+
+A Fireflies group changes its view only while enough of the observers of the present view agree, and no other member takes the place of one that is gone. If too few are left, nobody joins or leaves any more. The chain can still make blocks as long as a quorum of its committee runs. Nobody inside the group can tell members that are dead from members that are cut off, so a person has to decide.
+
+**Symptoms**:
+- The log says `The view cannot change, for: ... not: [...]` with the ids of the observers that are missing
+- The gauge `ff.view.voters.missing` is above 0, if the view was given metrics, and `View.getMissingVoters()` names them
+- All members of the side say the same. They do not begin at the same moment, so wait until the others have had time to. If only one goes on saying it, that one is behind or cut off from the others, and the group itself is not stuck
+
+**If the missing members come back**, that alone does not help. The rest has given up on them and does not take them back within this view. Once they can be reached, stop all members and start all of them as one group, by the steps below. The steps are the same if they are gone for good.
+
+**The rule**: one side at most may run. A member that cannot be reached is not known to be stopped. Go to the machine, or cut its power or network for good. If you cannot, do not go on.
+
+**Steps**:
+1. Turn off automatic starting on all machines, also on those that are to go on.
+2. Stop all members.
+3. Copy each block store together with its `.consensus` directory to a place where no member can start from it. Leave the originals where they are, and the `.votes` file of each member too.
+4. Bring the copies of all members that can be reached, on both sides of a cut, to one machine, each in a directory of its own. With the jars of a member on the class path, look at them:
+   ```bash
+   java -cp "$DELOS_CLASSPATH" com.hellblazer.delos.choam.StoreReport copies/member-*/blocks
+   ```
+   The report names the newest committee and the seats that these stores can take, and changes nothing. The side that is to go on needs a quorum of that committee among its own members. Count them in this report. A report of the stores of one side alone may be of an older committee, if that side is behind.
+
+   The report looks at the newest block, the genesis and the consensus records. It does not check each block in between or the SQL state, so a member that it counts can still refuse to start.
+
+   If a store cannot be read, a newer committee may be in that one. The members may also have stopped just before the committee was replaced. The next one then needs a quorum of its own, which the stores cannot show.
+
+   Do not make up for missing seats with members that have lost their stores or their `.consensus` directories. They cannot take their seats.
+5. Choose one member as the first, and start it with no seeds. Start the others with the first as their only seed. A second member without seeds would be a second group. With the default settings a group needs four members to form. With three, a new fourth has to join at once.
+6. Check that all show the same view id and the same number of members. If the first one stops before that, stop all and begin again at 5.
+7. Check that new blocks come, and that all members have the same hash at the same height.
+8. Give every member other members as its seeds, the first one too. Then turn automatic starting on again, for this side only.
+9. Never start a member that was left out again with its old files. Their replacements join as new members, one at a time.
+
+The chosen side may be some blocks behind the other. It then makes the same blocks again, or it stands still, and the chain is not split. This holds if no more members of a committee lie than it tolerates (one of four, two of eight), and if each member starts from its own latest store and `.consensus` directory and never from an older copy.
+
+**If the report says that two stores differ at a block**, more members have lied than the group tolerates, and there are two chains. Stop here, and do not go on with the steps. A person has to compare the two and decide which blocks count. The members that lied have to be kept out by the validation of identities or by the network. They still have their seats, so the rest may be too few for a quorum.
+
+**If no side has a quorum of the newest committee**, the chain cannot go on. A new founding begins another chain (see ADR-0020), and taking the old data over is not supported.
+
+`DomainRestartTest` in `model` (tagged `stress`) goes through steps 2 and 4 to 7 with eight members. `RestartStallTest` in `sql-state` has a side that is one block behind.
+
+---
+
 ### S-04: Data Corruption
 
 **Symptoms**:

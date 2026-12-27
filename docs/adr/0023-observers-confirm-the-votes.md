@@ -40,7 +40,7 @@ With N rings of which t may be faulty, Q is the larger of 3N/4 and (N + t)/2 + 1
 
 ### A member that is voted out
 
-15. A member that finds that the next view is without it does not install that view. It stays in the one it is in, votes for nothing more, and refuses those that want to join through it. It comes back only by joining with a new `View`. Its application is not told that it needs one: there is only a warning in the log. When it still has to vote for a ballot without itself, it lists the same observers for it as the others do.
+15. A member that finds that the next view is without it does not install that view. It stays in the one it is in, votes for nothing more, and refuses those that want to join through it. It comes back only by joining with a new `View`. `View.votedOut()` tells its application so. As the others refuse a member that they have removed, they answer its gossip with the votes that removed it, and with nothing else, as they do for a member that is one view behind. When it still has to vote for a ballot without itself, it lists the same observers for it as the others do.
 
 ## Small views
 
@@ -78,6 +78,7 @@ An operator then has to stop all the members that remain, and only then start a 
 - A member that comes back to a group which it has left for another one does not vote there any more, as long as it keeps that store.
 - With `VoteStore.NONE` every restart is another run. Members that are to vote again at once after a restart need a `VoteFile`.
 - A member that is more than one view behind is not given what it has missed, and nobody accuses it. It stays where it is until it is started again, and counts as lost. Nothing reports it.
+- So a member that is voted out is told only if it asks before the view of the others has changed once more. A member that has itself shunned all the others does not ask.
 - A founder that loses its store while it is alone starts another group.
 - Several faulty observers together can make the others keep many of their messages if a view takes many attempts.
 

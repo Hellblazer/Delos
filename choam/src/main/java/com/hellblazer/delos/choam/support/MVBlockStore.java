@@ -22,6 +22,8 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -202,14 +204,17 @@ public class MVBlockStore implements BlockStore {
             log.trace("Nothing to GC from: {}", from);
             return;
         }
-        while (gcd.hasNext()) {
-            ULong test = gcd.next();
-            if (test.equals(to)) {
-                log.trace("Reached last checkpoint: {}", test);
-                return;
+        // one commit for all, as each waits for the disk
+        transactionally(() -> {
+            while (gcd.hasNext()) {
+                ULong test = gcd.next();
+                if (test.equals(to)) {
+                    log.trace("Reached last checkpoint: {}", test);
+                    return;
+                }
+                delete(test);
             }
-            delete(test);
-        }
+        });
     }
 
     @Override
@@ -279,13 +284,14 @@ public class MVBlockStore implements BlockStore {
 
     @Override
     public void put(HashedCertifiedBlock cb) {
-        transactionally(() -> {
-            Certifications certs = Certifications.newBuilder()
-                                                 .addAllCerts(cb.certifiedBlock.getCertificationsList())
-                                                 .build();
-            certifications.put(cb.height(), certs.toByteArray());
-            put(cb.hash, cb.block);
-        });
+        transactionally(() -> putCertified(cb));
+    }
+
+    @Override
+    public void putAll(Collection<HashedCertifiedBlock> several) {
+        if (!several.isEmpty()) {
+            transactionally(() -> several.forEach(this::putCertified));
+        }
     }
 
     @Override
@@ -526,22 +532,20 @@ public class MVBlockStore implements BlockStore {
             log.trace("Retaining reconfiguration: {}", block);
             return;
         }
-        transactionally(() -> {
-            var bytes = blocks.remove(block);
-            if (bytes != null) {
-                try {
-                    final var b = Block.parseFrom(bytes);
-                    log.trace("Deleting block type: {} height: {}", b.getBodyCase(),
-                              ULong.valueOf(b.getHeader().getHeight()));
-                } catch (InvalidProtocolBufferException e) {
-                }
+        var bytes = blocks.remove(block);
+        if (bytes != null) {
+            try {
+                final var b = Block.parseFrom(bytes);
+                log.trace("Deleting block type: {} height: {}", b.getBodyCase(),
+                          ULong.valueOf(b.getHeader().getHeight()));
+            } catch (InvalidProtocolBufferException e) {
             }
-            certifications.remove(block);
-            var digest = hashes.remove(block);
-            if (digest != null) {
-                hashToHeight.remove(digest);
-            }
-        });
+        }
+        certifications.remove(block);
+        var digest = hashes.remove(block);
+        if (digest != null) {
+            hashToHeight.remove(digest);
+        }
     }
 
     /*
@@ -617,13 +621,50 @@ public class MVBlockStore implements BlockStore {
     }
 
     @Override
-    public void close() {
-        blocks.getStore().close();
+    public synchronized void close() {
+        var store = blocks.getStore();
+        if (store.isClosed()) {
+            return;
+        }
+        // H2 asserts on close that no version before the current one is in use, but drops one that is no longer in use
+        // only if no other thread holds the store at that moment. So end the thread in the background, and drop them here
+        // H2 does not wait for that thread when this one is interrupted, and forgets the interrupt
+        boolean interrupted = Thread.interrupted();
+        try {
+            store.setAutoCommitDelay(0);
+            if (store.getFileStore() != null) {
+                store.executeFilestoreOperation(() -> store.deregisterVersionUsage(store.registerVersionUsage()));
+            }
+            store.close();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     @Override
     public void sync() {
-        blocks.store.sync();
+        // Not the sync alone: a commit returns at once if the thread in the background has just taken the changes, and
+        // that writes them on yet another thread. This waits for both
+        if (blocks.store.getFileStore() == null) {
+            return; // it is in memory
+        }
+        // H2 gives up that wait, and tells no one, when the thread is interrupted. So it waits on a thread of its own
+        try {
+            CompletableFuture.runAsync(() -> blocks.store.executeFilestoreOperation(blocks.store::sync),
+                                       Thread.ofPlatform().daemon().name("Block store sync")::start).join();
+        } catch (CompletionException e) {
+            throw e.getCause() instanceof RuntimeException cause ? cause : e;
+        }
+    }
+
+    private void putCertified(HashedCertifiedBlock cb) {
+        Certifications certs = Certifications.newBuilder()
+                                             .addAllCerts(cb.certifiedBlock.getCertificationsList())
+                                             .build();
+        certifications.put(cb.height(), certs.toByteArray());
+        put(cb.hash, cb.block);
     }
 
     /*
