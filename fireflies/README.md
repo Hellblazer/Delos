@@ -135,8 +135,9 @@ holds it as well. No observer holds a member that the view cannot do without. On
 refuses, as does one that is in another view than the member asks for.
 
 The member goes on in the old view only if so many observers take it back, within a quarter of that time, that the rest
-cannot leave it out: 3 of 4, or 2 of the other 3 if it is an observer itself. With a faulty observer among them, while
-somebody else joins, it can still be voted out afterwards, as any member can. `View.votedOut()` tells the application.
+cannot leave it out: 3 of 4, or 2 of the other 3 if it is an observer itself. It can still be voted out afterwards,
+as any member can: with a faulty observer among them while somebody else joins, or if others shun it for what it did.
+`View.votedOut()` tells the application.
 
 A member that is slow for good, and answers each time after it was shunned, is taken back each time. It is removed only if
 the others vote on it before it does.
