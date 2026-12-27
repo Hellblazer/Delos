@@ -12,6 +12,8 @@ import org.h2.mvstore.MVStoreException;
 import org.h2.store.fs.FileBaseDefault;
 import org.h2.store.fs.FilePath;
 import org.h2.store.fs.FilePathWrapper;
+import org.h2.store.fs.async.FilePathAsync;
+import org.h2.store.fs.disk.FilePathDisk;
 
 import java.io.File;
 import java.io.IOException;
@@ -94,7 +96,12 @@ public class WholeChunks extends FilePathWrapper {
 
     @Override
     public FileChannel open(String mode) throws IOException {
-        return new Channel(super.open(mode), false);
+        return new Channel(uninterrupted(unwrap()).open(mode), false);
+    }
+
+    /** A thread that is interrupted while it reads or writes closes a file of the disk, and H2 then closes the store */
+    private static FilePath uninterrupted(FilePath file) {
+        return file instanceof FilePathDisk ? new FilePathAsync().getPath("async:" + file) : file;
     }
 
     /** What was written is on the disk when the write returns */
@@ -108,7 +115,7 @@ public class WholeChunks extends FilePathWrapper {
 
         @Override
         public FileChannel open(String mode) throws IOException {
-            return new Channel(super.open(mode), true);
+            return new Channel(uninterrupted(unwrap()).open(mode), true);
         }
     }
 

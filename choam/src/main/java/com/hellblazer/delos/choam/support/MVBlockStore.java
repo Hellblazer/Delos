@@ -22,6 +22,8 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -629,14 +631,12 @@ public class MVBlockStore implements BlockStore {
         if (blocks.store.getFileStore() == null) {
             return; // it is in memory
         }
-        // An interrupted thread does not wait for them, and is no longer interrupted after it
-        var interrupted = Thread.interrupted();
+        // An interrupted thread does not wait for them, and is no longer interrupted after it. So it is done on another
         try {
-            blocks.store.executeFilestoreOperation(blocks.store::sync);
-        } finally {
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
+            CompletableFuture.runAsync(() -> blocks.store.executeFilestoreOperation(blocks.store::sync),
+                                       Thread.ofPlatform().daemon().name("Block store sync")::start).join();
+        } catch (CompletionException e) {
+            throw e.getCause() instanceof RuntimeException cause ? cause : e;
         }
     }
 

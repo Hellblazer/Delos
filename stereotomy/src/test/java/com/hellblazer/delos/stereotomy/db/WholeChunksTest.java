@@ -32,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -56,6 +58,42 @@ public class WholeChunksTest {
     @Test
     public void aDatabaseIsWhole() throws Exception {
         cut(false);
+    }
+
+    /** What a thread is stopped with must not close the database for all the others */
+    @Test
+    public void anInterruptedThreadLeavesTheDatabaseOpen() throws Exception {
+        for (var file : List.of("commit", "synced")) {
+            var url = "jdbc:h2:" + directory.resolve(file);
+            url = file.equals("synced") ? WholeChunks.syncedUrl(url) : WholeChunks.url(url);
+            try (var connection = DriverManager.getConnection(url, "", ""); var sql = connection.createStatement()) {
+                sql.execute("create table t(id int primary key, data varbinary(20000))");
+                var writer = Thread.currentThread();
+                var done = new AtomicBoolean();
+                var other = Thread.ofPlatform().start(() -> {
+                    while (!done.get()) {
+                        writer.interrupt();
+                        LockSupport.parkNanos(50_000);
+                    }
+                });
+                try {
+                    for (int i = 0; i < 300; i++) {
+                        sql.execute("insert into t values(" + i + ", space(20000))");
+                    }
+                } finally {
+                    done.set(true);
+                    while (other.isAlive()) {
+                        Thread.onSpinWait();
+                    }
+                    Thread.interrupted();
+                }
+                sql.execute("checkpoint sync");
+                try (var rows = sql.executeQuery("select count(*) from t")) {
+                    assertTrue(rows.next());
+                    assertEquals(300, rows.getInt(1));
+                }
+            }
+        }
     }
 
     /** The disk may keep the header, and not what was written before it */

@@ -15,6 +15,9 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.proto.Sig;
 import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVStore;
+import org.h2.store.fs.FileBaseDefault;
+import org.h2.store.fs.FilePath;
+import org.h2.store.fs.FilePathWrapper;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,10 +25,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -73,6 +83,48 @@ public class MVBlockStoreTest {
             Thread.currentThread().interrupt();
             new MVBlockStore(DigestAlgorithm.DEFAULT, file).sync();
             assertTrue(Thread.interrupted());
+            assertFalse(file.isClosed());
+        }
+    }
+
+    /** What is being written on the thread in the background is on the disk when the sync returns, interrupted or not */
+    @Test
+    public void aSyncWaitsForTheWritesWhenItIsInterrupted(@TempDir Path directory) throws Exception {
+        FilePath.register(new Held());
+        try (var file = new MVStore.Builder().fileName("held:" + directory.resolve("blocks")).open()) {
+            var store = new MVBlockStore(DigestAlgorithm.DEFAULT, file);
+            var writing = new CountDownLatch(1);
+            var go = new CountDownLatch(1);
+            Held.write = () -> {
+                writing.countDown();
+                try {
+                    go.await();
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+            var kept = new AtomicBoolean();
+            file.openMap("values").put(1, 1);
+            file.setAutoCommitDelay(20); // the thread in the background commits it
+            assertTrue(writing.await(10, TimeUnit.SECONDS));
+            var syncs = Thread.ofPlatform().start(() -> {
+                store.sync();
+                kept.set(Thread.currentThread().isInterrupted());
+            });
+            try {
+                while (syncs.getState() != Thread.State.WAITING) {
+                    assertTrue(syncs.isAlive());
+                    Thread.sleep(1);
+                }
+                syncs.interrupt();
+                assertFalse(syncs.join(Duration.ofSeconds(1)), "did not wait");
+            } finally {
+                Held.write = () -> {
+                };
+                go.countDown();
+            }
+            assertTrue(syncs.join(Duration.ofSeconds(10)));
+            assertTrue(kept.get());
             assertFalse(file.isClosed());
         }
     }
@@ -436,5 +488,65 @@ public class MVBlockStoreTest {
         var blocks = Blocks.newBuilder();
         store.fetchBlocks(NONE, blocks, 100, ULong.valueOf(from), ULong.valueOf(to), lowestFirst);
         return blocks.getBlocksList().stream().map(b -> b.getBlock().getHeader().getHeight()).toList();
+    }
+
+    /** The disk, with something to do before each write */
+    public static class Held extends FilePathWrapper {
+        private static volatile Runnable write = () -> {
+        };
+
+        @Override
+        public String getScheme() {
+            return "held";
+        }
+
+        @Override
+        public FileChannel open(String mode) throws IOException {
+            return new HeldFile(super.open(mode));
+        }
+
+        private static class HeldFile extends FileBaseDefault {
+            private final FileChannel file;
+
+            private HeldFile(FileChannel file) {
+                this.file = file;
+            }
+
+            @Override
+            public void force(boolean metaData) throws IOException {
+                file.force(metaData);
+            }
+
+            @Override
+            public int read(ByteBuffer dst, long position) throws IOException {
+                return file.read(dst, position);
+            }
+
+            @Override
+            public long size() throws IOException {
+                return file.size();
+            }
+
+            @Override
+            public FileLock tryLock(long position, long size, boolean shared) throws IOException {
+                return file.tryLock(position, size, shared);
+            }
+
+            @Override
+            public int write(ByteBuffer src, long position) throws IOException {
+                write.run();
+                return file.write(src, position);
+            }
+
+            @Override
+            protected void implCloseChannel() throws IOException {
+                file.close();
+            }
+
+            @Override
+            protected void implTruncate(long size) throws IOException {
+                file.truncate(size);
+            }
+        }
     }
 }
