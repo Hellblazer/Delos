@@ -62,6 +62,9 @@ import java.util.concurrent.locks.ReentrantLock;
 import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
 
 /**
+ * A process domain that hosts child domains. Unfinished: those of different hosts form no group. Work on them has
+ * stopped, see docs/known-issues.md.
+ *
  * @author hal.hildebrand
  **/
 public class ProcessContainerDomain extends ProcessDomain {

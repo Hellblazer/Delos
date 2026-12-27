@@ -135,7 +135,10 @@ The [threat model](SECURITY_THREAT_MODEL.md) has more.
 
 ## Tenants
 
-The idea is that a host runs subdomains for several tenants, in GraalVM isolates, and that the subdomains of a tenant on
-different hosts form a group of their own with their own chain. That does not work yet, see
-[known issues](known-issues.md). What there is of it is in [model](../model/README.md) and
+Small tenants can share one group, with a schema for each and an application that checks who may write where. Tenants
+that do not trust each other need a process or container each, with a group of its own.
+
+The first idea was that a host runs child domains for several tenants, in GraalVM isolates, and that those of a tenant on
+different hosts form a group. That is unfinished, and work on it has stopped. [Known issues](known-issues.md) says why,
+and has more on the two ways above. What there is of it is in [model](../model/README.md) and
 [isolates](../isolates/README.md).

@@ -20,12 +20,12 @@ Delos is a set of Java libraries for Byzantine fault-tolerant distributed system
 * **State**: an H2 database on each member that executes the blocks, and Liquibase migrations
 * **Access control**: Delphinius, in the style of Google's Zanzibar
 * **Witness receipts** for key events. Experimental
-* **Multi-tenancy** with GraalVM isolates. Begun, and it does not work yet
+* **Child domains** for tenants, in GraalVM isolates. Unfinished, and not worked on
 
 ## What works, and what does not
 
 - The modules from cryptography to sql-state, and the node that ties them together (`ProcessDomain`), work in the tests: groups of members in one process, over real sockets, with members that stop, lag, restart and lie. The [Docker demo](examples/local-demo/README.md) runs the layers up to CHOAM in containers, and a simulation of it runs every week that has new commits.
-- Multi-tenancy does not work: subdomains start, but those of different hosts form no group. See [known issues](docs/known-issues.md).
+- Child domains are unfinished: they start, but those of different hosts form no group. [Known issues](docs/known-issues.md) has what to use for tenants instead.
 - All members of a group have to run the same build. Changing the version means starting with empty stores. See [changing the version](docs/UPGRADE_PROCEDURES.md).
 - There are no installers, configuration files or administration tools, and no numbers for load or latency.
 
@@ -66,7 +66,7 @@ Each module is a Maven module under the source root with its own README.md.
 
 **Application Layer**
 * [Delphinius](delphinius/README.md) - Zanzibar-style relation-based access control
-* [Model](model/README.md) - A node made of the other modules; multi-tenant domains
+* [Model](model/README.md) - A node made of the other modules; child domains (unfinished)
 * [Tron](tron/README.md) - Finite state machine framework using Java Enums
 
 **Specialized Services**
@@ -76,8 +76,8 @@ Each module is a Maven module under the source root with its own README.md.
 * [Schemas](schemas/README.md) - Liquibase SQL definitions
 * [Deterministic H2](h2-deterministic/README.md) - Deterministic H2 SQL database
 * [Modified Liquibase](liquibase-modified/README.md) - Modified Liquibase with deterministic behavior
-* [Isolates](isolates/README.md) - Subdomains in GraalVM isolates
-* [Isolate Functional Testing](isolate-ftesting/README.md) - Enclave functional testing
+* [Isolates](isolates/README.md) - Child domains in GraalVM isolates (unfinished)
+* [Isolate Functional Testing](isolate-ftesting/README.md) - Tests of the native library
 
 ## Contributing
 
@@ -126,7 +126,7 @@ Builds the deterministic SQL module (`h2-deterministic`) which must be installed
 ```bash
 ./mvnw clean install -Pisolates
 ```
-Includes the subdomains in GraalVM isolates (requires GraalVM 25).
+Includes the unfinished child domains in GraalVM isolates (requires GraalVM 25).
 
 **Building a single module**
 ```bash
