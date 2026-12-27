@@ -1090,6 +1090,16 @@ public class View {
     }
 
     /**
+     * Those of {@link #getShunnedMembers()} that were shunned with {@link #shun}. The others were only silent, which is not
+     * a sign of anything worse.
+     *
+     * @return a copy of their ids
+     */
+    public Set<Digest> getBannedMembers() {
+        return Set.copyOf(banned);
+    }
+
+    /**
      * Get a stream of participants that have active accusations.
      * <p>
      * Accused participants have one or more accusations pending on gossip rings.
@@ -1106,13 +1116,14 @@ public class View {
      * Shun a member, preventing further communication.
      * <p>
      * This is the public API for Byzantine response actions. The member will be
-     * garbage collected and added to the shunned set, and stays there until a view leaves it out. This operation is
-     * idempotent; shunning an already-shunned member returns false and changes nothing.
+     * garbage collected and added to the shunned set, and stays there until a view leaves it out. This holds from now on
+     * also for one that is shunned already, as it was silent. This operation is idempotent; the second time it returns
+     * false and changes nothing.
      * </p>
      *
      * @param memberId The Digest ID of the member to shun
-     * @return CompletableFuture completing with true if member was shunned, false if already shunned, not found or this
-     * member itself
+     * @return CompletableFuture completing with true if member was shunned, false if this was called for it before, it is
+     * not found or this member itself
      */
     public CompletableFuture<Boolean> shun(Digest memberId) {
         if (node.getId().equals(memberId)) {
@@ -1120,19 +1131,22 @@ public class View {
             return CompletableFuture.completedFuture(false);
         }
         return CompletableFuture.supplyAsync(() -> stable(() -> {
-            if (shunned.containsKey(memberId)) {
-                // Not for what it did, for all that is known: that it is shunned is itself reported as a fault, and that
-                // brings the caller here
-                log.debug("Member already shunned: {} on: {}", memberId, node.getId());
-                return false;
-            }
             var member = context.getMember(memberId);
             if (member == null) {
                 log.debug("Member not found for shunning: {} on: {}", memberId, node.getId());
                 return false;
             }
-            banned.add(memberId);
-            gc(member);
+            boolean silent;
+            synchronized (member) { // its note may be about to take it back
+                if (!banned.add(memberId)) {
+                    log.debug("Member already shunned: {} on: {}", memberId, node.getId());
+                    return false;
+                }
+                silent = shunned.containsKey(memberId);
+            }
+            if (!silent) {
+                gc(member);
+            }
             log.info("Shunned member: {} on: {}", memberId, node.getId());
             return true;
         }), scheduler);
@@ -2258,8 +2272,9 @@ public class View {
             amplify(member);
         }
         log.debug("Garbage collecting: {} view: {} on: {}", member.getId(), viewManagement.currentView(), node.getId());
-        context.offline(member);
+        // In this order, see recover()
         shunned.putIfAbsent(member.getId(), currentView());
+        context.offline(member);
         // Only now, as this member's own accusation above gives it time as well, and the vote would wait for that
         synchronized (member) {
             var pending = pendingRebuttals.remove(member.getId());
@@ -2676,6 +2691,9 @@ public class View {
         if (context.activate(member)) {
             log.trace("Recovering: {} cardinality: {} count: {} on: {}", member.getId(), viewManagement.cardinality(),
                       context.size(), node.getId());
+        }
+        if (shunned.containsKey(member.id)) {
+            context.offline(member); // given up on meanwhile
         }
     }
 

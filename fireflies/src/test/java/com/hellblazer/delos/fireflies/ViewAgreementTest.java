@@ -1768,15 +1768,25 @@ public class ViewAgreementTest {
         var others = views.stream().filter(v -> v != alone).map(View::getNode).toList();
         var hostile = others.get(0);
         var slow = others.get(1);
+        var both = others.get(2);
         assertTrue(alone.shun(hostile.getId()).join());
+        assertFalse(alone.shun(hostile.getId()).join(), "it is already");
         giveUp(alone, slow);
-        assertFalse(alone.shun(slow.getId()).join(), "whoever is told of all that are shunned says so of this one too");
+        giveUp(alone, both);
+        assertEquals(Set.of(hostile.getId()), alone.getBannedMembers());
+        assertTrue(alone.shun(both.getId()).join(), "until now it was only silent");
+        assertFalse(alone.shun(both.getId()).join());
+        var banned = Set.of(hostile.getId(), both.getId());
+        assertEquals(banned, alone.getBannedMembers());
 
         oneJoins(views);
         gossipNote(hostile, alone);
         gossipNote(slow, alone);
-        assertEquals(Set.of(hostile.getId()), alone.getShunnedMembers());
+        gossipNote(both, alone);
+        assertEquals(banned, alone.getShunnedMembers());
+        assertEquals(banned, alone.getBannedMembers());
         assertFalse(alone.getContext().isActive(hostile.getId()));
+        assertFalse(alone.getContext().isActive(both.getId()));
         assertTrue(alone.getContext().isActive(slow.getId()));
     }
 
