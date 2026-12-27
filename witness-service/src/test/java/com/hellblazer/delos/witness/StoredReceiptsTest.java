@@ -29,13 +29,23 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.hellblazer.delos.context.StaticContext;
+
+import com.hellblazer.delos.membership.Member;
+
+import com.hellblazer.delos.witness.aggregation.storage.config.WitnessReceiptConfiguration;
+
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 /**
@@ -161,10 +171,158 @@ class StoredReceiptsTest {
         assertTrue(store.retrieve(WitnessReceiptManager.keyOf(events.get(2))).isPresent());
     }
 
+    @Test
+    void theReceiptIsStoredBeforeItIsAnnounced() {
+        var store = store();
+        var manager = manager(store);
+        var event = event("order", "1");
+        var stored = new CopyOnWriteArrayList<Boolean>();
+        manager.addReceiptListener(
+        receipt -> stored.add(store().retrieve(WitnessReceiptManager.keyOf(event)).isPresent()));
+        witness(manager, event, 0, THRESHOLD);
+        assertEquals(List.of(true), stored);
+    }
+
+    /** The collection can be completed by another thread before the one with the last signature comes to store it */
+    @Test
+    void aCollectionThatIsCompletedAtOnceIsStored() {
+        for (var how : List.<BiConsumer<WitnessReceiptManager, EventCoordinates>>of(
+        WitnessReceiptManager::completeCollection, WitnessReceiptManager::completeBLSCollection)) {
+            AggregateReceiptStore store = mock(AggregateReceiptStore.class);
+            when(store.retrieve(any())).thenReturn(Optional.empty());
+            doThrow(new StorageException("not yet")).doNothing().when(store).store(any(), any());
+            var manager = manager(store);
+            var event = event("race", "1");
+            witness(manager, event, 0, THRESHOLD);
+            how.accept(manager, event);
+            verify(store, times(2)).store(eq(WitnessReceiptManager.keyOf(event)), any());
+            assertEquals(0, manager.getInFlightCount());
+            assertEquals(0, manager.getBLSInFlightCount());
+        }
+    }
+
+    @Test
+    void aCollectionThatIsCompletedStaysUntilTheStoreTakesItsReceipt() {
+        for (var how : List.<BiConsumer<WitnessReceiptManager, EventCoordinates>>of(
+        WitnessReceiptManager::completeCollection, WitnessReceiptManager::completeBLSCollection)) {
+            AggregateReceiptStore store = mock(AggregateReceiptStore.class);
+            when(store.retrieve(any())).thenReturn(Optional.empty());
+            doThrow(new StorageException("full")).when(store).store(any(), any());
+            var manager = manager(store);
+            var event = event("refused", "1");
+            witness(manager, event, 0, THRESHOLD);
+            how.accept(manager, event);
+            assertTrue(manager.getAggregateReceipt(event).isPresent());
+        }
+    }
+
+    /** The last signature comes just when the collection is ended */
+    @Test
+    void theReceiptIsNotLostToACompletionThatCameJustBefore() throws Exception {
+        for (int i = 0; i < 300; i++) {
+            var store = new InMemoryAggregateReceiptStore();
+            var manager = manager(store);
+            var event = event("race", "" + i);
+            witness(manager, event, 0, THRESHOLD - 1);
+            announced.clear();
+            var last = keys(THRESHOLD - 1).sign(message(event));
+            var wait = i % 60 * 20_000L; // so that it comes at another place each time
+            var start = new CyclicBarrier(2);
+            var completion = new Thread(() -> {
+                try {
+                    start.await();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+                for (var at = System.nanoTime(); System.nanoTime() - at < wait; ) {
+                    Thread.onSpinWait();
+                }
+                manager.completeCollection(event);
+            });
+            completion.start();
+            start.await();
+            manager.addBLSSignature(event, member(THRESHOLD - 1), THRESHOLD - 1, last);
+            completion.join();
+
+            // either the signature was in time, and there is a receipt, or it was the first of the next collection
+            if (announced.isEmpty()) {
+                assertEquals(1, manager.getCollectionState(event).signatureCount());
+                witness(manager, event, 0, THRESHOLD);
+            }
+            assertEquals(1, announced.size());
+            assertTrue(store.retrieve(WitnessReceiptManager.keyOf(event)).isPresent());
+        }
+    }
+
+    @Test
+    void askingAgainForAFinishedEventLeavesNothingBehind() throws Exception {
+        var manager = manager(store());
+        var choam = choam(manager);
+        var event = event("again", "1");
+        var id = choam.initiateCollection(event, 0);
+        witness(manager, event, 0, THRESHOLD);
+        Thread.sleep(5);
+        choam.cleanupExpired(Duration.ofMinutes(10));
+        assertNull(choam.getSequence(id));
+
+        choam.initiateCollection(event, 0);
+        assertNull(choam.getSequence(id));
+    }
+
+    @Test
+    void theCleanupKeepsWhatHasItsSignaturesAndNoReceiptYet() throws Exception {
+        AggregateReceiptStore store = mock(AggregateReceiptStore.class);
+        when(store.retrieve(any())).thenReturn(Optional.empty());
+        doThrow(new StorageException("full")).when(store).store(any(), any());
+        var manager = manager(store);
+        var choam = choam(manager);
+        var event = event("late", "1");
+        var id = choam.initiateCollection(event, 0);
+        witness(manager, event, 0, THRESHOLD);
+        Thread.sleep(5);
+
+        choam.failCollection(event, "timeout");
+        choam.cleanupExpired(Duration.ZERO);
+        assertEquals(announced.getFirst(), manager.getAggregateReceipt(event).orElseThrow());
+
+        doNothing().when(store).store(any(), any());
+        choam.cleanupExpired(Duration.ZERO);
+        Thread.sleep(5);
+        choam.cleanupExpired(Duration.ZERO);
+        assertEquals(0, manager.getInFlightCount());
+        assertNull(choam.getSequence(id), "kept for good");
+    }
+
+    @Test
+    void aWitnessServiceFindsItsReceiptsAfterARestart() throws Exception {
+        var event = event("service", "1");
+        AggregateWitnessReceipt receipt = null;
+        for (int start = 0; start < 2; start++) {
+            try (var service = new WitnessBootstrap(
+            WitnessServiceConfig.builder().port(0).committeeSize(5).threshold(THRESHOLD).build())) {
+                service.withMigrationPhase(MigrationPhase.DUAL)
+                       .withReceiptConfiguration(WitnessReceiptConfiguration.PRODUCTION)
+                       .withDataSource(database)
+                       .start(new StaticContext<>(ALGORITHM.digest("context"), 0.1, List.<Member>of(), 5));
+                var manager = service.getReceiptManager();
+                if (start == 0) {
+                    witness(manager, event, 0, THRESHOLD);
+                    receipt = manager.getAggregateReceipt(event).orElseThrow();
+                } else {
+                    assertEquals(0, manager.getInFlightCount());
+                    assertEquals(receipt, manager.getAggregateReceipt(event).orElseThrow());
+                }
+            }
+        }
+    }
+
     /** What the service does each minute */
     private void cleanup(WitnessReceiptManager manager) {
-        new WitnessCHOAM(null, null, new WitnessStateMachine(manager, parameters, ALGORITHM),
-                         parameters).cleanupExpired(Duration.ofMinutes(10));
+        choam(manager).cleanupExpired(Duration.ofMinutes(10));
+    }
+
+    private WitnessCHOAM choam(WitnessReceiptManager manager) {
+        return new WitnessCHOAM(null, null, new WitnessStateMachine(manager, parameters, ALGORITHM), parameters);
     }
 
     private static EventCoordinates event(String name, String content) {

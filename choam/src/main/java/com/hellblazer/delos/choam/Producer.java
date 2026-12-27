@@ -183,6 +183,20 @@ public class Producer {
         Objects.requireNonNull(values, "a committee needs the values of its members"));
         var producerMetrics = params().metrics() == null ? null : params().metrics().getProducerMetrics();
 
+        // Before the gossip: a member that is ahead in this view may answer to it at once, and the first epoch then begins
+        assembly = new ViewAssembly(nextViewId, view, Producer.this::addAssembly, this::produceAssemble) {
+            @Override
+            public boolean complete() {
+                if (super.complete()) {
+                    log.debug("View reconfiguration: {} gathered: {} complete on: {}", nextViewId,
+                              getSlate().keySet().stream().sorted().toList(), params().member().getId());
+                    assembled.set(true);
+                    return true;
+                }
+                return false;
+            }
+        };
+
         // Create concrete Ethereal and ChRbcGossip, then wrap with ConsensusOracle adapter
         final var etherealConfig = config.build();
         var ethereal = new Ethereal(etherealConfig, TxDataSource.maxUnitSize(params().producer().maxBatchByteSize()), ds, this::serial,
@@ -200,18 +214,6 @@ public class Producer {
 
         log.debug("Roster for: {} is: {} on: {}", getViewId(), view.roster(), params().member().getId());
 
-        assembly = new ViewAssembly(nextViewId, view, Producer.this::addAssembly, this::produceAssemble) {
-            @Override
-            public boolean complete() {
-                if (super.complete()) {
-                    log.debug("View reconfiguration: {} gathered: {} complete on: {}", nextViewId,
-                              getSlate().keySet().stream().sorted().toList(), params().member().getId());
-                    assembled.set(true);
-                    return true;
-                }
-                return false;
-            }
-        };
         // Told by consensus, which holds its locks and must not wait for this member to stop
         journal.onFailure(e -> Threads.start(scheduler, Utils.wrapped(() -> {
             log.error("Cannot write the consensus log of: {} on: {}", getViewId(), params.member().getId(), e);

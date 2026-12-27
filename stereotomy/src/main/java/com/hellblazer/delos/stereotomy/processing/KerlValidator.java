@@ -80,7 +80,7 @@ public class KerlValidator {
         }
 
         // Step 4: Process each event sequentially
-        var chain = new MemKERL(algorithm);
+        var chain = new MemKERL(algorithm, Delegations.NOT_CHECKED);
         KeyState currentState = null;
         for (int i = 0; i < events.size(); i++) {
             KeyEvent event = events.get(i);

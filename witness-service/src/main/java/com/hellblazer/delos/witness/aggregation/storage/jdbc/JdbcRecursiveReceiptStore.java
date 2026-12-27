@@ -55,7 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @since Phase 3.4.4
  */
 public class JdbcRecursiveReceiptStore implements RecursiveReceiptStore {
-    /** The state that SQL databases give for a key that is there. INSERT IGNORE is of MySQL alone */
+    /** What H2 and PostgreSQL say if the key is there. INSERT IGNORE is of MySQL alone */
     private static final String UNIQUE_VIOLATION = "23505";
 
     private final DataSource dataSource;

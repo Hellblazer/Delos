@@ -12,10 +12,13 @@ import com.hellblazer.delos.bloomFilters.BloomFilter.DigestBloomFilter;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.JohnHancock;
+import com.hellblazer.delos.cryptography.proto.Sig;
 import com.hellblazer.delos.stereotomy.DigestKERL;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.db.UniKERLDirect;
+import com.hellblazer.delos.stereotomy.event.DelegatedRotationEvent;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.InteractionEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.RotationEvent;
@@ -23,9 +26,11 @@ import com.hellblazer.delos.stereotomy.event.proto.*;
 import com.hellblazer.delos.stereotomy.event.protobuf.AttachmentEventImpl;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.thoth.proto.Holdings;
 import com.hellblazer.delos.thoth.proto.Position;
 import com.hellblazer.delos.thoth.proto.Update;
+import com.google.protobuf.InvalidProtocolBufferException;
 import org.h2.jdbcx.JdbcConnectionPool;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
@@ -45,6 +50,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
@@ -54,6 +60,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -83,8 +90,8 @@ public class KerlSpace {
     /** The events that one request is answered from, at most */
     static final int MAX_EXAMINED     = 4096;
     /**
-     * The endorsements, seals and validations of one event that a filter describes, at most: more than one message
-     * carries, so that the rest could not be sent in any case
+     * The endorsements, seals and validations of one event that a filter describes, at most. The rest is not
+     * reconciled
      */
     static final int MAX_PARTS        = 8192;
     /** A request asks about no further event once its filter has this many elements */
@@ -93,8 +100,17 @@ public class KerlSpace {
     static final int MAX_REPLY_BYTES  = 2 * 1024 * 1024;
     /** What one item may be: gRPC takes in 4 MiB in one message */
     static final int MAX_ITEM_BYTES   = 4 * 1024 * 1024 - 64 * 1024;
+    /**
+     * The validations that come with an event which the partner does not have, if not all of them do, at most. The
+     * answers that a log is gathered from are few, and are for its events
+     */
+    static final int MAX_FIRST_BYTES  = 16 * 1024;
     /** The answers that the whole log of one identifier is gathered from, at most */
     static final int MAX_LOG_REPLIES  = 8;
+    /** The rotations of one identifier that are tried in an update, however much is stored between them and the fork */
+    static final int MAX_TRIES        = 8;
+    /** How much is done for more rotations than that, for each event of the identifier that has come */
+    static final int MAX_WORK         = 8;
     /** What the event of a position is, at most: the base64 of a digest of any algorithm */
     static final int MAX_EVENT_TEXT   = 128;
 
@@ -104,10 +120,18 @@ public class KerlSpace {
     private final        JdbcConnectionPool connectionPool;
     private final        Digest             member;
     private final        DigestAlgorithm    algorithm;
+    private final        Appending          appending;
     // one batch at a time: batches often have the same identifiers
     private final        ReentrantLock      updating = new ReentrantLock();
 
     public KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm) {
+        this(connectionPool, member, algorithm, Appending.AT_ONCE);
+    }
+
+    /** @param appending - what has come is appended through this */
+    KerlSpace(JdbcConnectionPool connectionPool, Digest member, DigestAlgorithm algorithm,
+              Appending appending) {
+        this.appending = appending;
         this.connectionPool = connectionPool;
         this.member = member;
         this.algorithm = algorithm;
@@ -284,7 +308,8 @@ public class KerlSpace {
                                    if (!held) {
                                        lacking[0] = stored.identifier();
                                    }
-                                   var item = item(stored, held, kerl);
+                                   var lacks = held ? elements.stream().filter(e -> !have.contains(e)).toList() : elements;
+                                   var item = item(stored, held, lacks, dsl, kerl);
                                    if (item == null) {
                                        return true;
                                    }
@@ -323,14 +348,18 @@ public class KerlSpace {
 
         log.trace("Events to update: {} on: {}", events.size(), member);
 
+        // so that one pass takes a log from where it stands to its end
+        var arrivals = events.stream()
+                             .map(this::read)
+                             .filter(Objects::nonNull)
+                             .sorted(Comparator.comparing(a -> a.event().getSequenceNumber()))
+                             .toList();
+        return appending.append(arrivals.stream().map(Arrival::event).toList(), kerl, () -> takeAll(arrivals, kerl));
+    }
+
+    private Set<Identifier> takeAll(List<Arrival> arrivals, KERL.AppendKERL kerl) {
         updating.lock();
         try {
-            // so that one pass takes a log from where it stands to its end
-            var arrivals = events.stream()
-                                 .map(this::read)
-                                 .filter(Objects::nonNull)
-                                 .sorted(Comparator.comparing(a -> a.event().getSequenceNumber()))
-                                 .toList();
             arrivals.forEach(arrival -> take(arrival, kerl));
             var lacking = lacking(arrivals, kerl);
             for (var identifier : lacking) {
@@ -353,8 +382,7 @@ public class KerlSpace {
 
     private boolean holds(KeyEvent event, KERL.AppendKERL kerl) {
         try {
-            var stored = kerl.getKeyEvent(event.getCoordinates());
-            return stored != null && stored.hash(algorithm).equals(event.hash(algorithm));
+            return SealedLogs.isCurrent(event, kerl);
         } catch (RuntimeException e) {
             log.warn("Cannot look up: {} on: {}", event.getCoordinates(), member, e);
             return false;
@@ -363,58 +391,122 @@ public class KerlSpace {
 
     /**
      * Take rotations together with the interactions that they follow, up to the first that cannot be taken. Later ones
-     * follow it, and what one member sends must not be checked over and over
+     * follow it, and what one member sends must not be checked over and over. That of a delegate need not be followed by
+     * them: the other member may have kept one that another has replaced. Anyone can send rotations of a delegate, so those
+     * without a seal are left out first, and with them all that goes on from them. A delegator can seal any number of
+     * rotations that do not count, so there is a limit to the work. What is left then comes again, and the same ones come
+     * before it each time. So if there are more than are always tried, it begins with a random one of them. Nobody can have
+     * the same ones left each time, whatever else they send
      *
      * @param arrivals what has come of one identifier, in order
      */
     private void recover(List<Arrival> arrivals, KERL.AppendKERL kerl) {
         var byDigest = new HashMap<Digest, KeyEvent>();
-        arrivals.forEach(a -> byDigest.put(a.event().hash(algorithm), a.event()));
-        for (var arrival : arrivals) {
-            var rotation = arrival.event();
-            if (!(rotation instanceof RotationEvent) || holds(rotation, kerl)) {
+        arrivals.stream()
+                .map(Arrival::event)
+                .filter(e -> !(e instanceof DelegatedRotationEvent) || holds(e, kerl) || isSealed(e, kerl))
+                .forEach(e -> byDigest.put(e.hash(algorithm), e));
+        var refused = new HashSet<Digest>();
+        var left = (long) MAX_WORK * arrivals.size();
+        var tries = 0;
+        var rotations = arrivals.stream()
+                                .map(Arrival::event)
+                                .filter(RotationEvent.class::isInstance)
+                                .collect(Collectors.toCollection(ArrayList::new));
+        if (rotations.isEmpty()) {
+            return;
+        }
+        var identifier = rotations.getFirst().getIdentifier();
+        if (rotations.size() > MAX_TRIES && rotations.getFirst() instanceof DelegatedRotationEvent) {
+            Collections.rotate(rotations, -Entropy.nextBitsStreamInt(rotations.size()));
+        }
+        for (var rotation : rotations) {
+            if (holds(rotation, kerl)) {
                 continue;
             }
+            var digest = rotation.hash(algorithm);
+            if (!byDigest.containsKey(digest) || refused.contains(digest)) {
+                continue; // the log is the same as when it was refused
+            }
+            if (tries++ >= MAX_TRIES && left < 0) {
+                log.info("Too many rotations of: {} on: {}", identifier, member);
+                return;
+            }
             try {
-                var chain = chain(rotation, byDigest, kerl);
-                if (chain.size() > 1) {
+                var chain = chain(rotation, byDigest, refused, kerl);
+                left -= chain.size();
+                if (chain.size() > 1 || !chain.isEmpty() && rotation instanceof DelegatedRotationEvent) {
                     kerl.append(chain, Collections.emptyList());
                 }
             } catch (RuntimeException e) {
                 log.warn("Discarding: {} on: {}", rotation.getCoordinates(), member, e);
             }
             if (!holds(rotation, kerl)) {
+                if (rotation instanceof DelegatedRotationEvent) {
+                    refused.add(digest);
+                    continue;
+                }
                 return;
             }
+            refused.clear(); // the log is another one now
             // what is attached to them, and what follows
+            left -= arrivals.size();
             arrivals.forEach(a -> take(a, kerl));
         }
     }
 
     /**
      * @return the rotation and the interactions before it, from the last establishment event of the log on, or empty if
-     * one of them is not there
+     * one of them is not there. For a delegate from the last one that both have, with the rotations in between, as they
+     * can take the place of others
+     *
+     * @param refused the rotations of the delegate that this log did not take. The one that follows a rotation can decide
+     *                whether it counts, but no later one can. So nothing that goes on from two of them can be taken
      */
-    private List<KeyEvent> chain(KeyEvent rotation, Map<Digest, KeyEvent> byDigest, KERL.AppendKERL kerl) {
+    private List<KeyEvent> chain(KeyEvent rotation, Map<Digest, KeyEvent> byDigest, Set<Digest> refused,
+                                 KERL.AppendKERL kerl) {
         var current = kerl.getKeyState(rotation.getIdentifier());
         if (current == null) {
             return Collections.emptyList();
         }
+        var delegated = rotation instanceof DelegatedRotationEvent;
         var chain = new LinkedList<KeyEvent>();
         chain.add(rotation);
-        while (!chain.getFirst().getPrevious().equals(current.getLastEstablishmentEvent())) {
+        var before = 0;
+        while (delegated || !chain.getFirst().getPrevious().equals(current.getLastEstablishmentEvent())) {
             var digest = chain.getFirst().getPriorEventDigest();
             var previous = byDigest.get(digest);
             if (previous == null) {
                 // it is not sent if this member has it
                 previous = kerl.getKeyEvent(chain.getFirst().getPrevious());
+                if (previous == null || !previous.hash(algorithm).equals(digest)) {
+                    return Collections.emptyList();
+                }
             }
-            if (!(previous instanceof InteractionEvent) || !previous.hash(algorithm).equals(digest)) {
+            if (refused.contains(digest) && ++before == 2) {
+                return Collections.emptyList();
+            }
+            if (delegated && previous instanceof EstablishmentEvent && holds(previous, kerl)) {
+                return chain;
+            }
+            if (!(previous instanceof InteractionEvent || delegated && previous instanceof DelegatedRotationEvent)) {
                 return Collections.emptyList();
             }
             chain.addFirst(previous);
         }
         return chain;
+    }
+
+    private boolean isSealed(KeyEvent event, KERL.AppendKERL kerl) {
+        try {
+            var state = kerl.getKeyState(event.getIdentifier());
+            return state != null && state.getDelegatingIdentifier()
+                                         .flatMap(delegator -> appending.delegations().seal(kerl, delegator, event))
+                                         .isPresent();
+        } catch (RuntimeException e) {
+            log.warn("Cannot look for the seal of: {} on: {}", event.getCoordinates(), member, e);
+            return false;
+        }
     }
 
     private Arrival read(KeyEventWithAttachmentAndValidations_ item) {
@@ -447,7 +539,9 @@ public class KerlSpace {
         var item = arrival.item();
         var coordinates = event.getCoordinates();
         var stored = kerl.getKeyEvent(coordinates);
-        if (stored != null && !stored.hash(algorithm).equals(event.hash(algorithm))) {
+        // The log decides whether one rotation of a delegated identifier takes the place of another
+        var replaces = event instanceof DelegatedRotationEvent && !holds(event, kerl);
+        if (stored != null && !replaces && !stored.hash(algorithm).equals(event.hash(algorithm))) {
             log.debug("Another event is at: {} on: {}", coordinates, member);
             return;
         }
@@ -460,9 +554,9 @@ public class KerlSpace {
         if (!validations.isEmpty()) {
             kerl.appendValidations(coordinates, validations);
         }
-        if (stored == null) {
+        if (stored == null || replaces) {
             kerl.append(event);
-            if (kerl.getKeyEvent(coordinates) == null) {
+            if (kerl.getKeyEvent(coordinates) == null || replaces && !holds(event, kerl)) {
                 return;
             }
         }
@@ -543,7 +637,7 @@ public class KerlSpace {
         dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
            .from(VALIDATION)
            .where(VALIDATION.FOR.eq(stored.coordinates()))
-           .forEach(r -> parts.add("validation|%s|%s".formatted(r.value1(), r.value2())));
+           .forEach(r -> parts.add(validation(r)));
         if (parts.size() > MAX_PARTS) {
             // the same ones for every member that holds them
             Collections.sort(parts);
@@ -555,29 +649,93 @@ public class KerlSpace {
     }
 
     /**
-     * @param held whether the partner has the event
-     * @return the event with its attachment and validations, as much of them as one message takes, or null if there is
-     * nothing of it to send
+     * @param held  whether the partner has the event
+     * @param lacks what the partner does not have of the event, as in {@link #elements(DSLContext, Stored)}
+     * @return the event with its attachment and validations. If one message does not take all, as much as it does of what
+     * the partner lacks. Null if there is nothing to send
      */
-    private KeyEventWithAttachmentAndValidations_ item(Stored stored, boolean held, DigestKERL kerl) {
+    private KeyEventWithAttachmentAndValidations_ item(Stored stored, boolean held, List<Digest> lacks, DSLContext dsl,
+                                                       DigestKERL kerl) {
         try {
             var item = event(new Digest(algorithm, b64(stored.digest())), kerl);
             if (item == null || item.getSerializedSize() <= MAX_ITEM_BYTES) {
                 return item;
             }
-            log.warn("Too large to send whole: {} on: {}", stored.digest(), member);
+            log.debug("Too large to send whole: {} on: {}", stored.digest(), member);
+            var attached = item.toBuilder().clearValidations().build();
+            var bare = attached.toBuilder().clearAttachment().build();
+            var attach = attached.getSerializedSize() <= MAX_ITEM_BYTES;
+            // what is left of these is of the attachment
+            var others = new HashSet<>(lacks);
+            var validations = dsl.select(VALIDATION.VALIDATOR, VALIDATION.SIGNATURE)
+                                 .from(VALIDATION)
+                                 .where(VALIDATION.FOR.eq(stored.coordinates()))
+                                 .fetch();
+            validations.removeIf(row -> !others.remove(element(stored.digest(), validation(row))));
             if (held) {
+                // Where they cannot go together neither is to wait for the other, which may not be taken
+                attach = attach && !others.isEmpty() && (validations.isEmpty()
+                                                         || attached.getSerializedSize() <= MAX_REPLY_BYTES / 2
+                                                         || Entropy.nextSecureInt(2) == 0);
+            }
+            var less = attach ? attached : bare;
+            var size = less.getSerializedSize();
+            var room = (size <= MAX_REPLY_BYTES / 2 ? MAX_REPLY_BYTES : MAX_ITEM_BYTES) - size;
+            if (room < 0) {
                 return null;
             }
-            var less = item.toBuilder().clearValidations().build();
-            if (less.getSerializedSize() > MAX_ITEM_BYTES) {
-                less = less.toBuilder().clearAttachment().build();
+            var some = some(stored, validations, held ? room : Math.min(room, MAX_FIRST_BYTES));
+            if (held && !attach && some.isEmpty()) {
+                return null;
             }
-            return less.getSerializedSize() <= MAX_ITEM_BYTES ? less : null;
+            return less.toBuilder()
+                       .setValidations(Validations.newBuilder()
+                                                  .setCoordinates(item.getValidations().getCoordinates())
+                                                  .addAllValidations(some))
+                       .build();
         } catch (RuntimeException e) {
             log.error("Cannot send: {} on: {}", stored.digest(), member, e);
             return null;
         }
+    }
+
+    /**
+     * Anybody can add validations to an event, so those that count may be among many. Any of those given may be in the
+     * next message, and the partner has the ones it took when it asks again. Not given are those past
+     * {@link #MAX_PARTS}, which no filter describes.
+     *
+     * @param lacking the validations that the partner lacks
+     * @return as many of them as the bytes allow
+     */
+    private List<Validation_> some(Stored stored, List<Record2<String, String>> lacking, int bytes) {
+        Entropy.secureShuffle(lacking);
+        var some = new ArrayList<Validation_>();
+        var left = bytes;
+        for (var row : lacking) {
+            Validation_ validation;
+            try {
+                validation = Validation_.newBuilder()
+                                        .setValidator(EventCoords.parseFrom(b64(row.value1())))
+                                        .setSignature(Sig.parseFrom(b64(row.value2())))
+                                        .build();
+                // the partner drops the whole item if it cannot read one of them
+                EventCoordinates.from(validation.getValidator());
+                JohnHancock.from(validation.getSignature());
+            } catch (InvalidProtocolBufferException | RuntimeException e) {
+                log.debug("Cannot read a validation of: {} on: {}", stored.digest(), member, e);
+                continue;
+            }
+            left -= validation.getSerializedSize() + 8; // and its tag and length
+            if (left < 0) {
+                break;
+            }
+            some.add(validation);
+        }
+        return some;
+    }
+
+    private static String validation(Record2<String, String> row) {
+        return "validation|%s|%s".formatted(row.value1(), row.value2());
     }
 
     private KeyEventWithAttachmentAndValidations_ event(Digest d, DigestKERL kerl) {
@@ -615,5 +773,25 @@ public class KerlSpace {
 
     /** An item and its event */
     private record Arrival(KeyEventWithAttachmentAndValidations_ item, KeyEvent event) {
+    }
+
+    /** Runs what appends events to a log */
+    interface Appending {
+        Appending AT_ONCE = new Appending() {
+            @Override
+            public <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append) {
+                return append.get();
+            }
+
+            @Override
+            public Delegations delegations() {
+                return Delegations.SAME_LOG;
+            }
+        };
+
+        <T> T append(List<KeyEvent> events, KERL kerl, Supplier<T> append);
+
+        /** @return what finds the seals during an append */
+        Delegations delegations();
     }
 }

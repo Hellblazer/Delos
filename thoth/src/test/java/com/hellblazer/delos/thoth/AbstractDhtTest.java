@@ -118,8 +118,10 @@ public class AbstractDhtTest {
                               .mapToObj(i -> stereotomy.newIdentifier())
                               .collect(Collectors.toMap(controlled -> new ControlledIdentifierMember(controlled),
                                                         controlled -> controlled));
-        context = DynamicContext.newBuilder().setpByz(PBYZ).setCardinality(getCardinality()).build();
+        context = newContext();
         ConcurrentSkipListMap<Digest, Member> serverMembers = new ConcurrentSkipListMap<>();
+        // a DHT knows the members that are there when it is made
+        identities.keySet().forEach(context::activate);
         identities.keySet().forEach(member -> instantiate(member, context, serverMembers));
 
         System.out.println();
@@ -129,15 +131,17 @@ public class AbstractDhtTest {
         System.out.println();
     }
 
+    protected DynamicContext<Member> newContext() {
+        return DynamicContext.newBuilder().setpByz(PBYZ).setCardinality(getCardinality()).build();
+    }
+
     protected int getCardinality() {
         return LARGE_TESTS ? 10 : 5;
     }
 
     protected void instantiate(SigningMember member, DynamicContext<Member> context,
                                ConcurrentSkipListMap<Digest, Member> serverMembers) {
-        context.activate(member);
         final var url = String.format("jdbc:h2:mem:%s-%s;DB_CLOSE_ON_EXIT=FALSE", member.getId(), prefix);
-        context.activate(member);
         JdbcConnectionPool connectionPool = JdbcConnectionPool.create(url, "", "");
         connectionPool.setMaxConnections(10);
         var router = new LocalServer(prefix, member).router(ServerConnectionCache.newBuilder().setTarget(2));

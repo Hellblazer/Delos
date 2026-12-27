@@ -52,11 +52,10 @@ not run them yet: its phases have their names only.
 ### CI/CD Execution (GitHub Actions)
 
 #### Short Validation (1 hour)
-Runs automatically on every commit to `examples/local-demo/`:
+Runs weekly on `main` (Sundays, 07:17 UTC). The scheduled run is skipped when a run has already passed on the latest
+commit. To run it by hand, for example before a release:
 
 ```bash
-# Triggered automatically by git push
-# Or manually:
 gh workflow run simulation-short.yml
 ```
 
@@ -422,7 +421,7 @@ orchestrator.awaitCompletion();
 
 ### Workflow Triggers
 
-- **Short (1h):** Automatic on push to `examples/local-demo/`
+- **Short (1h):** Weekly on `main` if it has new commits, or manual trigger via `workflow_dispatch`
 - **Soak (5h):** Manual trigger via `workflow_dispatch`
 - **Full (168h):** Manual trigger via `workflow_dispatch` (requires self-hosted runner)
 

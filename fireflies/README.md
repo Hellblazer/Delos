@@ -83,6 +83,12 @@ gives use a byzantine fault tolerant way of cheaply getting trustworthy votes.  
 and change the view accordingly, but only the bft meber subset voted.  Besides being quite secure and highly available, using this
 scheme is incredibly cheap as this BFT Subset cardinality is way, way less - in general - than the cardinality of the group.
 
+Votes alone do not change the view. The observers confirm that they have seen a quorum of the votes, and a quorum of these
+confirmations changes it. The observers stay the same until the view changes. An observer keeps what it says in a
+`VoteStore`. Without one, an observer that starts again does not count until the view has changed, which its restart is a
+reason for. The view stays for good if too many observers are lost at once (two of four, three of seven, four of ten). See
+[ADR-0023](../docs/adr/0023-observers-confirm-the-votes.md).
+
 In the original Rapid paper, a 3/4+1 consensus is used and Fireflies had that for a while as well.  However, this would
 not scale to the extent we would like - e.g. 1,000,000 members.  So using the BFT subset, we're reusing the fundamental
 BFT Ring Structure of the Fireflies context  _itself_  which I also find highly satisfying.  So for 1,000,000 members
@@ -100,7 +106,9 @@ As this is all based on the underlying gossip protocol, and the network bandwidt
 Delos Fireflies leverages the same sort of  __"almost everywhere"__  agreement that  _Rapid_  provides. Rather than
 using a clever windowing proxy for stability as Rapid does, Delos reuses the Accusation mechanism of the Fireflies
 protocol. Member  _instability_  is defined as existing  _rebuttal timers_  when the vote is proposed. If there are no
-rebuttal timers, the View is considered to be in a  _stable_  state for the member. When a member is stable, and if
+rebuttal timers, the View is considered to be in a  _stable_  state for the member. As some member may always be
+accused, a member also counts as stable once it has waited for twice the time that an accused member has to answer. Those
+that may still answer stay in the view. When a member is stable, and if
 there are non zero joining/leavings, and the member is an Observer (member of the BFT subset), then a  _Vote_  on 
 the new membership view is created and submitted. After the vote is submitted, the member awaits the fast path 
 consensus on the membership.
@@ -129,6 +137,9 @@ individual membership identities are authenticated in aggregate simply and compa
 through rehashing to produce the view identifier. Group membership is strongly bound to the  _identifier_  of the View.
 When the group membership set changes - i.e. members joining or leaving - the view identifier also changes.
 
+A later view with the same members has the same identifier. Between members the messages name the  _place_  of the view
+instead, a digest of the views of the group up to this one.
+
 ## Liveness, Failure Detection and Monitoring
 
 Unlike other popular solutions, Delos Fireflies does not have a separate monitoring  _ping_  failure detection
@@ -137,8 +148,8 @@ Delos Fireflies depends on the continual gossip with partners and thus the monit
 with. Delos Fireflies combines these two logical operations into one. Therefore, a member is considered  _live_  if
 they can complete gossip communication without failure or exception.
 
-Note that  _failure_  and  _liveness_  now include understanding the state of consensus membership. Views that do not
-share a common view identity do not communicate with each other and will treat this as a failure and thus accuse
+Note that  _failure_  and  _liveness_  now include understanding the state of consensus membership. Members that are not
+in the same view do not communicate with each other and will treat this as a failure and thus accuse
 appropriately. Likewise when a member is shunned, or the receiving member is in the process of joining a view.
 
 This is a crisp definition of  _liveness_  that also matches the functional operation of the protocol. This does mean
@@ -344,7 +355,7 @@ routers.forEach(router -> router.close(Duration.ZERO));
 - **Membership Agreement**: Synchronized across all honest members
 - **Identity Binding**: KERI-based identifiers prevent spoofing
 - **Message Authentication**: Digital signatures on all state
-- **Network Isolation**: Partitioned groups detected via view ID mismatch
+- **Network Isolation**: Partitioned groups detected as they are in different views
 
 ## Testing and Validation
 

@@ -27,6 +27,9 @@
 #   - CPU: 8+ cores recommended
 #   - Disk: ~50GB (heap dumps, logs, metrics)
 #
+# Not the project of compose.yaml, or down -v would remove the volumes of the demo
+name: delos-simulation
+
 services:
   # Bootstrap node - starts first, initializes cluster
   bootstrap:

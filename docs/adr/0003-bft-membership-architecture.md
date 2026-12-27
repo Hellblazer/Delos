@@ -47,7 +47,7 @@ This ADR documents the architecture of the Fireflies module, which provides a st
    - Tracks pending joins/leaves
    - BFT subset voting: Only small BFT-selected members vote
    - Vote counts collected by all; membership changes determined atomically
-   - Stability detection: Vote only when no rebuttal timers active
+   - Stability detection: Vote only when no rebuttal timers active, or after waiting for twice the time to rebut
    - Location: `fireflies/src/main/java/com/hellblazer/delos/fireflies/ViewManagement.java`
 
 4. **Failure Detection & Liveness**
@@ -87,6 +87,8 @@ From [HEX-BLOOM: An Efficient Method for Authenticity and Integrity Verification
 - Rehashing crown: Strong binding of identity to membership
 - Tight Bloom filter: Efficient membership proof for joining members
 - Prevents tampering: Any membership modification changes view identity
+- Not unique in time: The same members have the same view identity again. So each view also has a link, a hash of the link before it and of its own identity, which starts at random when a group is formed. The votes on the next view carry it, and a member refuses those with another link than its own. A joining member gets it with the view, from a majority of those it asks
+- All members have to be of a release with links, or none. Members that hold the same view after a different history refuse each other's votes
 
 **Why Integrate Failure Detection with Gossip?**
 
@@ -100,7 +102,7 @@ From [HEX-BLOOM: An Efficient Method for Authenticity and Integrity Verification
 1. **Byzantine Tolerance**: Up to f < n/3 Byzantine members (BFT threshold)
 2. **Membership Agreement**: All honest members agree on current view within bounded time
 3. **Atomicity**: View changes happen synchronously across all members
-4. **Stability**: Members don't vote during instability (rebuttal timers active)
+4. **Stability**: Members don't vote during instability (rebuttal timers active), for at most twice the time to rebut
 5. **Failure Detection**: Failed members detected and excluded within bounded time
 6. **Liveness**: System recovers from temporary state divergences (self-stabilization)
 

@@ -20,9 +20,13 @@ import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.context.DynamicContextImpl;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.*;
+import com.hellblazer.delos.cryptography.Verifier.DefaultVerifier;
 import com.hellblazer.delos.cryptography.proto.Biff;
+import com.hellblazer.delos.cryptography.proto.Digeste;
 import com.hellblazer.delos.fireflies.Binding.Bound;
 import com.hellblazer.delos.fireflies.ViewManagement.Ballot;
+import com.hellblazer.delos.fireflies.ViewVotes.Quorum;
+import com.hellblazer.delos.fireflies.ViewVotes.Said;
 import com.hellblazer.delos.fireflies.comm.entrance.Entrance;
 import com.hellblazer.delos.fireflies.comm.entrance.EntranceClient;
 import com.hellblazer.delos.fireflies.comm.entrance.EntranceServer;
@@ -41,6 +45,7 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.EventValidation;
 import com.hellblazer.delos.stereotomy.FirstSight;
 import com.hellblazer.delos.stereotomy.Verifiers;
+import com.hellblazer.delos.stereotomy.event.EstablishmentEvent;
 import com.hellblazer.delos.stereotomy.event.proto.KERL_;
 import com.hellblazer.delos.stereotomy.event.proto.KeyState_;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
@@ -69,6 +74,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -129,14 +135,19 @@ public class View {
     private final    FireflyMetrics                              metrics;
     private final    Executor                                    delivery;
     private final    Node                                        node;
-    /** The votes on the next view, by observer and attempt. All are kept until it is installed, for those that are behind */
-    private final    Map<Digest, NavigableMap<Integer, SVU>>     observations        = new ConcurrentSkipListMap<>();
-    /** The votes that this node has made itself on the present view, by attempt */
-    private final    Map<Integer, SVU>                           cast                = new ConcurrentHashMap<>();
+    /** What the observers have said on the next view. All is kept until it is installed, for those that are behind */
+    final            ViewVotes                                   votes;
+    /** What this node has said itself on the present view, by level */
+    private final    Map<Integer, Said>                          cast                = new ConcurrentHashMap<>();
+    private final    VoteStore                                   voteStore;
+    /** Of this run of the member. Another one has another, unless it knows what this one has said */
+    private volatile ByteString                                  run;
+    /** The first views of the groups that this run was in before the present one */
+    private volatile List<Digeste>                               left = List.of();
+    /** What has installed the present view, for those that are still in the one before */
+    private volatile HandedOn                                    handedOn;
     /** Whether the next vote waits for longer than it usually does, as many attempts have failed */
     private volatile boolean                                     holdingBack         = false;
-    /** The attempts with votes that have not been counted */
-    final            NavigableSet<Integer>                       uncounted           = new ConcurrentSkipListSet<>();
     private final    Parameters                                  params;
     private final    ConcurrentMap<Digest, RoundScheduler.Timer> pendingRebuttals    = new ConcurrentSkipListMap<>();
     private final    RoundScheduler                              roundTimers;
@@ -176,7 +187,19 @@ public class View {
         // CRITICAL: Must use static timeToLive() for safety-critical timers (accusations, rebuttals, view changes)
         // dynamicTimeToLive() can cause timing violations during network growth - see Delos-8b7
         this(context, member, endpoint, validation, verifiers, communications, params, gateway, digestAlgo, metrics,
-             null, new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive()));
+             VoteStore.NONE);
+    }
+
+    /**
+     * @param voteStore - keeps what this member votes. It is for this member in this context alone. If it starts again in
+     *                  the same view it goes on from there, and without it says nothing until the next one
+     * @throws IllegalArgumentException if the bias of the context is less than {@link #MINIMUM_BIAS}
+     */
+    public View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
+                EventValidation validation, Verifiers verifiers, Router communications, Parameters params,
+                Router gateway, DigestAlgorithm digestAlgo, FireflyMetrics metrics, VoteStore voteStore) {
+        this(context, member, endpoint, validation, verifiers, communications, params, gateway, digestAlgo, metrics,
+             voteStore, null, new RoundScheduler(String.format("Timers for: %s", context.getId()), context.timeToLive()));
     }
 
     /**
@@ -185,11 +208,14 @@ public class View {
      */
     View(DynamicContext<Participant> context, ControlledIdentifierMember member, String endpoint,
          EventValidation validation, Verifiers verifiers, Router communications, Parameters params, Router gateway,
-         DigestAlgorithm digestAlgo, FireflyMetrics metrics, Executor delivery, RoundScheduler roundTimers) {
+         DigestAlgorithm digestAlgo, FireflyMetrics metrics, VoteStore voteStore, Executor delivery,
+         RoundScheduler roundTimers) {
         if (context.getBias() < MINIMUM_BIAS) {
             throw new IllegalArgumentException(
             "The bias of the context of a View must be at least %s: %s".formatted(MINIMUM_BIAS, context.getBias()));
         }
+        this.voteStore = Objects.requireNonNull(voteStore, "voteStore");
+        run = runOf(voteStore, digestAlgo); // the first note names it
         this.delivery = delivery == null ? threads : delivery;
         scheduler = threads.scheduler();
         // What waits for its time is not to run once this has stopped, and nothing should have to wait for it
@@ -203,7 +229,8 @@ public class View {
         this.memberLogs = new MemberLogs(digestAlgo);
         this.node = new Node(member, endpoint);
         viewManagement = new ViewManagement(this, context, params, metrics, node, digestAlgo, scheduler);
-        announcedViewId = viewManagement.currentView();
+        votes = new ViewVotes(this::viewMajority, () -> Math.max(4, viewManagement.observers().size()));
+        announcedViewId = viewManagement.viewId();
         var service = new Service();
         this.comm = communications.create(node, context.getId(), service,
                                           r -> new FfServer(communications.getClientIdentityProvider(), r, metrics),
@@ -369,6 +396,7 @@ public class View {
         // Under the announcement monitor: an announcement in progress finishes first, and none is made afterwards
         synchronized (announcements) {
             if (!started.compareAndSet(true, false)) {
+                voteStore.close(); // it is loaded when the view is made
                 return;
             }
             stopped = true;
@@ -384,10 +412,15 @@ public class View {
         if (current != null) {
             current.cancel(true);
         }
-        clearObservations();
+        synchronized (cast) { // what is about to be stored goes with all that was said before. Nothing is said after this
+            clearObservations();
+        }
         cancelTimers();
         viewManagement.clear();
         viewManagement.stopped();
+        synchronized (cast) {
+            voteStore.close();
+        }
     }
 
     /** Whether this has been started, and not stopped since */
@@ -485,9 +518,13 @@ public class View {
             if (accused.getAccusation(accusation.getRingNumber()) != accusation) {
                 return false;
             }
+            if (shunned.contains(accused.getId())) {
+                return true; // it had its time
+            }
             pendingRebuttals.computeIfAbsent(accused.getId(), _ -> {
                 var own = new AtomicReference<RoundScheduler.Timer>();
-                own.set(roundTimers.schedule(() -> notRebut(accused, own), context.timeToLive()));
+                var since = System.nanoTime();
+                own.set(roundTimers.schedule(() -> notRebut(accused, own, since), context.timeToLive()));
                 return own.get();
             });
             return true;
@@ -527,15 +564,81 @@ public class View {
                       accusation.getWrapped().getAccusation().toByteString());
     }
 
-    /** @return whether it is signed with the current keys of the observer */
-    private boolean isSigned(SVU vote) {
-        return verify(new SelfAddressingIdentifier(vote.observer), JohnHancock.from(vote.viewChange.getSignature()),
-                      vote.viewChange.getChange().toByteString());
+    /**
+     * Whether the message is from the run that the view lists of its observer, and signed with the keys that it lists. If
+     * the event with these keys is not here it is asked for, and the message comes again by gossip
+     */
+    private boolean isAsListed(Said said) {
+        final var listed = viewManagement.listed(said.observer);
+        final var change = said.signed.getChange();
+        if (listed == null || listed.run().isEmpty() || !listed.run().equals(change.getRun())) {
+            return false;
+        }
+        final var identifier = new SelfAddressingIdentifier(said.observer);
+        final var signature = JohnHancock.from(said.signed.getSignature());
+        if (!verifiers.keepsLogs()) {
+            return verify(identifier, signature, change.toByteString());
+        }
+        if (listed.seal() == null) {
+            return false;
+        }
+        final var event = event(said.observer, listed.seal());
+        if (event == null) {
+            // Of one that holds it: the observer, or any other one, as more of them have named it than can be faulty
+            final var others = viewManagement.observers()
+                                             .stream()
+                                             .filter(id -> !id.equals(node.getId()))
+                                             .collect(Collectors.toCollection(ArrayList::new));
+            Collections.shuffle(others);
+            Stream.concat(Stream.of(said.observer), others.stream().limit(2)).distinct().forEach(from -> {
+                askForKeys(identifier, said.observer, from, () -> {
+                });
+            });
+            return false;
+        }
+        return new DefaultVerifier(event.getKeys()).verify(event.getSigningThreshold(), signature,
+                                                           change.toByteString());
+    }
+
+    /** @return the event of the log of the member, or null if it is not here */
+    EstablishmentEvent event(Digest member, EstablishmentSeal seal) {
+        return verifiers.establishmentEvent(new SelfAddressingIdentifier(member), seal.sequenceNumber())
+                        .filter(event -> EstablishmentSeal.of(event, digestAlgo).equals(seal))
+                        .orElse(null);
+    }
+
+    /** @return the last event with keys of the member that is here, or null if there is none or no logs are kept */
+    EstablishmentSeal lastEstablishment(Digest member) {
+        return verifiers.keepsLogs() ? verifiers.lastEstablishment(new SelfAddressingIdentifier(member)).orElse(null)
+                                     : null;
+    }
+
+    /** @return the run that the stored votes are of, or a new one */
+    private static ByteString runOf(VoteStore voteStore, DigestAlgorithm algorithm) {
+        try {
+            final var stored = voteStore.load().map(CastVotes::getRun).filter(id -> !id.isEmpty());
+            if (stored.isPresent()) {
+                return stored.get();
+            }
+        } catch (RuntimeException e) {
+            log.error("Cannot read the stored votes. This member is a new run", e);
+        }
+        return newRun(voteStore, algorithm);
+    }
+
+    private static ByteString newRun(VoteStore voteStore, DigestAlgorithm algorithm) {
+        final var next = algorithm.random().toDigeste().toByteString();
+        try {
+            voteStore.store(CastVotes.newBuilder().setRun(next).build());
+        } catch (RuntimeException e) {
+            log.error("Cannot store the run of this member, so that it cannot vote", e);
+        }
+        return next;
     }
 
     /**
      * The keys of this node were replaced, so what it signed before does not count any more with those that know. It signs
-     * again what it still says on the present view: its accusations, which get their time anew, and its votes.
+     * again its accusations, which get their time anew. For its votes the keys count that the view lists.
      */
     private void signAgain() {
         stable(() -> {
@@ -560,30 +663,29 @@ public class View {
                     own.forEach(a -> hold(a, accused));
                 }
             });
-            var votes = observations.get(node.getId());
-            if (votes != null) {
-                // Not one that came by gossip in the name of this node: whoever had the key can have made that
-                cast.replaceAll((attempt, vote) -> {
-                    if (isSigned(vote)) {
-                        return vote;
-                    }
-                    var again = new SVU(node.signAgain(vote.viewChange), digestAlgo);
-                    votes.replace(attempt, vote, again);
-                    return again;
-                });
-            }
         });
     }
 
     /**
-     * The time of the member to rebut is over
+     * The rounds that the member has to rebut are over. It also has {@link Parameters#rebuttalTime()}
      *
      * @param timer - the one that ran out, set under the monitor of the member
+     * @param since - when its time began
      */
-    private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer) {
+    private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer, long since) {
         stable(() -> {
             if (context.getMember(accused.getId()) != accused) {
                 return;
+            }
+            synchronized (accused) {
+                if (pendingRebuttals.get(accused.getId()) != timer.get()) {
+                    return;
+                }
+                if (System.nanoTime() - since < params.rebuttalTime().toNanos()) {
+                    timer.set(roundTimers.schedule(() -> notRebut(accused, timer, since), 1));
+                    pendingRebuttals.put(accused.getId(), timer.get());
+                    return;
+                }
             }
             // The accused may know of keys replaced since, and then has nothing to rebut
             dropReplaced(accused, _ -> true);
@@ -700,6 +802,7 @@ public class View {
         return context.getId().prefix(digestAlgo.getOrigin());
     }
 
+    /** @return the place of the current view, see {@link ViewManagement#currentView()} */
     Digest currentView() {
         return viewManagement.currentView();
     }
@@ -714,6 +817,7 @@ public class View {
             if (!changing.equals(currentView())) {
                 viewManagement.clearVote();
                 clearObservations();
+                resume();
             } // else the votes stand, and are counted again
             scheduleViewChange();
         }
@@ -721,77 +825,72 @@ public class View {
 
     /** @return the last vote of the observer on the next view, or null if there is none here */
     SignedViewChange observation(Digest observer) {
-        var votes = observations.get(observer);
-        var last = votes == null ? null : votes.lastEntry();
-        return last == null ? null : last.getValue().viewChange;
+        return votes.lastVoteOf(observer);
     }
 
     /** @return the votes held of the attempt at the next view */
-    private List<SVU> votesOf(int attempt) {
-        return observations.values().stream().map(votes -> votes.get(attempt)).filter(Objects::nonNull).toList();
+    private List<Said> votesOf(int attempt) {
+        return votes.at(ViewVotes.levelOf(attempt, false));
     }
 
     private void clearObservations() {
-        observations.clear();
+        votes.clear();
         cast.clear();
-        uncounted.clear();
     }
 
-    /**
-     * Count the votes that have come since the last time. The attempts are counted each by itself. One that is behind may
-     * find the view that the others have installed in an earlier attempt.
-     *
-     * @return the ballot that has won, or null if there is none. It is found again if it is not installed
-     */
-    private Entry<Ballot> won(int majority) {
-        for (var attempt : uncounted) {
-            var max = leading(votesOf(attempt));
-            if (max != null && max.getCount() >= majority) {
-                return max;
-            }
-            uncounted.remove(attempt);
-        }
-        return null;
+    /** @return the majority of the confirmations of the attempt that the vote of the next one follows, or null */
+    Quorum confirmations(int attempt) {
+        return votes.confirmations(attempt);
+    }
+
+    /** A faulty observer can have several votes in one attempt that count, and is one voter for each thing all the same */
+    private static <T> HashMultiset<T> countedOnce(List<Said> votes, Function<Said, Stream<T>> what) {
+        var voters = new HashMap<T, Set<Digest>>();
+        votes.forEach(vote -> what.apply(vote)
+                                  .forEach(it -> voters.computeIfAbsent(it, _ -> new HashSet<>()).add(vote.observer)));
+        var counted = HashMultiset.<T>create();
+        voters.forEach((it, by) -> counted.add(it, by.size()));
+        return counted;
     }
 
     /** @return the ballot with the most votes, or null if there are none */
-    private Entry<Ballot> leading(List<SVU> votes) {
-        HashMultiset<Ballot> ballots = HashMultiset.create();
-        votes.forEach(svu -> tally(svu, ballots));
-        return ballots.entrySet()
+    private Entry<Ballot> leading(List<Said> votes) {
+        return countedOnce(votes, vote -> Stream.of(vote.ballot())).entrySet()
                       .stream()
                       .max(Ordering.natural().onResultOf(Multiset.Entry::getCount))
                       .orElse(null);
     }
 
     /** @return the ballot for the changes that so many of the votes are for as install a view, or null if there are none */
-    private Ballot agreed(List<SVU> votes) {
-        var ballots = HashMultiset.<Ballot>create();
-        votes.forEach(svu -> tally(svu, ballots));
-        var leaving = HashMultiset.<Digest>create();
-        var joining = HashMultiset.<Digest>create();
-        ballots.forEach(ballot -> {
-            leaving.addAll(ballot.leaving());
-            joining.addAll(ballot.joining());
-        });
+    private Ballot agreed(List<Said> votes) {
+        var leaving = countedOnce(votes, vote -> vote.ballot().leaving().stream());
+        var joining = countedOnce(votes, vote -> vote.ballot().joining().stream());
         final var majority = viewMajority();
         leaving.entrySet().removeIf(e -> e.getCount() < majority);
         joining.entrySet().removeIf(e -> e.getCount() < majority);
-        if (leaving.isEmpty() && joining.isEmpty()) {
-            return null;
+        if (leaving.isEmpty() && joining.isEmpty() && votes.stream()
+                                                           .filter(vote -> vote.ballot().leaving().isEmpty()
+                                                           && vote.ballot().joining().isEmpty())
+                                                           .map(vote -> vote.observer)
+                                                           .distinct()
+                                                           .count() < majority) {
+            return null; // else they vote to list the observers anew, and only differ on that
         }
-        return new Ballot(currentView(), leaving.elementSet().stream().sorted().toList(),
-                          joining.elementSet().stream().sorted().toList(), digestAlgo);
+        return viewManagement.agreed(leaving.elementSet().stream().sorted().toList(),
+                                     joining.elementSet().stream().sorted().toList(), votes);
     }
 
     /** @return how many equal votes of one attempt install a view */
     int viewMajority() {
-        return context.size() == 1 ? 1 : viewMajority(context.getRingCount());
+        return context.size() == 1 ? 1 : viewMajority(context.getRingCount(), context.toleranceLevel());
     }
 
-    /** @return how many of the votes of that many observers install a view */
-    static int viewMajority(int rings) {
-        return rings * 3 / 4;
+    /**
+     * @return how many of the votes of that many observers install a view. Any two such sets share an honest observer, and
+     * those that are not faulty are enough
+     */
+    static int viewMajority(int rings, int tolerated) {
+        return Math.min(rings - tolerated, Math.max(rings * 3 / 4, (rings + tolerated) / 2 + 1));
     }
 
     /**
@@ -806,7 +905,69 @@ public class View {
 
     /** @return whether there is a vote of the attempt, or of a later one */
     boolean hasVotesFrom(int attempt) {
-        return observations.values().stream().anyMatch(votes -> votes.ceilingKey(attempt) != null);
+        return votes.hasFrom(attempt);
+    }
+
+    /**
+     * @return the attempt that this member takes part in, or -1 if it does in none. An observer that knows of no change has
+     * no vote, but once there is a majority without it, it confirms like the others
+     */
+    private int attemptIn() {
+        final var next = viewManagement.nextAttempt();
+        return viewManagement.votedIn() >= 0 || !viewManagement.mayVote() || viewManagement.knowsOfChange()
+               || votes.votes(next) == null ? viewManagement.votedIn() : next;
+    }
+
+    private boolean hasConfirmed(int attempt) {
+        return cast.containsKey(ViewVotes.levelOf(attempt, true));
+    }
+
+    /** @return how many of the observers have not voted in the attempt, or not confirmed, as far as known here */
+    private int missing(int attempt, boolean confirms) {
+        return viewManagement.observers().size() - votes.observersAt(ViewVotes.levelOf(attempt, confirms));
+    }
+
+    /**
+     * What is missing here of the attempt may decide it, so this member waits for that. Not forever, as an observer that
+     * is silent never says anything, and not if the others go on without it
+     */
+    private boolean awaits(int attempt, boolean confirms) {
+        final var passed = confirms ? hasVotesFrom(attempt + 1) : votes.confirmations(attempt) != null;
+        return missing(attempt, confirms) > 0 && !passed && ++undecided <= MAX_UNDECIDED;
+    }
+
+    /**
+     * Confirm a majority of the votes of the attempt that this member takes part in, once in each. At once if they are all
+     * for one ballot
+     *
+     * @return whether it did
+     */
+    private boolean confirm() {
+        final var attempt = attemptIn();
+        if (attempt < 0 || hasConfirmed(attempt)) {
+            return false;
+        }
+        final var quorum = votes.votes(attempt);
+        if (quorum == null || quorum.ballot() == null && awaits(attempt, false)) {
+            return false;
+        }
+        undecided = 0;
+        final var builder = com.hellblazer.delos.fireflies.proto.ViewChange.newBuilder()
+                                      .setObserver(node.getId().toDigeste())
+                                      .setCurrent(currentView().toDigeste())
+                                      .setAttempt(attempt)
+                                      .setRun(run)
+                                      .setConfirms(true);
+        quorum.names().stream().map(Digest::toDigeste).forEach(builder::addNames);
+        final var change = builder.build();
+        if (!initiate(SignedViewChange.newBuilder()
+                                      .setChange(change)
+                                      .setSignature(node.signAsListed(change).toSig())
+                                      .build())) {
+            return false;
+        }
+        log.debug("Confirmed: {} attempt: {} view: {} on: {}", quorum.ballot(), attempt, currentView(), node.getId());
+        return true;
     }
 
     /**
@@ -820,29 +981,38 @@ public class View {
         var installResult = new AtomicReference<ViewManagement.InstallResult>();
         viewChange(() -> recovering(() -> {
             removeTimer(View.FINALIZE_VIEW_CHANGE);
-            final var majority = viewMajority();
-            final var won = won(majority);
+            var won = votes.won();
+            while (won == null && confirm()) {
+                won = votes.won();
+            }
+            if (won != null && won.ballot().leaving().contains(node.getId())) {
+                viewManagement.leave();
+                return;
+            }
             if (won != null) {
-                log.info("View consensus successful: {} required: {} cardinality: {} for: {} on: {}", won, majority,
-                         viewManagement.cardinality(), currentView(), node.getId());
+                log.info("View consensus successful: {} confirmed by: {} cardinality: {} for: {} on: {}", won.ballot(),
+                         won.said().size(), viewManagement.cardinality(), currentView(), node.getId());
                 undecided = 0;
+                final var proof = new HandedOn(currentView(), votes.proofOf(won));
                 // Capture result from atomic consensus operation, complete outside lock
-                installResult.set(viewManagement.installCore(won.getElement()));
+                installResult.set(viewManagement.installCore(won.ballot()));
+                handedOn = proof;
                 // Not before, or a member that failed to install the view could vote twice in one attempt
                 viewManagement.clearVote();
                 // These votes were on the view that is now installed
                 clearObservations();
+                resume();
                 // Always schedule next view change after successful consensus
                 // The old timer in the map is stale (it may have already fired)
                 // so we must replace it to ensure maybeViewChange is called for the new view
                 scheduleViewChange();
                 return;
             }
-            final var attempt = viewManagement.votedIn();
+            final var attempt = attemptIn();
             if (attempt < 0) {
                 // This member has not voted, and waits for the votes of the others. It may yet have to vote, as an observer
                 // since or for a change it did not know of
-                if (viewManagement.isObserver() && !timers.containsKey(SCHEDULED_VIEW_CHANGE)) {
+                if (viewManagement.mayVote() && !timers.containsKey(SCHEDULED_VIEW_CHANGE)) {
                     scheduleViewChange();
                 } else if (holdingBack && hasVotesFrom(viewManagement.nextAttempt())) {
                     hasten(1); // the others are ahead
@@ -850,34 +1020,24 @@ public class View {
                 scheduleFinalizeViewChange(1);
                 return;
             }
-            final var votes = votesOf(attempt);
-            if (votes.size() < majority) {
-                log.info("Do not have majority: {} attempt: {} required: {} observers: {} for: {} on: {}", votes.size(),
-                         attempt, majority, viewManagement.observersList(), currentView(), node.getId());
-                scheduleFinalizeViewChange(1);
-                return;
-            }
-            // Another member may hold the votes that are missing here, and install the view they agree on. So this member
-            // waits for them. Not forever, as an observer that is silent never votes. Its next vote is then for that view.
-            // It waits too if none can have won, as those that count the same votes agree on what to vote for next
-            final var max = leading(votes);
-            final var missing = viewManagement.observers()
-                                              .stream()
-                                              .filter(o -> votes.stream().noneMatch(svu -> svu.observer.equals(o)))
-                                              .count();
-            final var mayHaveWon = max.getCount() + missing >= majority;
-            if (missing > 0 && ++undecided <= MAX_UNDECIDED) {
-                log.info("View consensus undecided: {} attempt: {} missing: {} required: {} for: {} on: {}",
-                         max.getCount(), attempt, missing, majority, currentView(), node.getId());
+            if (!hasConfirmed(attempt) || votes.confirmations(attempt) == null || awaits(attempt, true)) {
+                log.info("View consensus undecided, attempt: {} votes: {} confirmations: {} required: {} for: {} on: {}",
+                         attempt, votes.observersAt(ViewVotes.levelOf(attempt, false)),
+                         votes.observersAt(ViewVotes.levelOf(attempt, true)), viewMajority(), currentView(),
+                         node.getId());
                 scheduleFinalizeViewChange(1);
                 return;
             }
             undecided = 0;
+            final var said = votesOf(attempt);
+            final var max = leading(said);
             log.info("View consensus failed: {}, attempt: {} required: {} cardinality: {} for: {} on: {}", max, attempt,
-                     majority, viewManagement.cardinality(), currentView(), node.getId());
-            // If none can have won, any vote will do. Observers that have shunned different members, and vote for all that
-            // they know each time, would never agree. So they vote for the changes that enough of them know
-            viewManagement.voteAgain(mayHaveWon ? max.getElement() : agreed(votes));
+                     viewMajority(), viewManagement.cardinality(), currentView(), node.getId());
+            // If a ballot was confirmed the next vote is for that one. Else any will do. Observers that have shunned
+            // different members, and vote for all that they know each time, would never agree. So they vote for what may
+            // have a majority with the votes that are missing here, or for the changes that enough of them know
+            viewManagement.voteAgain(attempt + 1, max.getCount() + missing(attempt, false) >= viewMajority()
+                                                  ? max.getElement() : agreed(said));
             if (hasVotesFrom(attempt + 1)) {
                 scheduleViewChange(1); // the others are ahead
             } else if (!isViewChangeScheduledOrOngoing()) {
@@ -968,7 +1128,7 @@ public class View {
 
     boolean hasMajorityObservations(boolean bootstrap) {
         // Votes of a later attempt are only here with a majority of the first
-        return bootstrap && context.size() == 1 || votesOf(0).size() >= viewMajority();
+        return bootstrap && context.size() == 1 || votes.votes(0) != null;
     }
 
     boolean hasPendingRebuttals() {
@@ -980,7 +1140,7 @@ public class View {
     }
 
     boolean isObservationsEmpty() {
-        return observations.isEmpty();
+        return votes.isEmpty();
     }
 
     /**
@@ -992,11 +1152,112 @@ public class View {
         return timers.containsKey(SCHEDULED_VIEW_CHANGE) || hasOngoingViewChange();
     }
 
-    void initiate(SignedViewChange viewChange) {
-        var svu = new SVU(viewChange, digestAlgo);
-        cast.put(svu.attempt, svu);
-        observations.computeIfAbsent(node.getId(), _ -> new ConcurrentSkipListMap<>()).put(svu.attempt, svu);
-        uncounted.add(svu.attempt);
+    ByteString run() {
+        return run;
+    }
+
+    /**
+     * Say it, once it is stored
+     *
+     * @return whether it is said
+     */
+    boolean initiate(SignedViewChange viewChange) {
+        var said = new Said(viewChange, digestAlgo);
+        synchronized (cast) {
+            if (!started.get()) {
+                return false;
+            }
+            try {
+                voteStore.store(said(said));
+            } catch (RuntimeException e) {
+                log.error("Not said, as it cannot be stored: {} view: {} on: {}", said.level, currentView(),
+                          node.getId(), e);
+                return false;
+            }
+            cast.put(said.level, said);
+            votes.put(said);
+            return true;
+        }
+    }
+
+    /**
+     * The gateways have given the view that this member starts in. It may have been there before, or in a later one that
+     * they have not come to yet, and have voted. If what is stored cannot be read it is silent in this group.
+     */
+    void recall() {
+        synchronized (cast) {
+            if (!started.get()) {
+                return; // the store is closed
+            }
+            try {
+                takeUp();
+            } catch (RuntimeException e) {
+                log.error("Silent, as the stored votes cannot be read on: {}", node.getId(), e);
+                clearObservations();
+                viewManagement.remember(CastVotes.newBuilder().setHeight(Long.MAX_VALUE).build());
+            }
+        }
+    }
+
+    private void takeUp() {
+        final var listed = viewManagement.listed(node.getId());
+        if (listed != null && listed.run().equals(run) && !node.holds(listed.seal())) {
+            // Started again with other keys than the view lists. Nobody would know why this run is silent
+            log.warn("Another run, as the keys of the one that is listed are gone: {} on: {}", currentView(), node.getId());
+            run = newRun(voteStore, digestAlgo);
+        }
+        final var stored = voteStore.load().filter(votes -> votes.getRun().equals(run)).orElse(null);
+        final var origin = viewManagement.origin().toDigeste();
+        if (stored == null || !stored.hasLink() || stored.getOrigin().equals(origin)) {
+            left = stored == null ? List.of() : stored.getLeftList();
+            viewManagement.remember(stored != null && stored.hasLink() ? stored : null);
+        } else if (stored.getLeftList().contains(origin)) {
+            log.warn("Silent, as it is not known what was said in this group before: {} on: {}", currentView(),
+                     node.getId());
+            viewManagement.remember(stored.toBuilder().setHeight(Long.MAX_VALUE).build());
+        } else {
+            // The group was formed anew, and this member has said nothing in it
+            left = Stream.concat(stored.getLeftList().stream(), Stream.of(stored.getOrigin())).toList();
+            viewManagement.remember(null);
+        }
+        resume();
+    }
+
+    /** Take up what this member has said in the current view before it started */
+    private void resume() {
+        final var last = viewManagement.saidBefore();
+        if (last == null) {
+            return;
+        }
+        last.getFollowsList().stream().map(signed -> new Said(signed, digestAlgo)).forEach(votes::put);
+        for (var signed : last.getSaidList()) {
+            var said = new Said(signed, digestAlgo);
+            cast.put(said.level, said);
+            votes.put(said);
+        }
+        viewManagement.resume(last.getSaidList().stream().map(SignedViewChange::getChange).toList());
+        log.info("Goes on after: {} votes and confirmations in: {} on: {}", last.getSaidCount(), currentView(),
+                 node.getId());
+    }
+
+    private CastVotes said(Said next) {
+        final var own = new ArrayList<>(cast.values());
+        if (next != null) {
+            own.add(next);
+        }
+        return CastVotes.newBuilder()
+                        .setRun(run)
+                        .setOrigin(viewManagement.origin().toDigeste())
+                        .addAllLeft(left)
+                        .setLink(currentView().toDigeste())
+                        .setHeight(viewManagement.height())
+                        .addAllSaid(own.stream().map(Said::signed).toList())
+                        .addAllFollows(votes.proofOf(own)
+                                            .stream()
+                                            .filter(said -> !said.observer.equals(node.getId()))
+                                            .map(Said::signed)
+                                            .toList())
+                        .build();
     }
 
     void introduced() {
@@ -1792,60 +2053,50 @@ public class View {
     }
 
     /**
-     * Add an observation if it is for the current view, and the first here of the observer in its attempt. An observer
-     * votes again only on a majority of votes of the attempt before, so without those here the vote is not taken yet. It
-     * comes again by gossip. This bounds the attempts that a faulty observer can vote in.
+     * Add what an observer has said on the next view if it is for the current view.
      *
-     * @param observation
+     * @see ViewVotes#takes(Said)
      */
     boolean add(SignedViewChange observation) {
-        var svu = new SVU(observation, digestAlgo);
-        if (!viewManagement.isObserver(svu.observer)) {
-            log.trace("Invalid observer: {} current: {} on: {}", svu.observer, currentView(), node.getId());
+        final Said said;
+        final Digest inView;
+        try {
+            said = new Said(observation, digestAlgo);
+            inView = Digest.from(observation.getChange().getCurrent());
+        } catch (RuntimeException e) {
+            log.debug("Unreadable vote on: {}", node.getId(), e);
             return false;
         }
-        final var inView = Digest.from(observation.getChange().getCurrent());
-        if (!currentView().equals(inView)) {
-            log.trace("Invalid view change: {} current: {} from {} on: {}", inView, currentView(), svu.observer,
+        if (!viewManagement.isObserver(said.observer)) {
+            log.trace("Invalid observer: {} current: {} on: {}", said.observer, currentView(), node.getId());
+            return false;
+        }
+        if (!viewManagement.isOnCurrentView(observation.getChange())) {
+            log.trace("Invalid view change: {} current: {} from {} on: {}", inView, currentView(), said.observer,
                       node.getId());
             return false;
         }
-        final var cast = observations.get(svu.observer);
-        final var present = cast == null ? null : cast.get(svu.attempt);
-        // The observer signs its votes again once its keys were replaced
-        if (present != null && (present.viewChange.equals(observation) || isSigned(present))) {
-            if (!present.viewChange.getChange().equals(observation.getChange())) {
-                log.debug("Another vote of attempt: {} view: {} from: {} on: {}", svu.attempt, inView, svu.observer,
-                          node.getId());
-            }
+        if (!votes.takes(said) && !votes.isAnother(said)) {
+            log.trace("Not taken, level: {} view: {} from: {} on: {}", said.level, inView, said.observer, node.getId());
             return false;
         }
-        if (svu.attempt < 0 || svu.attempt > 0 && votesOf(svu.attempt - 1).size() < viewMajority()) {
-            log.trace("Vote without a majority of the attempt before: {} view: {} from: {} on: {}", svu.attempt, inView,
-                      svu.observer, node.getId());
-            return false;
-        }
-        final var member = context.getMember(svu.observer); // which may be shunned since it has voted
+        final var member = context.getMember(said.observer); // which may be shunned since it has voted
         if (member == null) {
             log.trace("Cannot validate view change: {} current: {} from: {} on: {}", inView, currentView(),
-                      svu.observer, node.getId());
+                      said.observer, node.getId());
             return false;
         }
-        final var signature = JohnHancock.from(observation.getSignature());
-        if (!member.verify(signature, observation.getChange().toByteString())) {
+        // The signature does not cover itself, so whoever passes it on could add to it
+        if (!ViewVotes.isPlain(observation) || !namesMembers(observation.getChange())) {
+            log.warn("Malformed view change: {} from: {} on: {}", inView, said.observer, node.getId());
             return false;
         }
-        if (!namesMembers(observation.getChange())) {
-            log.warn("Malformed view change: {} from: {} on: {}", inView, svu.observer, node.getId());
+        if (!isAsListed(said)) {
             return false;
         }
-        log.trace("Observation: {} view change: {} from: {} on: {}", svu.attempt, inView, svu.observer, node.getId());
-        final var votes = observations.computeIfAbsent(svu.observer, _ -> new ConcurrentSkipListMap<>());
-        if (present == null ? votes.putIfAbsent(svu.attempt, svu) != null : !votes.replace(svu.attempt, present, svu)) {
-            return false;
-        }
-        uncounted.add(svu.attempt);
-        return true;
+        log.trace("Observation, level: {} view change: {} from: {} on: {}", said.level, inView, said.observer,
+                  node.getId());
+        return votes.add(said);
     }
 
     boolean addJoin(SignedNote sn) {
@@ -1963,7 +2214,7 @@ public class View {
     /**
      * @return the digests common for gossip with all neighbors
      */
-    private Digests commonDigests() {
+    Digests commonDigests() {
         return Digests.newBuilder()
                       .setAccusationBff(getAccusationsBff(Entropy.nextSecureLong(), params.fpr()).toBff())
                       .setNoteBff(getNotesBff(Entropy.nextSecureLong(), params.fpr()).toBff())
@@ -1978,16 +2229,19 @@ public class View {
      * @param member
      */
     private void gc(Participant member) {
-        var pending = pendingRebuttals.remove(member.getId());
-        if (pending != null) {
-            pending.cancel();
-        }
         if (context.isActive(member)) {
             amplify(member);
         }
         log.debug("Garbage collecting: {} view: {} on: {}", member.getId(), viewManagement.currentView(), node.getId());
         context.offline(member);
         shunned.add(member.getId());
+        // Only now, as this member's own accusation above gives it time as well, and the vote would wait for that
+        synchronized (member) {
+            var pending = pendingRebuttals.remove(member.getId());
+            if (pending != null) {
+                pending.cancel();
+            }
+        }
         viewManagement.gc(member);
 
         // Note: View change scheduling happens in viewManagement.gc() with stabilization window
@@ -2033,7 +2287,7 @@ public class View {
      * @return the bloom filter containing the digests of known observations
      */
     private BloomFilter<Digest> getObservationsBff(long seed, double p) {
-        var hashes = votes().map(svu -> svu.hash).collect(Utils.toShuffledList());
+        var hashes = votes.known().stream().collect(Utils.toShuffledList());
         var n = Math.max(params.minimumBiffCardinality(), hashes.size());
         BloomFilter<Digest> bff = new BloomFilter.DigestBloomFilter(seed, n, 1.0 / (double) n);
         hashes.forEach(bff::add);
@@ -2085,8 +2339,8 @@ public class View {
         if (!started.get()) {
             return;
         }
-        node.followKeys();
         try {
+            node.followKeys();
             var successors = context.successors(getNodeId(), context::isActive, getNode());
             // Filter out successors with null members to prevent gossip topology breaks
             var validSuccessors = new ArrayList<>(successors.stream()
@@ -2107,6 +2361,9 @@ public class View {
                 pause(duration); // or one that is alone would do nothing but rounds
             }
             awaitHalf(underWay.values());
+        } catch (RuntimeException | Error e) {
+            pause(duration); // or rounds that fail at once would follow each other without end
+            throw e;
         } finally {
             // Tick MUST run on every gossip iteration to advance round timers, and the next one follows whatever happens
             try {
@@ -2338,8 +2595,7 @@ public class View {
         ViewChangeGossip.Builder builder = ViewChangeGossip.newBuilder();
 
         // Add all updates that this view has that aren't reflected in the inbound bff
-        within(MAX_VOTE_BYTES, votes().filter(svu -> !bff.contains(svu.hash)).map(SVU::viewChange)).forEach(
-        builder::addUpdates);
+        within(MAX_VOTE_BYTES, lackedBy(bff, votes.toPassOn())).forEach(builder::addUpdates);
         return builder;
     }
 
@@ -2443,24 +2699,27 @@ public class View {
         return fitting;
     }
 
-    /** @return all votes held, those of the first attempt first, as one of the next is only taken after them */
-    private Stream<SVU> votes() {
-        return observations.values().stream().flatMap(votes -> votes.values().stream()).sorted();
+    private static Stream<SignedViewChange> lackedBy(BloomFilter<Digest> bff, List<Said> said) {
+        return said.stream().filter(s -> !bff.contains(s.hash())).map(Said::signed);
     }
 
-    private void tally(SVU svu, HashMultiset<Ballot> ballots) {
-        var vc = svu.viewChange;
-        // Use TreeSet to maintain sorted order and eliminate duplicate members in single pass
-        final var leaving = new TreeSet<Digest>(Ordering.natural());
-        for (var digest : vc.getChange().getLeavesList()) {
-            leaving.add(Digest.from(digest));
+    /**
+     * The member has not installed the present view yet, and those that have do not vote on the one before any more. It
+     * gets what has installed it here.
+     *
+     * @return the reply, or null if the member is not one that is just behind
+     */
+    private Gossip handOn(Digest from, SayWhat request) {
+        final var last = handedOn;
+        if (last == null || !last.view.equals(Digest.from(request.getView())) || last.view.equals(currentView())
+        || shunned.contains(from) || !context.isMember(from)) {
+            return null;
         }
-        final var joining = new TreeSet<Digest>(Ordering.natural());
-        for (var digest : vc.getChange().getJoinsList()) {
-            joining.add(Digest.from(digest));
-        }
-        ballots.add(new Ballot(Digest.from(vc.getChange().getCurrent()), new ArrayList<>(leaving),
-                               new ArrayList<>(joining), digestAlgo));
+        final var updates = within(MAX_VOTE_BYTES,
+                                   lackedBy(BloomFilter.from(request.getGossip().getObservationBff()), last.proof));
+        return updates.isEmpty() ? null : Gossip.newBuilder()
+                                                .setObservations(ViewChangeGossip.newBuilder().addAllUpdates(updates))
+                                                .build();
     }
 
     /**
@@ -2501,8 +2760,7 @@ public class View {
         if (!biff.equals(Biff.getDefaultInstance())) {
             BloomFilter<Digest> obsvBff = BloomFilter.from(biff);
             // The first attempts first, as the member takes no other before. The rest follows with the next gossip
-            within(MAX_VOTE_BYTES, votes().filter(svu -> !obsvBff.contains(svu.hash)).map(SVU::viewChange)).forEach(
-            builder::addObservations);
+            within(MAX_VOTE_BYTES, lackedBy(obsvBff, votes.toPassOn())).forEach(builder::addObservations);
         }
 
         biff = gossip.getJoins().getBff();
@@ -2596,17 +2854,8 @@ public class View {
         return verifiers.verifierFor(id).map(value -> value.verify(threshold, signature, message)).orElse(false);
     }
 
-    private record SVU(Digest observer, SignedViewChange viewChange, int attempt, Digest hash)
-    implements Comparable<SVU> {
-        public SVU(SignedViewChange signedViewChange, DigestAlgorithm algo) {
-            this(Digest.from(signedViewChange.getChange().getObserver()), signedViewChange,
-                 signedViewChange.getChange().getAttempt(), algo.digest(signedViewChange.toByteString()));
-        }
-
-        @Override
-        public int compareTo(SVU o) {
-            return Integer.compare(attempt, o.attempt);
-        }
+    /** What has installed a view, and the view it was said on */
+    private record HandedOn(Digest view, List<Said> proof) {
     }
 
     public record Seed(SelfAddressingIdentifier identifier, String endpoint) {
@@ -2617,6 +2866,8 @@ public class View {
         private final    ControlledIdentifierMember wrapped;
         private final    AtomicBoolean              following = new AtomicBoolean();
         private volatile Keys                       keys;
+        /** Of the events since the one that the view lists. In memory only, so a restart loses those that were replaced */
+        private final    Map<EstablishmentSeal, Signer> signers = new ConcurrentHashMap<>();
         /** The last establishment event when this node signed again what it had said before */
         private volatile EventCoordinates           followed;
         /** The rings of the last accusations, the newest one first */
@@ -2692,8 +2943,28 @@ public class View {
             return sign(accusation.getWrapped().getAccusation());
         }
 
-        private SignedViewChange signAgain(SignedViewChange vote) {
-            return vote.toBuilder().setSignature(wrapped.sign(vote.getChange().toByteString()).toSig()).build();
+        /** Sign with the keys that the view lists for this node, whatever keys it has since */
+        JohnHancock signAsListed(com.hellblazer.delos.fireflies.proto.ViewChange change) {
+            var listed = viewManagement.listed(getId());
+            var signer = listed == null || listed.seal() == null ? null : signers.get(listed.seal());
+            return signer == null ? wrapped.sign(change.toByteString()) : signer.sign(change.toByteString());
+        }
+
+        /** @return whether this node can sign with the keys of the event. A rotation deletes those before it */
+        boolean holds(EstablishmentSeal seal) {
+            if (seal == null) {
+                return !verifiers.keepsLogs();
+            }
+            keys();
+            return signers.containsKey(seal);
+        }
+
+        /** The view lists this node with the event, or not at all if it is null. No later one lists an event before it */
+        void keep(EstablishmentSeal listed) {
+            keys();
+            if (listed != null) {
+                signers.keySet().removeIf(seal -> seal.sequenceNumber() < listed.sequenceNumber());
+            }
         }
 
         private AccusationWrapper sign(Accusation accusation) {
@@ -2760,8 +3031,10 @@ public class View {
             if (renew()) {
                 return true;
             }
-            // The next one needs an epoch that the others take. The check is theirs: what they take has to be answered
-            if (!follows(other, note) || other.getEpoch() >= Long.MAX_VALUE - 1 || !View.this.verify(other)) {
+            // The next one needs an epoch that the others take. The check is theirs: what they take has to be answered.
+            // Of two with the same epoch they keep the one that they have, and with it the run that is over
+            var sameEpoch = !other.getRun().equals(note.getRun()) && !follows(note, other);
+            if (!follows(other, note) && !sameEpoch || other.getEpoch() >= Long.MAX_VALUE - 1 || !View.this.verify(other)) {
                 return false;
             }
             nextNote(other.getEpoch() + 1, currentView());
@@ -2826,6 +3099,7 @@ public class View {
             return Note.newBuilder()
                        .setEpoch(epoch)
                        .setEndpoint(endpoint)
+                       .setRun(run)
                        .setIdentifier(getIdentifier().toIdent())
                        .setMask(ByteString.copyFrom(nextMask().toByteArray()));
         }
@@ -2854,6 +3128,10 @@ public class View {
             var last = wrapped.getIdentifier().getLastEstablishmentEvent();
             if (known == null || !known.event.equals(last)) {
                 known = new Keys(last, EstablishmentSeal.of(wrapped.getEvent(), digestAlgo));
+                var signer = wrapped.getIdentifier().getSigner();
+                if (signer != null && last.equals(wrapped.getIdentifier().getLastEstablishmentEvent())) {
+                    signers.put(known.establishment, signer); // else rotated meanwhile
+                }
                 verifiers.learn(getIdentifier(), wrapped.kerl());
                 keys = known;
             }
@@ -3189,6 +3467,10 @@ public class View {
                 if (!context.validRing(ring)) {
                     //                    log.debug("invalid gossip ring: {} from: {} on: {}", ring, from, node.getId());
                     throw new StatusRuntimeException(Status.FAILED_PRECONDITION.withDescription("invalid ring"));
+                }
+                final var behind = started.get() ? handOn(from, request) : null;
+                if (behind != null) {
+                    return behind;
                 }
                 validate(from, request);
 

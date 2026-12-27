@@ -133,6 +133,47 @@ public class GatewayReplyTest {
         assertEquals(1, gateway.getNow(null).view().getCardinality());
     }
 
+    /** Else the joining member would refuse the votes of the others on the next view */
+    @Test
+    public void aGatewayCannotChangeTheLinkForOthers() {
+        var remaining = new AtomicInteger(3);
+
+        reply(linked(ALGO.digest("false")), remaining);
+        reply(linked(ALGO.digest("link")), remaining);
+        assertFalse(complete.isDone());
+        reply(linked(ALGO.digest("link")), remaining);
+
+        assertEquals(ALGO.digest("link"), gateway.getNow(null).chained().history());
+    }
+
+    /** Else the joining member could take a view that it has voted in for a later one */
+    @Test
+    public void aGatewayCannotChangeTheHeightForOthers() {
+        var remaining = new AtomicInteger(3);
+        var higher = linked(ALGO.digest("link")).toBuilder();
+        higher.getTrustBuilder().setHeight(7);
+
+        reply(higher.build(), remaining);
+        reply(linked(ALGO.digest("link")), remaining);
+        assertFalse(complete.isDone());
+        reply(linked(ALGO.digest("link")), remaining);
+
+        assertEquals(0, gateway.getNow(null).chained().height());
+    }
+
+    @Test
+    public void gatewaysWithoutALinkAreCountedAndNotBelieved() {
+        var remaining = new AtomicInteger(3);
+
+        for (int i = 0; i < 3; i++) {
+            reply(linked(null), remaining);
+        }
+
+        assertEquals(0, remaining.get());
+        assertEquals(false, complete.getNow(null));
+        assertFalse(gateway.isDone());
+    }
+
     @Test
     public void theMembersKnownToAnyOfThemAreUsedAndNoOthers() {
         var remaining = new AtomicInteger(3);
@@ -311,6 +352,27 @@ public class GatewayReplyTest {
         assertEquals(false, complete.getNow(null));
     }
 
+    /** The list says whose votes count in the view, so one gateway cannot name others there */
+    @Test
+    public void theGatewaysHaveToAgreeOnTheObservers() {
+        var remaining = new AtomicInteger(3);
+        reply(listing("one run"), remaining);
+        reply(listing("another run"), remaining);
+        assertFalse(complete.isDone(), "one gateway is not enough");
+        reply(listing("one run"), remaining);
+
+        assertEquals(true, complete.getNow(null));
+        assertEquals(ByteString.copyFromUtf8("one run"),
+                     gateway.getNow(null).chained().listed(ALGO.digest("observer")).run());
+    }
+
+    private static Gateway listing(String run) {
+        var gateway = gateway(diadem("one"), note()).toBuilder();
+        gateway.getTrustBuilder()
+               .addObservers(new Observing(ALGO.digest("observer"), null, ByteString.copyFromUtf8(run)).toProto());
+        return gateway.build();
+    }
+
     private KnownKeys keepingLogs() {
         var known = new KnownKeys(new MemKERL(ALGO));
         logs = new GatewayLogs(known, 2, ALGO);
@@ -373,10 +435,23 @@ public class GatewayReplyTest {
         return HexBloom.construct(1, Stream.of(member), ALGO.getOrigin(), 2).toHexBloome();
     }
 
+    private static Gateway linked(Digest link) {
+        var gateway = gateway(diadem("one"), note()).toBuilder();
+        if (link == null) {
+            gateway.getTrustBuilder().clearLink();
+        } else {
+            gateway.getTrustBuilder().setLink(link.toDigeste());
+        }
+        return gateway.build();
+    }
+
     private static Gateway gateway(HexBloome diadem, SignedNote successor) {
         return Gateway.newBuilder()
                       .addInitialSeedSet(note())
-                      .setTrust(BootstrapTrust.newBuilder().setDiadem(diadem).addSuccessors(successor))
+                      .setTrust(BootstrapTrust.newBuilder()
+                                             .setDiadem(diadem)
+                                             .setLink(ALGO.getOrigin().toDigeste())
+                                             .addSuccessors(successor))
                       .build();
     }
 

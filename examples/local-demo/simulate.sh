@@ -28,12 +28,16 @@ fi
 
 cd "$(dirname "$0")/../.."
 demo=examples/local-demo
+export COMPOSE_PROJECT_NAME=delos-simulation # one that is set would win over the name in the file, and "down -v" removes
 compose=(docker compose -f "$demo/compose-simulation.yaml")
 
-if [[ -n $("${compose[@]}" ps -q) ]]; then
-    echo "A simulation is running on this machine. Stop it with: ${compose[*]} down -v" >&2
-    exit 3
-fi
+refuse_if_running() {
+    if [[ -n $("${compose[@]}" ps -q) ]]; then
+        echo "A simulation is running on this machine. Stop it with: ${compose[*]} down -v" >&2
+        exit 3
+    fi
+}
+refuse_if_running
 
 mkdir -p "$demo"/simulation-data/{heapdumps,checkpoints} "$demo"/simulation-results/{metrics,reports,logs}
 
@@ -48,6 +52,7 @@ stop() {
     "${compose[@]}" down -v || true
 }
 rm -f "$demo/simulation-results/logs/docker-compose.log"
+refuse_if_running # another may have started during the build
 trap stop EXIT
 
 "${compose[@]}" up -d --scale node=$((nodes - 4))
