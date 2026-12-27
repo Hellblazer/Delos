@@ -410,6 +410,56 @@ public class SameWorkTest {
         assertEquals(tables(member, 5), tables(restored, 5));
     }
 
+    /** The table would go to the schema of the synonym. Statements that rename it or add a constraint do not take one either */
+    @ParameterizedTest
+    @ValueSource(strings = { "add column x int", "add column x int auto_increment", "add column x int unique", "alter column n varchar", "alter column n set default 3",
+                             "drop column n", "rename to e", "add constraint u unique(n)" })
+    public void aTableDoesNotChangeThroughASynonym(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create schema a", "create table d(id int, n int)", "create synonym a.d for public.d", "create synonym a.s for public.d",
+                "create synonym s2 for d", "insert into d values(1, 2)");
+        var before = tables(member, 1);
+        var height = 2;
+        for (var synonym : List.of("a.d", "a.s", "s2")) {
+            var did = execute(member, height, List.of("alter table " + synonym + " " + change));
+            assertTrue(did.contains("not found"), did);
+            assertEquals(before, tables(member, height++));
+        }
+        assertEquals(before, tables(restored(member, 4, true), 4));
+        assertEquals(before, tables(startedAgain(member), 4));
+    }
+
+    /** The first view that is in the way is in the answer, and what was checked before it counts */
+    @Test
+    public void theViewsOfATableAreCheckedInOneOrder() throws Exception {
+        var member = machine(true);
+        genesis(member, "create table d(id int, n int, m int)", "create view p as select n from d", "create view z as select m from d",
+                "create view o as select z.m from z join d on d.m = z.m", "create view b as select n, m from d", "create view y as select id from d");
+        var restored = restored(member, 1, true);
+        var height = 2;
+        for (var change : List.of("alter table d drop column n", "alter table d drop column m", "drop table d restrict", "alter table d alter column n bigint",
+                                  "alter table d drop column m", "alter table d add column x int", "drop view z cascade", "drop table d cascade")) {
+            assertEquals(execute(member, height, List.of(change)), execute(restored, height, List.of(change)), change);
+            assertEquals(tables(member, height), tables(restored, height), change);
+            height++;
+        }
+    }
+
+    /** A database that has a synonym and a table or view of one name does not open again */
+    @ParameterizedTest
+    @ValueSource(strings = { "alter table t rename to s", "alter table a.u rename to t2", "alter table v rename to s", "create view s as select 1 as c", "create force view s as select 1 as c",
+                             "create or replace view s as select 1 as c", "create table s(id int)", "create synonym t for d", "create synonym v for d" })
+    public void nothingTakesTheNameOfASynonym(String change) throws Exception {
+        var member = machine(true);
+        genesis(member, "create schema a", "create table d(id int)", "create table t(id int)", "create view v as select id from t",
+                "create synonym s for d", "create synonym a.s3 for d", "create synonym a.t2 for t", "create table a.u(id int)", "create synonym s3 for d");
+        var before = tables(member, 1);
+        var did = execute(member, 2, List.of(change));
+        assertTrue(did.contains("already exists"), did);
+        assertEquals(before, tables(member, 2));
+        assertEquals(before, tables(startedAgain(member), 2));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "alter table d alter column id drop identity", "alter table d alter column id set default 5",
                              "alter table d alter column id drop default", "alter table d alter column id bigint" })

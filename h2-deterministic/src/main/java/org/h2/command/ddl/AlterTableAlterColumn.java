@@ -120,7 +120,9 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     @Override
     public long update() {
         Table table = getSchema().resolveTableOrView(session, tableName);
-        if (table == null) {
+        // Delos: H2 takes a synonym here, though not to rename the table or to add a constraint. The copy of the table would be
+        // in the schema of the synonym
+        if (table == null || getSchema().findTableOrView(session, tableName) == null) {
             if (ifTableExists) {
                 return 0;
             }
@@ -783,22 +785,19 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     /**
      * Check that all views and other dependent objects.
      */
-    private void checkViews(Table sourceTable, Table newTable) {
+    private void checkViews(SchemaObject sourceTable, SchemaObject newTable) {
         String sourceTableName = sourceTable.getName();
         String newTableName = newTable.getName();
         Database db = sourceTable.getDatabase();
         // save the real table under a temporary name
         String temp = db.getTempTableName(sourceTableName, session);
         db.renameSchemaObject(session, sourceTable, temp);
-        ArrayList<TableSynonym> synonyms = synonymsOf(sourceTable);
         try {
             // have our new table impersonate the target table
             db.renameSchemaObject(session, newTable, sourceTableName);
-            moveSynonyms(synonyms, newTable); // Delos: a view can name one
             checkViewsAreValid(sourceTable);
         } finally {
             // always put the source tables back with their proper names
-            moveSynonyms(synonyms, sourceTable);
             try {
                 db.renameSchemaObject(session, newTable, newTableName);
             } finally {
