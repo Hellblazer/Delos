@@ -360,7 +360,8 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
          * if it has something to say, if a unit with data is not ordered yet, if another member is ahead of it, or if its
          * last unit is older than this. So this is the time between two levels of an idle committee, and the length of an
          * idle epoch is that times its levels, some 16. What waits for epochs to pass takes as much longer, but nothing
-         * that is to be ordered does. One member that does not rest keeps all awake.
+         * that is to be ordered does. So a member that joins an idle group, which takes part from its next view on, waits
+         * for all the epochs of the present one: about a minute with a pace of a second and epochs as they are by default. One member that does not rest keeps all awake.
          */
         public Builder setSlowestPace(Duration slowestPace) {
             this.slowestPaceMs = slowestPace.toMillis();
