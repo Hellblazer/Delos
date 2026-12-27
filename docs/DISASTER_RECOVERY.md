@@ -29,7 +29,7 @@ holds only if all three go together, and if they are never put back. A `Domain` 
 counts as faulty: if the group then does not start, begin again with another founding ([ADR-0020](adr/0020-named-founders.md)).
 
 Do this with one member at a time, and wait until it has a seat again before you begin with the next. That it has joined and
-follows the chain is not enough: it gets its seat with a later view, and then logs `Seated in the committee of view`. A quorum
+follows the chain is not enough: it gets its seat with a later view, and then logs `Seated in the committee of view` after this start. A quorum
 can spare one seat of four, or two of seven. If more are empty, the view cannot end, nobody gets a seat any more, and the
 chain stands still for good.
 
