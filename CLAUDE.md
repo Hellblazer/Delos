@@ -537,7 +537,7 @@ Runs nightly at 2 AM UTC or on manual trigger (`workflow_dispatch`):
 ### Simulation Pipelines
 
 Long-running distributed system simulations (separate workflows):
-- **simulation-short.yml**: 1h simulation with 10 nodes (validates simulation framework)
+- **simulation-short.yml**: 1h simulation with 10 nodes, weekly on main if it has new commits, or by hand (validates simulation framework)
 - **simulation-24h.yml**: 24h production-scale simulation
 - **simulation-168h.yml**: 7-day Byzantine resilience simulation
 
