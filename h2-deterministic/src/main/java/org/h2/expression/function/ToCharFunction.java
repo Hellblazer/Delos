@@ -449,6 +449,8 @@ public final class ToCharFunction extends FunctionN {
     }
 
     private static String toRomanNumeral(int number) {
+        Work.length(number / 1000); // Delos: an M for each thousand
+        Work.steps(number / 1000 >> 5);
         StringBuilder result = new StringBuilder();
         for (int i = 0; i < ROMAN_VALUES.length; i++) {
             int value = ROMAN_VALUES[i];

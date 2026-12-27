@@ -213,14 +213,16 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
   a `LIKE` pattern and geometry collections inside of each other count as levels too
 - arrays, rows and JSON inside of each other to more than 100 levels, and as long a chain of domains. JSON that is only
   stored, and not taken apart, can have more
-- a transaction of more than 10 million steps. A step is about the work of looking at a row; a longer value, a sort, an
-  index, a table in the schema that is changed and the like count for more, and so does a row of a statement of more than
-  128 characters. That takes most statements a few seconds. The slowest that we know are long calculations for each row:
-  up to 6 seconds on a laptop, and several times that on a slow machine
+- a transaction of more than 10 million steps. A step is about the work of looking at a row. More is counted for a sort, an
+  index, a table in the schema that is changed, and for each 128 characters of a text that a function makes. A row costs one
+  more for each 128 characters of the statement, with the views it reads, and for each 512 bytes of its parameters. So a
+  report of 400 characters can look at some 2.5 million rows, and one `MERGE` can bring some 4,000 rows as text; a batch of
+  prepared statements has no such limit. All that we tried ends within 10 seconds on a laptop, most of it within 5, and
+  takes several times that on a slow machine
 - a transaction that collects more than 128 MB: rows of results and groups, written values, and text and bytes that
   functions make. What is let go of again counts too
 - a value of more than 1 MB (1,048,576 characters or bytes) that a transaction makes, an array or result as a value of more
-  than 16 MB, a number of more than 20,000 digits or zeros, and a format of more than 1,024 characters
+  than 16 MB, a number of more than 1,000 digits or zeros, and a format of more than 1,024 characters
 
 All members count the same, also one that has restored a checkpoint, so all refuse the transaction at the same place. What
 is over stays over: a script that catches the exception fails nevertheless. The group can have other limits, in its

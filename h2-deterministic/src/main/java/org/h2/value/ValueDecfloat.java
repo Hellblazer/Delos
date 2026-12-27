@@ -243,7 +243,7 @@ public final class ValueDecfloat extends ValueBigDecimalBase {
         }
         if (value != null) {
             if (value2 != null) {
-                Work.product(value, value2); // Delos
+                Work.remainder(value, value2); // Delos
                 return get(value.remainder(value2));
             } else if (v != NAN) {
                 return this;

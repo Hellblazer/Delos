@@ -117,7 +117,7 @@ public final class ValueNumeric extends ValueBigDecimalBase {
         if (dec.value.signum() == 0) {
             throw DbException.get(ErrorCode.DIVISION_BY_ZERO_1, getTraceSQL());
         }
-        Work.product(value, dec.value); // Delos
+        Work.remainder(value, dec.value); // Delos
         return get(value.remainder(dec.value));
     }
 

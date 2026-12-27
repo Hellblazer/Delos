@@ -42,7 +42,7 @@ public final class Work {
     private static final long MAX_COLLECTION = 16L * MAX_LENGTH;
 
     /** The digits of a number, and the zeros between them and its point. A few characters can stand for a billion zeros */
-    private static final int MAX_DIGITS = 20_000;
+    private static final int MAX_DIGITS = 1_000;
 
     /** How far statements can execute each other */
     private static final int MAX_DEPTH = 200;
@@ -256,14 +256,16 @@ public final class Work {
         }
     }
 
-    /** There is a new value with these many characters or bytes */
+    /** There is a new value with these many characters or bytes. To make it from others takes a step for each 128 */
     public static void made(int length) {
-        if (length > SMALL) {
+        if (length >= 128) {
             var work = counting();
             if (work != null) {
                 length(length);
-                work.addSteps(length >> 10);
-                work.addBytes(length);
+                work.addSteps(length >> 7);
+                if (length > SMALL) {
+                    work.addBytes(length);
+                }
             }
         }
     }
@@ -290,13 +292,17 @@ public final class Work {
     }
 
     /**
-     * Refuse a number with too many digits, or zeros, before more is done with it
+     * There is a new number. Refuse it if it has too many digits, or zeros, before more is done with it
      */
     public static BigDecimal number(BigDecimal number) {
-        if (number != null && (Math.abs((long) number.scale()) > MAX_DIGITS || number.precision() > MAX_DIGITS)
-            && limiting() != null) {
+        if (number == null) {
+            return null;
+        }
+        var digits = number.precision();
+        if ((Math.abs((long) number.scale()) > MAX_DIGITS || digits > MAX_DIGITS) && limiting() != null) {
             throw refused("A number of more than " + MAX_DIGITS + " digits");
         }
+        steps(digits >> 5);
         return number;
     }
 
@@ -326,10 +332,18 @@ public final class Work {
         }
     }
 
+    /** What remains of the first when it is divided by the second. All digits before and after the points are gone through */
+    public static void remainder(BigDecimal a, BigDecimal b) {
+        steps((long) (a.precision() + Math.abs(a.scale())) * (b.precision() + Math.abs(b.scale())) >> 12);
+    }
+
     /** The formats of numbers and times are gone through many times */
     public static void format(String format) {
-        if (format != null && format.length() > SMALL && limiting() != null) {
-            throw refused("A format of " + format.length() + " characters");
+        if (format != null) {
+            if (format.length() > SMALL && limiting() != null) {
+                throw refused("A format of " + format.length() + " characters");
+            }
+            steps((format.length() >> 2) + (format.length() * format.length() >> 11));
         }
     }
 
@@ -380,7 +394,7 @@ public final class Work {
         }
         enter();
         var outer = work.weight;
-        work.weight = 1 + textSteps(text + memory(parameters));
+        work.weight = 1 + textSteps(text) + (memory(parameters) >> 9);
         return outer;
     }
 

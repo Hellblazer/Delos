@@ -520,6 +520,39 @@ public class WorkTest {
         assertTrue(state.getLastWork().getSteps() < 400_000, "steps: " + state.getLastWork().getSteps());
     }
 
+    /** Each takes some ten microseconds or more for a row. What it costs is counted here, as how long it takes depends */
+    @Test
+    public void whatFunctionsMakeCostsByItsLength() throws Exception {
+        var state = state(false, 0, 0, TABLE);
+        execute(state, batch("create table e(id int)"));
+        var time = "dateadd(second, x, timestamp '2026-01-01 00:00:00')";
+        var number = "(cast(x as decfloat(900)) / 7)";
+        for (var condition : List.of("replace(repeat('a', 990) || x, 'a', '') = 'q'", "rawtohex(repeat('a', 490) || x) = 'q'",
+                                     number + " < 0", "mod(" + number + ", 3) < 0", "to_char(" + number + ") = 'q'",
+                                     "mod(cast(x as numeric(1000, 990)), 3) < 0", "to_char(x, repeat('9', 1000)) = 'q'",
+                                     "to_char(" + time + ", repeat('-', 1000)) = 'q'", "to_char(1000000 + x, 'RN') = 'q'")) {
+            execute(state, batch("insert into e select x from system_range(1, 1000) where " + condition));
+            assertTrue(state.getLastWork().getSteps() > 7_000, condition + ": " + state.getLastWork().getSteps());
+        }
+        refused(state, "digits", "insert into e select x from system_range(1, 2) where cast(x as decfloat(19000)) / 7 < 0");
+        refused(state, "digits", "insert into e select 1 where cast(1 as numeric(19000, 18000)) < 1");
+        refused(state, "characters", "insert into e select 1 where to_char(2000000000, 'RN') = 'q'");
+        // what numbers have when nobody says how many digits
+        execute(state, batch("insert into e select 1 where cast(1 as numeric(20)) / 7 / 7 / 7 / 7 < 0 or 1e0 / 3 < 0 or 1e300 < 0 "
+                             + "or cast(1.7e308 as numeric(400)) < 0"));
+    }
+
+    /** A long parameter is counted when it is read as well, and rows given with VALUES go into a table one by one */
+    @Test
+    public void manyRowsInOneStatementAreTaken() throws Exception {
+        var state = state(false, 0, 0, TABLE);
+        execute(state, batch("create table bulk(id int primary key, s varchar)"));
+        var rows = IntStream.range(0, 3000).mapToObj(i -> "(" + i + ", 'text " + i + "')").collect(Collectors.joining(", "));
+        execute(state, batch("insert into bulk values " + rows));
+        execute(state, batch("merge into bulk key(id) values " + rows));
+        assertTrue(state.getLastWork().getSteps() < Work.DEFAULT_STEPS / 2, "steps: " + state.getLastWork().getSteps());
+    }
+
     private void refused(SqlStateMachine state, String why, String... sql) throws Exception {
         var before = System.nanoTime();
         var failure = assertThrows(ExecutionException.class, () -> execute(state, batch(sql)), sql[sql.length - 1]);
