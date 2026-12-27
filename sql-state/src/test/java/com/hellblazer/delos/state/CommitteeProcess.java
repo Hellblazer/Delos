@@ -300,6 +300,7 @@ class CommitteeProcess implements AutoCloseable {
                 states.add(state);
                 var params = Parameters.newBuilder()
                                        .setGossipDuration(Duration.ofMillis(10))
+                                       .setCheckpointBlockDelta(10) // a member is soon too late for the blocks
                                        .setMvBuilder(new MvStoreBuilder().setFileName(new File(home, "blocks")))
                                        .setProducer(ProducerParameters.newBuilder()
                                                                       .setGossipDuration(Duration.ofMillis(10))
