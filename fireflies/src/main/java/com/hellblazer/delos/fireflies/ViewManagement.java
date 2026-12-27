@@ -538,7 +538,9 @@ public class ViewManagement {
      * The members hear of a change at different times, and would vote for different ones if they voted at once. So the vote
      * waits for the accused to answer, and until no join and no shunning has come for a while. These can go on for ever: of
      * members that are accused again and again and answer in time, or of one new joiner after the other. So all this
-     * together has an end. It is counted from the first time that the vote waited, and nothing that comes later adds to it.
+     * together has an end. It is counted from the first time that the vote waited, also for one that
+     * knows of a change only by the votes of the others: it has to confirm, and would otherwise wait for the accused for
+     * ever. That the time to answer is over shows when this is asked next, and the quiet after it is counted from there.
      * Who may answer still is not left out.
      *
      * @return the rounds until this is to be asked again, or 0 if the vote does not wait
