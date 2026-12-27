@@ -52,7 +52,7 @@ See [What a Sender May Do](../sql-state/README.md#what-a-sender-may-do).
 
 Build this module with dependencies:
 ```bash
-./mvnw install -amd -pl h2-deterministic
+./mvnw install -pl h2-deterministic
 ```
 
 Build with the pre-release profile (required first-time):

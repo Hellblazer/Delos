@@ -301,7 +301,7 @@ Expected runtime: ~30 seconds, zero failures
 
 ## Summary
 
-The Stereotomy module provides a **production-grade cryptographic foundation** for Delos. The 6 critical security considerations identified during remediation have been thoroughly analyzed:
+The 6 critical security considerations identified during remediation have been thoroughly analyzed:
 
 - **4 vulnerabilities fixed** with targeted code changes and comprehensive tests
 - **2 protocol design properties validated** as correct per KERI specification

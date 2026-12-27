@@ -10,12 +10,10 @@ package com.hellblazer.delos.model;
 import java.time.Duration;
 
 /**
- * Performance SLA (Service Level Agreement) constants for model module operations.
+ * Performance targets for the operations of the model module. They are goals, not measurements.
  * <p>
  * Defines target latencies, throughputs, and resource limits for multi-tenancy features.
  * Used by performance benchmarks and monitoring infrastructure.
- * <p>
- * See docs/PERFORMANCE_BASELINES.md for detailed rationale and test scenarios.
  *
  * @author hal.hildebrand
  */

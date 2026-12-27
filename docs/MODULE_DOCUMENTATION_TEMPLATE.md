@@ -375,7 +375,7 @@ Run canaries in staging before production deployment:
 
 ## Status
 
-**Current Status**: [Alpha | MVP | Production-ready]
+**Current Status**: [What works, what is untested, what is missing]
 
 **Last Updated**: YYYY-MM-DD
 

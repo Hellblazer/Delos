@@ -221,8 +221,6 @@ CHOAM exposes operational metrics for monitoring consensus health via Dropwizard
 
 **Related Guides**
 
-- [MONITORING_GUIDE.md](../../docs/MONITORING_GUIDE.md): Comprehensive metrics monitoring
-- [TROUBLESHOOTING_GUIDE.md](../../docs/TROUBLESHOOTING_GUIDE.md): Consensus troubleshooting
 - [ADR-0005: Deterministic SQL State](0005-deterministic-sql-state.md): State machine execution metrics
 
 **References**

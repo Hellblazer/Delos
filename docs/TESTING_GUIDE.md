@@ -1,6 +1,6 @@
 # Delos Testing Guide
 
-**Status**: Production Reference | Last Updated: 2026-01-27 | Version: 2.0
+Last Updated: 2026-01-27 | Version: 2.0
 
 Complete guide for testing in the Delos distributed systems framework, covering unit tests, integration tests, Byzantine fault tolerance tests, deterministic testing patterns, and best practices.
 
@@ -48,9 +48,6 @@ Complete guide for testing in the Delos distributed systems framework, covering 
 
 # Increase heap for memory-intensive tests
 ./mvnw test -DargLine="-Xmx12G -Xms6G"
-
-# Rerun flaky tests automatically
-./mvnw test -Dsurefire.rerunFailingTestsCount=2
 ```
 
 ### Test Mode Selection
@@ -98,14 +95,15 @@ If failures occur:
 
 **GorgoneionBftTestHelpers** - Byzantine fault injection:
 - Injects node failures at specific points
-- Simulates Byzantine behavior (equivocation, forged signatures)
-- Tracks detection and response
+- Makes signers that equivocate
+- Checks that the attestations don't conflict
 
 #### 2. Test Fixtures & Data
 
-**SeededSecureRandom** - Deterministic randomness:
+**Seeded SecureRandom** - Deterministic randomness:
 ```java
-var random = new SeededSecureRandom("test-seed-12345");
+var random = SecureRandom.getInstance("SHA1PRNG");
+random.setSeed(new byte[] { 6, 6, 6 });
 // Same seed produces identical sequence every run
 var value1 = random.nextInt();
 var value2 = random.nextInt();
@@ -257,7 +255,7 @@ void shouldReplicateStateConsistently() {
 
 ### 6. Performance Tests
 
-**Purpose**: Measure performance and validate SLAs
+**Purpose**: Measure performance
 
 **Location**: `*BenchmarkTest.java` or `*PerformanceTest.java`
 
@@ -294,12 +292,12 @@ void shouldAchieveThroughputTarget() {
 
 **Problem**: Tests using `java.util.Random` or `SecureRandom` without seeds are non-deterministic.
 
-**Solution**: Use `SeededSecureRandom` or seed `Random`:
+**Solution**: Use a `SecureRandom` of `SHA1PRNG` that is seeded before its first use, or seed `Random`:
 
 ```java
 // GOOD - Deterministic
-private static final String TEST_SEED = "delos-test-42";
-var random = new SeededSecureRandom(TEST_SEED);
+var random = SecureRandom.getInstance("SHA1PRNG");
+random.setSeed(new byte[] { 6, 6, 6 });
 
 // OR
 var random = new Random(42L);  // Seed for determinism
@@ -347,7 +345,7 @@ void shouldExpireAfterDelay() {
 
 ### 3. Controlled Consensus Parameters
 
-**Problem**: Default consensus parameters are optimized for production, making tests slow.
+**Problem**: The default parameters are for real networks, and make tests slow.
 
 **Solution**: Use `largeTests` flag to control parameters:
 
@@ -386,13 +384,15 @@ void shouldFormCluster() {
 @Test
 void shouldBeDeterministic() {
     // Scenario 1: Execute operations with seed A
-    var random1 = new SeededSecureRandom("seed-1");
+    var random1 = SecureRandom.getInstance("SHA1PRNG");
+    random1.setSeed(new byte[] { 6, 6, 6 });
     var clock1 = Clock.fixed(EPOCH, UTC);
     var state1 = executeWorkload(clock1, random1);
     var checkpoint1 = state1.hash();
 
     // Scenario 2: Execute identical operations with same seed
-    var random2 = new SeededSecureRandom("seed-1");
+    var random2 = SecureRandom.getInstance("SHA1PRNG");
+    random2.setSeed(new byte[] { 6, 6, 6 });
     var clock2 = Clock.fixed(EPOCH, UTC);
     var state2 = executeWorkload(clock2, random2);
     var checkpoint2 = state2.hash();
@@ -421,174 +421,18 @@ void shouldBeDeterministic() {
 | **Fork Detection** | Conflicting checkpoints | Compare roots | Quarantine leader |
 | **Threshold Bypass** | Insufficient signatures | Count < 2f+1 | Request revalidation |
 
-### 2. Fault Injection Patterns
+### 2. Where to Look
 
-#### Pattern A: Equivocation Detection
+There is no common harness for faulty members. Each module has its own tests, and a new one is best started from the
+nearest of them:
 
-```java
-@Test
-void shouldDetectEquivocation() {
-    var committee = createCommittee(4);  // 3 honest + 1 Byzantine (f=1)
-    var byzantine = committee.get(3);    // Member 3 is Byzantine
+- `gorgoneion`: `GorgoneionBftTestHelpers`, with `TestContext` and `GorgoneionCluster`, stops nodes, delays them, and makes
+  signers that equivocate. The [examples below](#concrete-examples) use them
+- `choam`: `ByzantineFaultInjectionTest`
+- `witness-service`: the tests of the `detection` package
 
-    // Member 3 sends conflicting messages
-    var message1 = createMessage("consensus-unit-A");
-    var message2 = createMessage("consensus-unit-B");  // Different content
-
-    byzantine.sendTo(committee.get(0), message1);
-    byzantine.sendTo(committee.get(1), message2);  // Same sender, different msg
-
-    // Detector should flag equivocation
-    var detector = committee.get(0).getByzantineDetector();
-    assertThat(detector.getEquivocationDetections())
-        .contains(byzantine.identifier());
-}
-```
-
-#### Pattern B: Crash/Failure Injection
-
-```java
-@Test
-void shouldTolerateSingleNodeCrash() {
-    var committee = createCommittee(4);  // 3 honest + 1 can fail (f=1)
-
-    // Crash member 3
-    committee.get(3).shutdown();
-
-    // System should continue with 3 honest nodes
-    var transaction = createTransaction("test");
-    var result = committee.get(0).execute(transaction);
-
-    assertThat(result.isSuccess()).isTrue();  // Consensus without crashed node
-}
-```
-
-#### Pattern C: Byzantine Delay Injection
-
-```java
-@Test
-void shouldDetectSuspiciousDelay() {
-    var committee = createCommittee(4);
-    var byzantine = committee.get(3);
-
-    // Inject delay in message delivery
-    byzantine.setOutboundDelay(Duration.ofSeconds(10));
-
-    // Submit transaction through honest members
-    var transaction = createTransaction("test");
-    committee.get(0).execute(transaction);
-
-    // Byzantine member shouldn't be selected as validator/proposer
-    var detector = committee.get(0).getRateAnomalyDetector();
-    assertThat(detector.isUnderSuspicion(byzantine.identifier())).isTrue();
-}
-```
-
-### 3. Byzantine Test Structure
-
-```java
-@DisplayName("Byzantine Fault Tolerance Tests")
-class ByzantineConsensusTest {
-
-    static final int COMMITTEE_SIZE = 4;        // 3f+1 (f=1, tolerance 1 byzantine)
-    static final int BYZANTINE_COUNT = 1;
-    TestContext context;
-
-    @BeforeEach
-    void setup() {
-        context = new TestContext(COMMITTEE_SIZE);
-        // Mark last BYZANTINE_COUNT members as Byzantine
-        for (int i = COMMITTEE_SIZE - BYZANTINE_COUNT; i < COMMITTEE_SIZE; i++) {
-            context.setByzantine(i);
-        }
-    }
-
-    @AfterEach
-    void tearDown() {
-        context.close();
-    }
-
-    @Test
-    void shouldReachConsensusWithByzantineMembers() {
-        // Even with 1 Byzantine member, 3 honest nodes reach consensus
-        assertThat(context.commitBlocks(100))
-            .isEqualTo(100);  // All 100 blocks committed
-    }
-
-    @Test
-    void shouldDetectByzantineProposal() {
-        // Byzantine member proposes invalid block
-        var invalidBlock = context.createInvalidBlock();
-        context.getByzantineMember(0).proposeBlock(invalidBlock);
-
-        // Honest members reject it
-        assertThat(context.getHonestMembers()
-            .stream()
-            .allMatch(m -> m.blockIsRejected(invalidBlock)))
-            .isTrue();
-    }
-
-    @Test
-    void shouldMaintainSafetyDuringViewChange() {
-        // Trigger view change while Byzantine member is leader
-        context.triggerViewChange();
-
-        // New honest leader elected
-        var newLeader = context.getLeader();
-        assertThat(context.isHonest(newLeader)).isTrue();
-
-        // Consensus continues
-        assertThat(context.commitBlocks(50)).isEqualTo(50);
-    }
-}
-```
-
-### 4. Byzantine Detector Framework
-
-**Core Interface**:
-```java
-public interface ByzantineDetector<T> {
-    DetectionResult analyze(T context);
-    void recordSuspicion(Identifier member, SuspicionType type);
-    Set<Identifier> getSuspiciousMembers();
-    void clear();
-}
-```
-
-**Detection Types**:
-```java
-enum SuspicionType {
-    EQUIVOCATION,           // Sent conflicting messages
-    SIGNATURE_FORGERY,      // Invalid cryptographic proof
-    TIMING_ANOMALY,         // Suspicious timing patterns
-    RATE_ANOMALY,          // Unusual failure rates
-    STATE_DIVERGENCE        // Inconsistent state
-}
-```
-
-**Implementation Pattern**:
-```java
-@Test
-void shouldDetectMultipleByzantineSignals() {
-    var detector = ByzantineDetectorImpl.create()
-        .withEquivocationDetector(new EquivocationDetector())
-        .withTimingAnomalyDetector(new TimingAnomalyDetector(500))  // 500ms threshold
-        .withRateAnomalyDetector(new RateAnomalyDetector(0.1));    // 10% threshold
-
-    var member = Identifier.random();
-
-    // Signal 1: Equivocation detected
-    detector.recordSuspicion(member, EQUIVOCATION);
-    assertThat(detector.getSuspiciousMembers()).contains(member);
-
-    // Signal 2: Timing anomaly detected
-    detector.recordSuspicion(member, TIMING_ANOMALY);
-
-    // Signal 3: Analysis determines Byzantine behavior
-    var result = detector.analyze(context);
-    assertThat(result.getVerdict()).isEqualTo(BYZANTINE);
-}
-```
+A test should say how many members are faulty, what they do, and what the honest ones must still agree on. With `n` members,
+at most `(n - 1) / 3` may be faulty.
 
 ---
 
@@ -596,7 +440,7 @@ void shouldDetectMultipleByzantineSignals() {
 
 ### 1. Lifecycle Management
 
-**Pattern**: Use `AutoCloseable` and try-with-resources for proper cleanup:
+**Pattern**: Use `AutoCloseable` and try-with-resources for proper cleanup (`TestCluster` stands for whatever the test starts):
 
 ```java
 // GOOD - Automatic cleanup
@@ -899,7 +743,7 @@ void shouldCoordinateAcrossClusters() throws Exception {
 - [ ] **Test name** describes what is being tested (e.g., `shouldRejectInvalidSignature`)
 - [ ] **@DisplayName** added for complex tests (helps in IDE and reports)
 - [ ] **Deterministic**: No `System.currentTimeMillis()`, `Random()`, or `new Date()`
-- [ ] **Seeded**: Use `SeededSecureRandom` or `Clock.fixed()`
+- [ ] **Seeded**: Use a seeded `SecureRandom` and `Clock.fixed()`
 - [ ] **Timeouts**: Use constants, not arbitrary sleep times
 - [ ] **Port allocation**: Use dynamic ports (port 0), not fixed
 - [ ] **Resource cleanup**: Implement `AutoCloseable` or use try-with-resources
@@ -929,7 +773,7 @@ void shouldCoordinateAcrossClusters() throws Exception {
 - [ ] **Measurement repeated**: Multiple runs to reduce variance
 - [ ] **Percentiles tracked**: p50, p95, p99 latencies measured
 - [ ] **Resource limits noted**: Heap size, thread count, etc.
-- [ ] **Pass criteria explicit**: Tests fail if SLA not met
+- [ ] **Pass criteria explicit**: Tests fail if it is not met
 
 ### Test Structure
 
@@ -1130,39 +974,14 @@ void testConsensusWithEquivocation() {
 
 ## Performance Baselines
 
-### Transaction Throughput
-
-| Test | Module | Baseline | Target | Notes |
-|------|--------|----------|--------|-------|
-| **Submit throughput** | CHOAM | 100-1000 tx/sec | >= 100 | Committee-dependent |
-| **Execution throughput** | SQL-State | 50-500 tx/sec | >= 50 | Database + consensus |
-| **Block production** | CHOAM | 10-50 blocks/sec | >= 10 | Batching dependent |
-| **Gossip rate** | Fireflies | 1000-10000 msgs/sec | >= 100 | Network-dependent |
-
-### Latency Percentiles
-
-| Operation | p50 | p95 | p99 | Test |
-|-----------|-----|-----|-----|------|
-| **Transaction submit** | <10ms | <100ms | <500ms | ChoamPerformanceTest |
-| **Block execution** | <50ms | <100ms | <200ms | SQLStatePerformanceTest |
-| **Consensus round** | <100ms | <500ms | <1000ms | EtherealPerformanceTest |
-| **Message latency** | <5ms | <20ms | <50ms | GossipLatencyTest |
-
-### Resource Baselines
-
-| Resource | Per Node | Total (4 nodes) | Test |
-|----------|----------|-----------------|------|
-| **Heap memory** | 500 MB | 2 GB | MemoryProfileTest |
-| **Open file descriptors** | 50 | 200 | ResourceLeakTest |
-| **Network connections** | 10 | 30 | ConnectionCountTest |
+There are none for Delos as a whole. Some modules have benchmarks, tagged `performance`, whose numbers hold for the machine
+they ran on.
 
 ### Known Timing-Sensitive Tests
 
 | Test | Module | Issue | Mitigation |
 |------|--------|-------|------------|
 | `KeyRotationOrchestratorTest` | witness-service | ScheduledExecutorService timing | Use CountDownLatch, not sleep |
-| `TimingAnomalyTest` | witness-service | Clock-dependent | Use Clock.fixed() |
-| `GossipLatencyTest` | fireflies | Network timing | Use CountDownLatch for completion |
 
 ---
 
@@ -1178,13 +997,8 @@ void testConsensusWithEquivocation() {
 - **fireflies/README.md**: Membership service design
 - **ethereal/README.md**: Consensus protocol (Aleph-BFT)
 
-### Test Patterns
-- **docs/INTEGRATION_PATTERNS.md**: Common integration patterns
-- **docs/SECURITY_THREAT_MODEL.md**: Threat model and Byzantine assumptions
-
-### Monitoring & Observability
-- **docs/MONITORING_GUIDE.md**: Test metrics and SLAs
-- **docs/OPERATIONAL_PROCEDURES.md**: Test infrastructure operations
+### Threat Model
+- **docs/SECURITY_THREAT_MODEL.md**: What the members are trusted with
 
 ---
 
@@ -1194,7 +1008,7 @@ void testConsensusWithEquivocation() {
 - **Run all tests**: `./mvnw test`
 - **Run module tests**: `./mvnw test -pl <module>`
 - **View coverage**: `./mvnw clean test jacoco:report` then open `target/site/jacoco/index.html`
-- **Debug test**: See [Debugging a Test](#common-development-tasks) in DEVELOPER_QUICKSTART.md
+- **Debug test**: See [the quick start](DEVELOPER_QUICKSTART.md)
 
 ---
 
@@ -2071,7 +1885,7 @@ void testConcurrent() {
 **Coverage**: BFT test infrastructure
 
 **Key Patterns**:
-- Deterministic entropy (SeededSecureRandom)
+- Deterministic entropy (a seeded `SecureRandom`)
 - Fixed clock for reproducibility
 - Fault injection with restoration
 - Safety property verification
