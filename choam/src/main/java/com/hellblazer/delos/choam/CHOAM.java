@@ -1734,7 +1734,7 @@ public class CHOAM implements ConsensusEngine {
         if (from == null) {
             return SubmitResult.getDefaultInstance();
         }
-        if (params.context().getMember(from) == null) {
+        if (sourceOf(from) == null) { // one that has just joined is in a pending view, until the next reconfiguration
             log.debug("Invalid transaction submission from non member: {} on: {}", from, params.member().getId());
             return SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build();
         }
