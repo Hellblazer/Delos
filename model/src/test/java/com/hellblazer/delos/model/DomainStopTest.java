@@ -119,8 +119,9 @@ public class DomainStopTest {
     /** After a loss of power the files open whole, and the one that says who is who has all that was committed */
     @Test
     public void theDatabasesHaveWholeFiles() throws Exception {
-        assertEquals("chunks:" + directory.resolve("dht"), file("connectionPool"));
-        assertEquals("synced:" + directory.resolve("keys"), file("keysPool"));
+        var files = directory.toRealPath(); // H2 names the file without links, and on macOS /var is one
+        assertEquals("chunks:" + files.resolve("dht"), file("connectionPool"));
+        assertEquals("synced:" + files.resolve("keys"), file("keysPool"));
         domain.stop();
     }
 
