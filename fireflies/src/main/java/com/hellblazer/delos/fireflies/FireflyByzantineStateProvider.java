@@ -8,7 +8,6 @@
 package com.hellblazer.delos.fireflies;
 
 import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.membership.byzantine.ByzantineStateProvider;
 import com.hellblazer.delos.membership.byzantine.IntelligenceConfig;
 import com.hellblazer.delos.membership.byzantine.LayerAnomalyState;
@@ -19,20 +18,13 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * ByzantineStateProvider implementation for the Fireflies membership layer.
  * <p>
- * Exposes accused and shunned member state as Byzantine anomaly signals.
- * This provider uses a pull-based model where the coordinator polls for state.
- * </p>
- * <p>
- * <b>Anomaly Scoring</b>:
- * <ul>
- *   <li>Shunned members: score = 1.0 (maximum, permanent exclusion)</li>
- *   <li>Accused members: score = min(1.0, accusations / ringCount)</li>
- * </ul>
+ * Reports the members that were shunned for what they did, see {@link View#shun}, with the highest score. Members that are
+ * accused or were given up on are not reported: they did not answer in time, as one that is slow, cut off or stopped does
+ * not. The coordinator would take the report of this layer alone for proof, and have them shunned for good.
  * </p>
  * <p>
  * <b>Thread Safety</b>:
@@ -49,9 +41,6 @@ public class FireflyByzantineStateProvider implements ByzantineStateProvider {
     private static final Logger log = LoggerFactory.getLogger(FireflyByzantineStateProvider.class);
 
     private final View view;
-
-    // Cache of member states for efficiency - refreshed on each poll
-    private final Map<Digest, LayerAnomalyState> stateCache = new ConcurrentHashMap<>();
 
     /**
      * Create a provider wrapping the given View.
@@ -71,108 +60,29 @@ public class FireflyByzantineStateProvider implements ByzantineStateProvider {
     public Map<Identifier, LayerAnomalyState> getMemberAnomalyStates() {
         var now = Instant.now();
         var result = new HashMap<Identifier, LayerAnomalyState>();
-
-        // Process shunned members (highest severity)
-        for (var digest : view.getShunnedMembers()) {
-            var identifier = new SelfAddressingIdentifier(digest);
-            var state = createShunnedState(digest, now);
-            result.put(identifier, state);
-            stateCache.put(digest, state);
-        }
-
-        // Process accused members (variable severity based on accusation count)
-        view.getAccusedMembers().forEach(participant -> {
-            var digest = participant.getId();
-            // Skip if already in shunned set (higher priority)
-            if (!view.getShunnedMembers().contains(digest)) {
-                var identifier = participant.getIdentifier();
-                var state = createAccusedState(participant, now);
-                result.put(identifier, state);
-                stateCache.put(digest, state);
-            }
-        });
-
+        view.getBannedMembers().forEach(id -> result.put(new SelfAddressingIdentifier(id), shunned(id, now)));
         log.trace("getMemberAnomalyStates returning {} entries", result.size());
         return Collections.unmodifiableMap(result);
     }
 
     @Override
     public Optional<LayerAnomalyState> getMemberState(Identifier memberId) {
-        if (!(memberId instanceof SelfAddressingIdentifier sai)) {
-            return Optional.empty();
-        }
-
-        var digest = sai.getDigest();
-        var now = Instant.now();
-
-        // Check if shunned
-        if (view.getShunnedMembers().contains(digest)) {
-            return Optional.of(createShunnedState(digest, now));
-        }
-
-        // Check if accused
-        var member = view.getContext().getMember(digest);
-        if (member instanceof Participant participant) {
-            int accusations = participant.getAccusationCount();
-            if (accusations > 0) {
-                return Optional.of(createAccusedState(participant, now));
-            }
-        }
-
-        return Optional.empty();
+        return memberId instanceof SelfAddressingIdentifier said && view.getBannedMembers().contains(said.getDigest())
+               ? Optional.of(shunned(said.getDigest(), Instant.now())) : Optional.empty();
     }
 
     @Override
     public int getTrackedMemberCount() {
-        return view.getShunnedMembers().size() +
-               (int) view.getAccusedMembers().count();
+        return view.getBannedMembers().size();
     }
 
+    /** Nothing is kept here */
     @Override
     public void reset() {
-        stateCache.clear();
-        log.debug("Reset FireflyByzantineStateProvider state cache");
     }
 
-    /**
-     * Create anomaly state for a shunned member.
-     * Shunned = maximum anomaly score (1.0).
-     */
-    private LayerAnomalyState createShunnedState(Digest memberId, Instant timestamp) {
-        return new LayerAnomalyState(
-            IntelligenceConfig.LAYER_FIREFLIES,
-            1.0,  // Maximum score for shunned members
-            timestamp,
-            List.of("SHUNNED"),
-            String.format("Member %s is permanently shunned", memberId)
-        );
-    }
-
-    /**
-     * Create anomaly state for an accused member.
-     * Score scales with number of accusations relative to ring count.
-     */
-    private LayerAnomalyState createAccusedState(Participant participant, Instant timestamp) {
-        int accusations = participant.getAccusationCount();
-        // As it is now, it follows the number of members
-        var ringCount = Math.max(1, view.getContext().getRingCount());
-        // Score proportional to accusations across rings
-        // More accusations = higher anomaly score
-        double score = Math.min(1.0, (double) accusations / ringCount);
-
-        var signals = new ArrayList<String>();
-        signals.add("ACCUSED");
-        if (accusations > 1) {
-            signals.add("MULTIPLE_ACCUSATIONS:" + accusations);
-        }
-
-        return new LayerAnomalyState(
-            IntelligenceConfig.LAYER_FIREFLIES,
-            score,
-            timestamp,
-            signals,
-            String.format("Member %s accused on %d/%d rings",
-                         participant.getId(), accusations, ringCount)
-        );
+    private static LayerAnomalyState shunned(Digest member, Instant timestamp) {
+        return new LayerAnomalyState(IntelligenceConfig.LAYER_FIREFLIES, 1.0, timestamp, List.of("SHUNNED"),
+                                     "Member %s was shunned for what it did".formatted(member));
     }
 }

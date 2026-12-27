@@ -56,6 +56,8 @@ import java.util.stream.Stream;
 public class ViewManagement {
     /** Rounds without another join before a vote, so that the observers know of the same */
     private static final int    JOIN_QUIESCENCE_ROUNDS = 100;
+    /** The same for shunning, as accusations take longer to get to all, and many members may fail at once */
+    private static final int    SHUN_QUIESCENCE_ROUNDS = 200;
     /** For so long another run of the same observer is no reason for a view change, or a faulty one could go on for ever */
     static final         int    LISTED_ANEW_ROUNDS     = 1000;
     private static final Logger log = LoggerFactory.getLogger(ViewManagement.class);
@@ -87,7 +89,12 @@ public class ViewManagement {
         void refused(StatusRuntimeException reason);
     }
 
-    private record Wait(long nanos, long round) {
+    /**
+     * @param nanos    - the time that the vote first waited
+     * @param round    - and the round
+     * @param answered - the round in which the accused had enough of both to answer. Null before that
+     */
+    private record Wait(long nanos, long round, Long answered) {
     }
 
     final            AtomicReference<HexBloom>                     diadem       = new AtomicReference<>();
@@ -131,7 +138,7 @@ public class ViewManagement {
     private final    AtomicLong                                    lastShunnedRound = new AtomicLong(0);
     /** The observers that were listed with another run, and the round of that */
     final            Map<Digest, Integer>                          listedAnew       = new ConcurrentHashMap<>();
-    /** When the next vote first waited for an accused member. Null if it has not */
+    /** When the next vote first waited, see {@link #roundsToWait()}. Null if it has not */
     private final    AtomicReference<Wait>                         waiting      = new AtomicReference<>();
     private final    AtomicInteger                                 attempt      = new AtomicInteger(); // of the next vote
     /** The ballot that another member may have installed, for which this one votes next. Null if there is none */
@@ -471,44 +478,9 @@ public class ViewManagement {
                 return;
             }
 
-            // Wait for local pending rebuttals to clear before creating ballot, but not for ever: there may always be
-            // one, of members that are accused again and again and answer in time. Who may answer still is not left out
-            if (view.hasPendingRebuttals() && !waitedEnough()) {
-                log.debug("Pending rebuttals in view: {} on: {}", currentView(), node.getId());
-                view.scheduleViewChange(1);
-                return;
-            }
-
-            // Join quiescence check: wait until no new joins have arrived recently
-            // This prevents ballot divergence by ensuring all concurrent joins have time to:
-            // 1. Propagate via enjoin broadcasts to all observers (~50ms for 50 observers)
-            // 2. Synchronize via gossip bloom filter exchange (~250ms for 50 gossip rounds)
-            // 3. All batch members to complete their enjoin broadcasts
-            // 100 rounds at ~5ms/round gossip provides ~500ms quiescence window
-            long roundsSinceLastJoin = view.currentRound() - lastJoinRound.get();
-            if (!joins.isEmpty() && roundsSinceLastJoin < JOIN_QUIESCENCE_ROUNDS) {
-                long roundsToWait = JOIN_QUIESCENCE_ROUNDS - roundsSinceLastJoin;
-                log.debug("Joins not quiescent: {} joins, {} rounds since last join, waiting {} more rounds on: {}",
-                          joins.size(), roundsSinceLastJoin, roundsToWait, node.getId());
-                view.scheduleViewChange(delayOf(roundsToWait));
-                return;
-            }
-
-            // Shunned quiescence check: wait until no members have been shunned recently
-            // This prevents ballot divergence by ensuring all nodes have consistent shunned sets:
-            // 1. Accusations propagate via gossip at different rates across nodes
-            // 2. Nodes gc() members at different times based on when they receive accusations
-            // 3. Without quiescence, node A may create ballot with {X,Y} shunned while node B has {X,Y,Z}
-            // 200 rounds at ~5ms/round gossip provides ~1s for accusation convergence
-            // This handles burst of accusations when many nodes fail simultaneously
-            final long SHUN_QUIESCENCE_ROUNDS = 200;
-            long shunnedCount = view.streamShunned().count();
-            long roundsSinceLastShun = view.currentRound() - lastShunnedRound.get();
-            if (shunnedCount > 0 && roundsSinceLastShun < SHUN_QUIESCENCE_ROUNDS) {
-                long roundsToWait = SHUN_QUIESCENCE_ROUNDS - roundsSinceLastShun;
-                log.debug("Shunned not quiescent: {} shunned, {} rounds since last shun, waiting {} more rounds on: {}",
-                          shunnedCount, roundsSinceLastShun, roundsToWait, node.getId());
-                view.scheduleViewChange(delayOf(roundsToWait));
+            final var rounds = roundsToWait();
+            if (rounds > 0) {
+                view.scheduleViewChange(delayOf(rounds));
                 return;
             }
 
@@ -563,15 +535,45 @@ public class ViewManagement {
     }
 
     /**
-     * @return whether it is twice what an accused member has to answer since the vote first waited for one. A new
-     * accusation adds nothing
+     * The members hear of a change at different times, and would vote for different ones if they voted at once. So the vote
+     * waits for the accused to answer, and until no join and no shunning has come for a while. These can go on for ever: of
+     * members that are accused again and again and answer in time, or of one new joiner after the other. So all this
+     * together has an end. It is counted from the first time that the vote waited, also for one that
+     * knows of a change only by the votes of the others: it has to confirm, and would otherwise wait for the accused for
+     * ever. That the time to answer is over shows when this is asked next, and the quiet after it is counted from there.
+     * Who may answer still is not left out.
+     *
+     * @return the rounds until this is to be asked again, or 0 if the vote does not wait
      */
-    private boolean waitedEnough() {
-        var now = new Wait(System.nanoTime(), view.currentRound());
-        var since = waiting.compareAndExchange(null, now);
-        var rounds = 2L * context.timeToLive() * context.timeToLive(); // as the timer counts them
-        return since != null && now.nanos - since.nanos >= 2 * params.rebuttalTime().toNanos()
-        && now.round - since.round >= rounds;
+    private long roundsToWait() {
+        final long round = view.currentRound();
+        final var joined = joins.isEmpty() ? 0 : lastJoinRound.get() + JOIN_QUIESCENCE_ROUNDS - round;
+        final var shunned = view.streamShunned().findAny().isEmpty() ? 0 : lastShunnedRound.get()
+        + SHUN_QUIESCENCE_ROUNDS - round;
+        final var quiet = Math.max(joined, shunned);
+        final var rebuttals = view.hasPendingRebuttals();
+        if (!rebuttals && quiet <= 0) {
+            return 0;
+        }
+
+        // Twice what an accused member has to answer
+        final var rounds = 2L * context.timeToLive() * context.timeToLive(); // as the timer counts them
+        final var nanos = 2 * params.rebuttalTime().toNanos();
+        var since = waiting.get();
+        if (since == null) {
+            since = new Wait(System.nanoTime(), round, null);
+        }
+        if (since.answered == null && round - since.round >= rounds && System.nanoTime() - since.nanos >= nanos) {
+            since = new Wait(since.nanos, since.round, round);
+        }
+        waiting.set(since);
+        // Then as much as both the last join and the last shunning may take
+        final var left = since.answered == null ? Math.max(1, since.round + rounds - round)
+                                                : since.answered + JOIN_QUIESCENCE_ROUNDS + SHUN_QUIESCENCE_ROUNDS - round;
+        final var wait = rebuttals && since.answered == null ? 1 : Math.clamp(quiet, 0, Math.max(0, left));
+        log.debug("The vote waits: {} for rebuttals: {} joins: {} shunned: {} at most: {} view: {} on: {}", wait,
+                  rebuttals, joined, shunned, left, currentView(), node.getId());
+        return wait;
     }
 
     /**
@@ -696,6 +698,9 @@ public class ViewManagement {
         node.keep(listed == null ? null : listed.seal());
         silent = !knows();
         attempt.set(0);
+        if (view.streamShunned().findAny().isPresent()) {
+            lastShunnedRound.set(view.currentRound()); // this view keeps them, and their notes for it take a while
+        }
         // After the view is set, as this makes the note of this member for it. The others ignore a note for another view,
         // and accuse the epoch of the last one they took. This member would not know that epoch, and could not rebut
         view.reset();
@@ -1000,7 +1005,7 @@ public class ViewManagement {
             // - Need enough time for gossip to propagate ALL concurrent joins across observers
             // - 100 rounds at 5ms gossipDuration = 500ms minimum for join propagation
             // - Multiple gossip exchanges ensure Bloom filter reconciliation of joins map
-            // - Must match JOIN_QUIESCENCE_ROUNDS in initiateViewChange()
+            // - Must match JOIN_QUIESCENCE_ROUNDS in roundsToWait()
             final int JOIN_STABILIZATION_ROUNDS = 100;
 
             var enjoining = new SliceIterator<>("Enjoining[%s:%s]".formatted(currentView(), from), node,
@@ -1302,6 +1307,9 @@ public class ViewManagement {
         // any more, so it may never hear of the join, and goes by the votes
         var change = context.offlineCount() > 0 || !joins.isEmpty() || nextBallot.get() != null || listsAnew()
         || view.hasMajorityObservations(false);
+        if (!change) {
+            waiting.set(null);
+        }
         // Non-observers with pending changes should also initiate view change
         // They schedule finalizeViewChange() and wait for observations from observers
         // hasAnyObservations = non-observer has received at least one observation

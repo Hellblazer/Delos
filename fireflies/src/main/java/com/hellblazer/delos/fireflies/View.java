@@ -153,7 +153,10 @@ public class View {
     private final    RoundScheduler                              roundTimers;
     /** How often in a row the end of the view change waited for votes that may decide it. Under the view change lock */
     private          int                                         undecided = 0;
-    private final    Set<Digest>                                 shunned             = new ConcurrentSkipListSet<>();
+    /** Those given up on, with the view that this was in */
+    private final    Map<Digest, Digest>                         shunned             = new ConcurrentSkipListMap<>();
+    /** Those of them that were shunned for what they did. No later note of theirs counts */
+    private final    Set<Digest>                                 banned              = new ConcurrentSkipListSet<>();
     private final    MemberLogs                                  memberLogs;
     // Written by gossip, scheduler and join threads, under the view change read lock, the write lock or neither
     final            Map<String, RoundScheduler.Timer>           timers              = new ConcurrentHashMap<>();
@@ -458,7 +461,7 @@ public class View {
         }
         stable(() -> {
             var accused = context.getMember(member.getId());
-            if (accused == null || shunned.contains(accused.getId())) {
+            if (accused == null || shunned.containsKey(accused.getId())) {
                 return; // An exchange can fail after its member is gone
             }
             synchronized (accused) {
@@ -518,13 +521,14 @@ public class View {
             if (accused.getAccusation(accusation.getRingNumber()) != accusation) {
                 return false;
             }
-            if (shunned.contains(accused.getId())) {
+            if (shunned.containsKey(accused.getId())) {
                 return true; // it had its time
             }
             pendingRebuttals.computeIfAbsent(accused.getId(), _ -> {
                 var own = new AtomicReference<RoundScheduler.Timer>();
                 var since = System.nanoTime();
-                own.set(roundTimers.schedule(() -> notRebut(accused, own, since), context.timeToLive()));
+                var in = currentView();
+                own.set(roundTimers.schedule(() -> notRebut(accused, own, since, in), context.timeToLive()));
                 return own.get();
             });
             return true;
@@ -536,7 +540,7 @@ public class View {
      * take them, so it would be shunned for not answering them.
      */
     private void dropReplaced(Participant accused, Predicate<AccusationWrapper> which) {
-        if (shunned.contains(accused.getId())) {
+        if (shunned.containsKey(accused.getId())) {
             return;
         }
         synchronized (accused) {
@@ -652,7 +656,7 @@ public class View {
                     if (own.isEmpty()) {
                         return;
                     }
-                    if (shunned.contains(accused.getId())) {
+                    if (shunned.containsKey(accused.getId())) {
                         own.forEach(accused::addAccusation);
                         return;
                     }
@@ -671,8 +675,9 @@ public class View {
      *
      * @param timer - the one that ran out, set under the monitor of the member
      * @param since - when its time began
+     * @param in    - the view that this was in. It may have changed since
      */
-    private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer, long since) {
+    private void notRebut(Participant accused, AtomicReference<RoundScheduler.Timer> timer, long since, Digest in) {
         stable(() -> {
             if (context.getMember(accused.getId()) != accused) {
                 return;
@@ -682,7 +687,7 @@ public class View {
                     return;
                 }
                 if (System.nanoTime() - since < params.rebuttalTime().toNanos()) {
-                    timer.set(roundTimers.schedule(() -> notRebut(accused, timer, since), 1));
+                    timer.set(roundTimers.schedule(() -> notRebut(accused, timer, since, in), 1));
                     pendingRebuttals.put(accused.getId(), timer.get());
                     return;
                 }
@@ -698,7 +703,7 @@ public class View {
                     return;
                 }
             }
-            gc(accused);
+            gc(accused, in);
         });
     }
 
@@ -761,6 +766,7 @@ public class View {
                 return false;
             }
             boolean accused;
+            boolean kept;
             NoteWrapper held;
             synchronized (member) {
                 held = member.getNote();
@@ -769,9 +775,13 @@ public class View {
                 }
                 accused = member.isAccused();
                 stopRebuttalTimer(member);
+                kept = isKept(note) && shunned.remove(member.getId()) != null;
                 member.setNote(note);
             }
             recover(member);
+            if (kept) {
+                log.info("Recovered: {} as it is kept in view: {} on: {}", member.getId(), currentView(), node.getId());
+            }
             if (accused) {
                 checkInvalidations(member);
             }
@@ -1070,14 +1080,25 @@ public class View {
     /**
      * Get the set of shunned member IDs.
      * <p>
-     * Shunned members have been garbage collected and cannot recover.
+     * Shunned members have been garbage collected, and cannot recover in the view that this was in. If the others keep
+     * such a member in the next one, it recovers with its note for that, unless it was shunned with {@link #shun}.
      * This returns a snapshot copy for thread safety.
      * </p>
      *
      * @return Unmodifiable set of shunned member Digest IDs
      */
     public Set<Digest> getShunnedMembers() {
-        return Set.copyOf(shunned);
+        return Set.copyOf(shunned.keySet());
+    }
+
+    /**
+     * Those of {@link #getShunnedMembers()} that were shunned with {@link #shun}. The others were only silent, which is not
+     * a sign of anything worse.
+     *
+     * @return a copy of their ids
+     */
+    public Set<Digest> getBannedMembers() {
+        return Set.copyOf(banned);
     }
 
     /**
@@ -1097,13 +1118,14 @@ public class View {
      * Shun a member, preventing further communication.
      * <p>
      * This is the public API for Byzantine response actions. The member will be
-     * garbage collected and added to the shunned set. This operation is idempotent;
-     * shunning an already-shunned member returns false.
+     * garbage collected and added to the shunned set, and stays there until a view leaves it out. This holds from now on
+     * also for one that is shunned already, as it was silent. This operation is idempotent; the second time it returns
+     * false and changes nothing.
      * </p>
      *
      * @param memberId The Digest ID of the member to shun
-     * @return CompletableFuture completing with true if member was shunned, false if already shunned, not found or this
-     * member itself
+     * @return CompletableFuture completing with true if member was shunned, false if this was called for it before, it is
+     * not found or this member itself
      */
     public CompletableFuture<Boolean> shun(Digest memberId) {
         if (node.getId().equals(memberId)) {
@@ -1111,16 +1133,22 @@ public class View {
             return CompletableFuture.completedFuture(false);
         }
         return CompletableFuture.supplyAsync(() -> stable(() -> {
-            if (shunned.contains(memberId)) {
-                log.debug("Member already shunned: {} on: {}", memberId, node.getId());
-                return false;
-            }
             var member = context.getMember(memberId);
             if (member == null) {
                 log.debug("Member not found for shunning: {} on: {}", memberId, node.getId());
                 return false;
             }
-            gc(member);
+            boolean silent;
+            synchronized (member) { // its note may be about to take it back
+                if (!banned.add(memberId)) {
+                    log.debug("Member already shunned: {} on: {}", memberId, node.getId());
+                    return false;
+                }
+                silent = shunned.containsKey(memberId);
+            }
+            if (!silent) {
+                gc(member, currentView());
+            }
             log.info("Shunned member: {} on: {}", memberId, node.getId());
             return true;
         }), scheduler);
@@ -1384,6 +1412,7 @@ public class View {
                  context.isActive(digest) ? "active" : "failed", digest, context.getId(), currentView(), node.getId());
         context.remove(digest);
         shunned.remove(digest);
+        banned.remove(digest);
         if (metrics != null) {
             metrics.recordLeave();
         }
@@ -1507,7 +1536,7 @@ public class View {
     }
 
     Stream<Digest> streamShunned() {
-        return shunned.stream();
+        return shunned.keySet().stream();
     }
 
     void tick() {
@@ -1548,7 +1577,7 @@ public class View {
      * @param view - the view the exchange began in
      */
     protected Gossip gossip(Fireflies link, int ring, Digest view) {
-        if (shunned.contains(link.getMember().getId())) {
+        if (shunned.containsKey(link.getMember().getId())) {
             if (metrics != null) {
                 metrics.recordShunnedGossip();
             }
@@ -1703,7 +1732,7 @@ public class View {
             var current = context.getMember(held.getAccuser());
             return current != null && (current.equals(accuser) || !context.isBetween(ring, current, accuser, accused));
         }
-        return !shunned.contains(accused.getId()) && !accuser.equals(
+        return !shunned.containsKey(accused.getId()) && !accuser.equals(
         context.predecessor(ring, accused, m -> !m.isAccused() || m.equals(accuser)));
     }
 
@@ -1749,8 +1778,14 @@ public class View {
                 return false;
             }
         } else {
-            if (shunned.contains(accused.getId())) {
-                accused.addAccusation(accusation);
+            boolean had;
+            synchronized (accused) { // or its note takes it back, and this has no timer
+                had = shunned.containsKey(accused.getId());
+                if (had) {
+                    accused.addAccusation(accusation);
+                }
+            }
+            if (had) {
                 if (metrics != null) {
                     metrics.recordAccusation();
                 }
@@ -1776,8 +1811,20 @@ public class View {
         }
     }
 
+    /**
+     * Members give up on others at different times. If only some have before the view changes, the others keep the member,
+     * and that is decided by the vote. The few would never hear of it again, and none would vote with them. So its note
+     * for the present view counts here too, if it was given up on before that. One that is dead makes none. One that was
+     * shunned for what it did stays so.
+     */
+    private boolean isKept(NoteWrapper note) {
+        var in = shunned.get(note.getId());
+        var view = currentView();
+        return in != null && !in.equals(view) && view.equals(note.currentView()) && !banned.contains(note.getId());
+    }
+
     private boolean add(NoteWrapper note, Digest from) {
-        if (shunned.contains(note.getId())) {
+        if (shunned.containsKey(note.getId()) && !isKept(note)) {
             log.trace("Note: {} is shunned on: {}", note.getId(), node.getId());
             // The member that passed it on may still take the replaced keys
             otherKeys(note, from, () -> {
@@ -2224,17 +2271,19 @@ public class View {
     }
 
     /**
-     * Garbage collects the member. Member is now shunned and cannot recover
+     * Garbage collects the member. Member is now shunned and cannot recover, unless a later view keeps it
      *
      * @param member
+     * @param in     - the view that it was silent in. Its first note for a later one takes it back
      */
-    private void gc(Participant member) {
+    void gc(Participant member, Digest in) {
         if (context.isActive(member)) {
             amplify(member);
         }
         log.debug("Garbage collecting: {} view: {} on: {}", member.getId(), viewManagement.currentView(), node.getId());
+        // In this order, see recover()
+        shunned.putIfAbsent(member.getId(), in);
         context.offline(member);
-        shunned.add(member.getId());
         // Only now, as this member's own accusation above gives it time as well, and the vote would wait for that
         synchronized (member) {
             var pending = pendingRebuttals.remove(member.getId());
@@ -2563,7 +2612,7 @@ public class View {
         context.active()
                .filter(m -> m.getNote() != null)
                .filter(m -> current.equals(m.getNote().currentView()) || viewManagement.isOfJoin(m.getNote()))
-               .filter(m -> !shunned.contains(m.getId()))
+               .filter(m -> !shunned.containsKey(m.getId()))
                .filter(m -> !bff.contains(m.getNote().getHash()))
                .filter(m -> standing(m.getNote()) != Verifiers.Standing.REPLACED)
                .collect(new ReservoirSampler<>(params.maximumTxfr()))
@@ -2644,13 +2693,16 @@ public class View {
      * @param member
      */
     private void recover(Participant member) {
-        if (shunned.contains(member.id)) {
+        if (shunned.containsKey(member.id)) {
             log.debug("Not recovering shunned: {} on: {}", member.getId(), node.getId());
             return;
         }
         if (context.activate(member)) {
             log.trace("Recovering: {} cardinality: {} count: {} on: {}", member.getId(), viewManagement.cardinality(),
                       context.size(), node.getId());
+        }
+        if (shunned.containsKey(member.id)) {
+            context.offline(member); // given up on meanwhile
         }
     }
 
@@ -2709,7 +2761,7 @@ public class View {
     private Gossip handOn(Digest from, SayWhat request) {
         final var last = handedOn;
         if (last == null || !last.view.equals(Digest.from(request.getView())) || last.view.equals(currentView())
-        || shunned.contains(from) || !context.isMember(from)) {
+        || shunned.containsKey(from) || !context.isMember(from)) {
             return null;
         }
         final var updates = within(MAX_VOTE_BYTES,
@@ -2770,7 +2822,7 @@ public class View {
     }
 
     private void validate(Digest from, final int ring, Digest requestView, String type) {
-        if (shunned.contains(from)) {
+        if (shunned.containsKey(from)) {
             log.trace("Member is shunned: {} cannot {} on: {}", type, from, node.getId());
             throw new StatusRuntimeException(Status.UNKNOWN.withDescription("Member is shunned"));
         }
@@ -3369,7 +3421,7 @@ public class View {
 
         boolean setNote(NoteWrapper next) {
             note = next;
-            if (!shunned.contains(id)) {
+            if (!shunned.containsKey(id)) {
                 clearAccusations();
             }
             return true;
