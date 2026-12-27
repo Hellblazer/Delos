@@ -374,7 +374,7 @@ The process of restoring a failed node or recovering from data corruption using:
 - *Example*: "Recovery completed: node1 rejoined cluster"
 
 **Enclave**
-A GraalVM isolate-based process isolation boundary. Multiple enclaves can run on a single node, each with separate memory and identity.
+A child domain on a host, with an identity of its own. In a GraalVM isolate it has a heap of its own, in the process of the host. Child domains are [unfinished](known-issues.md).
 - *Context*: Multi-tenancy
 - *Related*: Process, Node, Multi-tenancy
 - *Example*: "3 enclaves running on node1"
