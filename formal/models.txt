@@ -240,6 +240,35 @@ fireflies/ViewJoins  InsWait       holds
 fireflies/ViewJoins  InsWaitStuck  AllFollow
 fireflies/ViewJoins  InsWaitWrong  AllFollow
 fireflies/ViewJoins  InsReach      NeverInstalled
+# The votes on the next view: observers confirm the votes that they have
+fireflies/ViewAttempts  AttemptsFour        holds
+fireflies/ViewAttempts  AttemptsFourCopies  OnlyWanted
+fireflies/ViewAttempts  AttemptsLate        NeverLate
+# A chain of views, each of which lists the runs of its observers
+fireflies/ViewLists  ListsOne       holds
+fireflies/ViewLists  ListsAnyRun    OneChain
+fireflies/ViewLists  ListsNoHeight  OneChain
+fireflies/ViewLists  ListsLinkBare  OneChain
+fireflies/ViewLists  ListsGoesOn    NeverTwo
+fireflies/ViewLists  ListsBack      NeverBack
+# What a member keeps of what it has said, over restarts and groups
+fireflies/ViewGroups  Groups          holds
+fireflies/ViewGroups  GroupsNoHeight  OneWord
+fireflies/ViewGroups  GroupsNotLeft   OneWord
+# An observer that has started again without its votes counts again after a view change
+fireflies/ViewHeal  HealOne        holds
+fireflies/ViewHeal  HealNoTrigger  Heals
+fireflies/ViewHeal  HealById       Heals
+fireflies/ViewHeal  HealDoes       NeverHealed
+# Which run and which keys of an observer the next vote lists
+fireflies/ListRun    RunFour            holds
+fireflies/ListRun    RunSeven           holds
+fireflies/ListRun    RunFourBefore      RealRun
+fireflies/ListAgree  AgreeFour          holds
+fireflies/ListAgree  AgreeFourOwnOnly   Same
+fireflies/ListKeys   KeysFourSomeFloor  holds
+fireflies/ListKeys   KeysFourSome       NeverBefore
+fireflies/ListKeys   KeysFourAny        OfTheLog
 # Thoth: members bring each other up to date
 thoth/Reconcile  RecTwo              holds
 thoth/Reconcile  RecTwoPages         holds
