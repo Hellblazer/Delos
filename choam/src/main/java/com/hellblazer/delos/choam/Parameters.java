@@ -581,9 +581,9 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                                      int maxPendingBlocks, int maxPendingValidations) {
 
         /**
-         * A transaction takes about 40 rounds of the gossip of the ordering, until enough members have signed its block.
-         * At one second this was half a minute and more, at this it is 4 to 6 seconds. Shorter ones cost an idle group
-         * more: its units and votes are signed and checked whether there is anything to order or not.
+         * A transaction takes about 30 rounds of the gossip of the ordering, until enough members have signed its block:
+         * half a minute at one second, and 3 to 5 seconds at this, measured with a group of four. A shorter one costs an
+         * idle group more, as its units and votes are signed and checked whether there is anything to order or not.
          */
         private static final Duration DEFAULT_GOSSIP_DURATION = Duration.ofMillis(100);
 
