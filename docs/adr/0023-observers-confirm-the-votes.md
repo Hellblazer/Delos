@@ -38,6 +38,10 @@ The observers of a view vote for the next one, and three quarters of the rings (
 
 With N rings of which t may be faulty, Q is the larger of 3N/4 and (N + t)/2 + 1, and at most N - t. Any two sets of Q observers then have a correct one in common, which says one thing in each attempt. So a ballot that could have been installed is in every set of Q confirmations, and all later votes are for it.
 
+### A member that is voted out
+
+15. A member that finds that the next view is without it does not install that view. It stays in the one it is in, votes for nothing more, and refuses those that want to join through it. It comes back only by joining with a new `View`. When it still has to vote for a ballot without itself, it lists the same observers for it as the others do.
+
 ## Small views
 
 With four rings:
