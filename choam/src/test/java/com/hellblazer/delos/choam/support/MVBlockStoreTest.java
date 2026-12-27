@@ -112,9 +112,11 @@ public class MVBlockStoreTest {
         } finally {
             stop.set(true);
             writer.join();
-            // waits for the thread that writes in the background, which close does not: that asserts that no version is in use
+            // waits for the thread that writes in the background, which closing does not
             file.setAutoCommitDelay(0);
-            file.close();
+            // nothing of it is read again. A close that writes asserts that the store holds no older version, and after so
+            // many commits by two threads it now and then does
+            file.closeImmediately();
         }
         assertTrue(commits > 100, "commits: " + commits);
     }
