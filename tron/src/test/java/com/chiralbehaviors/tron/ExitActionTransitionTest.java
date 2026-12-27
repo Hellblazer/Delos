@@ -47,8 +47,9 @@ public class ExitActionTransitionTest {
     public void staysInTheStateIfNotCaught() {
         var transitions = new AtomicReference<Event>();
         var fsm = Fsm.construct((Listener) event -> {
-            if (event.equals("exit A")) {
-                transitions.get().finish();
+            var once = event.equals("exit A") ? transitions.getAndSet(null) : null;
+            if (once != null) {
+                once.finish();
             }
         }, Event.class, S.A, true);
         transitions.set(fsm.getTransitions());

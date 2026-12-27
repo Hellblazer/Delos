@@ -160,8 +160,8 @@ public class Digest implements Comparable<Digest> {
         if (id == this) {
             return 0;
         }
-        if (algorithm != id.algorithm) {
-            return Byte.compare(algorithm.digestCode(), id.algorithm.digestCode());
+        if (hash.length != id.hash.length) {
+            return Integer.compare(hash.length, id.hash.length);
         }
         for (int i = 0; i < hash.length; i++) {
             int compare = Long.compareUnsigned(hash[i], id.hash[i]);
@@ -169,7 +169,8 @@ public class Digest implements Comparable<Digest> {
                 return compare;
             }
         }
-        return 0;
+        // Last, as the place on a ring of what is looked up may not depend on its algorithm
+        return Byte.compare(algorithm.digestCode(), id.algorithm.digestCode());
     }
 
     /**

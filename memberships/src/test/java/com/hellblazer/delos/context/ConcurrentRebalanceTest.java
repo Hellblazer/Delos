@@ -21,13 +21,18 @@ import org.junit.jupiter.api.Test;
 import java.security.SecureRandom;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Members come and go while the number of rings changes */
 public class ConcurrentRebalanceTest {
@@ -55,14 +60,52 @@ public class ConcurrentRebalanceTest {
         }
     }
 
+    /** Added by another thread when it is no longer known, but still on the rings */
     @Test
-    public void aMemberRemovedAndAddedIsOnEveryRingOrNone() throws Exception {
-        var context = contextOf(60);
-        var member = members.get(20);
-        for (int i = 0; i < 500; i++) {
+    public void aMemberAddedWhileItIsRemovedIsOnEveryRing() throws Exception {
+        var context = contextOf(4);
+        var id = members.get(20).getId();
+        var remover = new AtomicReference<Thread>();
+        var removing = new CountDownLatch(1);
+        var added = new CountDownLatch(1);
+        var member = mock(SigningMember.class);
+        when(member.getId()).thenAnswer(_ -> {
+            if (Thread.currentThread() == remover.get()) {
+                removing.countDown();
+                added.await(500, TimeUnit.MILLISECONDS); // it cannot be added before this one is done
+            }
+            return id;
+        });
+        context.add(member);
+
+        together(() -> {
+            remover.set(Thread.currentThread());
+            context.remove(id);
+        }, () -> {
+            try {
+                removing.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
             context.add(member);
-            together(() -> context.remove(member), () -> context.add(member));
-            onEveryRing(context, context.size());
+            added.countDown();
+        });
+
+        onEveryRing(context, 13);
+    }
+
+    /** What is looked up need not have a digest of the algorithm that the members have */
+    @Test
+    public void keysOfAnyAlgorithmAreSpread() {
+        var context = contextOf(4);
+        members.forEach(context::activate);
+        for (var algorithm : List.of(DigestAlgorithm.BLAKE2B_256, DigestAlgorithm.BLAKE3_256,
+                                     DigestAlgorithm.SHA2_256)) {
+            var successors = IntStream.range(0, 200)
+                                      .mapToObj(i -> context.successor(0, algorithm.digest("key " + i)).getId())
+                                      .distinct()
+                                      .count();
+            assertTrue(successors > 20, algorithm + " has only: " + successors);
         }
     }
 
