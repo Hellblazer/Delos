@@ -150,8 +150,8 @@ class BLSIntegrationFlowTest {
         mockReceiptManager = mock(WitnessReceiptManager.class);
 
         // Configure mock witness context to return committee and BLS keys
-        when(mockWitnessContext.selectCommittee(any(EventCoordinates.class)))
-            .thenReturn(committeeMembers);
+        when(mockWitnessContext.committee(any(EventCoordinates.class)))
+            .thenAnswer(_ -> List.copyOf(committeeMembers));
 
         // Mock the committee BLS key store to return public keys
         var mockKeyStore = mock(com.hellblazer.delos.witness.committee.CommitteeBLSKeyStore.class);
@@ -541,10 +541,7 @@ class BLSIntegrationFlowTest {
         // Create individual signatures from each signer
         var signatures = new ArrayList<com.hellblazer.delos.cryptography.bls.BLSSignature>();
 
-        // IMPORTANT: Sign the digest bytes, not testMessage!
-        // The receipt stores eventDigest = digest(testMessage), so signatures must be of the digest bytes
-        var eventDigest = digestAlgorithm.digest(testMessage);
-        byte[] messageToSign = eventDigest.getBytes();
+        byte[] messageToSign = WitnessContext.signedBy(testEvent);
 
         for (var index : signers) {
             var keyPair = committeeKeys.get(index);

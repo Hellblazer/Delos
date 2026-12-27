@@ -11,18 +11,17 @@ import com.hellblazer.delos.cryptography.bls.BLSSignature;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 
-import java.util.Optional;
+import java.util.List;
 
 /**
- * Says whether the BLS signature of a witness counts for an event
+ * Says whose BLS signatures count for an event, and whether one is right
  *
  * @author hal.hildebrand
  */
-@FunctionalInterface
 public interface SignatureCheck {
-    /**
-     * @param seat the place of the member in the committee of the event
-     * @return why the signature does not count, or empty if it does
-     */
-    Optional<String> refusal(EventCoordinates event, Identifier member, int seat, BLSSignature signature);
+    /** The witnesses of the event in the present view, by their seats. Asked while other signatures wait */
+    List<Identifier> committee(EventCoordinates event);
+
+    /** Whether this is the member's signature of {@link WitnessContext#signedBy(EventCoordinates)} */
+    boolean verify(EventCoordinates event, Identifier member, BLSSignature signature);
 }

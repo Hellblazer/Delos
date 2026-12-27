@@ -12,6 +12,7 @@
  */
 package com.hellblazer.delos.witness;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
@@ -35,7 +36,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.SequencedSet;
 import java.util.Set;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -59,7 +59,9 @@ import java.util.stream.Collectors;
  * The cache is populated during the 500ms drain period, eliminating per-receipt parsing overhead.
  * </p>
  */
-public class WitnessContext {
+public class WitnessContext implements SignatureCheck {
+    /** So that the signature is of no use for anything else that is signed with the key */
+    private static final ByteString SIGNED_FOR = ByteString.copyFromUtf8("delos.witness.receipt.1:");
 
     private static final Logger log = LoggerFactory.getLogger(WitnessContext.class);
 
@@ -253,26 +255,30 @@ public class WitnessContext {
     }
 
     /**
-     * Whether the signature of a witness counts for the event: the member has the seat in the event's committee, its key is
-     * registered, and the signature is of the event's digest. A receipt is checked in the same way
-     *
-     * @return why it does not count, or empty if it does
+     * What a witness signs with its BLS key: all the coordinates of the event. Its digest alone would do as well for another
+     * place in another log
      */
-    public Optional<String> refusal(EventCoordinates event, Identifier member, int seat, BLSSignature signature) {
-        var committee = List.copyOf(selectCommittee(event));
-        if (seat < 0 || seat >= committee.size() || !committee.get(seat).equals(member)) {
-            return Optional.of("the member does not have seat " + seat + " in the committee");
-        }
+    public static byte[] signedBy(EventCoordinates event) {
+        return SIGNED_FOR.concat(event.toEventCoords().toByteString()).toByteArray();
+    }
+
+    @Override
+    public List<Identifier> committee(EventCoordinates event) {
+        return List.copyOf(selectCommittee(event));
+    }
+
+    @Override
+    public boolean verify(EventCoordinates event, Identifier member, BLSSignature signature) {
         var key = committeeBLSKeyStore.getPublicKey(member);
         if (key.isEmpty()) {
-            return Optional.of("the member has no registered key");
+            log.debug("No key is registered for witness: {}", member);
+            return false;
         }
         try {
-            return BLSOperations.verify(key.get(), event.getDigest().getBytes(), signature) ? Optional.empty()
-                                                                                            : Optional.of(
-                                                                                            "it does not verify");
+            return BLSOperations.verify(key.get(), signedBy(event), signature);
         } catch (RuntimeException e) {
-            return Optional.of("it cannot be verified: " + e.getMessage());
+            log.debug("Cannot verify the signature of witness: {}", member, e);
+            return false;
         }
     }
 

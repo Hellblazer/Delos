@@ -257,14 +257,25 @@ the newest 10,000 are kept in memory. An event whose receipt is gone counts as n
 Ed25519 signatures, all that the service takes unless told otherwise, stay in memory and are never stored. Nothing is
 written to the CHOAM log, so a collection under way is lost.
 
-The service does not gather signatures itself. The program around it gives them to
-`bootstrap.getReceiptManager().addBLSSignature`. The signature is of the bytes of the event's digest. It counts only if the
-member has the seat given in the committee of the event, its key is registered, and the signature verifies. The keys are in
-`bootstrap.getCommitteeKeys()`, or in the store given to `withCommitteeKeys`: register them with a
-`KeyRegistrationService`, which checks the proof of possession. They are in memory, so register them again after a restart.
-A `WitnessReceiptManager` used without the service checks nothing unless it is given `setSignatureCheck`.
+The service does not gather signatures itself. The program around it gives them to `bootstrap.getReceiptManager()`.
 
-A program that makes its own `WitnessReceiptManager` and starts the service with it gives the stores to that one: the configuration and the data source of the bootstrap are not used then.
+- BLS signatures (`addBLSSignature`) are of `WitnessContext.signedBy(event)`, which holds all the coordinates of the event.
+  One counts only if the member has the seat given in the committee of the event, its key is registered, and the signature
+  verifies.
+- Ed25519 signatures (`addSignature`), the only ones taken unless told otherwise, are not checked at all. The program has to
+  verify them, and that they are of witnesses.
+
+The BLS keys are in `bootstrap.getCommitteeKeys()`, or in the store given to `withCommitteeKeys`. A `KeyRegistrationService`
+checks that whoever sends a key has its secret, and not that this is the member named. Register only a key that is known to
+come from the member. The store in memory is empty after a restart. Until the keys are registered again, receipts from
+before do not verify.
+
+The committee of an event follows the view. If it changes while signatures are collected, they are dropped and have to be
+brought again. A receipt that is complete verifies only as long as the event has the same committee.
+
+A program that makes its own `WitnessReceiptManager` and starts the service with it gives the stores to that one: the
+configuration and the data source of the bootstrap are not used then. A manager used without the service checks nothing
+unless it is given `setSignatureCheck`.
 
 ## Performance
 

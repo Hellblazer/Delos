@@ -303,16 +303,20 @@ public final class ReceiptCompatibilityLayer {
 
             // Step 2: The signers are those that the aggregate is verified for, and the event is the one they signed
             var event = aggregateReceipt.event();
-            var seats = aggregateReceipt.aggregate().getSignerIndices();
+            var committee = witnessContext.committee(event);
+            // a bitmap that is too long is not even decoded
+            var fits = aggregateReceipt.aggregate().getSignerBitmapSize() <= (committee.size() + 7) / 8;
+            var seats = fits ? aggregateReceipt.aggregate().getSignerIndices() : List.<Integer>of();
             String wrong = null;
-            if (!new Digest(receipt.getEventDigest()).equals(event.getDigest())) {
+            if (!fits) {
+                wrong = "The receipt has more signers than the committee of the event has seats";
+            } else if (!new Digest(receipt.getEventDigest()).equals(event.getDigest())) {
                 wrong = "The receipt is for another event than its coordinates say";
             } else if (!seats.equals(aggregateReceipt.signerIndices().stream().sorted().toList())) {
                 wrong = "The receipt names other signers than its aggregate has";
             }
 
             // Step 3: Their keys, by their seats in the committee of the event
-            var committee = List.copyOf(witnessContext.selectCommittee(event));
             var keys = new ArrayList<BLSPublicKey>();
             for (var seat : seats) {
                 if (wrong != null) {
@@ -337,17 +341,13 @@ public final class ReceiptCompatibilityLayer {
                 );
             }
 
-            // Step 4: As many as the threshold asks for, and all of them have signed. The keys are those of the signers
-            // only, since one of another member may not be known
-            var validationResult = aggregateValidator.validateThreshold(aggregateReceipt.aggregate(),
-                                                                        parameters.threshold());
-            if (validationResult instanceof ValidationResult.Valid) {
-                validationResult = aggregateValidator.validate(
-                    new BLSAggregate(aggregateReceipt.aggregate().aggregatedSignature(), firstBits(keys.size())),
-                    keys,
-                    event.getDigest().getBytes()
-                );
-            }
+            // Step 4: All of them have signed. The keys are those of the signers only, since one of another member may not
+            // be known. The caller compares their number with the threshold
+            var validationResult = aggregateValidator.validate(
+                new BLSAggregate(aggregateReceipt.aggregate().aggregatedSignature(), firstBits(keys.size())),
+                keys,
+                WitnessContext.signedBy(event)
+            );
 
             // Step 5: Map ValidationResult to CompatibilityResult
             return mapValidationResultToCompatibility(validationResult, phase, aggregateReceipt);

@@ -66,7 +66,7 @@ public class WitnessBootstrap implements AutoCloseable {
     private final WitnessServiceConfig config;
     private Server grpcServer;
     private WitnessServiceImpl witnessService;
-    private WitnessReceiptManager receiptManager;
+    private volatile WitnessReceiptManager receiptManager;
     private WitnessCHOAM witnessCHOAM;
     private WitnessFirefliesIntegration firefliesIntegration;
     private ScheduledExecutorService scheduler;
@@ -155,10 +155,11 @@ public class WitnessBootstrap implements AutoCloseable {
     }
 
     /**
-     * Where the BLS keys of the witnesses are. The store takes a key as it is given, so register them with a
-     * {@link com.hellblazer.delos.witness.committee.KeyRegistrationService}, which checks that the member has the secret
-     * key. A signature of a member without a key here is refused. Without this there is a store in memory, see
-     * {@link #getCommitteeKeys()}. Must be called before start() to take effect.
+     * Where the BLS keys of the witnesses are. Register them with a
+     * {@link com.hellblazer.delos.witness.committee.KeyRegistrationService}, which checks that whoever sends a key has its
+     * secret. It does not check that this is the member named: the caller has to know that. A signature of a member without a
+     * key here is refused. Without this there is a store in memory, see {@link #getCommitteeKeys()}. Must be called before
+     * start() to take effect.
      *
      * @return This bootstrap instance for fluent configuration
      */
@@ -277,8 +278,6 @@ public class WitnessBootstrap implements AutoCloseable {
     private void start(Context<?> firefliesContext,
                       WitnessReceiptManager witnessReceiptManager,
                       CHOAM choam) throws IOException {
-        receiptManager = witnessReceiptManager;
-
         // Initialize metrics bootstrap (Phase 1C Byzantine detection metrics)
         metricsBootstrap = new WitnessMetricsBootstrap();
         metricsBootstrap.startReporters();
@@ -298,9 +297,8 @@ public class WitnessBootstrap implements AutoCloseable {
             config.digestAlgorithm(),
             committeeKeys
         );
-        if (witnessReceiptManager.getSignatureCheck() == null) {
-            witnessReceiptManager.setSignatureCheck(witnessContext::refusal);
-        }
+        witnessReceiptManager.setSignatureCheck(witnessContext); // before anyone can bring a signature
+        receiptManager = witnessReceiptManager;
 
         // Initialize state machine for receipt tracking
         var stateMachine = new WitnessStateMachine(
@@ -725,8 +723,8 @@ public class WitnessBootstrap implements AutoCloseable {
     }
 
     /**
-     * Where the program around the service brings the signatures of the witnesses. Those that do not verify are refused.
-     * Available after start().
+     * Where the program around the service brings the signatures of the witnesses. BLS signatures that do not verify are
+     * refused. Ed25519 signatures are not checked, so the program has to verify them. Available after start().
      */
     public WitnessReceiptManager getReceiptManager() {
         return receiptManager;
