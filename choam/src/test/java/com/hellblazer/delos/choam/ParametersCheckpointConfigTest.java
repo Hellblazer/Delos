@@ -83,9 +83,9 @@ class ParametersCheckpointConfigTest {
     void testCheckpointBlockDeltaValidation_DefaultValue() {
         var builder = Parameters.newBuilder();
 
-        // Default should be 70 (reasonable balance)
-        assertEquals(70, builder.getCheckpointBlockDelta(),
-                     "Default checkpoint frequency should be 70 views");
+        // Default is 110, as a view takes seconds
+        assertEquals(110, builder.getCheckpointBlockDelta(),
+                     "Default checkpoint frequency should be 110 views");
     }
 
     @Test
