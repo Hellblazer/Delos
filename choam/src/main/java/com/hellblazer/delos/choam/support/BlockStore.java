@@ -96,6 +96,12 @@ public interface BlockStore {
     boolean containsBlock(ULong l);
 
     /**
+     * @param from a height
+     * @return the lowest height of a block in the store that is at or above this height, or null if there is none
+     */
+    ULong lowestFrom(ULong from);
+
+    /**
      * Creates a new checkpoint storage map for the specified block height.
      *
      * @param blockHeight the checkpoint block height

@@ -8,6 +8,7 @@
 package com.hellblazer.delos.choam;
 
 import com.chiralbehaviors.tron.Fsm;
+import com.hellblazer.delos.bloomFilters.BloomFilter;
 import com.hellblazer.delos.choam.fsm.Combine;
 import com.hellblazer.delos.choam.proto.*;
 import com.hellblazer.delos.choam.support.*;
@@ -25,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -88,6 +90,34 @@ public class ResumedMemberTest {
         var order = inOrder(committee);
         order.verify(committee).assemble(first);
         order.verify(committee).assemble(second);
+    }
+
+    /** A member that is asked for a block it has dropped says so. One that is itself behind the block does not */
+    @Test
+    public void saysWhichBlocksItKeeps() throws Exception {
+        var store = new MVBlockStore(ALGO, new MVStore.Builder().open());
+        for (long height : new long[] { 0, 5, 6, 7 }) {
+            put(store, height, Block.newBuilder().setExecutions(Executions.getDefaultInstance()));
+        }
+        var chain = mock(BlockChainStateHolder.class);
+        var head = new HashedCertifiedBlock(ALGO, store.getCertifiedBlock(ULong.valueOf(7)));
+        when(chain.getHead()).thenReturn(head);
+        set("store", store);
+        set("blockChainState", chain);
+
+        assertEquals(5, kept(3), "dropped");
+        assertEquals(0, kept(5), "it has this one");
+        assertEquals(0, kept(7), "it has this one");
+        assertEquals(0, kept(8), "it is behind");
+    }
+
+    private long kept(long height) {
+        return choam.fetchBlocks(BlockReplication.newBuilder()
+                                                 .setFrom(height + 100)
+                                                 .setTo(height)
+                                                 .setBlocksBff(new BloomFilter.ULongBloomFilter(0, 1, 0.1).toBff())
+                                                 .setLowestFirst(true)
+                                                 .build()).getLowestKept();
     }
 
     /** The member must not leave the state it was found in while the attempt is discarded */

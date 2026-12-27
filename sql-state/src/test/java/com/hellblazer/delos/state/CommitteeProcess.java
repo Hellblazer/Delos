@@ -138,6 +138,9 @@ class CommitteeProcess implements AutoCloseable {
                     committee.started.stream().map(committee.choams::get).allMatch(CHOAM::active));
                     case "genesis" -> committee.genesis();
                     case "heights" -> committee.choams.stream().map(CHOAM::currentHeight).toList().toString();
+                    case "dropped" -> committee.dropped(Integer.parseInt(words[1]));
+                    case "behind" -> committee.choams.stream().map(CHOAM::behindTheStores).map(
+                    kept -> kept.map(ULong::toString).orElse("no")).toList().toString();
                     case "execute" -> committee.execute(words[1]);
                     case "query" -> committee.query(words[1]);
                     case "stop" -> committee.stop();
@@ -338,6 +341,16 @@ class CommitteeProcess implements AutoCloseable {
                 }
             }
             return results.toString();
+        }
+
+        // whether no running member keeps the block after the last one in the store of this member
+        private String dropped(int member) {
+            var needed = choams.get(member).getBlockStore().getLastBlock().height().add(1);
+            return String.valueOf(started.stream()
+                                         .map(choams::get)
+                                         .allMatch(c -> c.currentHeight() != null
+                                         && c.currentHeight().compareTo(needed) > 0 && !c.getBlockStore()
+                                                                                         .containsBlock(needed)));
         }
 
         // "ok" if no two members have different blocks at a height

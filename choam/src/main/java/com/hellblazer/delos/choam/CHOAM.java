@@ -455,6 +455,20 @@ public class CHOAM implements ConsensusEngine {
         return c == null ? OptionalInt.empty() : c.halted();
     }
 
+    /**
+     * Whether this node has state and is behind by more than the others keep. More members than can be faulty have said
+     * that they have dropped the block after the head, and nobody had it. This node cannot go on from its store then. It
+     * goes on asking, and this is empty again as soon as it has the block, from a member that was away.
+     * <p>
+     * Nothing is changed in the store, and the node does not stop. What to do is for a person to decide: see S-01 in
+     * docs/DISASTER_RECOVERY.md.
+     *
+     * @return the height of the lowest block after the head that the others keep, or empty
+     */
+    public Optional<ULong> behindTheStores() {
+        return missedBlocks.lowestKept();
+    }
+
     @Override
     public boolean active() {
         final var c = committeeState.getCommittee();
@@ -1047,6 +1061,13 @@ public class CHOAM implements ConsensusEngine {
         Blocks.Builder blocks = Blocks.newBuilder();
         store.fetchBlocks(bff, blocks, 100, ULong.valueOf(rep.getFrom()), ULong.valueOf(rep.getTo()),
                           rep.getLowestFirst());
+        var lowest = ULong.valueOf(rep.getTo());
+        if (currentHeight().compareTo(lowest) >= 0 && !store.containsBlock(lowest)) {
+            var kept = store.lowestFrom(lowest);
+            if (kept != null) {
+                blocks.setLowestKept(kept.longValue());
+            }
+        }
         return blocks.build();
     }
 

@@ -68,6 +68,8 @@ A member answers a block request with at most 100 blocks, the `max` that `CHOAM.
 
 A node with state catches up by `MissedBlocks` only from blocks that members still keep. Members keep the blocks since their last checkpoint but one (`BlockDispatcher`, through `BlockStore.gcFrom`), which is 10 to 20 blocks at the default `checkpointBlockDelta` of 10. A node further behind than that does not catch up by this path.
 
+It says so: a member that is asked for a block it has dropped answers with the lowest one it keeps. When a node hears of this, it asks all others in one round. If nobody has the block and more than `t` have dropped it, `CHOAM.behindTheStores()` gives the lowest block they keep, and the node logs `Cannot go on from the store`. It goes on asking, since a member that is down may still have the block, and the signal ends when the head advances. Nothing is done to the store.
+
 The default gossip duration is one second. The election waits at least one gossip duration per round.
 
 ## Consequences

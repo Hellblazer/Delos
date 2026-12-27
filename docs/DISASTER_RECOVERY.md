@@ -13,6 +13,11 @@ Start it again on its own files. It verifies its chain, takes its seat again if 
 blocks it has missed. If its key file or its stores are lost, or are only there as an older copy, do not start it from
 those. Let a new member join in its place, with empty stores and an identifier of its own.
 
+A member that was away for long may find that the others have dropped the next block it needs. They keep those since their
+last checkpoint but one. It then logs `Cannot go on from the store`, and `CHOAM.behindTheStores()` is not empty. If a
+member that is down may still have the block, start that one: the signal ends once the block is found. Otherwise stop the
+member and let a new one join in its place, as above.
+
 Replace one member at a time, and wait until each has joined.
 
 ### S-02: All Members Stop
