@@ -31,29 +31,9 @@ final public class Entropy {
                                                                              return new MersenneTwister(secureEntropy.nextLong());
                                                                          }
                                                                      };
-    private static final SecureRandom               secureEntropy;
-    private static ThreadLocal<SecureRandom>        secureRandomPool = new ThreadLocal<>() {
-
-                                                                         @Override
-                                                                         protected SecureRandom initialValue() {
-                                                                             SecureRandom entropy;
-                                                                             try {
-                                                                                 entropy = SecureRandom.getInstance("SHA1PRNG");
-                                                                             } catch (NoSuchAlgorithmException e) {
-                                                                                 throw new IllegalStateException(e);
-                                                                             }
-                                                                             entropy.setSeed(secureEntropy.nextLong());
-                                                                             return entropy;
-                                                                         }
-                                                                     };
-
-    static {
-        try {
-            secureEntropy = SecureRandom.getInstanceStrong();
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-    }
+    private static final SecureRandom               secureEntropy    = strong();
+    private static final ThreadLocal<SecureRandom>  secureRandomPool = ThreadLocal.withInitial(
+    () -> seeded(secureEntropy));
 
     public static void acceptBitsStream(Consumer<BitsStreamGenerator> c) {
         c.accept(bitsStreamPool.get());
@@ -121,6 +101,27 @@ final public class Entropy {
 
     public static void secureShuffle(List<?> list) {
         acceptSecure(entropy -> Collections.shuffle(list, entropy));
+    }
+
+    /** SHA1PRNG has 20 bytes of state, and takes nothing but the seed it is given: a long would leave it 64 bits */
+    static SecureRandom seeded(SecureRandom source) {
+        var seed = new byte[20];
+        source.nextBytes(seed);
+        try {
+            var entropy = SecureRandom.getInstance("SHA1PRNG");
+            entropy.setSeed(seed);
+            return entropy;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static SecureRandom strong() {
+        try {
+            return SecureRandom.getInstanceStrong();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private Entropy() {
