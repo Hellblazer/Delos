@@ -173,7 +173,9 @@ public final class Database implements DataHandler, CastDataProvider {
     private String cluster = Constants.CLUSTERING_DISABLED;
     private boolean readOnly;
     private DatabaseEventListener eventListener;
-    private int maxMemoryRows = SysProperties.MAX_MEMORY_ROWS;
+    // Delos: H2 takes 40000 for each GB of memory. A result with more rows is sorted on disk, where rows that are equal
+    // in the order asked for come in another order than in memory, so it has to be the same number for all members
+    private int maxMemoryRows = Utils.getProperty("h2.maxMemoryRows", 40_000);
     private int lockMode;
     private int maxLengthInplaceLob;
     private int allowLiterals = Constants.ALLOW_LITERALS_ALL;

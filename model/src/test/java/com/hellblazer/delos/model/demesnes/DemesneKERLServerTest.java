@@ -11,6 +11,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.model.demesnes.comm.DemesneKERLServer;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
+import com.hellblazer.delos.stereotomy.Unanswered;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
 import com.hellblazer.delos.stereotomy.event.proto.EventCoords;
@@ -33,6 +34,7 @@ import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -51,6 +53,7 @@ public class DemesneKERLServerTest {
     private volatile RuntimeException failure;
     private          KeyEvent         event;
     private          Server           server;
+    private          String           serverName;
     private          ManagedChannel   channel;
     private          CommonKERLClient client;
     private          KERLAdapter      service;
@@ -78,12 +81,12 @@ public class DemesneKERLServerTest {
                 throw failure;
             }
         };
-        var name = UUID.randomUUID().toString();
-        server = InProcessServerBuilder.forName(name)
+        serverName = UUID.randomUUID().toString();
+        server = InProcessServerBuilder.forName(serverName)
                                        .addService(new DemesneKERLServer(new ProtoKERLAdapter(log), null))
                                        .build()
                                        .start();
-        channel = InProcessChannelBuilder.forName(name).build();
+        channel = InProcessChannelBuilder.forName(serverName).build();
         client = new CommonKERLClient(KERLServiceGrpc.newBlockingStub(channel), null);
         service = new KERLAdapter(client, DigestAlgorithm.DEFAULT);
     }
@@ -100,6 +103,26 @@ public class DemesneKERLServerTest {
 
         failure = new IllegalStateException("not now");
         assertThrows(StatusRuntimeException.class, () -> service.append(event));
+    }
+
+    /** Else the subdomain takes an identifier for unknown because the process did not answer */
+    @Test
+    public void noAnswerIsNotTheAnswerThatThereIsNothing() {
+        var name = UUID.randomUUID().toString();
+        var log = DemesneImpl.kerlOver(() -> InProcessChannelBuilder.forName(name).build());
+        var coordinates = event.getCoordinates();
+        for (Executable ask : List.<Executable>of(() -> log.getKeyState(coordinates),
+                                                  () -> log.getKeyState(event.getIdentifier()),
+                                                  () -> log.getKeyEvent(coordinates),
+                                                  () -> log.kerl(event.getIdentifier()),
+                                                  () -> log.getValidations(coordinates), () -> log.append(event))) {
+            assertInstanceOf(Unanswered.class, assertThrows(RuntimeException.class, ask));
+        }
+
+        var reachable = DemesneImpl.kerlOver(() -> InProcessChannelBuilder.forName(serverName).build());
+        assertNull(reachable.getKeyState(coordinates));
+        failure = new InvalidKeyEventException("refused here");
+        assertThrows(InvalidKeyEventException.class, () -> reachable.append(event));
     }
 
     @Test

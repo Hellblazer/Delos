@@ -94,7 +94,7 @@ public interface ReceiptStore<T> {
      * systems where duplicate messages may arrive.
      * <p>
      * <b>Atomicity</b>: This operation must be atomic. Implementations should use
-     * compare-and-set semantics (e.g., ConcurrentHashMap.putIfAbsent, SQL INSERT IGNORE).
+     * compare-and-set semantics (e.g., ConcurrentHashMap.putIfAbsent, a primary key in SQL).
      * <p>
      * <b>Thread-Safety</b>: Safe for concurrent calls with same or different keys.
      *

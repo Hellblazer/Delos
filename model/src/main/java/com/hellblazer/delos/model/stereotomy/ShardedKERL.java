@@ -17,6 +17,7 @@ import com.hellblazer.delos.state.SqlStateMachine.CallResult;
 import com.hellblazer.delos.state.proto.Call;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
+import com.hellblazer.delos.stereotomy.LogsUnavailableException;
 import com.hellblazer.delos.stereotomy.db.UniKERL;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
@@ -84,8 +85,7 @@ public class ShardedKERL extends UniKERL {
         } catch (ExecutionException e) {
             throw refusal(e).orElseGet(() -> new RuntimeException(e));
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
+            throw interrupted(e);
         }
     }
 
@@ -105,7 +105,7 @@ public class ShardedKERL extends UniKERL {
         } catch (ExecutionException e) {
             throw new IllegalStateException(e.getCause());
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            throw interrupted(e);
         }
         return null;
     }
@@ -141,8 +141,7 @@ public class ShardedKERL extends UniKERL {
         } catch (ExecutionException e) {
             throw refusal(e).orElseGet(() -> new IllegalStateException(e.getCause()));
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
+            throw interrupted(e);
         } catch (InvalidTransaction | InvalidProtocolBufferException e) {
             throw new IllegalStateException(e);
         }
@@ -176,7 +175,7 @@ public class ShardedKERL extends UniKERL {
         } catch (ExecutionException e) {
             throw new IllegalStateException(e.getCause());
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            throw interrupted(e);
         }
         return null;
     }
@@ -192,6 +191,12 @@ public class ShardedKERL extends UniKERL {
                                             .addAllKeyEvent(events.stream().map(KeyEvent::toKeyEvent_).toList())
                                             .build()
                                             .toByteArray(), getDigestAlgorithm().digestCode());
+    }
+
+    /** Nobody waits for the answer any more. What was submitted may be executed all the same */
+    private static LogsUnavailableException interrupted(InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return new LogsUnavailableException("Interrupted before the log answered", e);
     }
 
     /** The database wraps what the log throws. Whoever appends has to know that the log refused, not that it failed */

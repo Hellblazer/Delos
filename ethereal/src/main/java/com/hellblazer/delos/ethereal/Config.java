@@ -79,6 +79,7 @@ import java.util.Objects;
  * @param levelValues     The values of the members for each level, from which the vote on a timing unit takes its coin.
  *                        All members are to have the same kind. The default has no proofs, see
  *                        {@link LevelValues#unproven}
+ * @param gossipCallTimeoutMs How long a gossip call to another member may take (100-300000ms, default 10000ms)
  * @author hal.hildebrand
  */
 public record Config(String label, short nProc, int epochLength, short pid, Signer signer,
@@ -87,7 +88,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      long shutdownDrainTimeoutMillis, long parentFailureRetryTimeoutMillis,
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
                      long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize, int epochsHeld,
-                     LevelValues levelValues) {
+                     LevelValues levelValues, long gossipCallTimeoutMs) {
 
     /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
     @Deprecated
@@ -169,6 +170,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private int                    replayCacheSize              = 10_000; // Default 10,000 entries
         private int                    epochsHeld                   = 5;
         private LevelValues            levelValues;
+        private long                   gossipCallTimeoutMs          = 10_000L; // Default 10000ms
         private WeakThresholdKey       wtk;
 
         public Builder() {
@@ -240,12 +242,17 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
             if (epochsHeld < 2 || epochsHeld > 100) {
                 throw new IllegalArgumentException("epochsHeld must be between 2 and 100: " + epochsHeld);
             }
+            if (gossipCallTimeoutMs < 100 || gossipCallTimeoutMs > 300_000) {
+                throw new IllegalArgumentException(
+                    "gossipCallTimeoutMs must be between 100 and 300000 (100ms-5min): " + gossipCallTimeoutMs);
+            }
             return new Config(label, nProc, epochLength, pid, signer, digestAlgorithm, numberOfEpochs, key, bias, fpr,
                               unitTimeoutMillis, timeoutCheckIntervalMillis, shutdownDrainTimeoutMillis,
                               parentFailureRetryTimeoutMillis, consumerErrorHandler, gossipRetryLimit,
                               gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize,
                               epochsHeld,
-                              levelValues == null ? LevelValues.unproven(digestAlgorithm) : levelValues);
+                              levelValues == null ? LevelValues.unproven(digestAlgorithm) : levelValues,
+                              gossipCallTimeoutMs);
         }
 
         @Override
@@ -442,6 +449,15 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
 
         public Builder setGossipBaseBackoffMs(long gossipBaseBackoffMs) {
             this.gossipBaseBackoffMs = gossipBaseBackoffMs;
+            return this;
+        }
+
+        public long getGossipCallTimeoutMs() {
+            return gossipCallTimeoutMs;
+        }
+
+        public Builder setGossipCallTimeoutMs(long gossipCallTimeoutMs) {
+            this.gossipCallTimeoutMs = gossipCallTimeoutMs;
             return this;
         }
 
