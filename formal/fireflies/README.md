@@ -18,3 +18,48 @@ Joiners bring a note to the observers of a view, and gossip gives the notes to t
 Java at `63722c27`: Bring is a join at an observer, Vote is `ViewManagement.initiateViewChange`, and Finish is `View.finalizeViewChange` with `ViewManagement.install`, which admits every joiner of the ballot.
 
 Assumed: one attempt to vote, in which each observer has one vote. Members that leave are not in the model.
+
+# Can the votes of the observers install two views?
+
+The observers of a view vote for the next one, then confirm the votes that they have, and enough confirmations of one ballot install it. If that fails they try again. The rules are in [ADR-0023](../../docs/adr/0023-observers-confirm-the-votes.md). Seven models look at them. Below, t observers may lie, and Q is how many have to say the same.
+
+**Result.** In one view, however many attempts it takes, only one ballot is installed (OneView), and none that no honest observer wants (OnlyWanted). In [ViewAttempts.tla](ViewAttempts.tla) the liar can vote for anything that its messages can prove, and each observer sees any part of the votes, Q at least. One that knows of no change confirms the votes of the others without one of its own, and may vote after that. The observers can always go on to the last attempt of the model (NeverStuck). That does not say that a view is installed: a liar that times its votes well can prevent it, as the ADR says.
+
+[ViewLists.tla](ViewLists.tla) has views that follow each other. Members join, start again with or without their stored votes, and may be told of false views by all that they ask. There is only one view at each place (OneChain), and an honest run says one thing in it (OneWord). That needs three rules: only the run that the view lists counts, a member is silent in a view before the last one it spoke in, and a vote names the height of its view.
+
+[ViewGroups.tla](ViewGroups.tla) has one member, what it has stored, and groups that are formed anew. It says one thing at each point (OneWord) if it is silent in earlier views and in groups that it has left.
+
+[ViewHeal.tla](ViewHeal.tla) has observers that start again without their votes. After the next view change all of them count again (Heals), if a new run is a reason for a view change and if messages name the place of a view, as its id is the same as before.
+
+The other three show what a vote lists after an attempt that has confirmed nothing. A liar cannot have a run listed that does not exist (RealRun, [ListRun.tla](ListRun.tla)), nor keys that are not the observer's (OfTheLog) or that the present view has replaced (NeverBefore, [ListKeys.tla](ListKeys.tla)). If an observer gives each voter another run, all who have the same votes still list the same (Same, [ListAgree.tla](ListAgree.tla)).
+
+| Configuration | Changed | Result |
+|---|---|---|
+| AttemptsFour | four observers of which one lies, three attempts | OneView, OnlyWanted and NeverStuck hold |
+| AttemptsFourCopies | an observer that votes several times is counted each time | OnlyWanted is violated |
+| AttemptsLate | | shows a view that is installed in a later attempt |
+| AttemptsAfter | | shows an observer that votes after it has confirmed the votes of others |
+| ListsOne | one view change, two restarts | OneChain and OneWord hold |
+| ListsAnyRun | any run counts | OneChain is violated |
+| ListsNoHeight | a member speaks in earlier views too | OneChain is violated |
+| ListsLinkBare | a vote does not name the height | OneChain is violated |
+| ListsGoesOn, ListsBack | | show a second view change, and a new run that votes |
+| Groups | two groups of two heights each | OneWord holds |
+| GroupsNoHeight, GroupsNotLeft | not silent in earlier views, or in groups that it has left | OneWord is violated |
+| HealOne | one restart | Heals holds |
+| HealNoTrigger | a new run is no reason for a view change | Heals is violated |
+| HealById | messages name the id of the view | Heals is violated |
+| HealDoes | | shows an observer that counts again |
+| RunFour, RunSeven | four observers and one liar, or seven and two | RealRun holds |
+| RunFourBefore | the run that most name, however few | RealRun is violated |
+| AgreeFour | four observers | Same holds |
+| AgreeFourOwnOnly | each lists the run that it knows if none has more than t names | Same is violated |
+| KeysFourSomeFloor | four observers and one liar | OfTheLog and NeverBefore hold |
+| KeysFourSome | nothing is said of the keys that the view lists | NeverBefore is violated |
+| KeysFourAny | one name is enough | OfTheLog is violated |
+
+Larger ones were run once and are not part of the build, all without an error: ViewAttempts with four observers and four attempts, with seven, two liars and three attempts, and with ten, three liars and two attempts, in these three with a vote of every observer in the first attempt. ViewLists with two view changes and one restart, from four observers and from one founder. ViewHeal with two restarts. ListAgree and ListKeys with seven observers.
+
+Java at `acaf3517`: Confirm and Allows are `ViewVotes.settle`, with `votes` and `confirmations`, and Installs is `ViewVotes.won`. Picks is `View.finalizeViewChange` with `agreed`. The run that counts is `ViewManagement.mayVote` and `listed`, what is stored is `VoteStore`, and the reason for a view change is `ViewManagement.listsAnew`. The rules of the three list models are `ViewManagement.agreed`.
+
+Assumed: signatures and digests cannot be forged, and what an observer has stored is not replaced by an older copy. The models are apart from each other: ViewLists takes one round of votes for each view, as ViewAttempts shows that the rounds of one view agree. In ViewAttempts an observer whose votes show no ballot that can still win votes for its first one again, where the Java votes for the changes that Q of the votes have in common. ViewHeal has no liar, helps a member that is several views behind, which the Java does for one view only, and has no pause between two view changes for the same observer. The 1000 rounds of that pause are not in any model.
