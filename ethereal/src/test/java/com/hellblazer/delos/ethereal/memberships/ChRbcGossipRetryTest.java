@@ -27,7 +27,9 @@ import org.junit.jupiter.api.Timeout;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -131,6 +133,35 @@ public class ChRbcGossipRetryTest {
             assertEquals(1, turns.get(silent).get());
             release.countDown();
             assertTrue(Utils.waitForCondition(10_000, 5, () -> turns.get(silent).get() >= 5));
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    /** It is one of the members it is given, and a turn with itself is one that the others wait for */
+    @Test
+    @Timeout(60)
+    public void noTurnIsTakenWithItself() {
+        var other = mock(Member.class);
+        when(other.getId()).thenReturn(DigestAlgorithm.DEFAULT.digest("other"));
+        var asked = new ConcurrentLinkedQueue<Member>();
+        @SuppressWarnings("unchecked")
+        CommonCommunications<Gossiper, GossiperService> comm = mock(CommonCommunications.class);
+        when(comm.connect(any())).thenAnswer(connect -> {
+            var to = connect.getArgument(0, Member.class);
+            var link = mock(Gossiper.class);
+            when(link.getMember()).thenReturn(to);
+            asked.add(to);
+            return link;
+        });
+        var router = mock(Router.class);
+        doReturn(comm).when(router).create(any(), any(), any(), any(), any(), any(), any());
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            gossip = new ChRbcGossip(id, self(), List.of(self, other), mock(Processor.class), router, null, scheduler);
+            gossip.start(Duration.ofMillis(1));
+            assertTrue(Utils.waitForCondition(10_000, 5, () -> asked.size() >= 20));
+            assertEquals(Set.of(other), Set.copyOf(asked));
         } finally {
             scheduler.shutdownNow();
         }
