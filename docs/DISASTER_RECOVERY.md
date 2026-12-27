@@ -10,10 +10,28 @@ another purpose, copy it out of the database with SQL.
 ### S-01: A Member Stops
 
 Start it again on its own files. It verifies its chain, takes its seat again if its committee still serves, and fetches the
-blocks it has missed. If its key file or its stores are lost, or are only there as an older copy, do not start it from
-those. Let a new member join in its place, with empty stores and an identifier of its own.
+blocks it has missed. What to do if some of them are lost depends on which:
 
-Replace one member at a time, and wait until each has joined.
+- **Its key file or its `.votes` file is lost, or is an older copy**: do not start it again. Let a new member join in its place, with
+  empty stores and an identifier of its own. Without its votes the old one could vote again in another way.
+- **Its block store, `.consensus` directory or SQL state is lost, or is an older copy**, and the key file and the `.votes` file
+  are the latest: set what is left of these three aside, all of them, and start it again with its own keys and its `.votes`
+  file. It takes the state of the others, and has a seat again in a later view.
+- **It is too far behind**: do the same. The others keep the blocks since their last checkpoint but one, and a member that was
+  away for longer may need one that they have dropped. It then logs `Cannot go on from the store`, and
+  `CHOAM.behindTheStores()` is not empty. If a member that is down may still have the blocks, start that one first. The signal
+  can end for one block and come again.
+
+It may keep its identifier because what it signs in a committee is signed with a key of that view. This key goes with the
+`.consensus` directory, so the member has no seat until it is given a new one, and cannot contradict what it said before. This
+holds only if all three go together, and if they are never put back. A `Domain` keeps the `.votes` file in its
+`checkpointBaseDir`, so leave that directory where it is. A founder that loses its records before the group has its genesis
+counts as faulty: if the group then does not start, begin again with another founding ([ADR-0020](adr/0020-named-founders.md)).
+
+Do this with one member at a time, and wait until it has a seat again before you begin with the next. That it has joined and
+follows the chain is not enough: it gets its seat with a later view, and then logs `Seated in the committee of view` after this start. A quorum
+can spare one seat of four, or two of seven. If more are empty, the view cannot end, nobody gets a seat any more, and the
+chain stands still for good.
 
 ### S-02: All Members Stop
 
@@ -73,5 +91,5 @@ The chosen side may be some blocks behind the other. It then makes the same bloc
 ### S-04: Damaged Files
 
 A database that was not closed in order is set aside, and built again from the last checkpoint or from the first block. If
-the block store or the consensus log is damaged, the member cannot take its seat. Treat it as a lost member (S-01).
+the block store or the consensus log is damaged, the member cannot take its seat. Treat these files as lost (S-01, the second case).
 

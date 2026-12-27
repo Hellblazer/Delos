@@ -46,6 +46,15 @@ public class ConfigThresholdTest {
                            "nProc=5 should be accepted");
     }
 
+    /** How many members fall too far behind to go on is bounded by who ends an epoch (ADR-0014) */
+    @Test
+    public void anEpochEndsOnlyWithTheSharesOfAQuorum() {
+        var builder = Config.newBuilder().setnProc((short) 7);
+        assertThrows(IllegalArgumentException.class,
+                     () -> builder.setWtk(new WeakThresholdKey.NoOpWeakThresholdKey(4)).build());
+        assertDoesNotThrow(() -> builder.setWtk(new WeakThresholdKey.NoOpWeakThresholdKey(5)).build());
+    }
+
     @Test
     public void testThresholdValidation_InvalidNProc6() {
         // nProc=6 is invalid according to Dag.validate()

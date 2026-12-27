@@ -5,6 +5,7 @@
  */
 package org.h2.command.ddl;
 
+import com.hellblazer.delos.h2.SenderSql;
 import java.util.BitSet;
 
 import org.h2.api.ErrorCode;
@@ -48,6 +49,9 @@ public class CreateSequence extends SchemaOwnerCommand {
     @Override
     long update(Schema schema) {
         Database db = getDatabase();
+        if (sequenceName.startsWith("SYSTEM_SEQUENCE_")) { // Delos: the members give other ones to their columns
+            SenderSql.writesInternal("A sequence with the name SYSTEM_SEQUENCE_");
+        }
         if (schema.findSequence(sequenceName) != null) {
             if (ifNotExists) {
                 return 0;
@@ -58,7 +62,7 @@ public class CreateSequence extends SchemaOwnerCommand {
         Sequence sequence = new Sequence(session, schema, id, sequenceName, options, belongsToTable);
         // Delos: a rollback takes the sequence from the store, and has to take it from the schema too
         session.whenRolledBack(() -> {
-            if (schema.findSequence(sequence.getName()) == sequence) {
+            if (schema.findAnySequence(sequence.getName()) == sequence) {
                 schema.remove(sequence);
                 sequence.setModified();
                 BitSet ids = new BitSet();
@@ -71,6 +75,7 @@ public class CreateSequence extends SchemaOwnerCommand {
     }
 
     public void setBelongsToTable(boolean belongsToTable) {
+        SenderSql.writesInternal("BELONGS_TO_TABLE"); // Delos
         this.belongsToTable = belongsToTable;
     }
 

@@ -79,7 +79,7 @@ public class RestingCreatorTest {
         creator = new Creator(config, source, new ArrayDeque<>(), sent::add,
                               e -> new EpochProofBuilder.epochProofImpl(config, e, new EpochProofBuilder.sharesDB(config,
                                                                                                                   new ConcurrentHashMap<>())),
-                              members.toArray(Verifier[]::new), _ -> unordered, () -> now);
+                              members.toArray(Verifier[]::new), _ -> true, _ -> unordered, () -> now);
         creator.start();
         first = new Unit[] { sent.getFirst(), unit(1, new Unit[4], 0), unit(2, new Unit[4], 0), unit(3, new Unit[4], 0) };
         for (var i = 1; i < 4; i++) {

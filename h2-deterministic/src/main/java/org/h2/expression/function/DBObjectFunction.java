@@ -47,7 +47,7 @@ public final class DBObjectFunction extends FunctionN {
 
     @Override
     public Value getValue(SessionLocal session, Value v1, Value v2, Value v3) {
-        SenderSql.readsMember(getName());
+        SenderSql.ends(getName());
         session.getUser().checkAdmin();
         String objectType = v1.getString();
         DbObject object;

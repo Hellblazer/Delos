@@ -219,12 +219,14 @@ public class ArchipelagoErrorPathTest {
     public void testServerShutdownDuringMultipleActiveCalls() throws Exception {
         var serverName = InProcessServerBuilder.generateName();
         int callCount = 5;
+        var activeCalls = new CountDownLatch(callCount);
         var completedCalls = new CountDownLatch(callCount);
         var errors = new ConcurrentHashMap<Integer, Throwable>();
 
         var testService = new TestItGrpc.TestItImplBase() {
             @Override
             public void ping(Any request, StreamObserver<Any> responseObserver) {
+                activeCalls.countDown();
                 try {
                     Thread.sleep(1000); // Long operation
                     responseObserver.onNext(Any.pack(ByteMessage.newBuilder()
@@ -239,7 +241,7 @@ public class ArchipelagoErrorPathTest {
         };
 
         var server = InProcessServerBuilder.forName(serverName)
-                                           .directExecutor()
+                                           .executor(executor) // a direct one would run one call after the other
                                            .addService(testService)
                                            .build()
                                            .start();
@@ -276,8 +278,7 @@ public class ArchipelagoErrorPathTest {
             });
         }
 
-        // Give RPCs time to start
-        Thread.sleep(100);
+        assertThat(activeCalls.await(10, TimeUnit.SECONDS)).isTrue();
 
         // Shutdown server
         server.shutdown();

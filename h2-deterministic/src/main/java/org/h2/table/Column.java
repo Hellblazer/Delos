@@ -462,7 +462,7 @@ public final class Column implements HasSQL, Typed, ColumnTemplate {
         do {
             sequenceName = "SYSTEM_SEQUENCE_"
                     + StringUtils.toUpperEnglish(ValueUuid.getNewRandom().getString().replace('-', '_'));
-        } while (schema.findSequence(sequenceName) != null);
+        } while (schema.findAnySequence(sequenceName) != null);
         identityOptions.setDataType(type);
         Sequence seq = new Sequence(session, schema, id, sequenceName, identityOptions, true);
         seq.setTemporary(temporary);
