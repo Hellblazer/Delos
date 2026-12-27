@@ -99,6 +99,16 @@ public class FfClient implements Fireflies {
     }
 
     @Override
+    public Estranged reconcile(Estranged request) {
+        var result = timed().reconcile(request);
+        if (metrics != null) {
+            metrics.recordOutboundBandwidth(request.getSerializedSize());
+            metrics.recordInboundBandwidth(result.getSerializedSize());
+        }
+        return result;
+    }
+
+    @Override
     public void rotated(Rotated notice) {
         timed().rotated(notice);
         if (metrics != null) {

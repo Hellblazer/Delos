@@ -65,6 +65,8 @@ public class GatewayReplyTest {
     private final CompletableFuture<Binding.Bound>    gateway  = new CompletableFuture<>();
     private final CompletableFuture<Boolean>          complete = new CompletableFuture<>();
     private final Binding                             binding  = binding();
+    private int present = 2;
+    private Digest askedFor = VIEW;
     private       GatewayLogs                         logs     = new GatewayLogs(Verifiers.NONE, 2, ALGO);
 
     @Test
@@ -413,6 +415,76 @@ public class GatewayReplyTest {
         }
     }
 
+    /** Fewer may not know that the others are about to leave this member out of the view that it is in */
+    @Test
+    public void theViewThatWasAskedForNeedsMoreAnswers() {
+        present = 3;
+        var same = linked(VIEW);
+        askedFor = Binding.Chained.of(same.getTrust()).link();
+        var remaining = new AtomicInteger(4);
+        reply(same, remaining);
+        reply(same, remaining);
+        assertFalse(gateway.isDone(), "two are enough for a new view only");
+        reply(same, remaining);
+        assertTrue(gateway.isDone());
+    }
+
+    /**
+     * The rest may have voted to leave the member out. An attempt that failed can still be for that if those votes and the
+     * ones that are not seen could install it, and one sees as many votes as install a view
+     */
+    @Test
+    public void tooFewAreLeftToLeaveOutAMemberThatGoesOn() {
+        assertEquals(3, Binding.present(4, 1, 4, false, true));
+        assertEquals(2, Binding.present(4, 1, 4, true, true), "or one that is silent keeps an observer out");
+        assertEquals(5, Binding.present(7, 2, 7, false, true));
+        assertEquals(4, Binding.present(7, 2, 7, true, true));
+        for (int bias = 3; bias <= 7; bias++) {
+            for (int t = 1; t <= 8; t++) {
+                var rings = bias * t + 1;
+                var majority = View.viewMajority(rings, t);
+                for (int listed = majority; listed <= rings; listed++) {
+                    for (var observer : new boolean[] { true, false }) {
+                        var others = observer ? listed - 1 : listed;
+                        var needed = Math.max(t + 1, Binding.present(rings, t, listed, observer, true));
+                        assertTrue(needed <= others, "nobody could go on");
+                        for (int seen = majority; seen <= listed; seen++) {
+                            assertTrue(Math.min(others - needed, seen) + listed - seen < majority,
+                                       "rings: " + rings + " listed: " + listed + " needed: " + needed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** The others would have given up on it. But those of a view that needs the member do not, however slow they are */
+    @Test
+    public void aLateAnswerCountsOnlyIfNoViewCanDoWithoutTheMember() {
+        assertEquals(Integer.MAX_VALUE, Binding.present(4, 1, 4, false, false));
+        assertEquals(Integer.MAX_VALUE, Binding.present(4, 1, 4, true, false));
+        assertEquals(Integer.MAX_VALUE, Binding.present(4, 1, 3, false, false));
+        assertEquals(Binding.present(4, 1, 3, true, true), Binding.present(4, 1, 3, true, false));
+    }
+
+    /** Whichever of the two is longer, as for those that wait for the member */
+    @Test
+    public void theAnswersOfARoundCountForAQuarterOfTheTime() {
+        assertEquals(Duration.ofMillis(1250), Binding.answersCount(Duration.ofSeconds(5), Duration.ofMillis(5), 9));
+        assertEquals(Duration.ofMillis(2025), Binding.answersCount(Duration.ofSeconds(5), Duration.ofMillis(100), 9));
+        assertEquals(Duration.ofMillis(2025), Binding.answersCount(Duration.ZERO, Duration.ofMillis(100), 9));
+    }
+
+    @Test
+    public void aNewViewNeedsNoMoreAnswersThanBefore() {
+        present = 3;
+        var next = linked(ALGO.digest("the next one"));
+        var remaining = new AtomicInteger(4);
+        reply(next, remaining);
+        reply(next, remaining);
+        assertTrue(gateway.isDone());
+    }
+
     private static Gateway withKeys(Gateway gateway, KERL_... keys) {
         return gateway.toBuilder().addAllKeys(List.of(keys)).build();
     }
@@ -423,7 +495,7 @@ public class GatewayReplyTest {
 
     private void reply(ListenableFuture<Gateway> reply, AtomicInteger remaining) {
         binding.complete(new MockMember(ALGO.digest("gateway")),
-                         new Binding.Round(VIEW, 2, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
+                         new Binding.Round(askedFor, 2, _ -> present, remaining, new AtomicInteger(), gateway, complete, trusts, seeds,
                                            logs), reply);
     }
 
