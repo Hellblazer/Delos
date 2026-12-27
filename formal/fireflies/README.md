@@ -23,7 +23,7 @@ Assumed: one attempt to vote, in which each observer has one vote. Members that 
 
 The observers of a view vote for the next one, then confirm the votes that they have, and enough confirmations of one ballot install it. If that fails they try again. The rules are in [ADR-0023](../../docs/adr/0023-observers-confirm-the-votes.md). Seven models look at them. Below, t observers may lie, and Q is how many have to say the same.
 
-**Result.** In one view, however many attempts it takes, only one ballot is installed (OneView), and none that no honest observer wants (OnlyWanted). In [ViewAttempts.tla](ViewAttempts.tla) the liar can vote for anything that its messages can prove, and each observer sees any part of the votes, Q at least. The observers can always go on to the last attempt of the model (NeverStuck). That does not say that a view is installed: a liar that times its votes well can prevent it, as the ADR says.
+**Result.** In one view, however many attempts it takes, only one ballot is installed (OneView), and none that no honest observer wants (OnlyWanted). In [ViewAttempts.tla](ViewAttempts.tla) the liar can vote for anything that its messages can prove, and each observer sees any part of the votes, Q at least. One that knows of no change confirms the votes of the others without one of its own, and may vote after that. The observers can always go on to the last attempt of the model (NeverStuck). That does not say that a view is installed: a liar that times its votes well can prevent it, as the ADR says.
 
 [ViewLists.tla](ViewLists.tla) has views that follow each other. Members join, start again with or without their stored votes, and may be told of false views by all that they ask. There is only one view at each place (OneChain), and an honest run says one thing in it (OneWord). That needs three rules: only the run that the view lists counts, a member is silent in a view before the last one it spoke in, and a vote names the height of its view.
 
@@ -38,6 +38,7 @@ The other three show what a vote lists after an attempt that has confirmed nothi
 | AttemptsFour | four observers of which one lies, three attempts | OneView, OnlyWanted and NeverStuck hold |
 | AttemptsFourCopies | an observer that votes several times is counted each time | OnlyWanted is violated |
 | AttemptsLate | | shows a view that is installed in a later attempt |
+| AttemptsAfter | | shows an observer that votes after it has confirmed the votes of others |
 | ListsOne | one view change, two restarts | OneChain and OneWord hold |
 | ListsAnyRun | any run counts | OneChain is violated |
 | ListsNoHeight | a member speaks in earlier views too | OneChain is violated |
@@ -57,7 +58,7 @@ The other three show what a vote lists after an attempt that has confirmed nothi
 | KeysFourSome | nothing is said of the keys that the view lists | NeverBefore is violated |
 | KeysFourAny | one name is enough | OfTheLog is violated |
 
-Larger ones were run once and are not part of the build, all without an error: ViewAttempts with four observers and four attempts, with seven, two liars and three attempts, and with ten, three liars and two attempts. ViewLists with two view changes and one restart, from four observers and from one founder. ViewHeal with two restarts. ListAgree and ListKeys with seven observers.
+Larger ones were run once and are not part of the build, all without an error: ViewAttempts with four observers and four attempts, with seven, two liars and three attempts, and with ten, three liars and two attempts, in these three with a vote of every observer in the first attempt. ViewLists with two view changes and one restart, from four observers and from one founder. ViewHeal with two restarts. ListAgree and ListKeys with seven observers.
 
 Java at `acaf3517`: Confirm and Allows are `ViewVotes.settle`, with `votes` and `confirmations`, and Installs is `ViewVotes.won`. Picks is `View.finalizeViewChange` with `agreed`. The run that counts is `ViewManagement.mayVote` and `listed`, what is stored is `VoteStore`, and the reason for a view change is `ViewManagement.listsAnew`. The rules of the three list models are `ViewManagement.agreed`.
 

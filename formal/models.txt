@@ -244,6 +244,7 @@ fireflies/ViewJoins  InsReach      NeverInstalled
 fireflies/ViewAttempts  AttemptsFour        holds
 fireflies/ViewAttempts  AttemptsFourCopies  OnlyWanted
 fireflies/ViewAttempts  AttemptsLate        NeverLate
+fireflies/ViewAttempts  AttemptsAfter       NeverAfter
 # A chain of views, each of which lists the runs of its observers
 fireflies/ViewLists  ListsOne       holds
 fireflies/ViewLists  ListsAnyRun    OneChain
