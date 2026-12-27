@@ -11,7 +11,9 @@ import com.hellblazer.delos.cryptography.JohnHancock;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.KeyState;
 import com.hellblazer.delos.stereotomy.event.AttachmentEvent;
+import com.hellblazer.delos.stereotomy.event.DelegatedRotationEvent;
 import com.hellblazer.delos.stereotomy.event.KeyEvent;
+import com.hellblazer.delos.stereotomy.processing.Delegations;
 import com.hellblazer.delos.stereotomy.processing.KeyEventProcessor;
 import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
@@ -33,6 +35,10 @@ public class UniKERLDirect extends UniKERL {
 
     public UniKERLDirect(Connection connection, DigestAlgorithm digestAlgorithm) {
         super(connection, digestAlgorithm);
+    }
+
+    public UniKERLDirect(Connection connection, DigestAlgorithm digestAlgorithm, Delegations delegations) {
+        super(connection, digestAlgorithm, delegations);
     }
 
     @Override
@@ -67,6 +73,9 @@ public class UniKERLDirect extends UniKERL {
             return stored.get();
         }
         KeyState newState = processor.process(event);
+        if (event instanceof DelegatedRotationEvent) {
+            replace(context, event, digestAlgorithm); // it was admitted in the place of another
+        }
         append(context, event, newState, digestAlgorithm);
         return newState;
     }
@@ -82,8 +91,9 @@ public class UniKERLDirect extends UniKERL {
               .sorted()
               .forEach(prefix -> lock(context, prefix, digestAlgorithm));
         while (states.size() < events.size()) {
-            var run = KeyEventProcessor.run(events.subList(states.size(), events.size()));
-            var recovered = processor.recovery(run);
+            var left = events.subList(states.size(), events.size());
+            var run = KeyEventProcessor.run(left);
+            var recovered = processor.recovery(run, left.subList(run.size(), left.size()));
             if (recovered.isEmpty()) {
                 run.forEach(event -> states.add(append(context, event)));
             }

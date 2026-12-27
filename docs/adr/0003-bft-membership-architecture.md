@@ -47,7 +47,7 @@ This ADR documents the architecture of the Fireflies module, which provides a st
    - Tracks pending joins/leaves
    - BFT subset voting: Only small BFT-selected members vote
    - Vote counts collected by all; membership changes determined atomically
-   - Stability detection: Vote only when no rebuttal timers active
+   - Stability detection: Vote only when no rebuttal timers active, or after waiting for twice the time to rebut
    - Location: `fireflies/src/main/java/com/hellblazer/delos/fireflies/ViewManagement.java`
 
 4. **Failure Detection & Liveness**
@@ -102,7 +102,7 @@ From [HEX-BLOOM: An Efficient Method for Authenticity and Integrity Verification
 1. **Byzantine Tolerance**: Up to f < n/3 Byzantine members (BFT threshold)
 2. **Membership Agreement**: All honest members agree on current view within bounded time
 3. **Atomicity**: View changes happen synchronously across all members
-4. **Stability**: Members don't vote during instability (rebuttal timers active)
+4. **Stability**: Members don't vote during instability (rebuttal timers active), for at most twice the time to rebut
 5. **Failure Detection**: Failed members detected and excluded within bounded time
 6. **Liveness**: System recovers from temporary state divergences (self-stabilization)
 

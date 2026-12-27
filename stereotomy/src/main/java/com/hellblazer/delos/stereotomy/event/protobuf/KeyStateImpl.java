@@ -55,14 +55,14 @@ public class KeyStateImpl implements KeyState {
 
         return newKeyState(event.getIdentifier(), event.getSigningThreshold(), event.getKeys(),
                            event.getNextKeysDigest().orElse(null), event.getWitnessThreshold(), event.getWitnesses(),
-                           event.getConfigurationTraits(), event, event, delegatingPrefix,
+                           event.getConfigurationTraits(), event, event.getCoordinates(), delegatingPrefix,
                            event.hash(digestAlgo));
     }
 
     public static KeyState newKeyState(Identifier identifier, SigningThreshold signingThreshold, List<PublicKey> keys,
                                        Digest nextKeyConfiguration, int witnessThreshold,
                                        List<BasicIdentifier> witnesses, Set<ConfigurationTrait> configurationTraits,
-                                       KeyEvent event, EstablishmentEvent lastEstablishmentEvent,
+                                       KeyEvent event, EventCoordinates lastEstablishmentEvent,
                                        Identifier delegatingPrefix, Digest digest) {
         final var builder = KeyState_.newBuilder();
         return new KeyStateImpl(builder.addAllKeys(keys.stream().map(pk -> bs(pk)).collect(Collectors.toList()))
@@ -81,7 +81,7 @@ public class KeyStateImpl implements KeyState {
                                        delegatingPrefix == null ? Identifier.NONE_IDENT : delegatingPrefix.toIdent())
 
                                        .setLastEstablishmentEvent(
-                                       lastEstablishmentEvent.getCoordinates().toEventCoords())
+                                       lastEstablishmentEvent.toEventCoords())
                                        .setLastEvent(event.getPrevious().toEventCoords())
 
                                        .build());

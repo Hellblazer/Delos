@@ -265,6 +265,7 @@ public class KerlForkTest {
         other.getIdentifier().toIdent()).build();
 
         var elsewhere = new MemKERL(DigestAlgorithm.DEFAULT);
+        kerl.kerl(delegator.getIdentifier()).forEach(e -> elsewhere.append(e.event()));
         var state = elsewhere.append(ProtobufEventFactory.toKeyEvent(changed));
         assertEquals(delegator.getIdentifier(), state.getDelegatingIdentifier().orElseThrow());
     }
@@ -906,6 +907,12 @@ public class KerlForkTest {
     private static class NoMajority extends RuntimeException implements Unanswered {
     }
 
+    private static InteractionSpecification.Builder sealOf(KeyEvent event) {
+        return InteractionSpecification.newBuilder().addAllSeals(List.of(
+        EventSeal.construct(event.getIdentifier(), event.hash(DigestAlgorithm.DEFAULT),
+                            event.getSequenceNumber().longValue())));
+    }
+
     /** The delegator may report its seal more than once, and the delegated identifier has gone on by then */
     @Test
     public void aRepeatedCommitLeavesWhatFollowsTheRotation() throws Exception {
@@ -915,7 +922,7 @@ public class KerlForkTest {
         var delegator = stereotomy.newIdentifier();
         var inception = stereotomy.newDelegatedIdentifier(delegator.getIdentifier(),
                                                           IdentifierSpecification.newBuilder());
-        var sealed = delegator.seal(InteractionSpecification.newBuilder());
+        var sealed = delegator.seal(sealOf(inception));
         var seal = EventSeal.construct(sealed.getIdentifier(), sealed.getDigest(),
                                        sealed.getSequenceNumber().longValue());
         var delegated = stereotomy.commit(inception, ProtobufEventFactory.INSTANCE.attachment(inception,
@@ -926,6 +933,7 @@ public class KerlForkTest {
         log.fail = false;
         var rotation = delegated.delegateRotate(RotationSpecification.newBuilder());
         var commitment = ProtobufEventFactory.INSTANCE.attachment(rotation, new AttachmentImpl(seal));
+        delegator.seal(sealOf(rotation));
         delegated.commit(rotation, commitment);
         assertEquals(List.of("dip", "ixn", "drt"), ilks(log, delegated.getIdentifier()));
         assertTrue(keyStore.getInteractions(delegated.getIdentifier()).isEmpty());
@@ -938,6 +946,7 @@ public class KerlForkTest {
 
         // nor what follows a later rotation
         var later = delegated.delegateRotate(RotationSpecification.newBuilder());
+        delegator.seal(sealOf(later));
         delegated.commit(later, ProtobufEventFactory.INSTANCE.attachment(later, new AttachmentImpl(seal)));
         delegated.seal(InteractionSpecification.newBuilder());
         delegated.commit(rotation, commitment);
