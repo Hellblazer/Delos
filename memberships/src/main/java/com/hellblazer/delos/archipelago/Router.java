@@ -23,6 +23,10 @@ import java.util.function.Predicate;
  */
 public interface Router {
 
+    /**
+     * Take no more calls and make none. The calls being answered have the given time to end, then these and the calls this
+     * member still waits for are cut off: a call that nobody answers would otherwise keep its thread until its deadline
+     */
     void close(Duration await);
 
     <Client extends Link, Service extends Router.ServiceRouting> CommonCommunications<Client, Service> create(

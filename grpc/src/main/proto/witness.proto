@@ -940,7 +940,7 @@ message RecursiveAggregateReceipt {
 message HistoricalProofPath {
   int64 target_epoch = 1;                    // Epoch to verify
   repeated ProofPathNode path_nodes = 2;     // Nodes along verification path
-  crypto.Digeste root_signature_hash = 3;    // Expected root hash (target epoch)
+  crypto.Digeste root_signature_hash = 3;    // Hash of the root: its signature, then the hashes of its children
   CompressionCodec compression = 4;           // Codec applied
 }
 

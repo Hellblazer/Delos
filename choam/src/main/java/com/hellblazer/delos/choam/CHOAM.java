@@ -178,7 +178,8 @@ public class CHOAM implements ConsensusEngine {
         comm = params.communications()
                      .create(params.member(), params.context().getId(), service, service.getClass().getCanonicalName(),
                              r -> new TerminalServer(params.communications().getClientIdentityProvider(),
-                                                     params.metrics(), r), TerminalClient.getCreate(params.metrics()),
+                                                     params.metrics(), r), TerminalClient.getCreate(params.metrics(),
+                                                                                                  params.callTimeout()),
                              Terminal.getLocalLoopback(params.member(), service));
         missedBlocks = new MissedBlocks(params, this::newestMembership, blockChainState::getHead, committeeState::getCommittee, comm, scheduler,
                                         controlState::isStarted,
@@ -188,7 +189,7 @@ public class CHOAM implements ConsensusEngine {
                                        txnSubmission.getClass().getCanonicalName(),
                                        r -> new TxnSubmitServer(params.communications().getClientIdentityProvider(),
                                                                 params.metrics(), r),
-                                       TxnSubmitClient.getCreate(params.metrics()),
+                                       TxnSubmitClient.getCreate(params.metrics(), params.callTimeout()),
                                        TxnSubmission.getLocalLoopback(params.member(), txnSubmission));
 
         // Initialize stall diagnostics for root cause analysis
