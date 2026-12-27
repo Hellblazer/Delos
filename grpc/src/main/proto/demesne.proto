@@ -27,6 +27,10 @@ message DemesneParameters {
   int32 virtualThreads = 10;
   double falsePositiveRate = 11;
   int32 maxTransfer = 12;
+  // Where the demesne keeps its keys, blocks and state. Without it all of them are gone when it stops
+  string directory = 13;
+  // What the keys in the directory are encrypted with
+  bytes secret = 14;
 }
 
 message ViewChange {

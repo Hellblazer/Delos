@@ -233,6 +233,11 @@ public class PortalRoutingIntegrationTest {
         }
 
         @Override
+        public boolean resume() {
+            return false;
+        }
+
+        @Override
         public DelegatedRotationEvent rotate(RotationSpecification.Builder specification) {
             return null;
         }

@@ -79,12 +79,46 @@ public class Thoth {
         return inception;
     }
 
+    /** @return whether there is an identifier, by a committed inception or as it was resumed */
+    public boolean isEstablished() {
+        return identifier != null;
+    }
+
     public ControlledIdentifierMember member() {
         final var id = identifier;
         if (id == null) {
             throw new IllegalStateException("Inception has not been commited");
         }
         return new ControlledIdentifierMember(id);
+    }
+
+    /**
+     * Go on with an identifier that was established before, by a Thoth with the same keys
+     *
+     * @throws IllegalStateException if this has an identifier already, or the given one is unknown, is not delegated, or
+     *                               has other keys than those that are here
+     */
+    public void resume(SelfAddressingIdentifier established) {
+        if (!initialized.compareAndSet(false, true)) {
+            throw new IllegalStateException("Already initialized for: " + identifier);
+        }
+        try {
+            final var control = stereotomy.controlOf(established);
+            final var delegating = control.getDelegatingIdentifier().orElse(null);
+            if (!(delegating instanceof SelfAddressingIdentifier by)) {
+                throw new IllegalStateException("Not a delegated identifier: " + established);
+            }
+            if (control.getSigner() == null) {
+                throw new IllegalStateException("The keys are not here of: " + established);
+            }
+            controller = by;
+            identifier = control;
+            pending = null;
+            log.info("Resumed delegated identifier: {} controller: {}", established, by);
+        } catch (RuntimeException e) {
+            initialized.set(false);
+            throw e;
+        }
     }
 
     public DelegatedRotationEvent rotate(RotationSpecification.Builder specification) {

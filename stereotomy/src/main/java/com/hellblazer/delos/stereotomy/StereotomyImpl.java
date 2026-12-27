@@ -104,6 +104,9 @@ public class StereotomyImpl implements Stereotomy {
     @Override
     public <D extends Identifier> ControlledIdentifier<D> controlOf(D identifier) {
         KeyState lookup = kerl.getKeyState(identifier);
+        if (lookup == null) {
+            throw new IllegalStateException("Unknown identifier: " + identifier);
+        }
         return new ControlledIdentifierImpl<>(lookup);
     }
 

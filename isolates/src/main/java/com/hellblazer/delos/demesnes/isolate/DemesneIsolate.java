@@ -209,6 +209,16 @@ public class DemesneIsolate {
         }
     }
 
+    @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_resume")
+    private static boolean resume(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId) {
+        try {
+            return demesne().resume();
+        } catch (Throwable e) {
+            throwInHost(jniEnv, e);
+            return false;
+        }
+    }
+
     @CEntryPoint(name = "Java_com_hellblazer_delos_model_demesnes_JniBridge_rotate")
     private static JByteArray rotate(JNIEnvironment jniEnv, JClass clazz, @CEntryPoint.IsolateThreadContext long isolateId,
                                JByteArray spec, int specLen) {

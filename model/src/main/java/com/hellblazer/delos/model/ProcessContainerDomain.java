@@ -128,6 +128,10 @@ public class ProcessContainerDomain extends ProcessDomain {
      * <p>
      * A context has one subdomain: spawning it again answers the handle of the one there is, and launches nothing.
      * A spawn which fails leaves no subdomain, and can be made again.
+     * <p>
+     * A prototype with a directory and a secret has a subdomain that keeps its keys, blocks and state there. Spawned
+     * again with the same two, it is the same member as before. Each subdomain needs a directory of its own, outside
+     * the communications directory.
      *
      * @param prototype DemesneParameters builder with subdomain configuration
      * @return SubDomainHandle for managing the spawned subdomain's lifecycle
@@ -139,6 +143,14 @@ public class ProcessContainerDomain extends ProcessDomain {
                                .setParent(outerContextFilename)
                                .build();
         var ctxId = Digest.from(parameters.getContext());
+        if (!parameters.getDirectory().isEmpty()) {
+            // old files in there are taken for sockets that were left behind, and are deleted
+            var comms = communicationsDirectory.toAbsolutePath().normalize();
+            if (Path.of(parameters.getDirectory()).toAbsolutePath().normalize().startsWith(comms)) {
+                throw new IllegalArgumentException(
+                "The directory of a subdomain cannot be in the communications directory: " + parameters.getDirectory());
+            }
+        }
         // one spawn at a time: a context has one subdomain, and launching an isolate is what must not be repeated
         spawnLock.lock();
         try {
@@ -153,7 +165,7 @@ public class ProcessContainerDomain extends ProcessDomain {
             final var demesne = newDemesne(parameters);
             hostedDomains.put(ctxId, demesne);
             try {
-                return establish(ctxId, demesne, witness);
+                return demesne.resume() ? resumed(ctxId, demesne) : establish(ctxId, demesne, witness);
             } catch (Throwable e) {
                 spawnedHandles.remove(ctxId);
                 hostedDomains.remove(ctxId);
@@ -192,7 +204,31 @@ public class ProcessContainerDomain extends ProcessDomain {
         var coords = member.getIdentifier().seal(builder);
 
         // Create handle before commit/start - starts in STARTING status
-        SelfAddressingIdentifier subdomainId = (SelfAddressingIdentifier) incp.getIdentifier();
+        var handle = handleOf(ctxId, demesne, (SelfAddressingIdentifier) incp.getIdentifier());
+
+        demesne.commit(coords.toEventCoords());
+        demesne.start();
+        // Handle remains in STARTING status until register() callback is invoked
+        return handle;
+    }
+
+    /**
+     * Start a launched subdomain that has its identifier from an earlier run
+     */
+    private SubDomainHandle resumed(Digest ctxId, Demesne demesne) {
+        var subdomainId = demesne.getId();
+        var state = dht.asKERL().getKeyState(subdomainId);
+        var delegator = state == null ? null : state.getDelegatingIdentifier().orElse(null);
+        if (!member.getIdentifier().getIdentifier().equals(delegator)) {
+            throw new IllegalStateException(
+            "Subdomain: " + subdomainId + " is not delegated by: " + member.getId() + " but: " + delegator);
+        }
+        var handle = handleOf(ctxId, demesne, subdomainId);
+        demesne.start();
+        return handle;
+    }
+
+    private SubDomainHandleImpl handleOf(Digest ctxId, Demesne demesne, SelfAddressingIdentifier subdomainId) {
         Runnable onTerminal = () -> {
             spawnedHandles.remove(ctxId);
             hostedDomains.remove(ctxId);
@@ -200,10 +236,6 @@ public class ProcessContainerDomain extends ProcessDomain {
         SubDomainHandleImpl handle = new SubDomainHandleImpl(subdomainId, ctxId, demesne, portalEndpoint,
                                                              clientEventLoopGroup, onTerminal);
         spawnedHandles.put(ctxId, handle);
-
-        demesne.commit(coords.toEventCoords());
-        demesne.start();
-        // Handle remains in STARTING status until register() callback is invoked
         return handle;
     }
 
