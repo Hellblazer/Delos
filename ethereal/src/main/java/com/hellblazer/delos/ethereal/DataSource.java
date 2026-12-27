@@ -16,4 +16,19 @@ import com.google.protobuf.ByteString;
 public interface DataSource {
 
     ByteString getData();
+
+    /**
+     * Whether this member has something to say. While it has, it makes its units as fast as it can, and otherwise it may
+     * rest, see {@link Config.Builder#setSlowestPace}. A source that cannot tell always has.
+     */
+    default boolean hasData() {
+        return true;
+    }
+
+    /**
+     * Give what is to be told each time that {@link #hasData} may have become true, after it has. It returns at once. It
+     * is given only if members may rest, and before the start.
+     */
+    default void whenFilled(Runnable wake) {
+    }
 }

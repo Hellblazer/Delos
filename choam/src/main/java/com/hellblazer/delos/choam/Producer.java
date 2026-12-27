@@ -157,7 +157,7 @@ public class Producer {
         maxEpoch = ep.getNumberOfEpochs();
 
         ds = new TxDataSource(params.member(), blocks, params.metrics(), producerParams.maxBatchByteSize(),
-                              producerParams.batchInterval(), producerParams.maxBatchCount());
+                              producerParams.batchInterval(), producerParams.maxBatchCount(), this::isChangingViews);
 
         log.debug("Producer max elements: {} reconfiguration epoch: {} on: {}", blocks, maxEpoch,
                   params.member().getId());
@@ -388,6 +388,14 @@ public class Producer {
         }
     }
 
+    /**
+     * While the next committee is chosen, and in the last epoch of this one, members do not rest: both take epochs, whether
+     * there is data or not, and until the next committee is there no transaction is taken.
+     */
+    private boolean isChangingViews() {
+        return !assembled.get() || (finalBlock.isEnding() && !finalBlock.hasPassed());
+    }
+
     private Digest getViewId() {
         return view.context().getId();
     }
@@ -416,6 +424,7 @@ public class Producer {
             var last = e >= maxEpoch && assembled.get() && !finalBlock.isEnding();
             if (last) {
                 finalBlock.lastEpochBegins();
+                ds.wake();
                 Producer.this.transitions.viewComplete();
             }
             transitions.newEpoch(e, last);

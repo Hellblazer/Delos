@@ -17,6 +17,7 @@ import org.joou.ULong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.Objects;
 
 /**
@@ -88,7 +89,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                      long shutdownDrainTimeoutMillis, long parentFailureRetryTimeoutMillis,
                      ConsumerErrorHandler consumerErrorHandler, int gossipRetryLimit, long gossipBaseBackoffMs,
                      long gossipMaxBackoffMs, int consumerThreadCount, int replayCacheSize, int epochsHeld,
-                     LevelValues levelValues, long gossipCallTimeoutMs) {
+                     LevelValues levelValues, long gossipCallTimeoutMs, long slowestPaceMs) {
 
     /** @deprecated has no effect: a waiting unit is not dropped, it is kept until its epoch closes */
     @Deprecated
@@ -171,6 +172,7 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
         private int                    epochsHeld                   = 5;
         private LevelValues            levelValues;
         private long                   gossipCallTimeoutMs          = 10_000L; // Default 10000ms
+        private long                   slowestPaceMs                = 0L;      // Default members do not rest
         private WeakThresholdKey       wtk;
 
         public Builder() {
@@ -246,13 +248,17 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
                 throw new IllegalArgumentException(
                     "gossipCallTimeoutMs must be between 100 and 300000 (100ms-5min): " + gossipCallTimeoutMs);
             }
+            if (slowestPaceMs != 0 && (slowestPaceMs < 100 || slowestPaceMs > 60_000)) {
+                throw new IllegalArgumentException(
+                    "slowestPace must be 0, for members that do not rest, or between 100ms and 1min: " + slowestPaceMs);
+            }
             return new Config(label, nProc, epochLength, pid, signer, digestAlgorithm, numberOfEpochs, key, bias, fpr,
                               unitTimeoutMillis, timeoutCheckIntervalMillis, shutdownDrainTimeoutMillis,
                               parentFailureRetryTimeoutMillis, consumerErrorHandler, gossipRetryLimit,
                               gossipBaseBackoffMs, gossipMaxBackoffMs, consumerThreadCount, replayCacheSize,
                               epochsHeld,
                               levelValues == null ? LevelValues.unproven(digestAlgorithm) : levelValues,
-                              gossipCallTimeoutMs);
+                              gossipCallTimeoutMs, slowestPaceMs);
         }
 
         @Override
@@ -342,6 +348,21 @@ public record Config(String label, short nProc, int epochLength, short pid, Sign
 
         public Builder setSigner(Signer signer) {
             this.signer = signer;
+            return this;
+        }
+
+        public Duration getSlowestPace() {
+            return Duration.ofMillis(slowestPaceMs);
+        }
+
+        /**
+         * Members rest while there is nothing to order, if this is not zero, the default. A member then makes a unit only
+         * if it has something to say, if a unit with data is not ordered yet, if another member is ahead of it, or if its
+         * last unit is older than this. So this is the time between two levels of an idle committee, and the length of an
+         * idle epoch is that times its levels. One member that does not rest keeps all awake.
+         */
+        public Builder setSlowestPace(Duration slowestPace) {
+            this.slowestPaceMs = slowestPace.toMillis();
             return this;
         }
 

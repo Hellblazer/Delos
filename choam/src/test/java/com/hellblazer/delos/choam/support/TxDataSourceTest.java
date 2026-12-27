@@ -14,6 +14,7 @@ import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.proto.UnitData;
 import com.hellblazer.delos.choam.proto.Validate;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
@@ -24,13 +25,49 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 /**
  * @author hal.hildebrand
  */
 public class TxDataSourceTest {
+
+    /** What a member that rests goes by: whether there is something to say, and that it is told when there is */
+    @Test
+    public void tellsWhenThereIsSomethingToSay() {
+        var busy = new AtomicBoolean();
+        var ds = new TxDataSource(mock(Member.class), 100, null, 1024,
+                                  Duration.ofSeconds(10), 100, busy::get);
+        var told = new AtomicInteger();
+        ds.whenFilled(() -> {
+            assertTrue(ds.hasData(), "told before there is anything");
+            told.incrementAndGet();
+        });
+        assertFalse(ds.hasData());
+        // nothing is waited for, as what comes after this has another unit made
+        assertTimeout(Duration.ofSeconds(5), () -> assertTrue(ds.getData().isEmpty(), "data that says nothing"));
+
+        var txn = Transaction.newBuilder().setContent(ByteString.copyFromUtf8("one")).build();
+        assertTrue(ds.offer(txn));
+        ds.getData();
+        assertFalse(ds.hasData());
+        assertTrue(ds.offer(Validate.newBuilder().setHash(DigestAlgorithm.DEFAULT.getLast().toDigeste()).build()));
+        ds.getData();
+        assertTrue(ds.offer(Assemblies.getDefaultInstance()));
+        ds.getData();
+        ds.offerAgain(List.of(txn));
+        assertEquals(4, told.get());
+
+        // they are not taken any more, so they are no reason to go on
+        ds.drain();
+        assertFalse(ds.hasData());
+        busy.set(true);
+        assertTrue(ds.hasData());
+    }
 
     @Test
     public void func() throws Exception {
