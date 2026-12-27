@@ -6,7 +6,13 @@
 package com.hellblazer.delos.state;
 
 import com.hellblazer.delos.state.CommitteeProcess.Ahead;
+import com.hellblazer.delos.choam.Parameters.MvStoreBuilder;
+import com.hellblazer.delos.choam.StoreReport;
+import com.hellblazer.delos.choam.support.MVBlockStore;
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.utils.Utils;
+import org.joou.ULong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -70,6 +76,47 @@ public class RestartStallTest {
             }
             assertAllReach(committee, whole(members, loss, stopped), stopped);
         }
+    }
+
+    /**
+     * The member that is ahead does not come back, and nobody has asked for its store. The others end the view on their
+     * own, with the same block, as they have signed no other one
+     */
+    @Test
+    public void aSideThatIsBehindMakesTheBlockThatTheOtherSideHas() throws Exception {
+        var stopped = stopWithOneAhead(5, Loss.NOTHING);
+        var side = others(5, stopped.member());
+        assertTrue(report(side));
+        var made = hash(stopped.member(), stopped.height());
+        assertNotNull(made);
+        side.forEach(i -> assertNull(hash(i, stopped.height()), "not behind: " + i));
+        try (var committee = committee("after", 5)) {
+            assertEquals("started", committee.ask("start " + numbers(side)));
+            assertTrue(Utils.waitForCondition(60_000, 100, () -> {
+                var views = views(committee);
+                return side.stream().allMatch(i -> views.get(i) >= stopped.height());
+            }), stopped + " views: " + views(committee));
+        }
+        side.forEach(i -> assertEquals(made, hash(i, stopped.height()), "another block: " + i));
+        assertTrue(report(IntStream.range(0, 5).boxed().toList()), "another chain, " + stopped);
+    }
+
+    // of the block in the store of the member, or null
+    private Digest hash(int member, long height) {
+        var store = new MvStoreBuilder().setFileName(new File(directory, "member-" + member + "/blocks"))
+                                        .setReadOnly(true)
+                                        .build();
+        try {
+            return new MVBlockStore(DigestAlgorithm.DEFAULT, store).hash(ULong.valueOf(height));
+        } finally {
+            store.closeImmediately();
+        }
+    }
+
+    // whether these stores are of one chain, which can go on with them
+    private boolean report(List<Integer> members) {
+        return StoreReport.report(members.stream().map(i -> new File(directory, "member-" + i + "/blocks")).toList(),
+                                  DigestAlgorithm.DEFAULT, System.out);
     }
 
     private void assertAllReach(CommitteeProcess committee, List<Integer> members, Ahead stopped) throws Exception {

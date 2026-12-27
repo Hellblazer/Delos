@@ -16,9 +16,11 @@ import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.proto.FoundationSeal;
 import com.hellblazer.delos.context.DynamicContextImpl;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.delphinius.Oracle;
 import com.hellblazer.delos.ethereal.Config;
+import com.hellblazer.delos.fireflies.Observers;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.View.Seed;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -49,6 +51,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -119,6 +123,12 @@ class DomainProcess implements AutoCloseable {
                     case "write" -> member.write(words[1]);
                     case "load" -> member.load(words[1]);
                     case "names" -> member.names();
+                    case "hash" ->
+                    String.valueOf(member.domain.choam.getBlockStore().hash(ULong.valueOf(Long.parseLong(words[1]))));
+                    case "view" -> String.valueOf(Observers.view(member.domain.getFoundation()));
+                    case "observers" -> member.numbers(Observers.of(member.domain.getFoundation()));
+                    case "majority" -> String.valueOf(Observers.majority(member.domain.getFoundation()));
+                    case "missing" -> member.numbers(member.domain.getFoundation().getMissingVoters());
                     default -> throw new IllegalArgumentException(command);
                 };
             } catch (Throwable t) {
@@ -237,6 +247,14 @@ class DomainProcess implements AutoCloseable {
                 }
             }
             return String.join(",", names);
+        }
+
+        // of the members, in order
+        private String numbers(Set<Digest> ids) {
+            return IntStream.range(0, founders.size())
+                            .filter(i -> ids.contains(founders.get(i).getId()))
+                            .mapToObj(String::valueOf)
+                            .collect(Collectors.joining(","));
         }
 
         private String start() {

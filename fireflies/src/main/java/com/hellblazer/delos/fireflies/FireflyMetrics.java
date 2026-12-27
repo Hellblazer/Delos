@@ -29,6 +29,9 @@ public interface FireflyMetrics extends EndpointMetrics {
 
     void recordLeave();
 
+    /** The observers that a change of the view waits for in vain. 0 once it goes on. See {@link View#getMissingVoters()} */
+    void recordMissingVoters(int count);
+
     void recordNote();
 
     void recordShunnedGossip();
