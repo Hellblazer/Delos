@@ -423,6 +423,33 @@ public class EpochKeptLiveTest {
         assertTrue(late.out.contains("begins|4"), "stopped at: " + late.out.getLast());
     }
 
+    /** Stopped while it waits it does not go into the next epoch either, before it has got what it lacks */
+    @Test
+    public void aMemberThatWaitsGoesOnWaitingAfterARestart(@TempDir Path dir) throws Exception {
+        var log = dir.resolve("log");
+        var all = cutOffUntil(3, 2, log);
+        var late = all.get(3);
+        for (var i = 0; i < 100 && late.opened.getLast() < 2; i++) {
+            rounds(all, late, 1, new AtomicInteger());
+        }
+        rounds(List.of(all.get(0), late), late, 20, new AtomicInteger());
+        assertEquals(1, late.creatorEpoch(), "setup");
+        late.ethereal.stop();
+
+        var again = new Member(3, 3, new FileConsensusLog(log));
+        all = new ArrayList<>(List.of(all.get(0), all.get(1), all.get(2), again));
+        for (var i = 0; i < 100 && again.opened.getLast() < 2; i++) {
+            rounds(all, again, 1, new AtomicInteger());
+        }
+        rounds(List.of(all.get(0), again), again, 20, new AtomicInteger());
+        assertEquals(1, again.creatorEpoch());
+
+        for (var i = 0; i < 300 && !again.out.contains("begins|4"); i++) {
+            rounds(all.subList(1, 4), null, 1, new AtomicInteger());
+        }
+        assertTrue(again.out.contains("begins|4"), "stopped at: " + again.out.getLast());
+    }
+
     @Test
     public void gossipNamesTheNewestAndTheFirstUnfinishedOnly() throws Exception {
         var all = cutOffUntil(5, 4);
