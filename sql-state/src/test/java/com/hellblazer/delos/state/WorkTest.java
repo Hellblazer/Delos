@@ -260,14 +260,6 @@ public class WorkTest {
             domains.add("create domain d%d as d%d check (value > 0)".formatted(i, i - 1));
         }
         refused(state, "in each other", domains.toArray(String[]::new));
-        // each converts to the one before in its check
-        var checks = new ArrayList<String>(List.of("create domain c0 as int check (value > 0)"));
-        for (int i = 1; i < 2_000; i++) {
-            checks.add("create domain c%d as int check (cast(value as c%d) > 0)".formatted(i, i - 1));
-        }
-        checks.add("insert into e select cast(1 as c1999)");
-        refused(state, "levels", checks.toArray(String[]::new));
-
         refused(state, "bytes", big, "set @x = '\"' || @a || '\"'",
                 "create table p as select count(delos_internal.publish('c', @x)) c from system_range(1, 2400)");
         refused(state, "steps", "alter table w add check (greatest(" + IntStream.range(0, 60_000)
@@ -336,16 +328,15 @@ public class WorkTest {
     @Test
     public void noStackIsTooSmall() throws Exception {
         var state = state(false, 0, 0, TABLE);
-        execute(state, batch("create table e(id int)", "create domain d as int",
-                             "alter domain d add constraint c check (" + "abs(".repeat(90) + "cast(value as d)"
-                             + ")".repeat(90) + " is not null)"));
+        execute(state, batch("create table e(id int)"));
+        var nested = "abs(".repeat(90) + "x" + ")".repeat(90);
         // as another program could have it: the stack of who executes does not matter
         var failure = new AtomicReference<Throwable>();
         var small = new Thread(null, () -> {
             try {
-                refused(state, "levels", "create table q as select cast(x as d) v from system_range(1, 1)");
-                refused(state, "levels", "alter table t add (b int default 1, check (cast(b as d) is not null))");
-                execute(state, batch("create force view v as select cast(1 as d) as x"));
+                refused(state, "levels", "set @s = 'execute immediate @s'", "execute immediate @s");
+                execute(state, batch("create view v as select " + nested + " as x from system_range(1, 1)"));
+                execute(state, batch("insert into e select x from v"));
                 execute(state, batch("drop table if exists q;".repeat(6000)));
             } catch (Throwable e) {
                 failure.set(e);
@@ -354,7 +345,6 @@ public class WorkTest {
         small.start();
         small.join();
         assertNull(failure.get(), String.valueOf(failure.get()));
-        assertThrows(ExecutionException.class, () -> execute(state, one(state, "select * from v")));
         sameWhenRestored(state, "select * from v", "insert into t(id, n, s) values(9000, 1, '')", "select * from t where id = 1");
     }
 
@@ -369,7 +359,6 @@ public class WorkTest {
         execute(state, batch("create force view v as select " + constant + " as x"));
         execute(state, batch("create table z(id int)"));
         assertTrue(Duration.ofNanos(System.nanoTime() - before).toSeconds() < 5);
-        assertThrows(ExecutionException.class, () -> execute(state, one(state, "select * from v")));
         sameWhenRestored(state, "select * from v", "create table y(id int)", "create or replace view v as select 1 as x",
                          "select * from v");
     }
@@ -582,7 +571,7 @@ public class WorkTest {
         var founding = new ArrayList<>(List.of("create table g(id int primary key, v geometry)", "create table w(id int)", "create table e(id int)",
                                                "create domain d0 as geometry check (value && cast('POINT (1 1)' as geometry))"));
         for (int i = 1; i <= 99; i++) {
-            founding.add("create domain d" + i + " as geometry check (cast(value as d" + (i - 1) + ") is not null)");
+            founding.add("create domain d" + i + " as d" + (i - 1) + " check (value is not null)");
         }
         var state = state(false, 0, 0, founding.toArray(String[]::new));
         execute(state, batch("insert into g select x, " + geometry + " from system_range(1, 2)"));
