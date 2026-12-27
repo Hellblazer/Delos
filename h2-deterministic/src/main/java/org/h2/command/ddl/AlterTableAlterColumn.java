@@ -8,6 +8,7 @@ package org.h2.command.ddl;
 import com.hellblazer.delos.h2.Work;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 
 import org.h2.api.ErrorCode;
 import org.h2.command.CommandContainer;
@@ -77,6 +78,11 @@ public class AlterTableAlterColumn extends CommandWithColumns {
     private ArrayList<Column> columnsToRemove;
     private boolean booleanFlag;
 
+    /** Delos: the constraints and indexes that go with the columns to remove */
+    private final HashSet<DbObject> dropped = new HashSet<>();
+    private final List<Sequence> newSequences = new ArrayList<>();
+    private Before before;
+
     public AlterTableAlterColumn(SessionLocal session, Schema schema) {
         super(session, schema);
     }
@@ -110,7 +116,6 @@ public class AlterTableAlterColumn extends CommandWithColumns {
 
     @Override
     public long update() {
-        Database db = getDatabase();
         Table table = getSchema().resolveTableOrView(session, tableName);
         if (table == null) {
             if (ifTableExists) {
@@ -131,6 +136,105 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                 checkClustering(column);
             }
         }
+        before = new Before(table, oldColumn);
+        try {
+            return change(table);
+        } catch (Throwable e) {
+            before.restore();
+            Work work = Work.completing();
+            try {
+                restoreStore(table);
+            } finally {
+                Work.completed(work);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Delos: what this statement changes of the table before it is certain to be done. H2 leaves it changed if the statement
+     * fails, while the store has what was there before, and that is what a member has that is started again.
+     */
+    private static final class Before {
+        private final Table table;
+        private final Column column;
+        private final Column was;
+        private final List<Sequence> sequences;
+
+        private Before(Table table, Column column) {
+            this.table = table;
+            this.column = column;
+            was = column == null ? null : column.getClone();
+            sequences = sequencesOf(table);
+        }
+
+        private static List<Sequence> sequencesOf(Table table) {
+            List<Sequence> sequences = new ArrayList<>();
+            for (DbObject child : table.getChildren()) {
+                if (child instanceof Sequence) {
+                    sequences.add((Sequence) child);
+                }
+            }
+            return sequences;
+        }
+
+        private void restore() {
+            if (column != null) {
+                column.copy(was);
+            }
+            List<Sequence> now = sequencesOf(table);
+            for (Sequence sequence : now) {
+                if (!sequences.contains(sequence)) {
+                    table.removeSequence(sequence);
+                }
+            }
+            for (Sequence sequence : sequences) {
+                if (!now.contains(sequence)) {
+                    table.addSequence(sequence);
+                }
+            }
+        }
+    }
+
+    private void addNewSequences() {
+        if (columnsToAdd != null) {
+            for (Column column : columnsToAdd) {
+                if (column.getSequence() != null) {
+                    newSequences.add(column.getSequence());
+                }
+            }
+        }
+    }
+
+    /**
+     * Delos: the changed column may have been stored, by the test of the views, which renames the table for a moment. The
+     * sequences of the columns that did not come go, unless the copy has taken them with it.
+     */
+    private void restoreStore(Table table) {
+        Database db = getDatabase();
+        boolean stored = false;
+        Schema schema = table.getSchema();
+        if (type == CommandInterface.ALTER_TABLE_ALTER_COLUMN_CHANGE_TYPE && oldColumn != null
+                && schema.findTableOrView(session, table.getName()) == table) {
+            db.updateMeta(session, table);
+            stored = true;
+        }
+        for (Sequence sequence : newSequences) {
+            // one that has gone with the copy has no name
+            if (sequence.getName() != null && sequence.getSchema().findSequence(sequence.getName()) == sequence
+                    && db.getDependentTable(sequence, null) == null) {
+                sequence.setBelongsToTable(false);
+                db.removeSchemaObject(session, sequence);
+                stored = true;
+            }
+        }
+        if (stored) {
+            session.commit(true);
+        }
+    }
+
+    private long change(Table table) {
+        Database db = getDatabase();
         switch (type) {
         case CommandInterface.ALTER_TABLE_ALTER_COLUMN_NOT_NULL: {
             if (oldColumn == null || !oldColumn.isNullable()) {
@@ -212,8 +316,16 @@ public class AlterTableAlterColumn extends CommandWithColumns {
             // need to copy the table because the length is only a constraint,
             // and does not affect the storage structure.
             if (oldColumn.isWideningConversion(newColumn) && usingExpression == null) {
+                Sequence sequence = oldColumn.getSequence();
                 convertIdentityColumn(table, oldColumn, newColumn);
                 oldColumn.copy(newColumn);
+                // Delos: H2 keeps the old sequence, which no table has then. It isn't in a checkpoint
+                if (oldColumn.getSequence() != sequence) {
+                    if (oldColumn.getSequence() != null) {
+                        table.addSequence(oldColumn.getSequence());
+                    }
+                    removeSequence(table, sequence);
+                }
                 db.updateMeta(session, table);
             } else {
                 oldColumn.setSequence(null, false);
@@ -238,7 +350,12 @@ public class AlterTableAlterColumn extends CommandWithColumns {
                     table.doesColumnExist(columnsToAdd.get(0).getName())) {
                 break;
             }
-            ArrayList<Sequence> sequences = generateSequences(columnsToAdd, false);
+            ArrayList<Sequence> sequences;
+            try {
+                sequences = generateSequences(columnsToAdd, false);
+            } finally {
+                addNewSequences();
+            }
             if (columnsToAdd != null) {
                 changePrimaryKeysToNotNull(columnsToAdd);
             }
@@ -249,7 +366,8 @@ public class AlterTableAlterColumn extends CommandWithColumns {
             if (table.getColumns().length - columnsToRemove.size() < 1) {
                 throw DbException.get(ErrorCode.CANNOT_DROP_LAST_COLUMN, columnsToRemove.get(0).getTraceSQL());
             }
-            table.dropMultipleColumnsConstraintsAndIndexes(session, columnsToRemove);
+            // Delos: they are not copied, and go with the old table
+            goWithColumns(table);
             copyData(table, null, false);
             break;
         }
@@ -288,6 +406,36 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         return 0;
     }
 
+    /** Delos: as Table.dropMultipleColumnsConstraintsAndIndexes, but nothing is dropped yet */
+    private void goWithColumns(Table table) {
+        for (Column column : columnsToRemove) {
+            if (table.getConstraints() != null) {
+                for (Constraint constraint : table.getConstraints()) {
+                    HashSet<Column> columns = constraint.getReferencedColumns(table);
+                    if (columns.contains(column)) {
+                        goesWithColumn(constraint, columns.size());
+                    }
+                }
+            }
+        }
+        for (Column column : columnsToRemove) {
+            if (table.getIndexes() != null) {
+                for (Index index : table.getIndexes()) {
+                    if (index.getCreateSQL() != null && index.getColumnIndex(column) >= 0) {
+                        goesWithColumn(index, index.getColumns().length);
+                    }
+                }
+            }
+        }
+    }
+
+    private void goesWithColumn(SchemaObject object, int columns) {
+        if (columns != 1) {
+            throw DbException.get(ErrorCode.COLUMN_IS_REFERENCED_1, object.getTraceSQL());
+        }
+        dropped.add(object);
+    }
+
     private static void checkDefaultReferencesTable(Table table, Expression defaultExpression) {
         if (defaultExpression == null) {
             return;
@@ -320,6 +468,7 @@ public class AlterTableAlterColumn extends CommandWithColumns {
             }
             int objId = getObjectId();
             newColumn.initializeSequence(session, getSchema(), objId, table.isTemporary());
+            newSequences.add(newColumn.getSequence());
         }
     }
 
@@ -351,6 +500,9 @@ public class AlterTableAlterColumn extends CommandWithColumns {
             // check if a view would become invalid
             // (because the column to drop is referenced or so)
             checkViews(table, newTable);
+            if (createConstraints) {
+                createConstraints(table, newTable); // Delos: H2 does it when the old table has gone
+            }
             Work.steps(4 * newTable.getRowCount(session)); // Delos: for what follows
         } catch (Throwable e) {
             dropCopy(newTable);
@@ -362,9 +514,6 @@ public class AlterTableAlterColumn extends CommandWithColumns {
             replace(table, newTable, tempName);
         } finally {
             Work.completed(work);
-        }
-        if (createConstraints) {
-            createConstraints();
         }
     }
 
@@ -511,11 +660,13 @@ public class AlterTableAlterColumn extends CommandWithColumns {
 
     /** Delos: the copy goes, also if the transaction has no work left */
     private void dropCopy(Table newTable) {
+        before.restore(); // first, as the copy takes the sequences with it that no other table has
         StringBuilder builder = new StringBuilder("DROP TABLE ");
         newTable.getSQL(builder, HasSQL.DEFAULT_SQL_FLAGS);
         Work work = Work.completing();
         try {
-            execute(builder.toString());
+            // the foreign keys of other tables were copied too, and go with it
+            execute(builder.append(" CASCADE").toString());
         } finally {
             Work.completed(work);
         }
@@ -527,7 +678,7 @@ public class AlterTableAlterColumn extends CommandWithColumns {
         ArrayList<String> triggers = Utils.newSmallArrayList();
         boolean hasDelegateIndex = false;
         for (DbObject child : table.getChildren()) {
-            if (child instanceof Sequence) {
+            if (child instanceof Sequence || dropped.contains(child)) {
                 continue;
             } else if (child instanceof Index) {
                 Index idx = (Index) child;

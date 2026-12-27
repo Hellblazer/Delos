@@ -364,7 +364,7 @@ public final class Work {
     /** One text of this length is searched for in another */
     public static void search(String text, String what) {
         if (text != null && what != null) {
-            steps((long) text.length() * what.length() >> 14);
+            steps((long) text.length() * what.length() >> 10);
         }
     }
 

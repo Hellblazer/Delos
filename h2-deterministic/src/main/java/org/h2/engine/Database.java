@@ -1357,7 +1357,12 @@ public final class Database implements DataHandler, CastDataProvider {
                         }
                         for (Schema schema : schemas.values()) {
                             for (Sequence sequence : schema.getAllSequences()) {
-                                sequence.close();
+                                try {
+                                    sequence.close();
+                                } catch (DbException | MVStoreException e) {
+                                    // Delos: the others, and the files, are closed all the same
+                                    trace.error(e, "close");
+                                }
                             }
                         }
                     }

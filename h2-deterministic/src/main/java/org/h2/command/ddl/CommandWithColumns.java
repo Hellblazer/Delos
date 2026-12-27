@@ -16,6 +16,7 @@ import org.h2.schema.Schema;
 import org.h2.schema.Sequence;
 import org.h2.table.Column;
 import org.h2.table.IndexColumn;
+import org.h2.table.Table;
 
 public abstract class CommandWithColumns extends SchemaCommand {
 
@@ -81,6 +82,34 @@ public abstract class CommandWithColumns extends SchemaCommand {
             for (DefineCommand command : constraintCommands) {
                 command.setTransactional(transactional);
                 command.update();
+            }
+        }
+    }
+
+    /**
+     * Delos: create the constraints on a copy that is to replace the table. They can fail, and after the copy has replaced
+     * the table nothing would bring that back.
+     */
+    void createConstraints(Table table, Table copy) {
+        if (constraintCommands == null) {
+            return;
+        }
+        ArrayList<String> reserved = new ArrayList<>();
+        try {
+            for (DefineCommand command : constraintCommands) {
+                if (command instanceof AlterTableAddConstraint) {
+                    String name = ((AlterTableAddConstraint) command).setCopy(table, copy.getName());
+                    if (name != null) {
+                        reserved.add(name);
+                    }
+                } else if (command instanceof CreateIndex) {
+                    ((CreateIndex) command).setTableName(copy.getName());
+                }
+            }
+            createConstraints();
+        } finally {
+            for (String name : reserved) {
+                table.getSchema().freeUniqueName(name);
             }
         }
     }

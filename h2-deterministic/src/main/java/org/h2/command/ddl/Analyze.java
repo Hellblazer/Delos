@@ -162,7 +162,7 @@ public class Analyze extends DefineCommand {
                 }
             }
         }
-        changes.forEach(Runnable::run);
+        make(changes);
         return 0;
     }
 
@@ -177,7 +177,16 @@ public class Analyze extends DefineCommand {
     public static void analyzeTable(SessionLocal session, Table table, int sample, boolean manual) {
         ArrayList<Runnable> changes = new ArrayList<>();
         readTable(session, table, sample, manual, changes);
-        changes.forEach(Runnable::run);
+        make(changes);
+    }
+
+    private static void make(ArrayList<Runnable> changes) {
+        Work work = Work.completing();
+        try {
+            changes.forEach(Runnable::run);
+        } finally {
+            Work.completed(work);
+        }
     }
 
     /** Delos: find what is to be changed, and change nothing */

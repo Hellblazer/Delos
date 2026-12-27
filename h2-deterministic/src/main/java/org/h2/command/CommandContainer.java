@@ -203,9 +203,24 @@ public class CommandContainer extends Command {
         } else {
             result = ResultWithGeneratedKeys.of(prepared.update());
         }
+        keepSchemaChange();
         prepared.trace(database, startTimeNanos, result.getUpdateCount());
         setProgress(database, DatabaseEventListener.STATE_STATEMENT_END);
         return result;
+    }
+
+    /**
+     * Delos: what follows a change of the schema can be refused, and the change would be taken back in the store, but not
+     * in memory. H2 commits it anyway when the statement ends
+     */
+    private void keepSchemaChange() {
+        if (prepared instanceof DefineCommand && !prepared.isTransactional()) {
+            boolean autoCommit = session.getAutoCommit();
+            session.commit(true);
+            if (!autoCommit && session.getAutoCommit()) {
+                session.begin();
+            }
+        }
     }
 
     private ResultWithGeneratedKeys executeUpdateWithGeneratedKeys(DataChangeStatement statement,
