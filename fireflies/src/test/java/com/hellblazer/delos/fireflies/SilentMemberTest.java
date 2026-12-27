@@ -151,10 +151,13 @@ public class SilentMemberTest {
         var stalled = members.getLast().getId();
         awaitOnlyTheLastShunned(Duration.ofSeconds(60),
                                 () -> others().stream().allMatch(v -> v.getShunnedMembers().contains(stalled)));
-        // it is back by the end of this
+        var before = views.getFirst().currentView();
+        // it is back by the end of this, long before they would vote for a view without it
         var settled = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         awaitOnlyTheLastShunned(Duration.ofSeconds(30), () -> System.nanoTime() > settled);
-        assertTrue(others().stream().allMatch(v -> v.getContext().activeCount() == 11), "members are missing");
+        assertTrue(views.stream().allMatch(v -> v.getShunnedMembers().isEmpty() && v.getContext().activeCount() == 12),
+                   "members are missing");
+        assertTrue(views.stream().allMatch(v -> v.currentView().equals(before)), "the view has changed");
     }
 
     /** Every member can rebut once the view has changed: the others know the epoch of its note, and it is for the view */
