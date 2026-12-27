@@ -11,10 +11,12 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.protocols.MicrometerEndpointMetrics;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Micrometer implementation of FireflyMetrics.
@@ -40,6 +42,7 @@ public class MicrometerFireflyMetrics extends MicrometerEndpointMetrics implemen
     private final Timer joinDuration;
     private final Counter joining;
     private final Counter leaving;
+    private final AtomicInteger missingVoters = new AtomicInteger();
     private final Counter notes;
     private final DistributionSummary outboundGateway;
     private final DistributionSummary outboundGossip;
@@ -74,6 +77,9 @@ public class MicrometerFireflyMetrics extends MicrometerEndpointMetrics implemen
         notes = Counter.builder(prefix + ".ff.gossip.notes")
                        .description("Number of notes")
                        .register(registry);
+        Gauge.builder(prefix + ".ff.view.voters.missing", missingVoters, AtomicInteger::get)
+             .description("Observers that a change of the view waits for in vain")
+             .register(registry);
         shunnedGossip = Counter.builder(prefix + ".ff.gossip.shunned")
                                .description("Number of shunned gossip messages")
                                .register(registry);
@@ -195,6 +201,11 @@ public class MicrometerFireflyMetrics extends MicrometerEndpointMetrics implemen
     @Override
     public void recordNote() {
         notes.increment();
+    }
+
+    @Override
+    public void recordMissingVoters(int count) {
+        missingVoters.set(count);
     }
 
     @Override

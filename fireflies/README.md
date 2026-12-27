@@ -425,6 +425,17 @@ Actual metrics are defined in `FireflyMetrics` interface and tracked via Meters 
 | `accusations()` | Total accusations (failure detections) | < 1 per 5 minutes |
 | `shunnedGossip()` | Gossip messages from shunned members | ~0 (indicates Byzantine behavior if > 0) |
 
+### A view that cannot change (Gauge)
+
+| Metric | Description | Healthy |
+|--------|-------------|---------|
+| `recordMissingVoters()`, `<context>.ff.view.voters.missing` | Observers that a change of the view waits for in vain | 0 |
+
+A view changes only while enough of its observers take part, and no others take their place. If fewer have been heard
+from for longer than any may put off its vote, each member that waits logs a warning with their ids, sets the gauge, and
+returns them from `View.getMissingVoters()`. Nobody inside the group can tell whether they are dead or cut off. If they
+do not come back, a person has to act. Set an alert on this gauge.
+
 ### Message Activity (Histogram - tracks counts/sizes)
 
 | Metric | Description | Purpose |

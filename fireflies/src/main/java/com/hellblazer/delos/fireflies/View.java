@@ -153,6 +153,9 @@ public class View {
     private final    RoundScheduler                              roundTimers;
     /** How often in a row the end of the view change waited for votes that may decide it. Under the view change lock */
     private          int                                         undecided = 0;
+    /** What the change of the view waits for, or null. Under the view change lock */
+    private          Awaited                                     awaited;
+    private volatile Set<Digest>                                 missingVoters       = Set.of();
     /** Those given up on, with the view that this was in */
     private final    Map<Digest, Digest>                         shunned             = new ConcurrentSkipListMap<>();
     /** Those of them that were shunned for what they did. No later note of theirs counts */
@@ -405,6 +408,7 @@ public class View {
             stopped = true;
         }
         roundTimers.reset();
+        setMissingVoters(Set.of());
         comm.deregister(context.getId());
         pendingRebuttals.clear();
         context.active().forEach(context::offline);
@@ -846,6 +850,67 @@ public class View {
     private void clearObservations() {
         votes.clear();
         cast.clear();
+        awaited = null;
+        setMissingVoters(Set.of());
+    }
+
+    /**
+     * No view changes without a majority of the observers, and nobody else takes their place. Whether those that say nothing
+     * are dead or only cut off cannot be known here, so a person has to be told. This is once what is missing has been
+     * missing for longer than any observer may put off its vote, and again each time that it has lasted twice as long.
+     */
+    private void lookForVoters() {
+        var level = 0;
+        while (votes.observersAt(level) >= viewMajority()) {
+            level++;
+        }
+        final var round = currentRound();
+        if (awaited == null || awaited.level != level) {
+            awaited = new Awaited(level, round, System.nanoTime(), 1);
+            setMissingVoters(Set.of());
+            return;
+        }
+        // The others may have begun to wait only as this one had voted
+        final var rounds = 2 * viewManagement.mostRoundsToWait() * awaited.times;
+        final var nanos = 4 * params.rebuttalTime().toNanos() * awaited.times;
+        final var since = System.nanoTime() - awaited.nanos;
+        final var late = round - awaited.round >= rounds && since >= nanos;
+        final var missing = new TreeSet<>(viewManagement.observers());
+        votes.at(level).forEach(said -> missing.remove(said.observer));
+        if (late || !missingVoters.isEmpty()) {
+            setMissingVoters(missing);
+        }
+        if (late) {
+            awaited = new Awaited(level, awaited.round, awaited.nanos, awaited.times * 2);
+            log.warn(
+            "The view cannot change, for: {} s. Heard: {} of the: {} observers that it takes, not: {} attempt: {} {} view: {} on: {}",
+            TimeUnit.NANOSECONDS.toSeconds(since), votes.observersAt(level), viewMajority(), missing, level / 2,
+            level % 2 == 0 ? "votes" : "confirmations", currentView(), node.getId());
+        }
+    }
+
+    private void setMissingVoters(Set<Digest> missing) {
+        if (missing.isEmpty() && missingVoters.isEmpty()) {
+            return;
+        }
+        if (missing.isEmpty()) {
+            log.info("The change of the view goes on: {} on: {}", currentView(), node.getId());
+        }
+        missingVoters = Set.copyOf(missing);
+        if (metrics != null) {
+            metrics.recordMissingVoters(missing.size());
+        }
+    }
+
+    /**
+     * The view changes only while enough of its observers take part. If too few have been heard from for a long time this
+     * has their ids, and is empty otherwise. They may be dead or only cut off: nobody inside the group can tell, and
+     * unless they come back the group needs a person.
+     *
+     * @return the observers that a change of the view waits for in vain, as far as this member knows
+     */
+    public Set<Digest> getMissingVoters() {
+        return missingVoters;
     }
 
     /** @return the majority of the confirmations of the attempt that the vote of the next one follows, or null */
@@ -1027,6 +1092,7 @@ public class View {
                 } else if (holdingBack && hasVotesFrom(viewManagement.nextAttempt())) {
                     hasten(1); // the others are ahead
                 }
+                lookForVoters();
                 scheduleFinalizeViewChange(1);
                 return;
             }
@@ -1035,6 +1101,7 @@ public class View {
                          attempt, votes.observersAt(ViewVotes.levelOf(attempt, false)),
                          votes.observersAt(ViewVotes.levelOf(attempt, true)), viewMajority(), currentView(),
                          node.getId());
+                lookForVoters();
                 scheduleFinalizeViewChange(1);
                 return;
             }
@@ -2901,6 +2968,10 @@ public class View {
     private boolean verify(SelfAddressingIdentifier id, SigningThreshold threshold, JohnHancock signature,
                            InputStream message) {
         return verifiers.verifierFor(id).map(value -> value.verify(threshold, signature, message)).orElse(false);
+    }
+
+    /** Too few observers have said something on this level since then. Times is by how much the next warning is later */
+    private record Awaited(int level, long round, long nanos, int times) {
     }
 
     /** What has installed a view, and the view it was said on */

@@ -457,6 +457,16 @@ public class ViewManagement {
         return bff;
     }
 
+    /** @return twice what an accused member has to answer, as the timer counts it */
+    private long roundsForAnswers() {
+        return 2L * context.timeToLive() * context.timeToLive();
+    }
+
+    /** @return the rounds that a vote is put off at most. It also takes twice the {@link Parameters#rebuttalTime()} */
+    long mostRoundsToWait() {
+        return roundsForAnswers() + JOIN_QUIESCENCE_ROUNDS + SHUN_QUIESCENCE_ROUNDS;
+    }
+
     /** The delay to schedule for a number of rounds as {@link View#currentRound()} counts them: a timer's are longer */
     private int delayOf(long rounds) {
         return (int) Math.max(1, Math.ceilDiv(rounds, context.timeToLive()));
@@ -556,8 +566,7 @@ public class ViewManagement {
             return 0;
         }
 
-        // Twice what an accused member has to answer
-        final var rounds = 2L * context.timeToLive() * context.timeToLive(); // as the timer counts them
+        final var rounds = roundsForAnswers();
         final var nanos = 2 * params.rebuttalTime().toNanos();
         var since = waiting.get();
         if (since == null) {

@@ -33,6 +33,7 @@ import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -76,6 +77,8 @@ public class ViewAgreementTest {
     private final Map<Digest, VoteStore> stores = new HashMap<>();
     /** The tests count rounds */
     private Duration rebuttalTime = Duration.ZERO;
+    /** Of all views that are formed, or null for none */
+    private FireflyMetrics metrics;
     private       boolean         apart;
     private       ExecutorService executor;
     private       MemKERL         kerl;
@@ -1612,6 +1615,59 @@ public class ViewAgreementTest {
         assertEquals(Set.copyOf(joins), Set.copyOf(voteOf(observer).getChange().getJoinsList().stream().map(Digest::from).toList()));
     }
 
+    /** Too few observers are left. Nobody inside can change that, so the others name those that are missing */
+    @Test
+    public void aViewThatCannotChangeNamesThoseItWaitsFor() {
+        var registry = new SimpleMeterRegistry();
+        metrics = new MicrometerFireflyMetrics(ALGO.getOrigin(), registry);
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var lost = o.subList(0, o.size() - views.getFirst().viewMajority() + 1);
+        var ids = lost.stream().map(v -> v.getNode().getId()).collect(Collectors.toSet());
+        var others = views.stream().filter(v -> !lost.contains(v)).toList();
+        var join = joinOf(member(), views.getFirst()).getNote();
+        views.forEach(v -> assertTrue(v.addJoin(join)));
+        others.forEach(this::vote);
+        pass(others, others);
+
+        var most = 2 * others.getFirst().viewManagement.mostRoundsToWait();
+        for (int i = 0; i < most - 10; i++) {
+            others.forEach(View::tick);
+        }
+        others.forEach(v -> assertEquals(Set.of(), v.getMissingVoters(), "too early"));
+        for (int i = 0; i < 100; i++) {
+            others.forEach(View::tick);
+        }
+        others.forEach(v -> assertEquals(ids, v.getMissingVoters()));
+        assertEquals(ids.size(), registry.find(ALGO.getOrigin().shortString() + ".ff.view.voters.missing").gauge().value());
+
+        pass(others, lost); // they were only cut off
+        deliver(lost, views);
+        finish(views, views);
+        onlyView(views);
+        views.forEach(v -> assertEquals(Set.of(), v.getMissingVoters()));
+        assertEquals(0, registry.find(ALGO.getOrigin().shortString() + ".ff.view.voters.missing").gauge().value());
+    }
+
+    /** They have voted, and are gone before they could confirm it */
+    @Test
+    public void aViewThatIsNotConfirmedNamesThoseItWaitsFor() {
+        var views = formed(8, 0.1);
+        var o = observers(views);
+        var lost = o.subList(0, o.size() - views.getFirst().viewMajority() + 1);
+        var ids = lost.stream().map(v -> v.getNode().getId()).collect(Collectors.toSet());
+        var others = views.stream().filter(v -> !lost.contains(v)).toList();
+        var join = joinOf(member(), views.getFirst()).getNote();
+        views.forEach(v -> assertTrue(v.addJoin(join)));
+        deliver(o, views);
+        others.forEach(View::finalizeViewChange);
+        pass(others, others);
+        for (int i = 0; i < 2 * others.getFirst().viewManagement.mostRoundsToWait() + 100; i++) {
+            others.forEach(View::tick);
+        }
+        others.forEach(v -> assertEquals(ids, v.getMissingVoters()));
+    }
+
     /** The 300 rounds come after the time to answer, however many rounds that took */
     @Test
     public void theRoundsCountFromTheEndOfTheTimeToAnswer() throws Exception {
@@ -2296,9 +2352,9 @@ public class ViewAgreementTest {
             stores.put(member.getId(), store);
             var parameters = Parameters.newBuilder().setRebuttalTime(rebuttalTime).build();
             views.add(timers == null ? new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
-                                                comms, ALGO, null, store)
+                                                comms, ALGO, metrics, store)
                                      : new View(context, member, "0", EventValidation.NONE, verifiers, comms, parameters,
-                                                comms, ALGO, null, store, executor, timers.get()));
+                                                comms, ALGO, metrics, store, executor, timers.get()));
             known.put(views.getLast(), keys);
         }
         if (apart) {
