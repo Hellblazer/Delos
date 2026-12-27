@@ -42,7 +42,9 @@ import java.util.function.Predicate;
  * have dealt theirs: no f members, lying or not, can move it on. It goes on taking, gossiping and voting on the units of
  * e while it holds e, that is until it opens e + {@link Config#epochsHeld()}, so that members still in e do not lose its
  * vote, and can get what they lack of it. In its own gossip it names the two newest, and the first it has not wholly ordered
- * itself. The proof that e has ended, which a dealing carries, is checked but protects nothing with the default
+ * itself. It makes no units of an epoch while it has not wholly ordered the one {@link Config#epochsHeld()} - 1 before
+ * it: an epoch then ends only by a quorum of members that do not halt when the next one opens, so that no more than f
+ * honest ones ever do. The proof that e has ended, which a dealing carries, is checked but protects nothing with the default
  * {@link WeakThresholdKey}, which accepts any.
  *
  * @author hal.hildebrand
@@ -151,7 +153,11 @@ public class Ethereal {
         this.order = new EpochOrder(conf.lastLevel(), conf.logLabel(),
                                     round -> {
                                         round.forEach(u -> unordered.remove(u.hash()));
-                                        this.toPreblock.accept(round.getLast().epoch() >= completedAt, round);
+                                        final var timing = round.getLast();
+                                        if (timing.level() >= conf.lastLevel()) {
+                                            resume(timing);
+                                        }
+                                        this.toPreblock.accept(timing.epoch() >= completedAt, round);
                                     },
                                     this::halted, this::begins);
         this.consumer = consumer(label, conf.consumerThreadCount());
@@ -160,7 +166,8 @@ public class Ethereal {
             assert u.creator() == config.pid();
             log.trace("Sending: {} on: {}", u, config.logLabel());
             insert(u);
-        }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers);
+        }, epoch -> new epochProofImpl(config, epoch, new sharesDB(config, new ConcurrentHashMap<>())), verifiers,
+                              this::mayEnter);
 
         log.trace("Configured {} processes, {} consumer threads {}", config.nProc(), conf.consumerThreadCount(),
                   config.logLabel());
@@ -483,6 +490,27 @@ public class Ethereal {
         final var from = own.isEmpty() ? 0 : own.getLast().epoch();
         restoring = false;
         units.stream().filter(u -> u.epoch() >= from).forEach(this::consume);
+    }
+
+    /**
+     * Whether this member may make units of the epoch. It may not if it would halt when the one after it opens: were it one
+     * of the quorum that ends this one, more than f could halt. A member that has halted enters none
+     */
+    private boolean mayEnter(int epoch) {
+        return epoch - order.epoch() <= config.epochsHeld() - 2;
+    }
+
+    /** All of an epoch has been ordered: have the creator look whether it may go on, not on this thread */
+    private void resume(Unit timing) {
+        try {
+            consumer.execute(new UnitTask(timing, _ -> {
+                if (started.get()) {
+                    creator.resume();
+                }
+            }));
+        } catch (RejectedExecutionException e) {
+            // ignore
+        }
     }
 
     /** Have the creator look at a unit which was output */

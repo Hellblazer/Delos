@@ -366,6 +366,63 @@ public class EpochKeptLiveTest {
         assertEquals(had, late.out);
     }
 
+    /**
+     * One of four has halted, and another is away for a while. Did the halted one make units, the two others would go on with
+     * it until the one that is away has halted too, and no quorum would be left that outputs anything
+     */
+    @Test
+    public void theOthersWaitForAMemberRatherThanHaltASecond() throws Exception {
+        var all = cutOffUntil(3, 3); // they still hold the epochs by which it gets to theirs
+        var gone = all.get(3);
+        var away = all.get(2);
+        var halted = new CopyOnWriteArrayList<Integer>();
+        gone.ethereal.whenHalted(halted::add);
+        var awayHalted = new CopyOnWriteArrayList<Integer>();
+        away.ethereal.whenHalted(awayHalted::add);
+        for (var i = 0; i < 100 && (halted.isEmpty() || gone.opened.getLast() < 3); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+        assertEquals(List.of(0), halted, "setup");
+        assertTrue(gone.opened.contains(3), "setup: " + gone.opened);
+
+        var has = all.getFirst().opened.getLast();
+        for (var i = 0; i < 200; i++) {
+            rounds(List.of(all.get(0), all.get(1), gone), null, 1, new AtomicInteger());
+        }
+        assertTrue(all.getFirst().opened.getLast() <= has + 1, "from: " + has + " to: " + all.getFirst().opened.getLast());
+
+        var three = all.subList(0, 3);
+        var until = "begins|" + (has + 4);
+        for (var i = 0; i < 300 && !three.stream().allMatch(m -> m.out.contains(until)); i++) {
+            rounds(all, null, 1, new AtomicInteger());
+        }
+        assertEquals(List.of(), awayHalted);
+        for (var m : three) {
+            assertTrue(m.out.contains(until), "stopped at: " + m.out.getLast());
+            var common = Math.min(all.getFirst().out.size(), m.out.size());
+            assertEquals(all.getFirst().out.subList(0, common), m.out.subList(0, common));
+        }
+        assertTrue(gone.creatorEpoch() <= 1, "it has halted in epoch 0, and makes units of: " + gone.creatorEpoch());
+    }
+
+    /** Before it would halt a member stops making units, and goes on when it has got what it lacked */
+    @Test
+    public void aMemberMakesNoUnitsWhereItWouldHaltNext() throws Exception {
+        var all = cutOffUntil(3, 2);
+        var late = all.get(3);
+        for (var i = 0; i < 100 && late.opened.getLast() < 2; i++) {
+            rounds(all, late, 1, new AtomicInteger());
+        }
+        assertEquals(List.of(0, 1, 2), late.opened, "setup");
+        rounds(List.of(all.get(0), late), late, 20, new AtomicInteger());
+        assertEquals(1, late.creatorEpoch());
+
+        for (var i = 0; i < 300 && !late.out.contains("begins|4"); i++) {
+            rounds(all.subList(1, 4), null, 1, new AtomicInteger());
+        }
+        assertTrue(late.out.contains("begins|4"), "stopped at: " + late.out.getLast());
+    }
+
     @Test
     public void gossipNamesTheNewestAndTheFirstUnfinishedOnly() throws Exception {
         var all = cutOffUntil(5, 4);

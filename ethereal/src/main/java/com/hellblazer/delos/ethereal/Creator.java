@@ -14,13 +14,16 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.NavigableMap;
 import java.util.Queue;
+import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 
 /**
  * Creator is a component responsible for producing new units. It processes units produced by other committee members
@@ -65,9 +68,21 @@ public class Creator {
     private final        int                                  quorum;
     private final        Consumer<Unit>                       send;
     private final        Verifier[]                           verifiers;
+    private final        IntPredicate                         mayEnter;
+    private final        NavigableMap<Integer, ByteString>    ahead      = new TreeMap<>(); // the epochs it may not enter yet
 
     public Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
                    Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers) {
+        this(config, ds, lastTiming, send, epochProofBuilder, verifiers, _ -> true);
+    }
+
+    /**
+     * @param mayEnter - whether this member may make units of an epoch. If not it stays in the one it is in, and
+     *                 {@link #resume} has it look again
+     */
+    Creator(Config config, DataSource ds, Queue<Unit> lastTiming, Consumer<Unit> send,
+            Function<Integer, EpochProofBuilder> epochProofBuilder, Verifier[] verifiers, IntPredicate mayEnter) {
+        this.mayEnter = mayEnter;
         this.conf = config;
         this.ds = ds;
         this.epochProofBuilder = epochProofBuilder;
@@ -187,8 +202,32 @@ public class Creator {
         }
         log.info("Going on after unit: {} on: {}", last, conf.logLabel());
         if (proof != null) {
-            newEpoch(e + 1, proof, e);
+            enter(e + 1, proof, e);
         }
+    }
+
+    /** Enter the newest of the epochs that this member had to wait with and may enter by now, if any */
+    synchronized void resume() {
+        for (var next : ahead.descendingMap().entrySet()) {
+            if (next.getKey() > epoch.get() && mayEnter.test(next.getKey())) {
+                log.info("Entering epoch: {} after waiting on: {}", next.getKey(), conf.logLabel());
+                newEpoch(next.getKey(), next.getValue(), epoch.get());
+                return;
+            }
+        }
+    }
+
+    /** Enter the epoch, or keep the proof that the one before it has ended until this member may */
+    private boolean enter(int target, ByteString proof, int from) {
+        if (mayEnter.test(target)) {
+            newEpoch(target, proof, from);
+            return true;
+        }
+        if (ahead.putIfAbsent(target, proof) == null) {
+            log.info("Waiting to enter epoch: {}, too much before it is not ordered here on: {}", target,
+                     conf.logLabel());
+        }
+        return false;
     }
 
     public void stop() {
@@ -389,6 +428,7 @@ public class Creator {
         if (isNewEpoch) {
             this.epoch.set(targetEpoch);
             resetEpoch(targetEpoch);
+            ahead.headMap(targetEpoch, true).clear();
             epochProof.set(epochProofBuilder.apply(targetEpoch));
             log.debug("Transitioning to new epoch: {} from {} on: {}",
                       targetEpoch, currentEpoch, conf.logLabel());
@@ -467,7 +507,7 @@ public class Creator {
             }
             log.trace("Changing epoch from: {} to: {} using: {} on: {}", epoch.get(), unit.epoch(), unit,
                       conf.logLabel());
-            newEpoch(unit.epoch(), unit.data(), e);
+            enter(unit.epoch(), unit.data(), e);
         }
         if (unit.epoch() != epoch.get()) {
             // It is given to this again once this has got to its epoch. A share it has is not one of the current epoch
@@ -481,8 +521,9 @@ public class Creator {
         ByteString ep = epochProof.get().tryBuilding(unit);
         if (ep != null) {
             log.trace("Advancing epoch from: {} to: {} using: {} on: {}", e, e + 1, unit, conf.logLabel());
-            newEpoch(e + 1, ep, e);
-            return;
+            if (enter(e + 1, ep, e)) {
+                return;
+            }
         }
         log.trace("No epoch proof generated from: {} on: {}", unit, conf.logLabel());
 
