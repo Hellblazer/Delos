@@ -253,12 +253,14 @@ public class ChRbcGossip {
         if (asked == 0) {
             Entropy.secureShuffle(others);
         }
+        final var next = others.get(asked);
+        asked = (asked + 1) % others.size();
         try {
-            takeTurn(others.get(asked));
-            asked = (asked + 1) % others.size();
+            // before the turn, so that no failure of it ends the gossip
             scheduled = scheduler.schedule(
             () -> Threads.start(scheduler, Utils.wrapped(() -> gossip(interval, scheduler), log)),
             calculateAdaptiveInterval(interval).toNanos() / others.size(), TimeUnit.NANOSECONDS);
+            takeTurn(next);
         } catch (RejectedExecutionException e) {
             log.trace("Reject scheduling on: {}", member.getId());
         }

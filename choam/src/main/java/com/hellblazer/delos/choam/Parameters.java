@@ -582,17 +582,17 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
                                      int maxPendingBlocks, int maxPendingValidations) {
 
         /**
-         * A transaction takes about 30 rounds of the gossip of the ordering, until enough members have signed its block:
-         * half a minute at one second, and 2 to 7 seconds at this, measured at the members of a committee of four. The
+         * A transaction takes 10 to 50 rounds of the gossip of the ordering, until enough members have signed its block:
+         * 1 to 5 seconds at this, and 2.2 in the median, measured at the members of a committee of four and of seven. The
          * others wait for the broadcast of the block as well. A shorter one costs an idle group more, as its units and
-         * votes are signed and checked whether there is anything to order or not: 0.08 cores for these four at one second
-         * and 0.30 at this. Views follow each other faster too, see {@link Parameters.Builder#setCheckpointBlockDelta}.
+         * votes are signed and checked whether there is anything to order or not: at this 0.3 cores for the four together
+         * and 0.9 for the seven. Views follow each other faster too, see {@link Parameters.Builder#setCheckpointBlockDelta}.
          */
         private static final Duration DEFAULT_GOSSIP_DURATION = Duration.ofMillis(100);
 
         /**
          * A view that ends in time has fewer epochs than this. One that cannot end goes on, and a member that was away
-         * from it for less than about a minute and a half still finds the epochs it lacks. See {@link Config} on what an
+         * from it for less than about 50 seconds still finds the epochs it lacks. See {@link Config} on what an
          * epoch takes in memory.
          */
         private static final int DEFAULT_EPOCHS_HELD = 30;
@@ -1002,8 +1002,8 @@ public record Parameters(Parameters.RuntimeParameters runtime, BoundedEpidemicGo
          * <p>
          * Members keep the blocks since their last checkpoint but one. A member that was away catches up from these, so
          * this and the length of a view say how long it may be away. A view ends after a number of rounds of the
-         * ordering, also when there is nothing to order. With the defaults and a group of four it takes about 11 seconds,
-         * and the blocks of 20 to 40 minutes are kept. Set a larger value for members that may be away for longer. Members
+         * ordering, also when there is nothing to order. With the defaults it takes about 7 seconds,
+         * and the blocks of 13 to 26 minutes are kept. Set a larger value for members that may be away for longer. Members
          * then keep more blocks, and one that joins has more of them to apply.
          * <p>
          * It is part of the {@link Founding}, so all members of a group have to be given the same.
