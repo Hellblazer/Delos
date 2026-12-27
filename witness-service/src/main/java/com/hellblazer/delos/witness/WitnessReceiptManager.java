@@ -212,7 +212,8 @@ public class WitnessReceiptManager {
 
     /**
      * Count only the BLS signatures that pass the check. Without one the caller has to have verified them: a receipt with
-     * one wrong signature never verifies, and it is stored. A collection that was begun without the check begins again
+     * one wrong signature never verifies, and it is stored. A collection that was begun without the check begins again,
+     * unless it is complete
      */
     public void setSignatureCheck(SignatureCheck check) {
         this.signatureCheck = check;
@@ -401,6 +402,7 @@ public class WitnessReceiptManager {
             throw new IllegalArgumentException("committeeIndex must be >= 0, got: " + committeeIndex);
         }
 
+        var asked = signatureCheck;
         var status = check(event, member, committeeIndex, signature);
         if (status != ValidationStatus.ACCEPTED) {
             throw new IllegalArgumentException("Signature from " + member + ": " + status);
@@ -420,8 +422,15 @@ public class WitnessReceiptManager {
             }
             // Get or create collection state for this event
             var committee = presentCommittee(event);
-            if (committee != null && !hasSeat(committee, member, committeeIndex)) { // the view has changed just now
+            // the view or the check may have changed just now
+            if (committee != null && !hasSeat(committee, member, committeeIndex)) {
                 throw new IllegalArgumentException("Signature from " + member + ": the committee has changed");
+            }
+            if (asked != signatureCheck) {
+                status = check(event, member, committeeIndex, signature);
+                if (status != ValidationStatus.ACCEPTED) {
+                    throw new IllegalArgumentException("Signature from " + member + ": " + status);
+                }
             }
             var state = collection(event, committee);
 
@@ -590,6 +599,7 @@ public class WitnessReceiptManager {
             }
         }
 
+        var asked = signatureCheck;
         var status = check(event, member, committeeIndex, signature);
         if (status != ValidationStatus.ACCEPTED) {
             log.warn("Signature from {} for event {}: {}", member, event, status);
@@ -611,8 +621,15 @@ public class WitnessReceiptManager {
             }
             // Get or create collection state for this event
             var committee = presentCommittee(event);
-            if (committee != null && !hasSeat(committee, member, committeeIndex)) { // the view has changed just now
+            // the view or the check may have changed just now
+            if (committee != null && !hasSeat(committee, member, committeeIndex)) {
                 return ValidationStatus.REJECTED_NOT_IN_COMMITTEE;
+            }
+            if (asked != signatureCheck) {
+                status = check(event, member, committeeIndex, signature);
+                if (status != ValidationStatus.ACCEPTED) {
+                    return status;
+                }
             }
             var state = collection(event, committee);
 

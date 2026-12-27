@@ -8,6 +8,7 @@
 package com.hellblazer.delos.witness;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.StaticContext;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.cryptography.bls.BLSAggregate;
@@ -20,6 +21,8 @@ import com.hellblazer.delos.stereotomy.EventCoordinates;
 import com.hellblazer.delos.stereotomy.identifier.Identifier;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.witness.aggregation.SignatureFormat;
+import com.hellblazer.delos.witness.aggregation.storage.AggregateReceiptStore;
+import com.hellblazer.delos.witness.aggregation.storage.StorageException;
 import com.hellblazer.delos.witness.committee.BLSKeyRegistration;
 import com.hellblazer.delos.witness.migration.MigrationPhase;
 import com.hellblazer.delos.witness.validation.ByzantineWitnessDetector;
@@ -37,13 +40,16 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
 import static com.hellblazer.delos.witness.proto.ValidationStatus.INVALID;
 import static com.hellblazer.delos.witness.proto.ValidationStatus.THRESHOLD_MET;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
 
 /**
  * The service counts a signature, and takes a receipt, only if the members of the event's committee have signed the event
@@ -58,13 +64,14 @@ class CheckedReceiptsTest {
     private final Map<Identifier, BLSKeyPair> keys = new HashMap<>();
     private       WitnessBootstrap            service;
     private       WitnessContext              committees;
+    private       Context<MockMember>         context;
 
     @BeforeEach
     void start() throws Exception {
         var members = IntStream.range(0, MEMBERS)
                                .mapToObj(i -> new MockMember(ALGORITHM.digest("witness-" + i)))
                                .toList();
-        var context = new StaticContext<>(ALGORITHM.digest("checked"), 0.1, members, 3);
+        context = new StaticContext<>(ALGORITHM.digest("checked"), 0.1, members, 3);
         service = new WitnessBootstrap(
         WitnessServiceConfig.builder().port(0).committeeSize(MEMBERS).threshold(THRESHOLD).build());
         service.withMigrationPhase(MigrationPhase.DUAL).start(context);
@@ -226,6 +233,90 @@ class CheckedReceiptsTest {
             manager().addBLSSignature(event, committee.get(seat), seat, sign(event, committee.get(seat)));
         }
         assertEquals(THRESHOLD_MET, validate(manager().getAggregateReceipt(event).orElseThrow().toProto()));
+    }
+
+    /** The committee, or the check, may change after a signature is verified and before it is counted */
+    @Test
+    void whatChangesWhileASignatureIsVerifiedCounts() {
+        var all = List.copyOf(keys.keySet());
+        var other = List.of(all.get(3), all.get(1), all.get(2));
+        var present = new AtomicReference<List<Identifier>>();
+        var next = new AtomicReference<Runnable>();
+        SignatureCheck refusing = check(present, () -> false);
+        SignatureCheck check = check(present, () -> {
+            next.get().run();
+            return true;
+        });
+        for (var change : List.<Runnable>of(() -> present.set(other), () -> manager().setSignatureCheck(refusing))) {
+            next.set(change);
+            var event = event("while");
+            var signature = sign(event, all.get(0));
+            present.set(all);
+            manager().setSignatureCheck(check);
+            assertFalse(manager().validateAndAddBLSSignature(event, all.get(0), 0, signature).isAccepted());
+            present.set(all);
+            manager().setSignatureCheck(check);
+            assertThrows(IllegalArgumentException.class,
+                         () -> manager().addBLSSignature(event, all.get(0), 0, signature));
+            assertEquals(0, manager().getCollectionState(event).signatureCount());
+        }
+    }
+
+    /** Also if the store does not have it */
+    @Test
+    void aCompleteCollectionStaysWhenTheCommitteeChanges() {
+        AggregateReceiptStore store = mock(AggregateReceiptStore.class);
+        when(store.retrieve(any())).thenReturn(Optional.empty());
+        doThrow(new StorageException("full")).when(store).store(any(), any());
+        var manager = new WitnessReceiptManager(WitnessParameters.newBuilder()
+                                                                 .k(MEMBERS)
+                                                                 .threshold(THRESHOLD)
+                                                                 .epoch(0)
+                                                                 .migrationPhase(MigrationPhase.DUAL)
+                                                                 .signatureFormat(SignatureFormat.BLS_12_381)
+                                                                 .build(), null, null, null, null, store, null);
+        var all = List.copyOf(keys.keySet());
+        var present = new AtomicReference<>(all);
+        manager.setSignatureCheck(check(present, () -> true));
+        var event = event("complete");
+        for (int seat = 0; seat < THRESHOLD; seat++) {
+            manager.addBLSSignature(event, all.get(seat), seat, sign(event, all.get(seat)));
+        }
+        var receipt = manager.getAggregateReceipt(event).orElseThrow();
+        present.set(all.reversed());
+        manager.addBLSSignature(event, all.get(3), 0, sign(event, all.get(3)));
+        assertEquals(receipt, manager.getAggregateReceipt(event).orElseThrow());
+    }
+
+    /** A manager may have served another service before */
+    @Test
+    void theServiceSetsItsOwnCheck() throws Exception {
+        var manager = new WitnessReceiptManager(WitnessParameters.newBuilder()
+                                                                 .k(MEMBERS)
+                                                                 .threshold(THRESHOLD)
+                                                                 .epoch(0)
+                                                                 .build());
+        var before = check(new AtomicReference<>(List.of()), () -> false);
+        manager.setSignatureCheck(before);
+        try (var another = new WitnessBootstrap(
+        WitnessServiceConfig.builder().port(0).committeeSize(MEMBERS).threshold(THRESHOLD).build())) {
+            another.start(context, manager);
+            assertNotSame(before, manager.getSignatureCheck());
+        }
+    }
+
+    private static SignatureCheck check(AtomicReference<List<Identifier>> committee, BooleanSupplier verifies) {
+        return new SignatureCheck() {
+            @Override
+            public List<Identifier> committee(EventCoordinates event) {
+                return committee.get();
+            }
+
+            @Override
+            public boolean verify(EventCoordinates event, Identifier member, BLSSignature signature) {
+                return verifies.getAsBoolean();
+            }
+        };
     }
 
     private void add(boolean validate, EventCoordinates event, List<Identifier> committee, int seat) {
