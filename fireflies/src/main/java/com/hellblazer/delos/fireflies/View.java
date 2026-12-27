@@ -408,7 +408,6 @@ public class View {
             stopped = true;
         }
         roundTimers.reset();
-        setMissingVoters(Set.of());
         comm.deregister(context.getId());
         pendingRebuttals.clear();
         context.active().forEach(context::offline);
@@ -850,8 +849,27 @@ public class View {
     private void clearObservations() {
         votes.clear();
         cast.clear();
+        awaitNobody();
+    }
+
+    /** No change of the view waits for anyone here */
+    private void awaitNobody() {
         awaited = null;
         setMissingVoters(Set.of());
+    }
+
+    /**
+     * Called as long as the view does not change. If there is something to change, and no vote on it has come, the
+     * observers may all be gone
+     */
+    void awaitVoters(boolean change) {
+        viewChange(() -> {
+            if (change) {
+                lookForVoters();
+            } else if (votes.isEmpty()) {
+                awaitNobody();
+            }
+        });
     }
 
     /**
@@ -860,6 +878,9 @@ public class View {
      * missing for longer than any observer may put off its vote, and again each time that it has lasted twice as long.
      */
     private void lookForVoters() {
+        if (stopped) {
+            return;
+        }
         var level = 0;
         while (votes.observersAt(level) >= viewMajority()) {
             level++;
@@ -870,8 +891,10 @@ public class View {
             setMissingVoters(Set.of());
             return;
         }
-        // The others may have begun to wait only as this one had voted
-        final var rounds = 2 * viewManagement.mostRoundsToWait() * awaited.times;
+        // The others may have begun to wait only as this one had voted, and after failed attempts they hold back longer
+        final var attempt = level / 2;
+        final var held = attempt == 0 ? 0L : (long) roundsAfter(attempt - 1) * context.timeToLive();
+        final var rounds = 2 * (viewManagement.mostRoundsToWait() + held) * awaited.times;
         final var nanos = 4 * params.rebuttalTime().toNanos() * awaited.times;
         final var since = System.nanoTime() - awaited.nanos;
         final var late = round - awaited.round >= rounds && since >= nanos;
@@ -884,7 +907,7 @@ public class View {
             awaited = new Awaited(level, awaited.round, awaited.nanos, awaited.times * 2);
             log.warn(
             "The view cannot change, for: {} s. Heard: {} of the: {} observers that it takes, not: {} attempt: {} {} view: {} on: {}",
-            TimeUnit.NANOSECONDS.toSeconds(since), votes.observersAt(level), viewMajority(), missing, level / 2,
+            TimeUnit.NANOSECONDS.toSeconds(since), votes.observersAt(level), viewMajority(), missing, attempt,
             level % 2 == 0 ? "votes" : "confirmations", currentView(), node.getId());
         }
     }
@@ -893,8 +916,8 @@ public class View {
         if (missing.isEmpty() && missingVoters.isEmpty()) {
             return;
         }
-        if (missing.isEmpty()) {
-            log.info("The change of the view goes on: {} on: {}", currentView(), node.getId());
+        if (missing.isEmpty() && !stopped) {
+            log.info("No more observers are missing for a change of the view: {} on: {}", currentView(), node.getId());
         }
         missingVoters = Set.copyOf(missing);
         if (metrics != null) {
@@ -905,7 +928,7 @@ public class View {
     /**
      * The view changes only while enough of its observers take part. If too few have been heard from for a long time this
      * has their ids, and is empty otherwise. They may be dead or only cut off: nobody inside the group can tell, and
-     * unless they come back the group needs a person.
+     * the group needs a person.
      *
      * @return the observers that a change of the view waits for in vain, as far as this member knows
      */
@@ -1062,6 +1085,7 @@ public class View {
             }
             if (won != null && won.ballot().leaving().contains(node.getId())) {
                 viewManagement.leave();
+                awaitNobody();
                 return;
             }
             if (won != null) {

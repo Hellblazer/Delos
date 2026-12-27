@@ -123,14 +123,19 @@ public class DomainRestartTest {
         for (var i : rest) {
             kill(i);
         }
+        assertTrue(canGoOn(members), "of all stores");
         assertTrue(canGoOn(rest), "the seats are not enough");
 
         form(rest.reversed());
+        awaitAll("view", running.firstEntry().getValue().ask("view"));
         assertEquals("written", running.get(rest.getFirst()).ask("write after"));
         written.add("after");
         awaitWritten();
         awaitAll("genesis", genesis);
         awaitAll("missing", "");
+        for (var h = height; h <= height + 1; h++) {
+            awaitAll("hash " + h, running.firstEntry().getValue().ask("hash " + h));
+        }
         assertTrue(heights().stream().mapToLong(Long::parseLong).max().orElseThrow() > height, "no more blocks");
         System.out.println("at the end: " + states());
     }

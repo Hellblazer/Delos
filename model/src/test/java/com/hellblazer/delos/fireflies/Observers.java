@@ -18,6 +18,11 @@ public class Observers {
         return view.viewMajority();
     }
 
+    /** @return the place of the view that the member is in, which no other group has */
+    public static Digest view(View view) {
+        return view.currentView();
+    }
+
     public static Set<Digest> of(View view) {
         return view.viewManagement.observers();
     }

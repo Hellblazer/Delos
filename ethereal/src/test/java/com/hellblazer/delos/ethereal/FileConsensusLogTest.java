@@ -123,7 +123,6 @@ public class FileConsensusLogTest {
         }
     }
 
-    /** What had not been synced when the machine lost power may be damaged anywhere, and nobody was told of it */
     /** Damage or not, whoever only reads a log leaves it as it is */
     @Test
     public void readingDoesNotChangeTheLog() throws Exception {
@@ -144,6 +143,7 @@ public class FileConsensusLogTest {
         }
     }
 
+    /** What had not been synced when the machine lost power may be damaged anywhere, and nobody was told of it */
     @Test
     public void damageToWhatWasNeverSyncedIsCutOff() throws Exception {
         for (var inLength : new boolean[] { false, true }) {

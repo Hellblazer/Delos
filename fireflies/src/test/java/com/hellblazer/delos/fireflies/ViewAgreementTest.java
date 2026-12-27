@@ -1649,6 +1649,44 @@ public class ViewAgreementTest {
         assertEquals(0, registry.find(ALGO.getOrigin().shortString() + ".ff.view.voters.missing").gauge().value());
     }
 
+    /** No observer is left, so none of the others ever hears of a vote. If the change goes away nobody is missing */
+    @Test
+    public void whereAllObserversAreGoneTheOthersSaySo() {
+        var views = formed(8, 0.1);
+        var lost = observers(views);
+        var ids = lost.stream().map(v -> v.getNode().getId()).collect(Collectors.toSet());
+        var others = views.stream().filter(v -> !lost.contains(v)).toList();
+        var accused = lost.getFirst().getNode();
+        others.forEach(v -> {
+            giveUp(v, accused);
+            v.viewManagement.maybeViewChange();
+        });
+        for (int i = 0; i < 2 * others.getFirst().viewManagement.mostRoundsToWait() + 100; i++) {
+            others.forEach(View::tick);
+        }
+        others.forEach(v -> assertEquals(ids, v.getMissingVoters()));
+
+        others.forEach(v -> v.awaitVoters(false));
+        others.forEach(v -> assertEquals(Set.of(), v.getMissingVoters()));
+    }
+
+    /** One that was cut off warns, and then hears that the others have gone on without it */
+    @Test
+    public void whoeverIsVotedOutWaitsForNobody() {
+        var views = formed(8, 0.1);
+        var observers = observers(views);
+        var out = views.stream().filter(v -> !observers.contains(v)).findFirst().orElseThrow();
+        out.addJoin(joinOf(member(), out).getNote());
+        out.viewManagement.maybeViewChange();
+        for (int i = 0; i < 2 * out.viewManagement.mostRoundsToWait() + 100; i++) {
+            out.tick();
+        }
+        assertEquals(observers.size(), out.getMissingVoters().size());
+
+        votedOut(out, observers, views);
+        assertEquals(Set.of(), out.getMissingVoters());
+    }
+
     /** They have voted, and are gone before they could confirm it */
     @Test
     public void aViewThatIsNotConfirmedNamesThoseItWaitsFor() {

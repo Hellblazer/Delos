@@ -123,6 +123,9 @@ class DomainProcess implements AutoCloseable {
                     case "write" -> member.write(words[1]);
                     case "load" -> member.load(words[1]);
                     case "names" -> member.names();
+                    case "hash" ->
+                    String.valueOf(member.domain.choam.getBlockStore().hash(ULong.valueOf(Long.parseLong(words[1]))));
+                    case "view" -> String.valueOf(Observers.view(member.domain.getFoundation()));
                     case "observers" -> member.numbers(Observers.of(member.domain.getFoundation()));
                     case "majority" -> String.valueOf(Observers.majority(member.domain.getFoundation()));
                     case "missing" -> member.numbers(member.domain.getFoundation().getMissingVoters());

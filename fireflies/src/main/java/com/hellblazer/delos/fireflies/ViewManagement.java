@@ -1330,6 +1330,7 @@ public class ViewManagement {
         if (change && shouldChange) {
             initiateViewChange();
         } else {
+            view.awaitVoters(change);
             if (!view.isViewChangeScheduledOrOngoing()) {
                 view.scheduleViewChange();
             }

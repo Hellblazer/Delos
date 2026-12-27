@@ -433,8 +433,8 @@ Actual metrics are defined in `FireflyMetrics` interface and tracked via Meters 
 
 A view changes only while enough of its observers take part, and no others take their place. If fewer have been heard
 from for longer than any may put off its vote, each member that waits logs a warning with their ids, sets the gauge, and
-returns them from `View.getMissingVoters()`. Nobody inside the group can tell whether they are dead or cut off. If they
-do not come back, a person has to act. Set an alert on this gauge.
+returns them from `View.getMissingVoters()`. Nobody inside the group can tell whether they are dead or cut off, so a person
+has to act: see S-03a in [DISASTER_RECOVERY.md](../docs/DISASTER_RECOVERY.md). Set an alert on this gauge.
 
 ### Message Activity (Histogram - tracks counts/sizes)
 

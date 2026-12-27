@@ -26,19 +26,24 @@ import java.io.File;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.IntStream;
 
 import static com.hellblazer.delos.cryptography.QualifiedBase64.bs;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** The stores of four members, with a genesis and a block after it, are read as a person would */
 public class StoreReportTest {
-    private static final DigestAlgorithm DIGEST = DigestAlgorithm.DEFAULT;
+    private static final DigestAlgorithm DIGEST  = DigestAlgorithm.DEFAULT;
+    private static final String          GOES_ON = "The chain can go on with these members.";
 
     private final List<Digest>         members = IntStream.range(0, 4).mapToObj(i -> DIGEST.digest("member " + i)).toList();
     @TempDir
@@ -139,6 +144,13 @@ public class StoreReportTest {
 
         assertFalse(report(said, 0, 1, 2, 3));
         assertTrue(said.toString().contains("differ at block: 1"), said.toString());
+        assertFalse(said.toString().contains(GOES_ON), said.toString());
+
+        // also if the one that differs has gone on, and no longer has what it differs at as its newest
+        var after = certified(after(other), Block.newBuilder().setExecutions(Executions.newBuilder()), keys);
+        store(2, after);
+        assertFalse(report(said, 0, 1, 2, 3));
+        assertTrue(said.toString().contains("differ at block: 1"), said.toString());
     }
 
     @Test
@@ -156,6 +168,7 @@ public class StoreReportTest {
         var said = new ByteArrayOutputStream();
         assertFalse(report(said, 0, 1, 2, 5));
         assertTrue(said.toString().contains(file(5) + ": no such file"), said.toString());
+        assertFalse(said.toString().contains(GOES_ON), said.toString());
 
         var open = new Parameters.MvStoreBuilder().setFileName(file(3)).build();
         try {
@@ -169,6 +182,51 @@ public class StoreReportTest {
             assertTrue(said.toString().contains(file(3) + ": the consensus records cannot be read"), said.toString());
         }
         assertTrue(report(said, 0, 1, 2, 3));
+        assertTrue(said.toString().contains(GOES_ON), said.toString());
+    }
+
+    /** Whoever cannot look into the directory must not take it for one without the seat */
+    @Test
+    public void recordsThatCannotBeReadAreNoLostSeat() throws Exception {
+        var home = Path.of(file(3) + ".consensus");
+        assumeTrue(home.getFileSystem().supportedFileAttributeViews().contains("posix"));
+        assumeFalse(System.getProperty("user.name").equals("root"));
+        var said = new ByteArrayOutputStream();
+        Files.setPosixFilePermissions(home, Set.of());
+        try {
+            assertFalse(report(said, 0, 1, 2, 3));
+            assertTrue(said.toString().contains(file(3) + ": the consensus records cannot be read"), said.toString());
+        } finally {
+            Files.setPosixFilePermissions(home, PosixFilePermissions.fromString("rwx------"));
+        }
+        Files.move(home, directory.resolve("elsewhere"));
+        assertTrue(report(said, 0, 1, 2, 3));
+        assertTrue(said.toString().contains(file(3) + ": no seat, there is no directory"), said.toString());
+    }
+
+    /** Its member throws away what it has, or does not restore from it */
+    @Test
+    public void aStoreThatNobodyCanStartFromHasNoSeat() throws Exception {
+        var store = new MVBlockStore(DIGEST, new Parameters.MvStoreBuilder().setFileName(file(0)).build());
+        store.setJoining(true);
+        store.close();
+        var said = new ByteArrayOutputStream();
+
+        assertFalse(report(said, 0, 1, 2));
+        assertTrue(said.toString().contains("had not finished joining"), said.toString());
+        assertTrue(report(said, 0, 1, 2, 3));
+    }
+
+    /** The founders sign it with other keys than those of the committee */
+    @Test
+    public void aGroupThatStoppedAfterItsGenesisGoesOn() throws Exception {
+        for (int i = 0; i < 4; i++) {
+            Files.delete(file(i).toPath());
+            store(i, new HashedCertifiedBlock(DIGEST, genesis.certifiedBlock.toBuilder().clearCertifications().build()));
+        }
+        var said = new ByteArrayOutputStream();
+
+        assertTrue(report(said, 0, 1, 2), said.toString());
     }
 
     private Header.Builder after(HashedCertifiedBlock block) {

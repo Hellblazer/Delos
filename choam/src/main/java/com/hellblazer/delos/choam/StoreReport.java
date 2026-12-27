@@ -102,6 +102,10 @@ public final class StoreReport {
         var held = new TreeSet<Digest>();
         var twice = false;
         for (var chain : chains) {
+            if (chain.without != null) {
+                out.printf("  %s: no seat, %s%n", chain.file, chain.without);
+                continue;
+            }
             Finding found;
             try {
                 found = ConsensusRecords.look(chain.file, newest);
@@ -116,6 +120,7 @@ public final class StoreReport {
                 case DAMAGED -> "no seat, the log is damaged";
                 case OTHERS -> "no seat, the log is of another key";
                 case NONE -> "no seat";
+                case NOTHING -> "no seat, there is no directory: " + chain.file + ".consensus";
             });
             if (found.member() != null && !held.add(found.member())) {
                 out.println("  This seat is there twice. Only one copy may ever be started.");
@@ -126,22 +131,39 @@ public final class StoreReport {
         missing.removeAll(held);
         out.printf("Seats that these stores can take: %s, missing: %s%n", held.size(), missing);
         var enough = held.size() >= needed;
-        out.println(enough ? "The chain can go on with these members." : "The chain cannot go on with these members alone.");
+        if (!one || twice) {
+            out.println("Do not start any of these members before that is decided.");
+        } else if (!enough) {
+            out.println("The chain cannot go on with these members alone.");
+        } else if (unread.isEmpty()) {
+            out.println("The chain can go on with these members.");
+        } else {
+            out.println("These are enough seats, if no newer committee is in what could not be read.");
+        }
+        if (enough) {
+            out.printf("This is of the committee of block: %s. If it was about to be replaced, the next one needs a "
+                       + "quorum of its own.%n", newest.height());
+        }
         if (!unread.isEmpty()) {
-            out.println("Not read: " + unread + ". A newer committee may be there.");
+            out.println("Not read: " + unread + ". A newer committee or more seats may be there.");
         }
         return enough && one && !twice && unread.isEmpty();
     }
 
-    /** The newest that a store has of what another one has as well has to be the same */
+    /** What two stores have of the same height has to be the same */
     private boolean isOneChain(List<Chain> chains) {
         var one = true;
-        for (var a : chains) {
-            for (var b : chains) {
-                var other = b.hashAt(a.head.height());
-                if (a != b && other != null && !other.equals(a.head.hash)) {
+        for (int i = 0; i < chains.size(); i++) {
+            for (var b : chains.subList(i + 1, chains.size())) {
+                var a = chains.get(i);
+                var differs = a.hashes.entrySet()
+                                      .stream()
+                                      .filter(e -> !b.hashes.getOrDefault(e.getKey(), e.getValue()).equals(e.getValue()))
+                                      .map(Map.Entry::getKey)
+                                      .min(Comparator.naturalOrder());
+                if (differs.isPresent()) {
                     out.printf("%s and %s differ at block: %s. A person has to decide which of them counts.%n", a.file,
-                               b.file, a.head.height());
+                               b.file, differs.get());
                     one = false;
                 }
             }
@@ -183,23 +205,30 @@ public final class StoreReport {
             unread.add(file);
             return null;
         }
-        var needed = Committee.toleranceOf(seatsOf(by).size()) + 1;
+        // The founders sign the genesis with the keys of their identities, which are not looked up here
+        var needed = head.block.hasGenesis() ? 0 : Committee.toleranceOf(seatsOf(by).size()) + 1;
         var certified = StoredChain.certifications(head, committeeOf(by), digestAlgorithm.getOrigin());
-        out.printf("  certified by: %s of: %s, needed: %s%n", certified, seatsOf(by).size(), needed);
+        if (needed > 0) {
+            out.printf("  certified by: %s of: %s, needed: %s%n", certified, seatsOf(by).size(), needed);
+        }
         if (certified < needed || !HashedBlock.hasOwnBody(head.block, digestAlgorithm)) {
             out.println("  so the block does not count, and this store is not used");
             unread.add(file);
             return null;
         }
+        String without = null;
+        if (store.isJoining()) {
+            without = "its member had not finished joining";
+        } else if (store.hash(ULong.valueOf(0)) == null) {
+            without = "it has no genesis to start from";
+        }
         var view = head.block.hasReconfigure() ? head : by;
         out.printf("  committee of block: %s hash: %s seats: %s%n", view.height(), view.hash, seatsOf(view));
-        return new Chain(file, head, view, new HashMap<>(store.hashes()));
+        return new Chain(file, head, view, new HashMap<>(store.hashes()), without);
     }
 
+    /** @param without - why the member cannot start on this store, or null if it can */
     private record Chain(File file, HashedCertifiedBlock head, HashedCertifiedBlock view,
-                         Map<ULong, Digest> hashes) {
-        private Digest hashAt(ULong height) {
-            return hashes.get(height);
-        }
+                         Map<ULong, Digest> hashes, String without) {
     }
 }
