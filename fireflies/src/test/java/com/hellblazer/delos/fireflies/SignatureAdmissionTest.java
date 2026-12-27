@@ -329,7 +329,8 @@ public class SignatureAdmissionTest {
     @Test
     public void aViewChangeThatFailsIsFollowedByAnother() throws Exception {
         start();
-        var unknown = DigestAlgorithm.DEFAULT.digest("a member").toDigeste().toBuilder().setType(99);
+        // The id of a view cannot be made with it
+        var unknown = DigestAlgorithm.BLAKE3_256.digest("a member").toDigeste();
         view.initiate(observed(ViewChange.newBuilder().addJoins(unknown)));
 
         view.removeTimer("Scheduled View Change"); // the one from the start
@@ -373,8 +374,9 @@ public class SignatureAdmissionTest {
         var node = members.getFirst();
         var observation = change.setObserver(node.getId().toDigeste())
                                 .setCurrent(view.currentView().toDigeste())
-                                .setLink(view.viewManagement.link().toDigeste())
                                 .setAttempt(0)
+                                .setRun(view.run())
+                                .addObservers(new Observing(node.getId(), null, view.run()).toProto())
                                 .build();
         return SignedViewChange.newBuilder()
                                .setChange(observation)
