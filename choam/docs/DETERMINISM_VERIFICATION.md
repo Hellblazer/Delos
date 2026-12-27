@@ -1,5 +1,7 @@
 # CHOAM Determinism Verification
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. The [README](../README.md) of the module says what is there today.
+
 ## Overview
 
 Determinism verification ensures that CHOAM, as a replicated state machine, produces identical results across all consensus replicas. This is critical for maintaining Byzantine fault tolerance properties and preventing silent corruption during refactoring.

@@ -1,5 +1,7 @@
 # CHOAM Inner Class Extraction Feasibility Report
 
+**A report of its date, kept as history.** It is not kept up to date. Its verdicts are those of the work at the time: nobody runs Delos in production, and nothing in it is a release for that. The [README](../README.md) of the module says what is there today.
+
 **Date**: 2026-02-05
 **Branch**: spike/extraction-feasibility
 **Purpose**: Validate extraction mechanics before committing to Phase 2 plan

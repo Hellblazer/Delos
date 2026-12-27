@@ -1,5 +1,7 @@
 # Receipt Gossip Protocol Specification
 
+**An early description, kept as history.** It is not kept up to date, and parts of it were never built or work differently today. The [README](../README.md) of the module says what is there today.
+
 **Version**: 1.0
 **Phase**: F1-F5 (Fireflies-KERI Witness Integration)
 **Author**: Witness Service Team

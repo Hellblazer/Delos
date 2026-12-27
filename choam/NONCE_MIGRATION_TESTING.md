@@ -1,5 +1,7 @@
 # Nonce Migration Testing Guide
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. The staging scripts it calls do not exist. The [README](README.md) of the module says what is there today.
+
 ## Overview
 
 This document provides comprehensive testing procedures for the nonce migration from in-memory to persistent storage. These tests must be executed on a staging environment before production deployment.

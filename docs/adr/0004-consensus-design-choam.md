@@ -1,5 +1,7 @@
 # ADR-0004: Consensus Design - Committee-based State Machine Replication
 
+> **Note, December 2026**: this record keeps the words of its date. "Production-ready" was the judgement of that time: Delos is a hobby project that nobody runs in production. The metrics under "Metrics" and their ranges were planned: today's are Micrometer, with other names.
+
 **Status**: ACCEPTED
 
 **Date**: 2026-01-06

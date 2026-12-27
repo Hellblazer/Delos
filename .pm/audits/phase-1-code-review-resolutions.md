@@ -1,5 +1,7 @@
 # Phase 1 Code Review Findings and Resolutions
 
+**A report of its date, kept as history.** It is not kept up to date. Its verdicts are those of the work at the time: nobody runs Delos in production, and nothing in it is a release for that. What is true today is in the [documentation](../../docs/INDEX.md).
+
 **Review Date**: 2026-02-14
 **Reviewer**: code-review-expert agent
 **Score**: 9.2/10 - APPROVED FOR MERGE

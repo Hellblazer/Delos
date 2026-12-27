@@ -1,5 +1,7 @@
 # Thoth Module Project Management - Index
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. The [README](../README.md) of the module says what is there today.
+
 This file provides navigation and quick reference for all project management artifacts.
 
 ## Core Navigation
@@ -293,7 +295,7 @@ bd close THOTH-xxx
 - [Learnings](learnings/) - Validated discoveries
 - [Hypotheses](hypotheses/) - Architecture decisions
 - [Analysis](thinking/) - Deep investigations
-- [Audits](audits/) - Code review findings
+- Audits: `.pm/audits/`, which does not exist
 
 ## Contacts & Escalation
 

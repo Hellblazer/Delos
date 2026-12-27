@@ -11,7 +11,7 @@ import java.time.Duration;
 
 /**
  * Configuration for Demultiplexer channel caching.
- * Immutable configuration with sensible defaults for production use.
+ * Immutable configuration with defaults.
  *
  * @param idleTimeout       Close channels idle longer than this duration
  * @param maxCachedChannels Maximum number of cached channels

@@ -1,5 +1,7 @@
 # Phase 1B-3: Genesis Migration Boundary Implementation Plan
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. The [README](../README.md) of the module says what is there today.
+
 ## Executive Summary
 
 Phase 1B-3 implements the infrastructure for production deployment of BLS receipt aggregation, specifically the "genesis" migration boundary where BLS becomes the canonical signature format. This phase builds on completed Phase 1B-2-C (Compatibility Layer, 480 tests passing) and delivers:

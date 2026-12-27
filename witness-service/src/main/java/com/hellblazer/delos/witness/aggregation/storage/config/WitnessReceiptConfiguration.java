@@ -81,7 +81,6 @@ public record WitnessReceiptConfiguration(
         /**
          * JDBC storage using H2 database.
          * Persistent storage with Liquibase schema management.
-         * Suitable for production deployments.
          */
         JDBC
     }
@@ -101,11 +100,11 @@ public record WitnessReceiptConfiguration(
     );
 
     /**
-     * Production configuration: JDBC with ZSTD compression.
+     * Configuration that keeps receipts: JDBC with ZSTD compression.
      * <p>
-     * Optimized for production deployments with:
+     * It has:
      * - Persistent storage surviving restarts
-     * - ZSTD compression for 15-20% size reduction
+     * - ZSTD compression
      * - LRU caching for reduced database reads
      * - Balanced cache size and TTL
      */

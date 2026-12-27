@@ -1,5 +1,7 @@
 # Continuation Prompt — RDR-001 Technical Debt Remediation
 
+**A plan of its date, kept as history.** It is not kept up to date, what was built can differ from it, and what it calls ready, required or guaranteed was an aim. What is true today is in the [documentation](../INDEX.md).
+
 ## Context
 
 You are continuing work on **RDR-001: Technical Debt & Security Gap Remediation** for the Delos distributed systems project.

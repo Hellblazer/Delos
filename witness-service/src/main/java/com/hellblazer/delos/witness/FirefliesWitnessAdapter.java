@@ -252,7 +252,7 @@ import java.util.SequencedSet;
  * <ul>
  *   <li>{@code WitnessContext} - High-level KERI witness network implementation using this adapter</li>
  *   <li>{@code DynamicContext} - Fireflies membership context with ring topology</li>
- *   <li>{@code WitnessAdapterMetrics} - Metrics interface for monitoring production deployments</li>
+ *   <li>{@code WitnessAdapterMetrics} - Metrics interface</li>
  *   <li>{@code EventCoordinates} - KERI event identification for deterministic witness selection</li>
  * </ul>
  *
