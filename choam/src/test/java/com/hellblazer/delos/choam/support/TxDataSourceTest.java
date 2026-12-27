@@ -36,6 +36,26 @@ import static org.mockito.Mockito.mock;
  */
 public class TxDataSourceTest {
 
+    /** Near its end an epoch has no unit left for a transaction. Were the members to rest there, all would be refused */
+    @Test
+    public void aRefusedTransactionIsAReasonToGoOnToTheNextEpoch() {
+        var ds = new TxDataSource(mock(Member.class), 2, null, 1024, Duration.ofMillis(1), 100);
+        var told = new AtomicInteger();
+        ds.whenFilled(told::incrementAndGet);
+        ds.getData();
+        ds.getData();
+        assertFalse(ds.hasData());
+
+        var txn = Transaction.newBuilder().setContent(ByteString.copyFromUtf8("one")).build();
+        assertFalse(ds.offer(txn), "taken, though no unit can carry it");
+        assertEquals(1, told.get());
+        assertTrue(ds.hasData());
+
+        ds.reset();
+        assertFalse(ds.hasData());
+        assertTrue(ds.offer(txn));
+    }
+
     /** What a member that rests goes by: whether there is something to say, and that it is told when there is */
     @Test
     public void tellsWhenThereIsSomethingToSay() {

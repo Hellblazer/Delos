@@ -475,7 +475,7 @@ public class Ethereal {
             var rest = TimeUnit.MILLISECONDS.toNanos(config.slowestPaceMs());
             try {
                 rest = creator.wake();
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | AssertionError e) {
                 log.error("Error making a unit on: {}", config.logLabel(), e);
             }
             try {

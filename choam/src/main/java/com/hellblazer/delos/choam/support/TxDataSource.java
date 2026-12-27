@@ -61,6 +61,7 @@ public class TxDataSource implements DataSource {
     private final BlockingQueue<Validate>    validations = new LinkedBlockingQueue<>();
     private final Queue<Transaction>         again       = new ConcurrentLinkedQueue<>();
     private final BooleanSupplier            busy;
+    private volatile boolean                 refused; // a transaction, which the next epoch has room for
     private volatile Runnable                wake; // null if members do not rest
 
     public TxDataSource(Member member, int maxElements, ChoamMetrics metrics, int maxBatchByteSize,
@@ -125,7 +126,7 @@ public class TxDataSource implements DataSource {
     @Override
     public boolean hasData() {
         return !assemblies.isEmpty() || !validations.isEmpty() || busy.getAsBoolean()
-        || (!draining.get() && getRemainingTransactions() > 0);
+        || (!draining.get() && (refused || getRemainingTransactions() > 0));
     }
 
     @Override
@@ -210,7 +211,13 @@ public class TxDataSource implements DataSource {
 
     public boolean offer(Transaction txn) {
         if (!draining.get()) {
-            return woken(processing.offer(txn));
+            final var offered = processing.offer(txn);
+            if (!offered) {
+                // The units of this epoch have all been made that can carry any: those who submit wait for the next
+                refused = true;
+            }
+            wake();
+            return offered;
         } else {
             log.trace("Rejecting txn: {} on: {}", txn, member.getId());
             return false;
@@ -229,6 +236,7 @@ public class TxDataSource implements DataSource {
         log.debug("Resetting with remaining txns: {}({}:{}) validations: {} assemblies: {} on: {}", processing.size(),
                   processing.added(), processing.taken(), validations.size(), assemblies.size(), member.getId());
         processing.renew();
+        refused = false;
     }
 
     /**
