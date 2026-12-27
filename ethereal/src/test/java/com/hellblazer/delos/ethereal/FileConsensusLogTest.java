@@ -124,6 +124,26 @@ public class FileConsensusLogTest {
     }
 
     /** What had not been synced when the machine lost power may be damaged anywhere, and nobody was told of it */
+    /** Damage or not, whoever only reads a log leaves it as it is */
+    @Test
+    public void readingDoesNotChangeTheLog() throws Exception {
+        var file = dir.resolve("log");
+        var starts = written(file, 4, i -> i < 2);
+        assertEquals(4, FileConsensusLog.read(file).size());
+        flip(file, starts[3] + 20);
+        var bytes = Files.readAllBytes(file);
+
+        assertEquals(List.of(entry(0), entry(1), entry(2)), FileConsensusLog.read(file));
+        assertArrayEquals(bytes, Files.readAllBytes(file));
+
+        var none = dir.resolve("none");
+        assertThrows(UncheckedIOException.class, () -> FileConsensusLog.read(none));
+        assertFalse(Files.exists(none));
+        try (var _ = new FileConsensusLog(file)) {
+            assertThrows(UncheckedIOException.class, () -> FileConsensusLog.read(file));
+        }
+    }
+
     @Test
     public void damageToWhatWasNeverSyncedIsCutOff() throws Exception {
         for (var inLength : new boolean[] { false, true }) {
