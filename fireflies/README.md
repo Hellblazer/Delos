@@ -100,7 +100,9 @@ As this is all based on the underlying gossip protocol, and the network bandwidt
 Delos Fireflies leverages the same sort of  __"almost everywhere"__  agreement that  _Rapid_  provides. Rather than
 using a clever windowing proxy for stability as Rapid does, Delos reuses the Accusation mechanism of the Fireflies
 protocol. Member  _instability_  is defined as existing  _rebuttal timers_  when the vote is proposed. If there are no
-rebuttal timers, the View is considered to be in a  _stable_  state for the member. When a member is stable, and if
+rebuttal timers, the View is considered to be in a  _stable_  state for the member. As some member may always be
+accused, a member also counts as stable once it has waited for twice the time that an accused member has to answer. Those
+that may still answer stay in the view. When a member is stable, and if
 there are non zero joining/leavings, and the member is an Observer (member of the BFT subset), then a  _Vote_  on 
 the new membership view is created and submitted. After the vote is submitted, the member awaits the fast path 
 consensus on the membership.
