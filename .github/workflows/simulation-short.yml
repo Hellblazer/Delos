@@ -1,20 +1,46 @@
 name: Short Simulation (1h Validation)
 
-# Runs on every commit to examples/local-demo/ to validate simulation framework
+# Runs weekly on main, unless a run has already passed on its latest commit, and by hand
 # Duration: ~90 minutes (1h simulation + setup/teardown)
 # Cluster: 10 nodes (reduced from production 100)
 # Purpose: Fast validation that simulation infrastructure works
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'examples/local-demo/**'
-      - '.github/workflows/simulation-short.yml'
+  schedule:
+    - cron: '17 7 * * 0'  # Sundays, 07:17 UTC
   workflow_dispatch:  # Manual trigger only for PRs/develop
 
 jobs:
+  check-commit:
+    name: Look for a passed run on this commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      simulate: ${{ steps.check.outputs.simulate }}
+
+    steps:
+      # A commit whose last run failed or was cancelled is simulated again. A manual run always is
+      - name: Decide whether to simulate
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=0
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/simulation-short.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count)
+          fi
+          if [ "$passed" -gt 0 ]; then
+            echo "A run has already passed on $GITHUB_SHA, so there is nothing new to simulate" >> "$GITHUB_STEP_SUMMARY"
+            echo "simulate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "simulate=true" >> "$GITHUB_OUTPUT"
+          fi
+
   short-simulation:
+    needs: check-commit
+    if: needs.check-commit.outputs.simulate == 'true'
     name: 1h Simulation (10 nodes)
     runs-on: ubuntu-latest
     timeout-minutes: 120  # 2 hours total
