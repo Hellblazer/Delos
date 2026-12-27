@@ -12,6 +12,7 @@ import com.hellblazer.delos.membership.Member;
 import java.util.Collection;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.SequencedSet;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -184,6 +185,12 @@ public interface DynamicContext<T extends Member> extends Context<T> {
      * Take a member offline if already a member
      */
     void offlineIfMember(T m);
+
+    /**
+     * @return the bftSubset of the hash in a context with these members and no others, and as many rings as this one
+     * would have then
+     */
+    SequencedSet<Digest> bftSubsetOf(Collection<Digest> members, Digest hash);
 
     /**
      * Rebalance the rings based on the current total membership cardinality
