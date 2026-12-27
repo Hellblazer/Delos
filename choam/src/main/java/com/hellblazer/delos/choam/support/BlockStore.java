@@ -241,9 +241,9 @@ public interface BlockStore {
 
     /**
      * Stores several blocks, with one commit for all of them. Each commit waits for the disk, so this is the way to store
-     * the blocks of a long chain. After a crash any number of them may be there, each of them whole.
+     * the blocks of a long chain. After a crash the first of them may be there without the rest, each of them whole.
      *
-     * @param several the hashed certified blocks to store
+     * @param several the hashed certified blocks, in the order to store them
      */
     void putAll(Collection<HashedCertifiedBlock> several);
 

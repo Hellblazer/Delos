@@ -628,11 +628,19 @@ public class MVBlockStore implements BlockStore {
         }
         // H2 asserts on close that no version before the current one is in use, but drops one that is no longer in use
         // only if no other thread holds the store at that moment. So end the thread in the background, and drop them here
-        store.setAutoCommitDelay(0);
-        if (store.getFileStore() != null) {
-            store.executeFilestoreOperation(() -> store.deregisterVersionUsage(store.registerVersionUsage()));
+        // H2 does not wait for that thread when this one is interrupted, and forgets the interrupt
+        boolean interrupted = Thread.interrupted();
+        try {
+            store.setAutoCommitDelay(0);
+            if (store.getFileStore() != null) {
+                store.executeFilestoreOperation(() -> store.deregisterVersionUsage(store.registerVersionUsage()));
+            }
+            store.close();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
-        store.close();
     }
 
     @Override

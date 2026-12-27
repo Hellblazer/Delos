@@ -227,7 +227,7 @@ public class Bootstrapper {
                                 b.height(), anchor.hash, params.member().getId());
                   }
               });
-        keep(linked.values());
+        keep(linked.descendingMap().values()); // the ones above first, so that what a crash leaves is linked too
     }
 
     /**

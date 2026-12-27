@@ -138,7 +138,6 @@ public class MVBlockStoreTest {
         }
     }
 
-    /** There is no file to sync */
     /**
      * H2 drops a version that is no longer in use only if no other thread holds the store at that moment, and asserts on
      * close that all of them are dropped
@@ -166,7 +165,9 @@ public class MVBlockStoreTest {
         release.countDown();
         holder.join();
 
+        Thread.currentThread().interrupt();
         written.close();
+        assertTrue(Thread.interrupted(), "the thread stays interrupted");
         written.close(); // and once more does nothing
 
         try (var again = new MVStore.Builder().fileName(name).open()) {
@@ -194,6 +195,7 @@ public class MVBlockStoreTest {
         assertEquals(before + 1, mvStore.getCurrentVersion());
     }
 
+    /** There is no file to sync */
     @Test
     public void aStoreInMemorySyncs() {
         new MVBlockStore(DigestAlgorithm.DEFAULT, new MVStore.Builder().open()).sync();
