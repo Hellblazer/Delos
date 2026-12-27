@@ -366,6 +366,6 @@ Before deploying your new layer:
 
 ## Related Documentation
 
-- [ADR-007: Cross-Layer Byzantine Detection](../adr/007-cross-layer-byzantine-detection.md)
+- [ADR-007: Cross-Layer Byzantine Detection](../adr/0007-cross-layer-byzantine-detection.md)
 - [Operations Guide](../operations/byzantine-detection-operations.md)
 - [Weight Tuning Methodology](../operations/weight-tuning-methodology.md)

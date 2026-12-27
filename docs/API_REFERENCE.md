@@ -14,7 +14,7 @@ This document catalogs the primary public APIs for building applications on Delo
 
 For complete implementation details, see the individual module READMEs linked throughout.
 
-**Related**: [TRANSACTION_FLOW_GUIDE.md](TRANSACTION_FLOW_GUIDE.md), [IDE_SETUP.md](IDE_SETUP.md)
+**Related**: [ARCHITECTURE.md](ARCHITECTURE.md), [IDE_SETUP.md](IDE_SETUP.md)
 
 ---
 
@@ -1054,7 +1054,7 @@ try {
 1. Check module README for detailed documentation
 2. Search test files for usage examples
 3. Read Javadoc comments in source code
-4. Check [TRANSACTION_FLOW_GUIDE.md](TRANSACTION_FLOW_GUIDE.md) for architectural context
+4. Check [ARCHITECTURE.md](ARCHITECTURE.md) for architectural context
 
 **Bug Reports**: Include your API usage, expected behavior, and actual behavior.
 

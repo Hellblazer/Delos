@@ -44,8 +44,7 @@ A monotonically increasing counter representing the current view number. Each vi
 ### Committee
 A **Committee** is a subset of the total membership selected to handle consensus for a specific view. Committees provide:
 - **Byzantine Fault Tolerance**: Minimum n ≥ 3f+1 members to tolerate f Byzantine failures
-- **Load Distribution**: Multiple committees can process different key ranges in parallel
-- **Horizontal Scaling**: Total throughput increases with number of committees
+- **Rotation**: One committee makes the blocks of a view, and the next view has another
 
 Committee selection uses **consistent hashing** on the view ID to deterministically select members from the Fireflies ring.
 
@@ -497,15 +496,6 @@ A **HexBloom** (Bloom filter) representing the consensus view of Fireflies membe
 - Immutable snapshots for validation
 - Lock ordering for state updates
 - Atomic transitions
-
----
-
-### SLA
-**Service Level Agreement** - Performance guarantees for CHOAM operations:
-- Transaction commit latency: p95 < 1s
-- View change duration: < 30s
-- Block production rate: > 10 blocks/sec
-- Consensus availability: > 99.9%
 
 ---
 

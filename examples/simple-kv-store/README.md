@@ -42,6 +42,8 @@ Wraps `SqlStateMachine` to provide:
 - Checkpointer for state snapshots
 - Transaction executor for consensus integration
 
+`put` only builds the transaction. The test shows how to submit one.
+
 ### Integration Test: `SimpleKVStoreTest.java`
 
 Demonstrates:
@@ -100,7 +102,6 @@ new CHOAM(params.build(RuntimeParameters.newBuilder()
 Minimum 4 nodes for f=1 Byzantine fault tolerance:
 - Can tolerate 1 faulty node
 - Requires 2f+1=3 nodes for quorum
-- Uses n=3f+1=4 for optimal resilience
 
 ## Files
 

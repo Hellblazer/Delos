@@ -1,6 +1,5 @@
 # Byzantine Exception Handling Strategy
 
-**Status**: Production Standard
 **Last Updated**: 2026-02-08
 **Applies To**: All Delos modules (CHOAM, Ethereal, Fireflies, SQL-State, Gorgoneion)
 

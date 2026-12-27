@@ -10,7 +10,7 @@ This glossary defines key terms and concepts used throughout Delos documentation
 A set of Delos nodes (physical or virtual machines) deployed together to provide distributed system services. Typically 3-7 nodes (odd numbers for Byzantine fault tolerance).
 - *Context*: Deployment and infrastructure
 - *Related*: Node, Member, View
-- *Example*: "The production cluster has 7 nodes"
+- *Example*: "The cluster has 7 nodes"
 
 **Node**
 A physical or virtual machine instance running the Delos software. Nodes are the infrastructure-level units of a Delos cluster.
@@ -187,7 +187,7 @@ A unit of ordered transactions committed to the Delos ledger via consensus. Type
 - *Example*: "Block 12345: 87 transactions, hash: def456..."
 
 **Consensus Latency**
-Time from transaction proposal to block commitment. Metric: choam_consensus_latency. Healthy: p95 < 500ms.
+Time from transaction proposal to block commitment.
 - *Context*: Performance
 - *Related*: CHOAM, Block
 - *Example*: "Consensus latency p95: 234ms"
@@ -319,7 +319,7 @@ One complete round of gossip where each member exchanges state with selected pee
 - *Example*: "Gossip cycle completes every 100ms"
 
 **Message Round Trip Time (RTT)**
-Latency for a single peer message exchange. Metric: fireflies_message_round_trip_time.
+Latency for a single peer message exchange.
 - *Context*: Network performance
 - *Related*: Gossip, Latency
 - *Example*: "RTT p95: 45ms"
@@ -489,52 +489,11 @@ Abstraction where membership appears fully synchronized to applications - all no
 Consensus protocol where nodes propose transactions into a Directed Acyclic Graph (DAG) showing causal relationships. Achieves high throughput without leader.
 - *Context*: Consensus design
 - *Related*: Ethereal, Aleph-BFT
-- *Example*: "DAG units 5000-8000/second, converts to 1-10 blocks/second"
 
 ---
 
-## Appendix: Terms by Domain
+## See Also
 
-### For Operators
-- Cluster, Node, Member, Health Check, Recovery
-- Throughput, Consensus Latency, Gossip Latency
-- Byzantine Fault Tolerance, Quorum, View
-- Scaling (Horizontal/Vertical), Capacity Planning
-
-### For Security Teams
-- Byzantine Member, Byzantine Fault Tolerance, Equivocation
-- Identity, KERI, KERL, Key Rotation
-- MTLS, Witness, Signature
-- Threat Model, Attack Surface
-
-### For Developers
-- Member, Process, Transaction
-- Ledger, Block, State Machine
-- Deterministic Execution, Checkpoint
-- SQL-State, CHOAM, Ethereal
-
-### For Architects
-- 3f+1 formula, Quorum, Quorum Intersection
-- Ring Structure, BFT Subset
-- Totally Ordered, Virtually Synchronous
-- Cascading Failure, Network Partition
-
----
-
-## Cross-References
-
-See related documentation:
-- **FAILURE_MODES.md** - Detailed failure mode descriptions, detection, recovery
-- **CAPACITY_PLANNING.md** - Metrics-driven scaling procedures
-- **ARCHITECTURE.md** - System design and layers
-- **SECURITY_THREAT_MODEL.md** - Threat analysis and mitigations
-- **MONITORING_AND_ALERTING.md** - Metrics and dashboards
-- **DEPLOYMENT_GUIDE.md** - Deployment terminology and procedures
-- **TROUBLESHOOTING_GUIDE.md** - Error scenarios and resolution
-
----
-
-**Last Updated**: 2026-01-27
-**Status**: Production
-**Audience**: Users, Operators, Developers, Security Teams
-**Version**: 1.1 (Enhanced with failure modes and capacity planning terms)
+- [Architecture](ARCHITECTURE.md)
+- [Threat model](SECURITY_THREAT_MODEL.md)
+- [Running Delos](RUNNING.md)

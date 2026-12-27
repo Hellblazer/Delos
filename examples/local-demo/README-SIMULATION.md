@@ -1,20 +1,18 @@
 # Delos 168-Hour Simulation Framework
 
-Comprehensive stability testing framework for Byzantine fault-tolerant Delos clusters at scale.
+Runs the [local demo](README.md) for hours or days, and checks that all nodes keep the same growing chain.
 
 ## Overview
 
-The 168-hour simulation framework provides automated, long-running stability tests for Delos clusters with:
-
-- **Production-scale testing:** Up to 100 nodes (configurable)
-- **Extended duration:** 168 hours (7 days) continuous operation
-- **Comprehensive monitoring:** Metrics, logs, heap dumps, and health checks
-- **Degradation detection:** Baseline comparison and anomaly alerts
-- **CI/CD integration:** GitHub Actions workflows for automated testing
 - **Chain checks:** every node must have the same chain, and it must keep growing on each of them
+- **Any length and size:** by default 168 hours and 100 nodes. The run on GitHub every week has 1 hour and 10 nodes
+- **Heap dumps and logs** of the nodes, and a report
+- **Workflows** for GitHub Actions
 
 The classes for fault injection (network partitions, node churn, resource exhaustion) are there, but the simulation does
-not run them yet: its phases have their names only.
+not run them yet: its phases have their names only. The nodes also don't export their metrics yet, so what depends
+on those has nothing to show: the dashboards, the rules in Prometheus, the comparison with a baseline, and the performance
+numbers in the report.
 
 ## Quick Start
 
@@ -142,36 +140,10 @@ At the end it reads the logs of the nodes, and fails if one of them has logged a
 - Heap dumps on OOM with auto-exit
 - 30-day Prometheus retention (vs 7 days in standard)
 
-## Monitoring and Metrics
+## Monitoring
 
-### Prometheus
-
-- **URL:** http://localhost:9091 (exposed from container)
-- **Retention:** 30 days for simulation runs
-- **Metrics collected:**
-  - Transaction latency (P50, P95, P99)
-  - Transaction rate and success rate
-  - Heap usage and GC metrics
-  - Byzantine accusation rate
-  - Cluster membership changes
-
-### Prometheus Recording Rules
-
-Located in `monitoring/prometheus/rules/simulation-rules.yml`:
-
-- **Baseline metrics:** Recorded from first 2 hours
-- **Current metrics:** Calculated every 30s
-- **Alerts:** Degradation detection, stalls, anomalies
-
-### Grafana
-
-- **URL:** http://localhost:3000
-- **Credentials:** admin / delos
-- **Dashboards:**
-  - Delos Cluster Overview
-  - CHOAM Consensus
-  - Fireflies Membership
-  - Byzantine Behavior
+Prometheus is on http://localhost:9091 and Grafana on http://localhost:3000 (admin / delos). They run, and see which nodes
+answer. The rules in `monitoring/prometheus/rules/` and the dashboard are for metrics that the nodes don't export yet.
 
 ## Results and Artifacts
 
@@ -197,43 +169,8 @@ simulation-data/
 └── metrics/                      # Raw Prometheus data
 ```
 
-### Report Contents
-
-**HTML Report** (`simulation-report.html`):
-- Executive summary with SLA compliance
-- Phase timeline visualization
-- Performance metrics graphs
-- Degradation alerts and anomalies
-- Verification results (consensus, state, membership)
-- Chaos event log (if enabled)
-
-**JSON Report** (`simulation-report.json`):
-- Structured data for programmatic analysis
-- All metrics in machine-readable format
-- Suitable for CI/CD pass/fail decisions
-
-**Markdown Report** (`simulation-report.md`):
-- Text summary for commit messages and issues
-- Key findings and recommendations
-- Suitable for GitHub issue bodies
-
-## Performance SLAs
-
-The simulation validates against these SLAs:
-
-| Metric | Threshold | Severity |
-|--------|-----------|----------|
-| Transaction Latency P99 | < 100ms | Warning |
-| Transaction Success Rate | > 99% | Critical |
-| Heap Usage | < 80% | Warning |
-| GC Pause Ratio | < 10% | Warning |
-| Byzantine Accusations | < 5/min | Warning |
-| Node Availability | > 95% | Critical |
-
-**Degradation Detection:**
-- Latency increase > 50% from baseline → Warning
-- Throughput decrease > 20% from baseline → Warning
-- Memory growth > 100% over 1h → Critical (memory leak)
+The report has the phases, the results of the checks, and the events. A section on performance is there as well, and
+is empty or without meaning until the nodes export metrics.
 
 ## Self-Hosted Runner Setup
 
@@ -262,7 +199,7 @@ The 168-hour simulation requires a self-hosted runner due to GitHub-hosted runne
    tar xzf ./actions-runner-linux-x64-2.311.0.tar.gz
 
    # Configure (follow prompts)
-   ./config.sh --url https://github.com/YOUR_ORG/Delos --token YOUR_TOKEN
+   ./config.sh --url https://github.com/Hellblazer/Delos --token YOUR_TOKEN
 
    # Install as service
    sudo ./svc.sh install
@@ -309,25 +246,17 @@ The 168-hour simulation requires a self-hosted runner due to GitHub-hosted runne
 3. Check available resources: `docker system df`
 4. Clean up old containers: `docker compose down -v && docker system prune -f`
 
-### High Heap Usage Alerts
+### A Node Uses Too Much Memory
 
-**Symptom:** Heap usage > 80% alert triggered
+1. Look at the heap dumps in `simulation-data/heapdumps/`, for example with MAT or VisualVM
+2. Raise the heap and the limit of the container in `compose-simulation.yaml`
+3. Run fewer nodes
 
-**Solutions:**
-1. Check heap dumps in `simulation-data/heapdumps/`
-2. Analyze with MAT or VisualVM
-3. Increase heap size in `compose-simulation.yaml` (`-Xmx512m` → `-Xmx1g`)
-4. Reduce node count or transaction load
+### The Chain Stops
 
-### Transaction Rate Stalls
-
-**Symptom:** Transaction rate drops to near zero
-
-**Solutions:**
-1. Check Prometheus metrics for Byzantine accusations
-2. Review container logs: `docker compose logs bootstrap`
-3. Verify network connectivity between containers
-4. Check for clock skew: `docker compose exec bootstrap date`
+1. Compare `/chain` of the nodes, and see which of them has halted or is behind
+2. Read their logs: `docker compose -f compose-simulation.yaml logs bootstrap`
+3. Check that the containers reach each other, and that the disk is not full
 
 ### Cluster Health Check Fails
 
@@ -358,57 +287,6 @@ The 168-hour simulation requires a self-hosted runner due to GitHub-hosted runne
 3. Ensure simulation completed without crash
 4. Check file permissions on `simulation-results/` directory
 
-## Advanced Usage
-
-### Custom Chaos Scenarios
-
-Create custom chaos scenarios by extending `ChaosScenario`:
-
-```java
-public class CustomChaosScenario implements ChaosScenario {
-    @Override
-    public void inject(ChaosContext context) {
-        // Your chaos logic here
-    }
-}
-```
-
-Register in `SimulationOrchestrator`:
-
-```java
-chaosInjector.register(new CustomChaosScenario());
-```
-
-### Custom Verification Checks
-
-Add custom verification logic:
-
-```java
-public class CustomVerifier implements VerificationCheck {
-    @Override
-    public VerificationResult verify(SimulationContext context) {
-        // Your verification logic
-        return VerificationResult.pass("Custom check passed");
-    }
-}
-```
-
-### Programmatic API
-
-Run simulation programmatically:
-
-```java
-var config = SimulationConfig.builder()
-    .duration(Duration.ofHours(24))
-    .nodeCount(50)
-    .enableHeapDumps(true)
-    .build();
-
-var orchestrator = new SimulationOrchestrator(config);
-orchestrator.start();
-orchestrator.awaitCompletion();
-```
-
 ## CI/CD Integration Details
 
 ### Artifact Retention
@@ -438,7 +316,7 @@ Configure Slack notifications for 168h runs:
 Results from 168h runs are automatically published to GitHub Pages at:
 
 ```
-https://YOUR_ORG.github.io/Delos/simulation-168h/<run-number>/
+https://Hellblazer.github.io/Delos/simulation-168h/<run-number>/
 ```
 
 ## Development and Testing
@@ -504,18 +382,10 @@ A: The orchestrator captures all logs and artifacts up to the crash point. These
 
 A: No. Each simulation requires exclusive access to Docker Compose resources and ports.
 
-**Q: How do I interpret the executive summary?**
-
-A: The executive summary shows:
-- **Pass/Fail status** based on SLA compliance
-- **Key metrics** vs baseline
-- **Anomalies detected** during run
-- **Recommendations** for action
-
 ## Support
 
 For issues and questions:
-- **GitHub Issues:** https://github.com/YOUR_ORG/Delos/issues
+- **GitHub Issues:** https://github.com/Hellblazer/Delos/issues
 - **Tag:** `simulation`, `168h-simulation`
 - **Documentation:** This file and inline JavaDoc
 
