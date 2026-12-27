@@ -8,6 +8,7 @@
 package com.hellblazer.delos.witness.migration;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.bls.BLSAggregate;
 import com.hellblazer.delos.cryptography.bls.BLSProvider;
 import com.hellblazer.delos.cryptography.bls.BLSPublicKey;
 import com.hellblazer.delos.stereotomy.EventCoordinates;
@@ -21,6 +22,7 @@ import com.hellblazer.delos.witness.validation.AggregateValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
@@ -299,31 +301,52 @@ public final class ReceiptCompatibilityLayer {
                 );
             }
 
-            // Step 2: Get committee public keys for verification
-            var event = EventCoordinates.from(receipt.getEventCoordinates());
-            var committee = witnessContext.selectCommittee(event);
-            var committeePublicKeys = getCommitteeBLSPublicKeys(committee);
+            // Step 2: The signers are those that the aggregate is verified for, and the event is the one they signed
+            var event = aggregateReceipt.event();
+            var committee = witnessContext.committee(event);
+            // a bitmap that is too long is not even decoded
+            var fits = aggregateReceipt.aggregate().getSignerBitmapSize() <= (committee.size() + 7) / 8;
+            var seats = fits ? aggregateReceipt.aggregate().getSignerIndices() : List.<Integer>of();
+            String wrong = null;
+            if (!fits) {
+                wrong = "The receipt has more signers than the committee of the event has seats";
+            } else if (!new Digest(receipt.getEventDigest()).equals(event.getDigest())) {
+                wrong = "The receipt is for another event than its coordinates say";
+            } else if (!seats.equals(aggregateReceipt.signerIndices().stream().sorted().toList())) {
+                wrong = "The receipt names other signers than its aggregate has";
+            }
 
-            if (committeePublicKeys.isEmpty()) {
+            // Step 3: Their keys, by their seats in the committee of the event
+            var keys = new ArrayList<BLSPublicKey>();
+            for (var seat : seats) {
+                if (wrong != null) {
+                    break;
+                }
+                if (seat >= committee.size()) {
+                    wrong = "There is no seat " + seat + " in the committee of the event";
+                } else {
+                    var key = witnessContext.getCommitteeBLSKeys().getPublicKey(committee.get(seat));
+                    if (key.isPresent()) {
+                        keys.add(key.get());
+                    } else {
+                        wrong = "Committee BLS public keys not available for epoch " + receipt.getEpoch();
+                    }
+                }
+            }
+            if (wrong != null) {
                 blsValidationFailures.incrementAndGet();
                 var hasFallback = phase == MigrationPhase.DUAL && receipt.getSignaturesCount() > 0;
                 return new CompatibilityResult.BlsValidationFailed(
-                    "Committee BLS public keys not available for epoch " + receipt.getEpoch(),
-                    hasFallback && fallbackPolicy != FallbackPolicy.STRICT
+                    wrong, hasFallback && fallbackPolicy != FallbackPolicy.STRICT
                 );
             }
 
-            // Step 3: Extract message to verify (event digest)
-            // Convert Digeste proto back to Digest to get the original digest bytes (not proto bytes)
-            var digesteProto = receipt.getEventDigest();
-            var digest = new Digest(digesteProto);
-            byte[] message = digest.getBytes();
-
-            // Step 4: Validate using AggregateValidator
+            // Step 4: All of them have signed. The keys are those of the signers only, since one of another member may not
+            // be known. The caller compares their number with the threshold
             var validationResult = aggregateValidator.validate(
-                aggregateReceipt.aggregate(),
-                committeePublicKeys,
-                message
+                new BLSAggregate(aggregateReceipt.aggregate().aggregatedSignature(), firstBits(keys.size())),
+                keys,
+                WitnessContext.signedBy(event)
             );
 
             // Step 5: Map ValidationResult to CompatibilityResult
@@ -397,36 +420,13 @@ public final class ReceiptCompatibilityLayer {
         };
     }
 
-    /**
-     * Get BLS public keys for committee members.
-     *
-     * @param committee Committee identifier set
-     * @return List of BLS public keys for committee
-     */
-    private List<BLSPublicKey> getCommitteeBLSPublicKeys(java.util.Set<com.hellblazer.delos.stereotomy.identifier.Identifier> committee) {
-        if (committee == null || committee.isEmpty()) {
-            return List.of();
+    /** The bitmap in which the first ones have signed */
+    private static byte[] firstBits(int count) {
+        var bits = new byte[(count + 7) / 8];
+        for (int i = 0; i < count; i++) {
+            bits[i / 8] |= (byte) (1 << (i % 8));
         }
-
-        // Retrieve BLS public keys from CommitteeBLSKeyStore via WitnessContext
-        try {
-            var keyStore = witnessContext.getCommitteeBLSKeys();
-            if (keyStore == null) {
-                log.warn("CommitteeBLSKeyStore not available - cannot retrieve BLS keys");
-                return List.of();
-            }
-
-            var keys = keyStore.getPublicKeys(committee);
-            if (keys == null || keys.isEmpty()) {
-                log.debug("No BLS keys available for committee members");
-                return List.of();
-            }
-
-            return keys;
-        } catch (Exception e) {
-            log.error("Error retrieving committee BLS keys", e);
-            return List.of();
-        }
+        return bits;
     }
 
     /**

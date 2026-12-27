@@ -22,17 +22,15 @@ import java.util.Objects;
  * Two-step validation design:
  * <ul>
  *   <li><b>proofOfPossession</b>: Proves key ownership (signs public key itself)</li>
- *   <li><b>registrationSignature</b>: Proves member authorization (signs member identifier)</li>
+ *   <li><b>registrationSignature</b>: Names the member the key is for (signs member identifier)</li>
  * </ul>
  * <p>
- * This separation prevents unauthorized key registration by requiring both:
- * 1. Possession of the BLS secret key (PoP)
- * 2. Authorization from the committee member (registration signature)
+ * Both are made with the key registered, so they do not show that the member has sent it.
  *
  * @param memberId               Committee member identifier
  * @param publicKey              BLS public key with embedded PoP
  * @param proofOfPossession      Proof of key ownership (signature over public key)
- * @param registrationSignature  Member authorization (signature over member identifier)
+ * @param registrationSignature  Signature over member identifier, with the key registered
  * @param registrationEpoch      Epoch when key was registered
  * @param registrationTime       Wall-clock time of registration
  * @author hal.hildebrand
