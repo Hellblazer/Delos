@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
@@ -167,6 +168,72 @@ public class WholeChunksTest {
         if (end == 0) {
             synced.clear();
             disk = new Disk(cuts.get(cuts.size() - 1 - random.nextInt(5)));
+        }
+    }
+
+    /** H2 writes over the chunk that its header names, or over one that follows, and changes the header after that */
+    @Test
+    public void whatWasSyncedIsFoundWhenTheWayToItIsWrittenOver() throws Exception {
+        FilePath.register(new Lossy());
+        var name = WholeChunks.name(directory.resolve("n.mv.db").toFile()).replace("chunks:", "chunks:lossy:");
+        var lost = new ArrayList<String>();
+        for (int seed = 0; seed < 200; seed++) {
+            var random = new Random(seed);
+            var synced = new int[3];
+            var values = new int[3];
+            disk = new Disk(new byte[0]);
+            for (int life = 0; life < 3; life++) {
+                var watched = disk;
+                var at = "seed: " + seed + " life: " + life;
+                try (var store = new MVStore.Builder().fileName(name).autoCommitDisabled().open()) {
+                    store.setRetentionTime(0);
+                    store.setVersionsToKeep(seed % 2 == 0 ? 0 : 5);
+                    var map = store.<Integer, byte[]>openMap("values");
+                    watched.changing = () -> {
+                        if (!holds(watched.durable, synced)) {
+                            lost.add(at);
+                        }
+                    };
+                    for (int i = 0; i < 25; i++) {
+                        int key = random.nextInt(3);
+                        var value = new byte[new int[] { 60, 60, 60, 9000, 40000 }[random.nextInt(5)]];
+                        ByteBuffer.wrap(value).putInt(++values[key]);
+                        map.put(key, value);
+                        store.commit();
+                        if (random.nextInt(3) == 0) {
+                            store.sync();
+                            System.arraycopy(values, 0, synced, 0, 3);
+                        }
+                    }
+                    if (random.nextBoolean()) {
+                        store.close();
+                    }
+                    watched.changing = null;
+                    store.closeImmediately(); // or the process is killed
+                }
+            }
+        }
+        assertEquals(List.of(), lost);
+    }
+
+    private boolean holds(byte[] cut, int[] synced) {
+        var before = disk;
+        disk = new Disk(cut);
+        try (var store = new MVStore.Builder().fileName("chunks:lossy:" + directory.resolve("cut.mv.db"))
+                                              .autoCommitDisabled()
+                                              .open()) {
+            var map = store.<Integer, byte[]>openMap("values");
+            for (int key = 0; key < synced.length; key++) {
+                if (synced[key] > 0 && (map.get(key) == null || ByteBuffer.wrap(map.get(key)).getInt() < synced[key])) {
+                    return false;
+                }
+            }
+            store.closeImmediately();
+            return true;
+        } catch (MVStoreException e) {
+            return false;
+        } finally {
+            disk = before;
         }
     }
 

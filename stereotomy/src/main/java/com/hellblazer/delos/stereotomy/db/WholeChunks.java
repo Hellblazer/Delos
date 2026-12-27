@@ -7,6 +7,8 @@
  */
 package com.hellblazer.delos.stereotomy.db;
 
+import org.h2.mvstore.DataUtils;
+import org.h2.mvstore.MVStoreException;
 import org.h2.store.fs.FileBaseDefault;
 import org.h2.store.fs.FilePath;
 import org.h2.store.fs.FilePathWrapper;
@@ -16,7 +18,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 /**
  * The file of an MVStore, or of an H2 database, that opens with whole chunks when the power has failed.
@@ -27,6 +35,11 @@ import java.util.regex.Pattern;
  * is only used again once others have replaced it. So each write here starts once the one before it is on the disk, and
  * the last block of a chunk, which has the footer, is written once the rest of the chunk is on the disk. What was
  * written last is only sure to last after a sync, or once something else has been written.
+ * <p>
+ * H2 finds the newest chunk from the one that the header names, as each names the place of the next, or takes the one at
+ * the end of the file. It changes the header after it has written a chunk, also when the chunk goes over one of those on
+ * the way, and may then start from an old one. It may also do so when the header still says that the store was closed. So
+ * the header is made to name the newest chunk, and to say that the store is open, before that is written.
  *
  * @author hal.hildebrand
  */
@@ -99,9 +112,62 @@ public class WholeChunks extends FilePathWrapper {
         }
     }
 
+    /** The fields of a header or footer whose checksum is right, or null */
+    private static Map<String, String> checked(byte[] bytes) {
+        var text = new String(bytes, ISO_8859_1).trim();
+        int end = text.lastIndexOf(",fletcher:");
+        if (end < 0) {
+            return null;
+        }
+        try {
+            var fields = text.substring(0, end).getBytes(ISO_8859_1);
+            int checksum = Integer.parseUnsignedInt(text.substring(end + ",fletcher:".length()), 16);
+            return checksum == DataUtils.getFletcher32(fields, 0, fields.length) ? DataUtils.parseMap(
+            text.substring(0, end)) : null;
+        } catch (MVStoreException | NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static long number(Map<String, String> fields, String name) {
+        return DataUtils.readHexLong(fields, name, 0);
+    }
+
+    private record Chunk(String id, long version, long position, long length) {
+        private static final byte[] START = "chunk:".getBytes(ISO_8859_1);
+
+        /** The chunk that starts with the bytes, or null if none does */
+        private static Chunk of(ByteBuffer bytes, long position) {
+            if (bytes.remaining() < START.length || !bytes.slice(bytes.position(), START.length)
+                                                          .equals(ByteBuffer.wrap(START))) {
+                return null;
+            }
+            var start = new byte[Math.min(bytes.remaining(), 1024)];
+            bytes.get(bytes.position(), start);
+            try {
+                var fields = DataUtils.parseMap(new String(start, ISO_8859_1).split("\n", 2)[0].trim());
+                return new Chunk(fields.get("chunk"), number(fields, "version"), position,
+                                 number(fields, "len") * BLOCK);
+            } catch (MVStoreException e) {
+                return null;
+            }
+        }
+
+        private long end() {
+            return position + length;
+        }
+
+        private boolean overlaps(Chunk other) {
+            return position < other.end() && other.position < end();
+        }
+    }
+
     private static class Channel extends FileBaseDefault {
         private final FileChannel file;
         private final boolean     synced;
+        private       Chunk       newest; // guarded by this
+        private       List<Chunk> way = new ArrayList<>(); // from what the header names to the newest. Guarded by this
+        private       boolean     wrote; // a chunk. Guarded by this
         private       boolean     unsynced = true; // a killed process may have left writes. Guarded by this
 
         private Channel(FileChannel file, boolean synced) {
@@ -117,7 +183,12 @@ public class WholeChunks extends FilePathWrapper {
 
         @Override
         public int read(ByteBuffer dst, long position) throws IOException {
-            return file.read(dst, position);
+            int start = dst.position();
+            int length = file.read(dst, position);
+            if (length > 0 && position >= HEADER && position % BLOCK == 0) {
+                opening(dst.slice(start, length), position);
+            }
+            return length;
         }
 
         /** A file without room for the headers was being made when the power failed. It is made again */
@@ -136,6 +207,7 @@ public class WholeChunks extends FilePathWrapper {
         public synchronized int write(ByteBuffer src, long position) throws IOException {
             int length = src.remaining();
             int end = src.limit();
+            writing(src, position);
             if (position >= HEADER && length > BLOCK) {
                 long last = position + length - BLOCK;
                 if (hasFooterOf(src, position)) {
@@ -169,13 +241,83 @@ public class WholeChunks extends FilePathWrapper {
          * when the store was opened, leaves the one of a chunk with the same number, and that would do for this one
          */
         private boolean hasFooterOf(ByteBuffer chunk, long position) throws IOException {
-            var there = ByteBuffer.allocate(FOOTER);
-            while (there.hasRemaining()) {
-                if (file.read(there, position + chunk.remaining() - there.remaining()) < 0) {
-                    return false;
-                }
+            var there = bytes(position + chunk.remaining() - FOOTER, FOOTER);
+            return ByteBuffer.wrap(there).equals(chunk.slice(chunk.limit() - FOOTER, FOOTER));
+        }
+
+        /** Before its first write H2 reads the chunks to start from */
+        private synchronized void opening(ByteBuffer read, long position) throws IOException {
+            if (wrote) {
+                return;
             }
-            return there.flip().equals(chunk.slice(chunk.limit() - FOOTER, FOOTER));
+            var chunk = Chunk.of(read, position);
+            if (chunk == null || (newest != null && chunk.version <= newest.version)) {
+                return;
+            }
+            var footer = checked(bytes(chunk.end() - FOOTER, FOOTER));
+            if (footer != null && footer.get("chunk").equals(chunk.id) && number(footer, "version") == chunk.version) {
+                newest = chunk;
+            }
+        }
+
+        private void writing(ByteBuffer src, long position) throws IOException {
+            if (position < HEADER) {
+                wayIsNewest();
+                return;
+            }
+            var chunk = Chunk.of(src, position);
+            if (chunk == null) {
+                return;
+            }
+            if (newest != null && (!wrote || way.stream().anyMatch(chunk::overlaps))) {
+                nameNewest();
+            }
+            if (!wrote || chunk.version >= newest.version) { // one that is moved is older
+                newest = chunk;
+            }
+            way.add(chunk);
+            wrote = true;
+        }
+
+        /** The newer one of the two copies of the header, or null if there is none */
+        private Map<String, String> header() throws IOException {
+            var first = checked(bytes(0, BLOCK));
+            var second = checked(bytes(BLOCK, BLOCK));
+            return first == null || (second != null && number(second, "version") > number(first, "version")) ? second
+                                                                                                          : first;
+        }
+
+        private void nameNewest() throws IOException {
+            wayIsNewest();
+            var header = header();
+            if (header == null || (number(header, "block") * BLOCK == newest.position && !header.containsKey("clean"))) {
+                return;
+            }
+            var named = new HashMap<>(header);
+            named.remove("clean");
+            named.put("block", Long.toHexString(newest.position / BLOCK));
+            named.put("chunk", newest.id);
+            named.put("version", Long.toHexString(newest.version));
+            var text = DataUtils.appendMap(new StringBuilder(), named);
+            var bytes = text.toString().getBytes(ISO_8859_1);
+            DataUtils.appendMap(text, "fletcher", DataUtils.getFletcher32(bytes, 0, bytes.length));
+            bytes = text.append('\n').toString().getBytes(ISO_8859_1);
+            writeAll(ByteBuffer.allocate(HEADER).put(0, bytes).put(BLOCK, bytes), 0);
+        }
+
+        /** What is there, with zeros after the end of the file */
+        private byte[] bytes(long position, int length) throws IOException {
+            var bytes = ByteBuffer.allocate(length);
+            while (bytes.hasRemaining() && file.read(bytes, position + bytes.position()) > 0) {
+            }
+            return bytes.array();
+        }
+
+        private void wayIsNewest() {
+            way.clear();
+            if (newest != null) {
+                way.add(newest);
+            }
         }
 
         private void sync() throws IOException {
