@@ -14,11 +14,18 @@ import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.edec.EdECObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.bouncycastle.crypto.CryptoException;
 import org.bouncycastle.crypto.Digest;
+import org.bouncycastle.crypto.Signer;
 import org.bouncycastle.crypto.digests.SHA512Digest;
 import org.bouncycastle.crypto.digests.SHAKEDigest;
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
+import org.bouncycastle.crypto.params.Ed448PrivateKeyParameters;
+import org.bouncycastle.crypto.params.Ed448PublicKeyParameters;
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters;
+import org.bouncycastle.crypto.signers.Ed25519Signer;
+import org.bouncycastle.crypto.signers.Ed448Signer;
 import org.bouncycastle.math.ec.rfc7748.X25519;
 import org.bouncycastle.math.ec.rfc7748.X25519Field;
 import org.bouncycastle.math.ec.rfc7748.X448;
@@ -33,11 +40,13 @@ import java.io.InputStream;
 import java.math.BigInteger;
 import java.security.*;
 import java.security.interfaces.ECPublicKey;
+import java.security.interfaces.EdECPrivateKey;
 import java.security.interfaces.EdECPublicKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.NamedParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
+import java.util.HexFormat;
 
 /**
  * common operations and state per algorithm.
@@ -48,17 +57,9 @@ public class EdDSAOperations {
 
     public static final String EDDSA_ALGORITHM_NAME = "EdDSA";
 
-    private static final ThreadLocal<Signature> SIGNATURE_CACHE = new ThreadLocal<>() {
-
-        @Override
-        protected Signature initialValue() {
-            try {
-                return Signature.getInstance(EDDSA_ALGORITHM_NAME);
-            } catch (NoSuchAlgorithmException e) {
-                throw new IllegalStateException("Unable to retrieve sig algo: " + EDDSA_ALGORITHM_NAME, e);
-            }
-        }
-    };
+    // what comes before the point in the encoding of a public key
+    private static final byte[]                 ED_25519_KEY    = HexFormat.of().parseHex("302a300506032b6570032100");
+    private static final byte[]                 ED_448_KEY      = HexFormat.of().parseHex("3043300506032b6571033a00");
     private static final Logger                 log             = LoggerFactory.getLogger(EdDSAOperations.class);
     // Ed25519/X25519 constants
     private static final int                    POINT_BYTES_25519 = 32;
@@ -350,6 +351,74 @@ public class EdDSAOperations {
         return x25519PublicKey;
     }
 
+    /**
+     * Sign with Bouncy Castle, which makes the same signature as the JDK in a fraction of the time.
+     *
+     * @throws InvalidKeyException if this is no Ed25519 or Ed448 key, or one that does not give its bytes
+     */
+    public static byte[] sign(PrivateKey key, byte[] message) throws InvalidKeyException {
+        if (!(key instanceof EdECPrivateKey ed)) {
+            throw new InvalidKeyException("Not an EdDSA key: " + (key == null ? null : key.getAlgorithm()));
+        }
+        final var bytes = ed.getBytes().orElseThrow(() -> new InvalidKeyException("The key does not give its bytes"));
+        final Signer signer;
+        try {
+            if (NamedParameterSpec.ED448.getName().equalsIgnoreCase(ed.getParams().getName())) {
+                signer = new Ed448Signer(new byte[0]);
+                signer.init(true, new Ed448PrivateKeyParameters(bytes));
+            } else {
+                signer = new Ed25519Signer();
+                signer.init(true, new Ed25519PrivateKeyParameters(bytes));
+            }
+        } catch (IllegalArgumentException e) {
+            throw new InvalidKeyException(e);
+        }
+        signer.update(message, 0, message.length);
+        try {
+            return signer.generateSignature();
+        } catch (CryptoException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * All signatures have to be checked here. RFC 8032 leaves two ways to check one, of which Bouncy Castle has the one
+     * and the JDK the other. They differ on signatures that the holder of a key made on purpose for that, and members
+     * that differ on a signature differ on what it signs. A key of small order is refused, as it signs anything.
+     *
+     * @return whether it is the signature of the message with the key. False if the key or the signature is malformed:
+     * whoever sent them decides their form
+     */
+    public static boolean verify(PublicKey key, byte[] signature, byte[] message) {
+        final var encoded = key == null ? null : key.getEncoded();
+        if (encoded == null || signature == null) {
+            return false;
+        }
+        final Signer signer;
+        try {
+            if (isKey(encoded, ED_25519_KEY, Ed25519PublicKeyParameters.KEY_SIZE)) {
+                signer = new Ed25519Signer();
+                signer.init(false, new Ed25519PublicKeyParameters(encoded, ED_25519_KEY.length));
+            } else if (isKey(encoded, ED_448_KEY, Ed448PublicKeyParameters.KEY_SIZE)) {
+                signer = new Ed448Signer(new byte[0]);
+                signer.init(false, new Ed448PublicKeyParameters(encoded, ED_448_KEY.length));
+            } else {
+                log.debug("Not an EdDSA key: {}", key.getAlgorithm());
+                return false;
+            }
+        } catch (IllegalArgumentException e) {
+            log.debug("Not a key", e);
+            return false;
+        }
+        signer.update(message, 0, message.length);
+        return signer.verifySignature(signature);
+    }
+
+    private static boolean isKey(byte[] encoded, byte[] header, int size) {
+        return encoded.length == header.length + size && Arrays.equals(encoded, 0, header.length, header, 0,
+                                                                       header.length);
+    }
+
     public static void swap(byte[] arr, int i, int j) {
         var tmp = arr[i];
         arr[i] = arr[j];
@@ -423,16 +492,11 @@ public class EdDSAOperations {
             throw new IllegalStateException("Io error", e);
         }
         try {
-            int i = 0;
-            var sig = SIGNATURE_CACHE.get();
-            for (PrivateKey privateKey : privateKeys) {
-                sig.initSign(privateKey);
-                sig.update(message);
-                signatures[i] = sig.sign();
-                i++;
+            for (int i = 0; i < privateKeys.length; i++) {
+                signatures[i] = sign(privateKeys[i], message);
             }
             return new JohnHancock(signatureAlgorithm, signatures, sequenceNumber);
-        } catch (GeneralSecurityException e) {
+        } catch (InvalidKeyException e) {
             throw new IllegalArgumentException("Cannot sign", e);
         }
     }
@@ -443,32 +507,10 @@ public class EdDSAOperations {
 
     public boolean verify(PublicKey publicKey, byte[] bytes, InputStream is) {
         try {
-            var sig = SIGNATURE_CACHE.get();
-            sig.initVerify(publicKey);
-            byte[] buf = new byte[1024];
-            try {
-                for (int read = is.read(buf); read > 0; read = is.read(buf)) {
-                    sig.update(buf, 0, read);
-                }
-            } catch (IOException e) {
-                log.error("Unexpected error", e);
-                throw new IllegalStateException("Io error", e);
-            }
-            return sig.verify(bytes);
-        } catch (SignatureException e) {
-            // whoever sent the signature decides its form: a malformed one is a wrong one
-            log.debug("Malformed signature", e);
-            return false;
-        } catch (InvalidKeyException e) {
-            // and whoever sent the key decides its form: 32 bytes need not be a point of the curve
-            log.debug("Not a key", e);
-            return false;
-        } catch (GeneralSecurityException e) {
+            return verify(publicKey, bytes, is.readAllBytes());
+        } catch (IOException e) {
             log.error("Unexpected error", e);
-            throw new RuntimeException(e);
-        } catch (Throwable t) {
-            log.error("Unexpected error", t);
-            throw new RuntimeException(t);
+            throw new IllegalStateException("Io error", e);
         }
     }
 

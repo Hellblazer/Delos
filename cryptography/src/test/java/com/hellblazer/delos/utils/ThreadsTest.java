@@ -66,6 +66,36 @@ public class ThreadsTest {
         assertTrue(threads.awaitTermination(LONG));
     }
 
+    /** As the listener that stops what has called it */
+    @Test
+    public void aThreadWaitsForTheOthersOnly() throws Exception {
+        var threads = new Threads();
+        var go = new CountDownLatch(1);
+        var other = new AtomicBoolean();
+        var answers = new java.util.concurrent.LinkedBlockingQueue<Boolean>();
+        threads.start(() -> {
+            try {
+                go.await();
+                Thread.sleep(20);
+                other.set(true);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        threads.start(() -> {
+            try {
+                answers.add(threads.awaitTermination(SHORT));
+                go.countDown();
+                answers.add(threads.awaitTermination(LONG) && other.get());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertFalse(answers.take());
+        assertTrue(answers.take());
+        assertTrue(threads.awaitTermination(LONG));
+    }
+
     @Test
     public void aThreadThatFailsHasEnded() throws Exception {
         var threads = new Threads();

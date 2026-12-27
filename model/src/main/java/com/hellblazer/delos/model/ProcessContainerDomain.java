@@ -62,6 +62,9 @@ import java.util.concurrent.locks.ReentrantLock;
 import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
 
 /**
+ * A process domain that hosts child domains. Unfinished: those of different hosts form no group. Work on them has
+ * stopped, see docs/known-issues.md.
+ *
  * @author hal.hildebrand
  **/
 public class ProcessContainerDomain extends ProcessDomain {
@@ -76,6 +79,7 @@ public class ProcessContainerDomain extends ProcessDomain {
     private final        UnixDomainSocketAddress                                   outerContextEndpoint;
     private final        String                                                    outerContextFilename;
     private final        EventLoopGroup                                            contextEventLoopGroup = new NioEventLoopGroup();
+    private final        Map<Digest, Path>                                         directories           = new ConcurrentHashMap<>();
     private final        Map<Digest, Demesne>                                      hostedDomains         = new ConcurrentHashMap<>();
     private final        Portal<Member>                                            portal;
     private final        UnixDomainSocketAddress                                   portalEndpoint;
@@ -128,6 +132,11 @@ public class ProcessContainerDomain extends ProcessDomain {
      * <p>
      * A context has one subdomain: spawning it again answers the handle of the one there is, and launches nothing.
      * A spawn which fails leaves no subdomain, and can be made again.
+     * <p>
+     * A prototype with a directory and a secret has a subdomain that keeps its keys, blocks and state there. Spawned
+     * again with the same two, it is the same member as before, as long as the log of its keys is in the DHT of the
+     * hosts. Each subdomain needs a directory of its own, given as an absolute path, outside the communications
+     * directory.
      *
      * @param prototype DemesneParameters builder with subdomain configuration
      * @return SubDomainHandle for managing the spawned subdomain's lifecycle
@@ -139,6 +148,14 @@ public class ProcessContainerDomain extends ProcessDomain {
                                .setParent(outerContextFilename)
                                .build();
         var ctxId = Digest.from(parameters.getContext());
+        if (!parameters.getDirectory().isEmpty()) {
+            // old files in there are taken for sockets that were left behind, and are deleted
+            var comms = communicationsDirectory.toAbsolutePath().normalize();
+            if (Path.of(parameters.getDirectory()).toAbsolutePath().normalize().startsWith(comms)) {
+                throw new IllegalArgumentException(
+                "The directory of a subdomain cannot be in the communications directory: " + parameters.getDirectory());
+            }
+        }
         // one spawn at a time: a context has one subdomain, and launching an isolate is what must not be repeated
         spawnLock.lock();
         try {
@@ -149,11 +166,19 @@ public class ProcessContainerDomain extends ProcessDomain {
             if (existing != null) {
                 return existing;
             }
+            // the files of a subdomain are for it alone
+            final var directory = parameters.getDirectory();
+            if (!directory.isEmpty() && directories.containsValue(Path.of(directory).normalize())) {
+                throw new IllegalArgumentException("Another subdomain has the directory: " + directory);
+            }
             final var witness = member.getIdentifier().newEphemeral().get();
             final var demesne = newDemesne(parameters);
             hostedDomains.put(ctxId, demesne);
+            if (!directory.isEmpty()) {
+                directories.put(ctxId, Path.of(directory).normalize());
+            }
             try {
-                return establish(ctxId, demesne, witness);
+                return demesne.resume() ? resumed(ctxId, demesne) : establish(ctxId, demesne, witness);
             } catch (Throwable e) {
                 spawnedHandles.remove(ctxId);
                 hostedDomains.remove(ctxId);
@@ -162,6 +187,7 @@ public class ProcessContainerDomain extends ProcessDomain {
                 } catch (Throwable stopFailure) {
                     e.addSuppressed(stopFailure);
                 }
+                directories.remove(ctxId);
                 throw e;
             }
         } finally {
@@ -190,20 +216,43 @@ public class ProcessContainerDomain extends ProcessDomain {
                                   .setAttachment(attached.toAttachemente())
                                   .build());
         var coords = member.getIdentifier().seal(builder);
+        // the replicas of the subdomain's log look for the seal in the log of this member
+        dht.append(member.kerl());
 
         // Create handle before commit/start - starts in STARTING status
-        SelfAddressingIdentifier subdomainId = (SelfAddressingIdentifier) incp.getIdentifier();
+        var handle = handleOf(ctxId, demesne, (SelfAddressingIdentifier) incp.getIdentifier());
+
+        demesne.commit(coords.toEventCoords());
+        demesne.start();
+        // Handle remains in STARTING status until register() callback is invoked
+        return handle;
+    }
+
+    /**
+     * Start a launched subdomain that has its identifier from an earlier run
+     */
+    private SubDomainHandle resumed(Digest ctxId, Demesne demesne) {
+        var subdomainId = demesne.getId();
+        var state = dht.asKERL().getKeyState(subdomainId);
+        var delegator = state == null ? null : state.getDelegatingIdentifier().orElse(null);
+        if (!member.getIdentifier().getIdentifier().equals(delegator)) {
+            throw new IllegalStateException(
+            "Subdomain: " + subdomainId + " is not delegated by: " + member.getId() + " but: " + delegator);
+        }
+        var handle = handleOf(ctxId, demesne, subdomainId);
+        demesne.start();
+        return handle;
+    }
+
+    private SubDomainHandleImpl handleOf(Digest ctxId, Demesne demesne, SelfAddressingIdentifier subdomainId) {
         Runnable onTerminal = () -> {
+            directories.remove(ctxId);
             spawnedHandles.remove(ctxId);
             hostedDomains.remove(ctxId);
         };
         SubDomainHandleImpl handle = new SubDomainHandleImpl(subdomainId, ctxId, demesne, portalEndpoint,
                                                              clientEventLoopGroup, onTerminal);
         spawnedHandles.put(ctxId, handle);
-
-        demesne.commit(coords.toEventCoords());
-        demesne.start();
-        // Handle remains in STARTING status until register() callback is invoked
         return handle;
     }
 

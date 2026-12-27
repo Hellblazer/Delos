@@ -22,6 +22,8 @@ import java.util.concurrent.TimeUnit;
  * @author hal.hildebrand
  */
 public final class Threads implements ThreadFactory, Executor {
+    private static final ThreadLocal<Threads> CURRENT = new ThreadLocal<>(); // those that the current thread is one of
+
     private final Object    lock      = new Object();
     private final Scheduler scheduler = new Scheduler(this);
     private       int       alive; // guarded by lock
@@ -41,14 +43,15 @@ public final class Threads implements ThreadFactory, Executor {
 
     /**
      * Wait until all threads have ended. The scheduler has to be shut down for that. A thread may start others before it
-     * ends, and these are waited for as well.
+     * ends, and these are waited for as well. If one of the threads calls this, it waits for all but itself.
      *
-     * @return false if some have not ended in this time, as one that calls this from such a thread
+     * @return false if some have not ended in this time
      */
     public boolean awaitTermination(Duration timeout) throws InterruptedException {
         var deadline = System.nanoTime() + timeout.toNanos();
+        var self = CURRENT.get() == this ? 1 : 0;
         synchronized (lock) {
-            while (alive > 0) {
+            while (alive > self) {
                 var left = deadline - System.nanoTime();
                 if (left <= 0) {
                     return false;
@@ -91,11 +94,12 @@ public final class Threads implements ThreadFactory, Executor {
             alive++;
         }
         return builder.unstarted(() -> {
+            CURRENT.set(this);
             try {
                 action.run();
             } finally {
                 synchronized (lock) {
-                    if (--alive == 0) {
+                    if (--alive <= 1) {
                         lock.notifyAll();
                     }
                 }

@@ -158,6 +158,7 @@ public class View {
     private          int                                         undecided = 0;
     /** What the change of the view waits for, or null. Under the view change lock */
     private          Awaited                                     awaited;
+    private final    Object                                      missingVotersLock   = new Object();
     private volatile Set<Digest>                                 missingVoters       = Set.of();
     /** Those given up on. Changed under the monitor of the member */
     private final    NavigableSet<Digest>                        shunned             = new ConcurrentSkipListSet<>();
@@ -471,8 +472,8 @@ public class View {
     /**
      * Wait, after {@link #stop()}, until nothing that this View has started is still at work, listeners of view changes
      * included. The keys of this member and the stores that its verifiers read may be closed then. The calls of other
-     * members are answered by the threads of the router: close that first. Not to be called by what this runs, as a
-     * listener.
+     * members are answered by the threads of the router: close that first. A listener that calls this waits for all but
+     * itself.
      *
      * @return false if something is still at work after this time, or this has not been stopped
      */
@@ -950,16 +951,21 @@ public class View {
         }
     }
 
-    private void setMissingVoters(Set<Digest> missing) {
-        if (missing.isEmpty() && missingVoters.isEmpty()) {
-            return;
-        }
-        if (missing.isEmpty() && !stopped) {
-            log.info("No more observers are missing for a change of the view: {} on: {}", currentView(), node.getId());
-        }
-        missingVoters = Set.copyOf(missing);
-        if (metrics != null) {
-            metrics.recordMissingVoters(missing.size());
+    private void setMissingVoters(Set<Digest> found) {
+        // A stop clears them without the lock of the view change, and none may be set after that
+        synchronized (missingVotersLock) {
+            final Set<Digest> missing = stopped ? Set.of() : Set.copyOf(found);
+            if (missing.isEmpty() && missingVoters.isEmpty()) {
+                return;
+            }
+            if (missing.isEmpty() && !stopped) {
+                log.info("No more observers are missing for a change of the view: {} on: {}", currentView(),
+                         node.getId());
+            }
+            missingVoters = missing;
+            if (metrics != null) {
+                metrics.recordMissingVoters(missing.size());
+            }
         }
     }
 

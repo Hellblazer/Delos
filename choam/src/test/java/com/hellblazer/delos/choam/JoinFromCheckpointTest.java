@@ -847,6 +847,15 @@ public class JoinFromCheckpointTest {
         assertReplayedFrom(LATEST);
     }
 
+    /** The rounds of the broadcast time a synchronization, so they take the time set for them and not that of the ordering */
+    @Test
+    public void broadcastHasTheGeneralGossipDuration() {
+        params.setProducer(Parameters.ProducerParameters.newBuilder().setGossipDuration(Duration.ofHours(1)).build());
+        params.getProducer().ethereal().setSigner(members.getLast());
+        joinWith(LongStream.of(LATEST + 1));
+        assertTrue(Utils.waitForCondition(DEADLINE_MS, 5, () -> joiner.roundScheduler().get() > 3));
+    }
+
     /** The rounds after which a member still has a block that it has sent */
     private int roundsHeld(HashedCertifiedBlock block) {
         var member = members.getFirst();
@@ -864,8 +873,7 @@ public class JoinFromCheckpointTest {
     }
 
     private void gossipEvery(Duration duration) {
-        params.setProducer(Parameters.ProducerParameters.newBuilder().setGossipDuration(duration).build());
-        params.getProducer().ethereal().setSigner(members.getLast());
+        params.setGossipDuration(duration);
     }
 
     /** A block is refused while blocks above it wait for it */

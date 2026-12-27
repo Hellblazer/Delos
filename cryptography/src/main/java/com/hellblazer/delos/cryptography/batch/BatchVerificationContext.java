@@ -7,6 +7,8 @@
  */
 package com.hellblazer.delos.cryptography.batch;
 
+import com.hellblazer.delos.cryptography.EdDSAOperations;
+
 import java.io.InputStream;
 import java.security.PublicKey;
 import java.util.ArrayList;
@@ -81,17 +83,10 @@ public class BatchVerificationContext {
     }
 
     /**
-     * Verify a single signature using JDK EdDSA.
+     * Verify a single signature.
      */
     private boolean verifySignature(byte[] message, byte[] signature, PublicKey publicKey) {
-        try {
-            var verifier = java.security.Signature.getInstance("EdDSA");
-            verifier.initVerify(publicKey);
-            verifier.update(message);
-            return verifier.verify(signature);
-        } catch (Exception e) {
-            return false;
-        }
+        return EdDSAOperations.verify(publicKey, signature, message);
     }
 
     /**

@@ -187,9 +187,12 @@ public class TransactionVerificationTest {
         var views = choam.viewStateHolder();
         var without = new StaticContext<Member>(DigestAlgorithm.DEFAULT.getLast(), 0.2, new ArrayList<>(members), 3);
         assertFalse(choam.isValid(transaction));
+        assertEquals(Result.INVALID_SUBMIT, choam.submit(transaction, visitor.getId()).getResult());
 
         views.addPendingView(DigestAlgorithm.DEFAULT.digest("with"),
                              new StaticContext<Member>(DigestAlgorithm.DEFAULT.getLast(), 0.2, List.of(visitor), 3));
+        assertEquals(Result.NO_COMMITTEE, choam.submit(transaction, visitor.getId()).getResult(),
+                     "one that has just joined need not wait for the next reconfiguration");
         views.addPendingView(DigestAlgorithm.DEFAULT.digest("without"), without);
         assertTrue(choam.isValid(transaction));
 

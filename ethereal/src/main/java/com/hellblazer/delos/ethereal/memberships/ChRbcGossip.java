@@ -130,8 +130,10 @@ public class ChRbcGossip {
         comm = communications.create(member, id, terminal, getClass().getCanonicalName(),
                                      r -> new GossiperServer(communications.getClientIdentityProvider(), metrics, r),
                                      getCreate(metrics, callTimeout), Gossiper.getLocalLoopback(member));
-        ring = new SliceIterator<>("ChRbcGossip[%s on: %s]".formatted(id, member.getId()), member, membership, comm,
-                                   scheduler);
+        // A turn with itself brings nothing, and in a group of four it is every fourth
+        final var others = membership.stream().filter(p -> !p.getId().equals(member.getId())).toList();
+        ring = new SliceIterator<>("ChRbcGossip[%s on: %s]".formatted(id, member.getId()), member,
+                                   others.isEmpty() ? membership : others, comm, scheduler);
     }
 
     /**

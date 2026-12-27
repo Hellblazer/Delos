@@ -4,16 +4,27 @@ What is known not to work, or to work in part. Faults that are fixed are in the 
 
 Delos as a whole is a hobby project that nobody runs in production. No part of it is declared ready for that.
 
-## Subdomains of different hosts form no group
+## Child domains are unfinished
 
-Open (Delos-w26i, Delos-ejzt). This is about `ProcessContainerDomain` and `DelegatedDomain` in `model`.
+Work on them has stopped (December 2026). The code stays, and nothing else depends on it. This is about
+`ProcessContainerDomain`, `DelegatedDomain` and the `demesnes` in `model`, and about `isolates`. The code also calls them
+subdomains (Delos-w26i, Delos-ejzt).
 
 - **Issue**: A subdomain starts, gets its delegated identifier and stops. It is told neither who founds its group nor
   who the other members are, and calls between subdomains of different hosts are not routed. So it has no chain: it
   never becomes active. After a restart of its host it has a new identifier
-- **Impact**: Multi-tenant deployments do not work
-- **Workaround**: None. Use ProcessDomain
-- **Fix**: Being designed
+- **Impact**: No tenant can have a group of child domains
+- **Why it stopped**: A child runs in the process of its host, also in a GraalVM isolate. The host carries its traffic
+  and can read its memory, its keys included, so a child is no safer than its host. `ResourceLimits` are stored and not enforced.
+  Many small groups are also weaker than one large one, as fewer bad hosts are enough for a majority in one of them
+- **Instead**:
+  - Tenants that trust the operator, and are many or small: one group, with a schema for each tenant. The schemas keep
+    the data in order, they do not protect it: whoever may submit transactions can write in all of them. So the
+    application has to check who may do what before it submits. [multi-tenant-demo](../examples/multi-tenant-demo/README.md)
+    shows the layout of the data
+  - Tenants that do not trust each other: a `ProcessDomain` for each in a process or container of its own, where the
+    operating system separates them and limits what they use. Each such tenant needs a group of its own, of at least
+    four of these to withstand a faulty one. No example does this yet
 
 ## Event loop shutdown logging
 

@@ -61,6 +61,7 @@ public class ProcessContainerDomainSpawnTest {
 
     private final List<StandIn> launched = new ArrayList<>();
     private       boolean       failInception;
+    private       SelfAddressingIdentifier resumeAs;
     private       ExecutorService        executor;
     private       Router                 router;
     private       ProcessContainerDomain domain;
@@ -141,6 +142,25 @@ public class ProcessContainerDomainSpawnTest {
         assertEquals(2, launched.size());
     }
 
+    @Test
+    public void aDirectoryAmongTheSocketsIsRefused() {
+        var prototype = prototype(4).setDirectory(Path.of("target", "comms", "child").toString());
+        assertThrows(IllegalArgumentException.class, () -> domain.spawn(prototype));
+        assertTrue(launched.isEmpty());
+    }
+
+    @Test
+    public void aSubdomainOfAnotherHostIsNotResumed() {
+        resumeAs = new StereotomyImpl(new MemKeyStore(), new MemKERL(DigestAlgorithm.DEFAULT),
+                                      entropy).newIdentifier().getIdentifier();
+        assertThrows(RuntimeException.class, () -> domain.spawn(prototype(5)));
+        assertTrue(launched.getFirst().stopped);
+        assertFalse(launched.getFirst().started);
+
+        resumeAs = null;
+        assertNotNull(domain.spawn(prototype(5)));
+    }
+
     private DemesneParameters.Builder prototype(int context) {
         return DemesneParameters.newBuilder()
                                 .setContext(DigestAlgorithm.DEFAULT.getOrigin().prefix(context).toDigeste());
@@ -148,6 +168,7 @@ public class ProcessContainerDomainSpawnTest {
 
     private class StandIn implements Demesne {
         private final boolean fail;
+        private       boolean started;
         private       boolean stopped;
         private       Thoth   thoth;
 
@@ -166,7 +187,7 @@ public class ProcessContainerDomainSpawnTest {
 
         @Override
         public SelfAddressingIdentifier getId() {
-            return thoth.identifier();
+            return resumeAs != null ? resumeAs : thoth.identifier();
         }
 
         @Override
@@ -181,12 +202,18 @@ public class ProcessContainerDomainSpawnTest {
         }
 
         @Override
+        public boolean resume() {
+            return resumeAs != null;
+        }
+
+        @Override
         public DelegatedRotationEvent rotate(RotationSpecification.Builder specification) {
             return null;
         }
 
         @Override
         public void start() {
+            started = true;
         }
 
         @Override

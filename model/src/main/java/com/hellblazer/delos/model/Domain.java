@@ -64,7 +64,7 @@ import static java.nio.file.Path.of;
 abstract public class Domain {
 
     private static final Logger   log           = LoggerFactory.getLogger(Domain.class);
-    private static final Duration STOP_PATIENCE = Duration.ofSeconds(30);
+    static final         Duration STOP_PATIENCE = Duration.ofSeconds(30);
 
     /**
      * DataSource wrapper for SqlStateMachine that ensures connection reuse.

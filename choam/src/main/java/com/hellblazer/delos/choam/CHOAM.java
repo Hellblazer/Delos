@@ -703,7 +703,8 @@ public class CHOAM implements ConsensusEngine {
             controlState.stop();
             throw t;
         }
-        combine.start(params.producer().gossipDuration());
+        // not the interval of the ordering, as the waits for a synchronization or a regeneration count these rounds
+        combine.start(params.gossipDuration());
         transitions.fsm().enterStartState();
         transitions.start();
         if (exchange != null) {
@@ -1762,7 +1763,7 @@ public class CHOAM implements ConsensusEngine {
         if (from == null) {
             return SubmitResult.getDefaultInstance();
         }
-        if (params.context().getMember(from) == null) {
+        if (sourceOf(from) == null) { // one that has just joined is in a pending view, until the next reconfiguration
             log.debug("Invalid transaction submission from non member: {} on: {}", from, params.member().getId());
             return SubmitResult.newBuilder().setResult(Result.INVALID_SUBMIT).build();
         }

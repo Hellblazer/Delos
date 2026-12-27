@@ -149,6 +149,7 @@ public class StoreReportTest {
         // also if the one that differs has gone on, and no longer has what it differs at as its newest
         var after = certified(after(other), Block.newBuilder().setExecutions(Executions.newBuilder()), keys);
         store(2, after);
+        said.reset();
         assertFalse(report(said, 0, 1, 2, 3));
         assertTrue(said.toString().contains("differ at block: 1"), said.toString());
     }

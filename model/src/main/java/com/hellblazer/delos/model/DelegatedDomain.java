@@ -58,12 +58,15 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
  * DelegatedDomain extends Domain directly (peer to ProcessDomain, not child) and adds delegation
  * gossip for KERI credential distribution across subdomain members.
  * <p>
+ * <b>Unfinished:</b> the delegated domains of different hosts form no group, so they have no chain. Work on them has
+ * stopped, see docs/known-issues.md.
+ * <p>
  * <b>Architecture:</b> DelegatedDomain is spawned by ProcessContainerDomain and runs in an isolated
  * execution environment (GraalVM isolate or in-process via DemesneImpl). Communication with the
  * parent occurs via Unix domain sockets using gRPC.
  * <p>
- * <b>Identity:</b> Each DelegatedDomain receives delegated KERI credentials from its parent, which
- * are propagated to all subdomain members via anti-entropy gossip (see ADR-0010).
+ * <b>Identity:</b> Each DelegatedDomain receives delegated KERI credentials from its parent. The
+ * gossip of ADR-0010 is meant to spread them to the members of the subdomain. It has no route to those of other hosts.
  * <p>
  * <b>Hierarchy:</b>
  * <pre>

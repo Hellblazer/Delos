@@ -141,6 +141,30 @@ public class DomainStopTest {
         MVStore.open(blocks.getPath()).close();
     }
 
+    /** Gossip that is under way when the domain stops still reads the logs of the members */
+    @Test
+    public void whatTheViewStillDoesHasItsDatabase() throws Exception {
+        var pool = (JdbcConnectionPool) get(ProcessDomain.class, "keysPool");
+        Field field = com.hellblazer.delos.fireflies.View.class.getDeclaredField("threads");
+        field.setAccessible(true);
+        var stopping = new java.util.concurrent.CountDownLatch(1);
+        var read = new java.util.concurrent.CompletableFuture<Boolean>();
+        ((com.hellblazer.delos.utils.Threads) field.get(domain.getFoundation())).start(() -> {
+            try {
+                stopping.await();
+                Thread.sleep(1_000);
+                pool.getConnection().close();
+                read.complete(true);
+            } catch (Throwable e) {
+                read.completeExceptionally(e);
+            }
+        });
+        stopping.countDown();
+        domain.stop();
+        assertTrue(read.isDone(), "stopped while the view was at work");
+        assertTrue(read.get());
+    }
+
     @Test
     public void theRestIsStoppedWhenChoamFailsToStop() throws Exception {
         var connection = stateConnection();

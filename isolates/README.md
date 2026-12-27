@@ -3,6 +3,8 @@
 This module produces the Demesne GraalVM native shared library for the Delos stack: a `DelegatedDomain` in an isolate of
 its own, with its own heap, inside the process of its host.
 
+It is part of the child domains, which are unfinished and not worked on. See [known issues](../docs/known-issues.md).
+
 ## Build and test
 
 Needs GraalVM 25, with `JAVA_HOME` and `GRAALVM_HOME` set to it.

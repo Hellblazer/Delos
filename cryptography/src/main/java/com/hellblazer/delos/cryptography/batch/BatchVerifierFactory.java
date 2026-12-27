@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * Selects the appropriate verifier implementation based on availability:
  * 1. Native JNI (ed25519-donna) if available
  * 2. Pure Java batch (Bouncy Castle) as primary
- * 3. Sequential fallback (JDK EdDSA) as last resort
+ * 3. Sequential fallback as last resort
  *
  * This factory is thread-safe and caches the selected verifier.
  */
