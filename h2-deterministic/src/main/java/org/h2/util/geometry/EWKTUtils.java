@@ -576,7 +576,7 @@ public final class EWKTUtils {
      *            output target
      */
     public static void parseEWKT(String ewkt, Target target) {
-        parseEWKT(new EWKTSource(ewkt), target, 0, 0);
+        parseEWKT(new EWKTSource(ewkt), target, 0, 0, 0);
     }
 
     /**
@@ -658,7 +658,8 @@ public final class EWKTUtils {
      * @param dimensionSystem
      *            dimension system of parent geometry
      */
-    private static void parseEWKT(EWKTSource source, Target target, int parentType, int dimensionSystem) {
+    private static void parseEWKT(EWKTSource source, Target target, int parentType, int dimensionSystem,
+            int depth) {
         if (parentType == 0) {
             target.init(source.readSRID());
         }
@@ -762,10 +763,10 @@ public final class EWKTUtils {
         case MULTI_POINT:
         case MULTI_LINE_STRING:
         case MULTI_POLYGON:
-            parseCollection(source, target, type, parentType, dimensionSystem);
+            parseCollection(source, target, type, parentType, dimensionSystem, depth);
             break;
         case GEOMETRY_COLLECTION:
-            parseCollection(source, target, GEOMETRY_COLLECTION, parentType, 0);
+            parseCollection(source, target, GEOMETRY_COLLECTION, parentType, 0, depth);
             break;
         default:
             throw new IllegalArgumentException();
@@ -777,7 +778,7 @@ public final class EWKTUtils {
     }
 
     private static void parseCollection(EWKTSource source, Target target, int type, int parentType,
-            int dimensionSystem) {
+            int dimensionSystem, int depth) {
         if (parentType != 0 && parentType != GEOMETRY_COLLECTION) {
             throw new IllegalArgumentException();
         }
@@ -794,12 +795,8 @@ public final class EWKTUtils {
                         source.read(',');
                     }
                     Target innerTarget = target.startCollectionItem(i, numItems);
-                    Work.enter(); // Delos: collections can be in each other
-                    try {
-                        parseEWKT(source, innerTarget, type, dimensionSystem);
-                    } finally {
-                        Work.leave();
-                    }
+                    // Delos: collections can be in each other
+                    parseEWKT(source, innerTarget, type, dimensionSystem, Work.nestedGeometry(depth + 1));
                     target.endCollectionItem(innerTarget, type, i, numItems);
                 }
                 source.read(')');

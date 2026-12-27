@@ -298,7 +298,7 @@ public final class EWKBUtils {
      */
     public static void parseEWKB(byte[] ewkb, Target target) {
         try {
-            parseEWKB(new EWKBSource(ewkb), target, 0);
+            parseEWKB(new EWKBSource(ewkb), target, 0, 0);
         } catch (ArrayIndexOutOfBoundsException e) {
             throw new IllegalArgumentException();
         }
@@ -340,7 +340,7 @@ public final class EWKBUtils {
      * @param parentType
      *            type of parent geometry collection, or 0 for the root geometry
      */
-    private static void parseEWKB(EWKBSource source, Target target, int parentType) {
+    private static void parseEWKB(EWKBSource source, Target target, int parentType, int depth) {
         // Read byte order of a next geometry
         switch (source.readByte()) {
         case 0:
@@ -448,12 +448,9 @@ public final class EWKBUtils {
             target.startCollection(type, numItems);
             for (int i = 0; i < numItems; i++) {
                 Target innerTarget = target.startCollectionItem(i, numItems);
-                Work.enter(); // Delos: collections can be in each other
-                try {
-                    parseEWKB(source, innerTarget, type);
-                } finally {
-                    Work.leave();
-                }
+                // Delos: collections can be in each other. This does not depend on where it is parsed, as what is found out
+                // about the value is kept
+                parseEWKB(source, innerTarget, type, Work.nestedGeometry(depth + 1));
                 target.endCollectionItem(innerTarget, type, i, numItems);
             }
             break;

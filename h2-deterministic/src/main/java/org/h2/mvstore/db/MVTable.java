@@ -546,9 +546,20 @@ public class MVTable extends TableBase {
         }
     }
 
+    /** Delos: count what takes away a row */
+    private void writesOver(Row row) {
+        if (getId() == 0) {
+            // metadata. That of a sequence has a value that was drawn in advance, which is another one on a member that has
+            // restored a checkpoint, and can be longer
+            Work.write(indexes.size());
+        } else {
+            Work.write(indexes.size(), row.getValueList());
+        }
+    }
+
     @Override
     public void removeRow(SessionLocal session, Row row) {
-        Work.write(indexes.size(), row.getValueList()); // Delos
+        writesOver(row); // Delos
         syncLastModificationIdWithDatabase();
         Transaction t = session.getTransaction();
         long savepoint = t.setSavepoint();
@@ -606,7 +617,7 @@ public class MVTable extends TableBase {
     @Override
     public void updateRow(SessionLocal session, Row oldRow, Row newRow) {
         newRow.setKey(oldRow.getKey());
-        Work.write(indexes.size(), oldRow.getValueList()); // Delos
+        writesOver(oldRow); // Delos
         Work.write(indexes.size(), newRow.getValueList()); // Delos
         syncLastModificationIdWithDatabase();
         Transaction t = session.getTransaction();

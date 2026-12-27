@@ -209,9 +209,9 @@ command is executed, so they also hold for SQL inside a procedure, a trigger, a 
   compiles the views when it is started. With `FORCE` such a view is made, and is invalid
 - a view replaced by one that reads itself, also through others
 - statements that execute each other to more than 200 levels: the actions of foreign keys (`ON DELETE CASCADE` along a
-  chain of rows), triggers, functions and `EXECUTE IMMEDIATE`. The checks of domains that convert to each other, the `%` of
-  a `LIKE` pattern and geometry collections inside of each other count as levels too
-- arrays, rows and JSON inside of each other to more than 100 levels, and as long a chain of domains. JSON that is only
+  chain of rows), triggers, functions and `EXECUTE IMMEDIATE`. The checks of domains that convert to each other and the `%`
+  of a `LIKE` pattern count as levels too
+- arrays, rows, JSON and geometry collections inside of each other to more than 100 levels, and as long a chain of domains. JSON that is only
   stored, and not taken apart, can have more
 - a transaction of more than 10 million steps. A step is about the work of looking at a row. More is counted for a sort, an
   index, a table in the schema that is changed, and for each 128 characters of a text that a function makes. A row costs one

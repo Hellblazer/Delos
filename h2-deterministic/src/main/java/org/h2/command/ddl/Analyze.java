@@ -6,6 +6,7 @@
 package org.h2.command.ddl;
 
 import com.hellblazer.delos.h2.Work;
+import java.util.ArrayList;
 import java.util.Arrays;
 
 import org.h2.command.CommandInterface;
@@ -149,15 +150,19 @@ public class Analyze extends DefineCommand {
     public long update() {
         session.getUser().checkAdmin();
         Database db = getDatabase();
+        // Delos: all tables are read before anything is changed. When this is refused halfway, what the tables have stored
+        // is rolled back, and what the columns have in memory is not
+        ArrayList<Runnable> changes = new ArrayList<>();
         if (table != null) {
-            analyzeTable(session, table, sampleRows, true);
+            readTable(session, table, sampleRows, true, changes);
         } else {
             for (Schema schema : db.getAllSchemasNoMeta()) {
                 for (Table table : schema.getAllTablesAndViews(null)) {
-                    analyzeTable(session, table, sampleRows, true);
+                    readTable(session, table, sampleRows, true, changes);
                 }
             }
         }
+        changes.forEach(Runnable::run);
         return 0;
     }
 
@@ -170,6 +175,14 @@ public class Analyze extends DefineCommand {
      * @param manual whether the command was called by the user
      */
     public static void analyzeTable(SessionLocal session, Table table, int sample, boolean manual) {
+        ArrayList<Runnable> changes = new ArrayList<>();
+        readTable(session, table, sample, manual, changes);
+        changes.forEach(Runnable::run);
+    }
+
+    /** Delos: find what is to be changed, and change nothing */
+    private static void readTable(SessionLocal session, Table table, int sample, boolean manual,
+            ArrayList<Runnable> changes) {
         if (!table.isValid()
                 || table.getTableType() != TableType.TABLE //
                 || table.isHidden() //
@@ -213,15 +226,18 @@ public class Analyze extends DefineCommand {
             for (int i = 0; i < columnCount; i++) {
                 SelectivityData selectivity = array[i];
                 if (selectivity != null) {
-                    columns[i].setSelectivity(selectivity.getSelectivity(rowNumber));
+                    Column column = columns[i];
+                    int value = selectivity.getSelectivity(rowNumber);
+                    changes.add(() -> column.setSelectivity(value));
                 }
             }
         } else {
             for (int i = 0; i < columnCount; i++) {
-                columns[i].setSelectivity(0);
+                Column column = columns[i];
+                changes.add(() -> column.setSelectivity(0));
             }
         }
-        session.getDatabase().updateMeta(session, table);
+        changes.add(() -> session.getDatabase().updateMeta(session, table));
     }
 
     public void setTop(int top) {

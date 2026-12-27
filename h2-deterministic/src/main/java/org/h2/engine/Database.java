@@ -20,7 +20,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -155,7 +154,6 @@ public final class Database implements DataHandler, CastDataProvider {
     private final Schema infoSchema;
     private final Schema pgCatalogSchema;
     private int nextSessionId;
-    private final AtomicInteger nextTempTableId = new AtomicInteger();
     private final User systemUser;
     private SessionLocal systemSession;
     private SessionLocal lobSession;
@@ -1928,11 +1926,14 @@ public final class Database implements DataHandler, CastDataProvider {
         if (baseName.length() > maxBaseLength) {
             baseName = baseName.substring(0, maxBaseLength);
         }
-        String tempName;
-        do {
-            tempName = baseName + "_COPY_" + session.getId() + '_' + nextTempTableId.getAndIncrement();
-        } while (mainSchema.findTableOrView(session, tempName) != null);
-        return tempName;
+        // Delos: the first number that is free in all schemas. A count since the database was opened, and the id of the
+        // session, are longer on some members than on others, and writing the name takes more bytes there
+        for (int number = 1;; number++) {
+            String tempName = baseName + "_COPY_" + number;
+            if (schemas.values().stream().allMatch(s -> s.findTableOrView(session, tempName) == null)) {
+                return tempName;
+            }
+        }
     }
 
     public void setCompareMode(CompareMode compareMode) {

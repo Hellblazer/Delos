@@ -24,10 +24,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -537,7 +539,8 @@ public class WorkTest {
         // these have a price of their own, far above that of what they make
         for (var condition : List.of("to_char(" + time + ", repeat('-', 1000)) = 'q'", "mod(" + number + ", " + number + ") < 0")) {
             execute(state, batch("insert into e select x from system_range(1, 1000) where " + condition));
-            assertTrue(state.getLastWork().getSteps() > 700_000, condition + ": " + state.getLastWork().getSteps());
+            assertTrue(state.getLastWork().getSteps() > (condition.startsWith("mod") ? 2_000_000 : 700_000),
+                       condition + ": " + state.getLastWork().getSteps());
         }
         // and these take as long for a short value
         for (var condition : List.of("compress(cast(x as varbinary), 'DEFLATE') = x'00'", "replace(x, '1', '') = 'q'", "upper(x) = 'q'",
@@ -553,6 +556,55 @@ public class WorkTest {
         // what numbers have when nobody says how many digits
         execute(state, batch("insert into e select 1 where cast(1 as numeric(20)) / 7 / 7 / 7 / 7 < 0 or 1e0 / 3 < 0 or 1e300 < 0 "
                              + "or cast(1.7e308 as numeric(400)) < 0"));
+    }
+
+    /** A value from a sequence takes a part of writing the sequence, which the member does for many values at once */
+    @Test
+    public void aValueOfASequenceCostsTheSameEachTime() throws Exception {
+        var state = state(false, 0, 0, "create sequence q", "create sequence n no cache", "create table e(v bigint)");
+        execute(state, batch("insert into e select 1 from system_range(1, 1000)"));
+        var without = state.getLastWork().getSteps();
+        for (var price : Map.of("q", 1, "n", 17).entrySet()) {
+            var steps = new HashSet<Long>();
+            for (int i = 0; i < 3; i++) {
+                execute(state, batch("insert into e select next value for " + price.getKey() + " from system_range(1, 1000)"));
+                steps.add(state.getLastWork().getSteps());
+            }
+            assertEquals(1, steps.size(), price.getKey() + ": " + steps);
+            assertEquals(price.getValue().doubleValue(), (steps.iterator().next() - without) / 1000d, 0.1);
+        }
+    }
+
+    /** H2 parses a geometry when it needs its bounds, and keeps those. That must not depend on where it happens first */
+    @Test
+    public void aGeometryCostsTheSameEachTime() throws Exception {
+        var geometry = "cast('" + "GEOMETRYCOLLECTION (".repeat(100) + "POINT (1 1)" + ")".repeat(100) + "' as geometry)";
+        var founding = new ArrayList<>(List.of("create table g(id int primary key, v geometry)", "create table w(id int)", "create table e(id int)",
+                                               "create domain d0 as geometry check (value && cast('POINT (1 1)' as geometry))"));
+        for (int i = 1; i <= 99; i++) {
+            founding.add("create domain d" + i + " as geometry check (cast(value as d" + (i - 1) + ") is not null)");
+        }
+        var state = state(false, 0, 0, founding.toArray(String[]::new));
+        execute(state, batch("insert into g select x, " + geometry + " from system_range(1, 2)"));
+        var use = "insert into w select id from g where id = %d and cast(v as d99) is not null";
+        try (var connection = state.newConnection(); var query = connection.createStatement();
+             var results = query.executeQuery("select id from g where v && cast('POINT (1 1)' as geometry)")) {
+            assertTrue(results.next());
+        }
+        execute(state, batch(use.formatted(2)));
+        var after = state.getLastWork().getSteps();
+        sameWhenRestored(state, use.formatted(1), "select * from w");
+        execute(state, batch(use.formatted(1)));
+        assertEquals(after, state.getLastWork().getSteps());
+
+        for (var sender : List.of("cast('" + "GEOMETRYCOLLECTION (".repeat(101) + "POINT (1 1)" + ")".repeat(101) + "' as geometry)",
+                                  "cast(cast(x'" + "000000000700000001".repeat(101)
+                                  + "00000000013ff00000000000003ff0000000000000' as varbinary) as geometry)")) {
+            refused(state, "conversion", "insert into g values(3, " + sender + ")");
+            try (var connection = state.newConnection(); var query = connection.createStatement()) {
+                assertThrows(SQLException.class, () -> query.executeQuery("select " + sender));
+            }
+        }
     }
 
     /** H2 keeps what it parsed for as long as there is memory, and a member that restored a checkpoint has nothing yet */

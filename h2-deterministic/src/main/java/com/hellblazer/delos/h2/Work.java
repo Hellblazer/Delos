@@ -47,7 +47,7 @@ public final class Work {
     /** How far statements can execute each other */
     private static final int MAX_DEPTH = 200;
 
-    /** How far arrays, rows and domains can be in each other. Comparing and converting them goes down as far */
+    /** How far arrays, rows, geometry collections and domains can be in each other. Comparing and converting them goes down as far */
     private static final int MAX_NESTED = 100;
 
     /** The memory of what stands for a large object */
@@ -192,6 +192,20 @@ public final class Work {
     public static int nested(int depth) {
         if (depth > MAX_NESTED && limiting() != null) {
             throw refused("Arrays, rows or domains that are in each other to more than " + MAX_NESTED + " levels");
+        }
+        return depth;
+    }
+
+    /**
+     * Also refused for the founders and for local statements. A geometry keeps what was found out about it, so whether a
+     * member parses it again differs
+     *
+     * @param depth how many collections a geometry is in
+     * @return the depth
+     */
+    public static int nestedGeometry(int depth) {
+        if (depth > MAX_NESTED) {
+            throw refused("Geometry collections that are in each other to more than " + MAX_NESTED + " levels");
         }
         return depth;
     }
